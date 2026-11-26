@@ -3,665 +3,846 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Baton · 系统目标分级导览</title>
+  <title>Baton · 系统目标结构化导览</title>
   <style>
     :root {
       --bg: #f8fafc;
-      --sidebar-bg: #ffffff;
-      --content-bg: #ffffff;
+      --surface: #ffffff;
       --border: #e2e8f0;
-      --text-main: #0f172a;
+      --border-strong: #cbd5e1;
+      --text-strong: #0f172a;
       --text-body: #334155;
       --text-muted: #64748b;
       --accent: #2563eb;
-      --accent-soft: #eff6ff;
-      --hover-bg: #f1f5f9;
+      --accent-bg: #eff6ff;
+      --accent-border: #bfdbfe;
+      --highlight-bg: #fef9c3;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
       background: var(--bg);
-      color: var(--text-main);
+      color: var(--text-strong);
       height: 100vh;
       display: grid;
-      grid-template-columns: 320px 1fr;
+      grid-template-columns: 310px 1fr;
       overflow: hidden;
       -webkit-font-smoothing: antialiased;
     }
 
-    /* 左侧多级导航栏 */
+    /* 左侧多级结构导航 */
     aside {
-      background: var(--sidebar-bg);
+      background: var(--surface);
       border-right: 1px solid var(--border);
       display: flex;
       flex-direction: column;
       height: 100vh;
       overflow: hidden;
     }
-    .sidebar-header {
-      padding: 18px 20px 14px;
+    .brand-box {
+      padding: 18px 18px 14px;
       border-bottom: 1px solid var(--border);
     }
-    .sidebar-header h1 {
-      font-size: 17px;
+    .brand-box h1 {
+      font-size: 16px;
       font-weight: 700;
-      letter-spacing: 0.01em;
+      color: var(--text-strong);
     }
-    .sidebar-header p {
+    .brand-box p {
       font-size: 12px;
       color: var(--text-muted);
       margin-top: 4px;
+      line-height: 1.5;
     }
-    .sidebar-tools {
+    .mode-switch {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      margin-top: 12px;
+      background: var(--bg);
+      padding: 3px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+    }
+    .mode-btn {
+      font-size: 12px;
+      padding: 5px 8px;
+      border: none;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+      font-weight: 500;
+    }
+    .mode-btn.active {
+      background: var(--surface);
+      color: var(--accent);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+    }
+
+    .nav-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px 8px 28px;
+    }
+    .nav-item {
       display: flex;
-      gap: 8px;
-      margin-top: 10px;
+      align-items: baseline;
+      gap: 6px;
+      border-radius: 6px;
+      cursor: pointer;
+      color: var(--text-body);
+      line-height: 1.4;
+      margin-bottom: 2px;
+      transition: background 0.12s;
     }
-    .tool-btn {
+    .nav-item:hover { background: #f1f5f9; }
+    .nav-item.active {
+      background: var(--accent-bg);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .nav-lv1 { padding: 8px 10px; font-size: 13.5px; font-weight: 600; margin-top: 6px; color: var(--text-strong); }
+    .nav-lv2 { padding: 5px 10px 5px 24px; font-size: 13px; }
+    .nav-lv3 { padding: 4px 10px 4px 40px; font-size: 12.5px; color: var(--text-muted); }
+    .nav-tag {
+      font-size: 11px;
+      color: var(--text-muted);
+      flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
+    }
+    .nav-item.active .nav-tag { color: var(--accent); }
+
+    /* 右侧结构化阅读区 */
+    main {
+      overflow-y: auto;
+      padding: 36px 48px 72px;
+      scroll-behavior: smooth;
+    }
+    .container {
+      max-width: 880px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 28px;
+    }
+
+    .module-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 30px 34px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+    }
+    .module-eyebrow {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--accent);
+      margin-bottom: 6px;
+      letter-spacing: 0.02em;
+    }
+    .module-title {
+      font-size: 22px;
+      font-weight: 700;
+      color: var(--text-strong);
+      margin-bottom: 14px;
+    }
+
+    /* 一句话讲清框 */
+    .one-liner {
+      background: var(--accent-bg);
+      border-left: 4px solid var(--accent);
+      padding: 13px 16px;
+      border-radius: 0 8px 8px 0;
+      font-size: 15px;
+      line-height: 1.65;
+      color: var(--text-strong);
+      margin-bottom: 24px;
+    }
+    .one-liner strong { color: #1e40af; }
+
+    /* 二级子块 */
+    .sub-block {
+      margin-top: 24px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+    }
+    .sub-block:first-of-type {
+      margin-top: 0;
+      padding-top: 0;
+      border-top: none;
+    }
+    .sub-header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 8px;
+    }
+    .sub-title {
+      font-size: 16.5px;
+      font-weight: 700;
+      color: var(--text-strong);
+    }
+    .sub-role-badge {
       font-size: 12px;
       color: var(--text-muted);
       background: var(--bg);
       border: 1px solid var(--border);
-      border-radius: 5px;
-      padding: 3px 9px;
-      cursor: pointer;
-    }
-    .tool-btn:hover {
-      color: var(--text-main);
-      background: var(--hover-bg);
-    }
-
-    .nav-tree {
-      flex: 1;
-      overflow-y: auto;
-      padding: 12px 10px 24px;
-    }
-    .nav-row {
-      display: flex;
-      align-items: center;
-      border-radius: 6px;
-      cursor: pointer;
-      user-select: none;
-      margin-bottom: 2px;
-      color: var(--text-body);
-      transition: background 0.12s, color 0.12s;
-    }
-    .nav-row:hover {
-      background: var(--hover-bg);
-    }
-    .nav-row.active {
-      background: var(--accent-soft);
-      color: var(--accent);
-      font-weight: 600;
-    }
-    .nav-row.lv-1 { padding: 8px 10px; font-size: 14px; font-weight: 600; margin-top: 4px; }
-    .nav-row.lv-2 { padding: 6px 10px 6px 26px; font-size: 13.5px; }
-    .nav-row.lv-3 { padding: 5px 10px 5px 44px; font-size: 13px; color: var(--text-muted); }
-    .nav-row.lv-3.active { color: var(--accent); }
-
-    .toggle-icon {
-      width: 18px;
-      height: 18px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 11px;
-      color: var(--text-muted);
-      margin-right: 4px;
+      padding: 2px 8px;
       border-radius: 4px;
       flex-shrink: 0;
     }
-    .toggle-icon:hover { background: #e2e8f0; color: var(--text-main); }
-    .toggle-placeholder { width: 18px; margin-right: 4px; flex-shrink: 0; }
-    .nav-label { line-height: 1.4; }
-
-    /* 右侧明细阅读区 */
-    main {
-      overflow-y: auto;
-      padding: 44px 56px 64px;
-    }
-    .reader {
-      max-width: 740px;
-      margin: 0 auto;
-      background: var(--content-bg);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 36px 42px;
-      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03);
-    }
-    .breadcrumb {
-      font-size: 12.5px;
-      color: var(--text-muted);
-      margin-bottom: 14px;
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      align-items: center;
-    }
-    .breadcrumb span.crumb-link {
-      cursor: pointer;
-    }
-    .breadcrumb span.crumb-link:hover {
-      color: var(--accent);
-      text-decoration: underline;
-    }
-    .level-tag {
-      display: inline-block;
-      font-size: 11px;
-      font-weight: 600;
-      padding: 2px 8px;
-      border-radius: 4px;
-      background: var(--accent-soft);
-      color: var(--accent);
-      margin-bottom: 10px;
-    }
-    .detail-title {
-      font-size: 24px;
-      font-weight: 700;
-      line-height: 1.35;
-      margin-bottom: 14px;
-      color: var(--text-main);
-    }
-    .detail-summary {
-      font-size: 16px;
-      line-height: 1.75;
+    .sub-lead {
+      font-size: 14.5px;
       color: var(--text-body);
-      padding-bottom: 20px;
-      border-bottom: 1px solid var(--border);
-      margin-bottom: 22px;
-    }
-    .points-title {
-      font-size: 13px;
-      font-weight: 600;
-      color: var(--text-muted);
+      line-height: 1.65;
       margin-bottom: 12px;
-      letter-spacing: 0.03em;
-    }
-    .points-list {
-      list-style: none;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      margin-bottom: 26px;
-    }
-    .points-list li {
-      position: relative;
-      padding-left: 18px;
-      font-size: 15px;
-      line-height: 1.7;
-      color: var(--text-body);
-    }
-    .points-list li::before {
-      content: "•";
-      position: absolute;
-      left: 2px;
-      color: var(--accent);
-      font-weight: bold;
     }
 
-    .children-section {
-      margin-top: 8px;
-    }
-    .child-cards {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-    .child-card {
-      padding: 14px 16px;
+    /* 结构化核验表格 */
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14px;
       border: 1px solid var(--border);
       border-radius: 8px;
+      overflow: hidden;
+    }
+    th {
+      background: #f1f5f9;
+      color: var(--text-strong);
+      font-weight: 600;
+      text-align: left;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border-strong);
+      font-size: 13px;
+    }
+    td {
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border);
+      color: var(--text-body);
+      line-height: 1.6;
+      vertical-align: top;
+    }
+    tr:last-child td { border-bottom: none; }
+    td.col-key {
+      width: 24%;
+      font-weight: 600;
+      color: var(--text-strong);
+      background: #fcfcfd;
+    }
+    td.col-what { width: 40%; }
+    td.col-why { width: 36%; color: var(--text-muted); }
+
+    /* 因果链路流向条 */
+    .flow-chain {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+      margin: 16px 0 22px;
+    }
+    .flow-step {
+      border: 1px solid var(--border-strong);
       background: var(--bg);
+      border-radius: 8px;
+      padding: 12px;
       cursor: pointer;
       transition: border-color 0.15s, background 0.15s;
     }
-    .child-card:hover {
+    .flow-step:hover {
       border-color: var(--accent);
       background: #ffffff;
     }
-    .child-card-title {
-      font-size: 14.5px;
-      font-weight: 600;
-      color: var(--text-main);
+    .flow-step-num {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--accent);
       margin-bottom: 4px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
     }
-    .child-card-summary {
-      font-size: 13.5px;
+    .flow-step-name {
+      font-size: 14px;
+      font-weight: 700;
+      margin-bottom: 4px;
+    }
+    .flow-step-desc {
+      font-size: 12.5px;
       color: var(--text-muted);
-      line-height: 1.55;
+      line-height: 1.5;
     }
 
-    .pager {
-      margin-top: 32px;
-      padding-top: 18px;
-      border-top: 1px solid var(--border);
+    @keyframes flashTarget {
+      0% { background-color: var(--highlight-bg); }
+      100% { background-color: transparent; }
+    }
+    .flash-focus {
+      animation: flashTarget 1.6s ease-out;
+    }
+
+    .footer-nav {
       display: flex;
       justify-content: space-between;
-      gap: 16px;
+      padding-top: 8px;
     }
-    .pager-btn {
+    .nav-btn {
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      padding: 8px 14px;
+      border-radius: 7px;
       font-size: 13px;
-      color: var(--text-muted);
+      color: var(--text-body);
       cursor: pointer;
-      padding: 6px 10px;
-      border-radius: 6px;
     }
-    .pager-btn:hover {
-      background: var(--hover-bg);
-      color: var(--accent);
-    }
+    .nav-btn:hover { border-color: var(--accent); color: var(--accent); }
   </style>
 </head>
 <body>
   <aside>
-    <div class="sidebar-header">
-      <h1>Baton 目标导览</h1>
-      <p>自上而下拆解 · 按模块轻松阅读</p>
-      <div class="sidebar-tools">
-        <button class="tool-btn" onclick="collapseToLevel1()">仅看一级主干</button>
-        <button class="tool-btn" onclick="expandAll()">展开全部层级</button>
+    <div class="brand-box">
+      <h1>Baton 目标结构导览</h1>
+      <p>左边看全局骨架，右边核验每个模块的职责与细化标准</p>
+      <div class="mode-switch">
+        <button id="btnSingle" class="mode-btn active" onclick="setReadMode('single')">分模块专注看</button>
+        <button id="btnAll" class="mode-btn" onclick="setReadMode('all')">一页通读核验</button>
       </div>
     </div>
-    <nav id="navTree" class="nav-tree"></nav>
+    <nav id="navScroll" class="nav-scroll"></nav>
   </aside>
 
-  <main>
-    <article id="reader" class="reader"></article>
+  <main id="mainScroll">
+    <div id="contentContainer" class="container"></div>
   </main>
 
   <script>
-    const TREE = [
+    const MODULES = [
       {
-        id: "why",
-        title: "1. 问题背景与出发点",
-        summary: "解决日常直接给 AI 粗略大目标导致过程失控、结果质量难以保证的问题，借助面板与 AI 共同构建受控的协作流程。",
-        points: [
-          "先通过清晰的问题拆解消除不确定性，再用实际运行去核验流程设计的合理性。"
-        ],
-        children: [
+        id: "mod-0",
+        num: "0",
+        navTitle: "全局总览（一句话讲透）",
+        eyebrow: "全局总纲 · 先看森林再看树",
+        title: "0. 一句话讲透 Baton 是干啥的",
+        oneLiner: "<strong>核心逻辑：</strong>直接给 AI 一个粗略的大目标，过程黑盒失控，结果质量没法保证。<strong>Baton 是一个“边设计、边运行”的 AI 协作流程编排与调试平台</strong>——借助底层 AI 智力引擎，把大目标拆成<strong>流程可见、粒度够小、可朴素核验</strong>的步骤，并通过实际运行把这套流程打磨成熟、沉淀复用。",
+        showFlowCards: true,
+        sections: [
           {
-            id: "why-pain",
-            title: "1.1 当前 AI 协作的核心痛点",
-            summary: "直接向 AI 抛出粗略的大目标时，中间推理与执行跨度过大，导致最终结果的质量无法稳定保证。",
-            points: [
-              "目标粒度过粗，隐含大量未对齐的前提假设。",
-              "达成过程不可见、不确定，出现偏差后难以定位和局部修正。"
-            ]
-          },
-          {
-            id: "why-principles",
-            title: "1.2 理想流程的三项质量准则",
-            summary: "要保证最终产出质量，必须建立一套规范的协作流程，使 AI 开展的所有工作同时满足“受控、易于处理、易于核验”。",
-            points: [
-              "这三项准则是衡量一切流程设计与问题拆解是否合格的标尺。"
-            ],
-            children: [
+            id: "sec-0-map",
+            num: "0.1",
+            navTitle: "四大模块分工图谱",
+            title: "0.1 下面四个模块分别干什么？（全局结构地图）",
+            role: "阅读路标",
+            lead: "整个目标体系按“为什么做 → 系统怎么定位 → 需要什么能力 → 最终跑什么流程”严格拆成四块，互不重叠：",
+            headers: ["模块名称", "回答的核心问题", "一句话职责边界"],
+            rows: [
               {
-                id: "why-controlled",
-                title: "1.2.1 受控",
-                summary: "AI 达成目标的过程必须在预先定义的、可见的流程之内开展，逐个环节依次完成，而非黑盒或不确定地自由发散。",
-                points: [
-                  "流程轨道预先定义且全程可见。",
-                  "按环节有序推进，消除不可预测的跳跃执行。"
-                ]
+                id: "row-0-1",
+                key: "1. 问题与合格标尺",
+                what: "为什么要做 Baton？什么样的流程才算合格？",
+                why: "指出“粗略大目标导致质量失控”的病根，定下“受控、易于处理、易于核验”三条硬标尺。"
               },
               {
-                id: "why-manageable",
-                title: "1.2.2 易于处理",
-                summary: "将目标达成流程拆解成小的、明确的、没有太多隐式约定的具体工作。",
-                points: [
-                  "工作单元粒度足够小，单次任务焦点单一。",
-                  "边界与条件显式说明，不依赖未言明的上下文猜测。"
-                ]
+                id: "row-0-2",
+                key: "2. 定位与职责边界",
+                what: "Baton 自身是什么定位？跟底层 AI 怎么分工？",
+                why: "明确 Baton 是“流程编排与设计调试台”（管流程与状态），底层 AI 是可替换的“思考引擎”（出智力）。"
               },
               {
-                id: "why-verifiable",
-                title: "1.2.3 易于核验",
-                summary: "每个目标的成果要求清晰明确，能够尽量以机械、朴素的方式直接判断是否符合目标。",
-                points: [
-                  "在拆解目标时同步明确具体的成果要求。",
-                  "判断标准尽量朴素、客观、可机械核对，减少模糊的主观臆测。"
-                ]
-              }
-            ]
-          },
-          {
-            id: "why-panel",
-            title: "1.3 切入点：边设计边运行的调试平台",
-            summary: "这套受控协作流程本身的设计与打磨也需要 AI 协助，因此当前首先需要一个与 AI 交互开展工作的流程编排面板。",
-            points: [
-              "边设计、边运行：实际运行本身就是对流程设计是否合理的核验。",
-              "工程定位上，该编排面板同时也是流程设计的调试平台，协助持续构建与完善流程。"
-            ]
-          }
-        ]
-      },
-      {
-        id: "boundary",
-        title: "2. 核心方法与系统边界",
-        summary: "明确 Baton 的核心推进方法论，以及 Baton 编排层与底层 AI 智力引擎之间的清晰边界。",
-        points: [
-          "通过职责分离，确保流程控制逻辑稳定沉淀，而不受单一 AI 模型或工具限制。"
-        ],
-        children: [
-          {
-            id: "boundary-method",
-            title: "2.1 核心方法论",
-            summary: "自上而下拆解目标，自下而上构建、核验，最终高质量达成复杂目标。",
-            points: [
-              "自上而下：将粗略大目标逐层拆解为清晰可控的子问题与子流程。",
-              "自下而上：逐个完成底层具体工作并通过核验，层层收敛直至达成顶层目标。"
-            ]
-          },
-          {
-            id: "boundary-ai",
-            title: "2.2 Baton 与底层 AI 的边界",
-            summary: "Baton 专注于流程组织与受控交互；底层 AI 则是抽象、可替换的思考能力。",
-            points: [],
-            children: [
-              {
-                id: "boundary-baton-role",
-                title: "2.2.1 Baton 的职责范围",
-                summary: "聚焦于流程的编排、子流程拆解组织、状态流转以及与 AI 的受控交互。",
-                points: [
-                  "管理流程结构、环节契约、运行状态与调试控制。"
-                ]
+                id: "row-0-3",
+                key: "3. 平台三大支撑能力",
+                what: "这个编排调试台本身要具备哪几项具体能力？",
+                why: "提供“编排与断点/重跑调试”、“带显式契约的子流程拆解”、“AI 协同交互”三项底座能力。"
               },
               {
-                id: "boundary-ai-engine",
-                title: "2.2.2 底层 AI 的抽象定位",
-                summary: "底层 AI 被视为一种抽象的、类似人类的思考能力，是支撑 Baton 工作开展的可替换智力引擎。",
-                points: [
-                  "不局限于某一款特定大模型或特定 AI 工具。",
-                  "在流程设计、问题拆解与具体执行环节按需提供智力支持。"
-                ]
+                id: "row-0-4",
+                key: "4. 最终目标工作流",
+                what: "最终我们要在平台上打磨出怎样一套标准工作流？",
+                why: "跑通“自上而下拆解问题 → 逐环节受控执行 → 机械朴素核验 → 局部重跑与迭代更新”闭环。"
               }
             ]
           }
         ]
       },
       {
-        id: "capabilities",
-        title: "3. 基础能力与系统目标",
-        summary: "围绕“流程编排面板与调试平台”的定位，构建流程编排调试、子流程拆解与 AI 交互三大基础能力。",
-        points: [
-          "一级能力定义系统骨架，二三级细化要求支撑调试体验与长期复用。"
-        ],
-        children: [
+        id: "mod-1",
+        num: "1",
+        navTitle: "问题定义与合格标尺",
+        eyebrow: "第一部分 · WHY & CRITERIA",
+        title: "1. 问题定义与三条合格标尺",
+        oneLiner: "<strong>一句话讲清：</strong>AI 产出质量不可控的病根是<strong>“目标跨度太大、隐含假设太多”</strong>；解法是让 AI 的工作同时满足<strong>受控、易于处理、易于核验</strong>三条标尺。",
+        sections: [
           {
-            id: "cap-orchestration",
-            title: "3.1 流程编排与运行调试能力",
-            summary: "支持工作流程的预定义、可见组织与灵活的运行调试控制，并将成熟流程沉淀复用。",
-            points: [],
-            children: [
+            id: "sec-1-1",
+            num: "1.1",
+            navTitle: "病根：粗略目标为何失控",
+            title: "1.1 病根剖析：为什么直接给粗略大目标会失控？",
+            role: "问题根因",
+            lead: "日常协作只给一句粗略的大目标时，必然同时触发两个失控点：",
+            headers: ["失控环节", "具体表现（发生了什么）", "导致的后果"],
+            rows: [
               {
-                id: "cap-debug-control",
-                title: "3.1.1 单步、断点与局部重跑",
-                summary: "支持精细化的调试运行控制，避免调整流程或修正问题时每次都必须从头全量执行。",
-                points: [
-                  "单步推进：逐个环节观察运行情况与产出。",
-                  "断点暂停：在指定关键环节停下检查状态。",
-                  "环节局部重跑：针对调整后的特定环节直接重新运行。"
-                ]
+                id: "item-1-1-1",
+                key: "目标跨度与隐式猜测",
+                what: "大目标里省略了大量中间步骤与前提约束，AI 只能靠自行猜测去填补空白。",
+                why: "方向一旦猜错，后面做得越多偏离越远。"
               },
               {
-                id: "cap-run-modes",
-                title: "3.1.2 交互调试向自动流转演进",
-                summary: "兼顾流程探索打磨期的人工精细把控，与流程成熟后的高效连续执行。",
-                points: [
-                  "探索打磨期：通过交互式单步/断点紧密观察与调优。",
-                  "成熟运行期：按预定义流程与核验规则连续自动推进，仅在核验未通过或需人工介入时暂停。"
-                ]
-              },
-              {
-                id: "cap-asset-reuse",
-                title: "3.1.3 流程资产沉淀与复用",
-                summary: "区分“流程定义”与“单次运行实例”，让打磨出来的流程产生长期复利。",
-                points: [
-                  "经过实际运行核验打磨成熟的流程可以独立保存与持续演进。",
-                  "面对同类新目标时可直接复用已有流程资产。"
-                ]
+                id: "item-1-1-2",
+                key: "过程黑盒与难以纠偏",
+                what: "达成过程不确定、不可见，直到最后才一次性吐出复杂结果。",
+                why: "人类很难核验中间逻辑，出问题也无法只修改局部。"
               }
             ]
           },
           {
-            id: "cap-decompose",
-            title: "3.2 子流程拆解与显式契约能力",
-            summary: "支持将粗略目标或父流程进一步拆解为子流程，并通过显式契约消除隐式假设。",
-            points: [],
-            children: [
+            id: "sec-1-2",
+            num: "1.2",
+            navTitle: "标尺：受控 / 易处理 / 易核验",
+            title: "1.2 合格流程的三条硬标尺（所有流程设计的验收尺子）",
+            role: "核心准则",
+            lead: "要保证最终结果质量，设计出来的协作流程必须同时满足以下三条具体标准：",
+            headers: ["三级标尺", "一句话明确定义（是什么）", "人工核验判据（怎么算做到了）"],
+            rows: [
               {
-                id: "cap-subflow",
-                title: "3.2.1 层级化子流程拆解",
-                summary: "支持在流程推进与设计过程中，将复杂环节拆解为粒度更小、职责单一的子流程。",
-                points: [
-                  "保持每一层级的结构清晰易读，避免单层流程过于庞大。"
-                ]
+                id: "item-1-2-1",
+                num: "1.2.1",
+                navTitle: "受控（预定义可见轨道）",
+                key: "1.2.1 受控",
+                what: "AI 达成目标的过程在<strong>预先定义的、可见的流程</strong>之内开展，逐个环节依次完成。",
+                why: "拒绝黑盒自由发散；当前跑到哪一步、下一步干什么全程透明可见。"
               },
               {
-                id: "cap-explicit-contract",
-                title: "3.2.2 显式契约与全程可观测",
-                summary: "每个环节的输入依赖、预期产出与核验结果均显式化定义、全程可见且可回溯。",
-                points: [
-                  "消除环节之间的隐式上下文约定。",
-                  "当运行偏离预期时，可清晰追溯每个环节的实际输入、产出与核验记录。"
-                ]
+                id: "item-1-2-2",
+                num: "1.2.2",
+                navTitle: "易于处理（小而无隐式约定）",
+                key: "1.2.2 易于处理",
+                what: "把目标达成流程拆解成<strong>小的、明确的、没有太多隐式约定</strong>的具体工作。",
+                why: "单步任务足够单纯，所需前提都摆在明面上，AI 不需要靠猜干活。"
+              },
+              {
+                id: "item-1-2-3",
+                num: "1.2.3",
+                navTitle: "易于核验（机械朴素判断）",
+                key: "1.2.3 易于核验",
+                what: "目标的成果要求清晰明确，能够<strong>尽量以机械、朴素的方式</strong>直接判断是否符合目标。",
+                why: "验收条件具体、客观、直接，不需要靠模糊的主观印象去评判对错。"
               }
-            ]
-          },
-          {
-            id: "cap-ai-interact",
-            title: "3.3 AI 协同交互能力",
-            summary: "在流程构建、问题拆解与环节执行的各个阶段，提供与底层抽象 AI 智力引擎交互的通道。",
-            points: [
-              "既支持在设计流程时借助 AI 协助思考与拆解，也支持在运行环节中驱动 AI 完成具体任务并回收结果。"
             ]
           }
         ]
       },
       {
-        id: "loop",
-        title: "4. 最终目标工作闭环",
-        summary: "依托上述编排调试面板与基础能力，最终支撑实现涵盖“问题拆解、执行、核验、迭代更新”的完整受控 AI 工作流。",
-        points: [
-          "四个环节首尾相接，将粗略目标转化为高质量、可验证的最终成果。"
-        ],
-        children: [
+        id: "mod-2",
+        num: "2",
+        navTitle: "平台定位与职责边界",
+        eyebrow: "第二部分 · POSITIONING & BOUNDARY",
+        title: "2. 平台定位与职责边界",
+        oneLiner: "<strong>一句话讲清：</strong>设计一套好流程本身也需要 AI 帮忙并通过实跑检验，所以 Baton 是<strong>“边设计、边运行的流程调试台”</strong>；Baton 只管流程组织与受控交互，底层 AI 则是<strong>可替换的抽象思考引擎</strong>。",
+        sections: [
           {
-            id: "loop-decompose",
-            title: "4.1 问题拆解",
-            summary: "自上而下将粗略的大目标拆分为小的、明确的、没有太多隐式约定的子问题与子流程，并同步明确成果要求。",
-            points: [
-              "确保进入执行前，每个子工作单元都已经具备清晰的边界与验收依据。"
+            id: "sec-2-1",
+            num: "2.1",
+            navTitle: "定位：边设计边运行的调试台",
+            title: "2.1 为什么切入点是“流程编排面板 + 流程调试平台”？",
+            role: "工程定位",
+            lead: "理想流程无法靠人凭空一次性想完美，必须具备两重属性：",
+            headers: ["定位维度", "它是干啥的", "为什么必不可少"],
+            rows: [
+              {
+                id: "item-2-1-1",
+                key: "与 AI 共创的编排面板",
+                what: "提供一个面板，让人在设计、拆解流程的过程中就能直接拉上 AI 一起推敲和构建流程。",
+                why: "降低流程设计门槛，用 AI 协助设计约束 AI 的流程。"
+              },
+              {
+                id: "item-2-1-2",
+                key: "边设计边运行的调试台",
+                what: "设计出的流程可以直接在面板里跑起来——<strong>“运行”即是对“流程设计”的核验</strong>。",
+                why: "只有跑起来看实际产出，才能发现哪一步拆得太粗或要求不清，进而调优流程。"
+              }
             ]
           },
           {
-            id: "loop-execute",
-            title: "4.2 执行",
-            summary: "在预先定义且可见的流程之内，结合底层 AI 智力引擎逐个环节受控地完成具体构建与执行。",
-            points: [
-              "严格遵循环节的显式输入契约开展工作并生成预期产出。"
+            id: "sec-2-2",
+            num: "2.2",
+            navTitle: "方法：自上而下拆，自下而上验",
+            title: "2.2 核心推进方法论",
+            role: "核心方法",
+            lead: "所有复杂目标的处理都遵循双向收敛结构：",
+            headers: ["方向", "核心动作", "目的"],
+            rows: [
+              {
+                id: "item-2-2-1",
+                key: "自上而下（拆解目标）",
+                what: "将粗略的大目标逐层向下拆分为结构清晰的子流程与具体环节，同步定好成果要求。",
+                why: "把不可控的大问题变成一批易于处理的小问题。"
+              },
+              {
+                id: "item-2-2-2",
+                key: "自下而上（构建与核验）",
+                what: "从底层具体环节开始逐个执行、逐个做朴素核验，合格后层层向上汇聚。",
+                why: "保证每一块基石都可靠，最终稳步达成顶层目标。"
+              }
             ]
           },
           {
-            id: "loop-verify",
-            title: "4.3 核验",
-            summary: "对照清晰的成果要求，尽量以机械、朴素的方式判断各环节产出是否符合目标。",
-            points: [
-              "自下而上逐层把关，确保局部合格后再向父级目标汇聚。"
+            id: "sec-2-3",
+            num: "2.3",
+            navTitle: "边界：Baton 外壳 vs AI 引擎",
+            title: "2.3 Baton 与底层 AI 的清晰分工边界",
+            role: "架构边界",
+            lead: "严格剥离“流程控制权”与“思考智力”，互不越界：",
+            headers: ["组成部分", "定位比喻", "只负责干什么", "明确不干什么"],
+            extraCol: true,
+            rows: [
+              {
+                id: "item-2-3-1",
+                num: "2.3.1",
+                navTitle: "Baton（管编排与控制）",
+                key: "2.3.1 Baton 平台",
+                col2: "流程控制与调试外壳",
+                what: "负责流程编排、子流程拆解组织、环节契约管理、断点重跑控制与受控交互。",
+                why: "绝不绑死某一款特定大模型或某一个特定 AI 客户端工具。"
+              },
+              {
+                id: "item-2-3-2",
+                num: "2.3.2",
+                navTitle: "底层 AI（可替换智力引擎）",
+                key: "2.3.2 底层 AI",
+                col2: "抽象、可替换的思考能力",
+                what: "作为支撑 Baton 运转的智力引擎，在流程设计、拆解与环节执行中提供类似人类的思考能力。",
+                why: "不脱离 Baton 定义的流程轨道自行发散。"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        id: "mod-3",
+        num: "3",
+        navTitle: "平台三大支撑能力",
+        eyebrow: "第三部分 · PLATFORM CAPABILITIES",
+        title: "3. 平台需要构建的三大支撑能力",
+        oneLiner: "<strong>一句话讲清：</strong>为了让上述调试台真正转起来，Baton 需要构建<strong>“流程编排与调试控制”、“子流程拆解与显式契约”、“AI 协同交互”</strong>三大能力模块。",
+        sections: [
+          {
+            id: "sec-3-1",
+            num: "3.1",
+            navTitle: "编排与运行调试能力",
+            title: "3.1 流程编排与运行调试能力（管流程怎么跑、怎么调、怎么存）",
+            role: "能力一",
+            lead: "不仅能预先定义可见的流程结构，还要提供像调试程序一样的运行控制手段：",
+            headers: ["三级能力要求", "具体是干啥的（一句话）", "解决什么痛点"],
+            rows: [
+              {
+                id: "item-3-1-1",
+                num: "3.1.1",
+                navTitle: "单步、断点与局部重跑",
+                key: "3.1.1 单步、断点与局部重跑",
+                what: "支持单步逐环节执行、在指定环节设断点暂停，以及针对特定环节直接局部重跑。",
+                why: "第 5 步出问题调整后直接重跑第 5 步，不用每次从第 1 步重头跑一遍。"
+              },
+              {
+                id: "item-3-1-2",
+                num: "3.1.2",
+                navTitle: "交互调试向自动流转演进",
+                key: "3.1.2 交互调试 → 自动流转",
+                what: "探索打磨期支持人工单步/断点紧盯调试；流程成熟后支持按预定义流程与核验规则连续自动推进（仅在核验失败或需介入时暂停）。",
+                why: "前期保质量调得准，后期省精力跑得快。"
+              },
+              {
+                id: "item-3-1-3",
+                num: "3.1.3",
+                navTitle: "流程资产沉淀与复用",
+                key: "3.1.3 流程资产沉淀与复用",
+                what: "将“流程定义”与“单次运行实例”分开，把运行打磨成熟的流程保存为可演进的模板资产。",
+                why: "一次打磨成熟，后续遇到同类目标直接复用，不用重复造流程。"
+              }
             ]
           },
           {
-            id: "loop-iterate",
-            title: "4.4 迭代更新",
-            summary: "基于运行与核验结果，通过局部重跑修正执行产出，或调整完善流程设计本身，直至最终达成目标。",
-            points: [
-              "既迭代当前任务的产出成果，也反向沉淀优化工作流程本身。"
+            id: "sec-3-2",
+            num: "3.2",
+            navTitle: "子流程拆解与显式契约",
+            title: "3.2 子流程拆解与显式契约能力（管大问题怎么拆小、上下游怎么交接）",
+            role: "能力二",
+            lead: "把大目标拆小之后，必须靠显式契约把各个小环节严丝合缝地串起来：",
+            headers: ["三级能力要求", "具体是干啥的（一句话）", "解决什么痛点"],
+            rows: [
+              {
+                id: "item-3-2-1",
+                num: "3.2.1",
+                navTitle: "层级化子流程拆解",
+                key: "3.2.1 层级化子流程拆解",
+                what: "支持在流程设计或推进时，将粗略父环节进一步拆成子流程。",
+                why: "防止单层节点过多变成一团乱麻，保持每一层结构清晰可读。"
+              },
+              {
+                id: "item-3-2-2",
+                num: "3.2.2",
+                navTitle: "显式契约与全程可观测",
+                key: "3.2.2 显式契约与全程可观测",
+                what: "每个环节的<strong>输入依赖、预期产出、核验结果</strong>都显式定义、全程可见且可回溯。",
+                why: "消灭上下游之间的“隐式约定”；出问题时一眼分清是上游给错了输入，还是当前步没干好。"
+              }
+            ]
+          },
+          {
+            id: "sec-3-3",
+            num: "3.3",
+            navTitle: "AI 协同交互能力",
+            title: "3.3 AI 协同交互能力（管怎么调用底层智力引擎）",
+            role: "能力三",
+            lead: "打通面板、流程环节与底层抽象 AI 智力引擎之间的标准调用通道：",
+            headers: ["交互场景", "AI 在其中干什么", "Baton 负责什么"],
+            rows: [
+              {
+                id: "item-3-3-1",
+                key: "流程设计与拆解交互",
+                what: "协助人分析粗略目标、建议子流程拆解方案与成果核验标准。",
+                why: "将确认后的拆解结果结构化落入编排面板。"
+              },
+              {
+                id: "item-3-3-2",
+                key: "环节运行与结果回收",
+                what: "按当前环节给定的显式输入与要求开展思考处理，返回对应产出。",
+                why: "注入干净上下文、回收产出并送入核验环节。"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        id: "mod-4",
+        num: "4",
+        navTitle: "最终目标工作闭环",
+        eyebrow: "第四部分 · TARGET WORKFLOW LOOP",
+        title: "4. 最终支撑的四步目标工作闭环",
+        oneLiner: "<strong>一句话讲清：</strong>依托前面的编排调试台和三项底座能力，最终我们要构建并跑通一套由<strong>“问题拆解 → 执行 → 核验 → 迭代更新”</strong>组成的标准受控 AI 工作流。",
+        sections: [
+          {
+            id: "sec-4-1",
+            num: "4.1",
+            navTitle: "拆解 → 执行 → 核验 → 迭代",
+            title: "4.1 标准四步闭环全貌（每一步的输入、动作与产出）",
+            role: "目标闭环",
+            lead: "四个环节形成完整控制闭环，任何一步核验不过都有明确回退与修正路径：",
+            headers: ["闭环环节", "核心动作（干什么）", "输入什么", "产出与达标标志"],
+            extraCol: true,
+            rows: [
+              {
+                id: "item-4-1-1",
+                num: "4.1.1",
+                navTitle: "第一步：问题拆解",
+                key: "1. 问题拆解",
+                col2: "自上而下将粗略大目标拆成小而明确、少隐式约定的子问题/子流程。",
+                what: "粗略的高层目标",
+                why: "清晰的子流程树 + 每个环节明确的输入契约与成果要求"
+              },
+              {
+                id: "item-4-1-2",
+                num: "4.1.2",
+                navTitle: "第二步：执行",
+                key: "2. 执行",
+                col2: "在预定义的可见流程内，调用底层 AI 智力引擎逐个环节完成具体构建。",
+                what: "当前环节的显式输入与要求",
+                why: "该环节对应的具体执行产出物"
+              },
+              {
+                id: "item-4-1-3",
+                num: "4.1.3",
+                navTitle: "第三步：核验",
+                key: "3. 核验",
+                col2: "对照预先约定的成果要求，尽量用机械、朴素的方式判断产出是否达标。",
+                what: "环节产出物 + 成果要求",
+                why: "客观核验结论（通过则向上汇聚；未通过则进入迭代更新）"
+              },
+              {
+                id: "item-4-1-4",
+                num: "4.1.4",
+                navTitle: "第四步：迭代更新",
+                key: "4. 迭代更新",
+                col2: "利用局部重跑修正环节产出，或直接调整完善流程设计本身。",
+                what: "核验偏差反馈与运行记录",
+                why: "修正达标的最终成果 + 打磨得更成熟的流程模板"
+              }
             ]
           }
         ]
       }
     ];
 
-    const expandedIds = new Set();
-    let currentId = TREE[0].id;
-    const flatList = [];
-    const nodeMap = new Map();
+    let readMode = "single"; // 'single' | 'all'
+    let activeModuleId = MODULES[0].id;
+    let activeTargetId = MODULES[0].id;
 
-    function indexTree(nodes, level, ancestors) {
-      nodes.forEach(node => {
-        node._level = level;
-        node._ancestors = ancestors;
-        nodeMap.set(node.id, node);
-        flatList.push(node);
-        if (node.children && node.children.length > 0) {
-          indexTree(node.children, level + 1, [...ancestors, node]);
+    function buildNav() {
+      const html = [];
+      MODULES.forEach(mod => {
+        const isModActive = activeTargetId === mod.id;
+        html.push(`
+          <div class="nav-item nav-lv1 ${isModActive ? 'active' : ''}" onclick="jumpTo('${mod.id}', '${mod.id}')">
+            <span class="nav-tag">${esc(mod.num)}.</span>
+            <span>${esc(mod.navTitle)}</span>
+          </div>
+        `);
+        (mod.sections || []).forEach(sec => {
+          const isSecActive = activeTargetId === sec.id;
+          html.push(`
+            <div class="nav-item nav-lv2 ${isSecActive ? 'active' : ''}" onclick="jumpTo('${mod.id}', '${sec.id}')">
+              <span class="nav-tag">${esc(sec.num)}</span>
+              <span>${esc(sec.navTitle)}</span>
+            </div>
+          `);
+          (sec.rows || []).forEach(row => {
+            if (!row.navTitle) return;
+            const isRowActive = activeTargetId === row.id;
+            html.push(`
+              <div class="nav-item nav-lv3 ${isRowActive ? 'active' : ''}" onclick="jumpTo('${mod.id}', '${row.id}')">
+                <span class="nav-tag">${esc(row.num)}</span>
+                <span>${esc(row.navTitle)}</span>
+              </div>
+            `);
+          });
+        });
+      });
+      document.getElementById("navScroll").innerHTML = html.join("");
+    }
+
+    function renderModuleHtml(mod) {
+      const flowCardsHtml = mod.showFlowCards ? `
+        <div class="flow-chain">
+          <div class="flow-step" onclick="jumpTo('mod-1', 'mod-1')">
+            <div class="flow-step-num">第 1 块 · 立标尺</div>
+            <div class="flow-step-name">问题与三条标尺</div>
+            <div class="flow-step-desc">明确为何失控，定下受控、易处理、易核验标准 →</div>
+          </div>
+          <div class="flow-step" onclick="jumpTo('mod-2', 'mod-2')">
+            <div class="flow-step-num">第 2 块 · 划边界</div>
+            <div class="flow-step-name">调试台定位与分工</div>
+            <div class="flow-step-desc">Baton 管流程调试，底层 AI 作可替换思考引擎 →</div>
+          </div>
+          <div class="flow-step" onclick="jumpTo('mod-3', 'mod-3')">
+            <div class="flow-step-num">第 3 块 · 造武器</div>
+            <div class="flow-step-name">平台三大支撑能力</div>
+            <div class="flow-step-desc">断点局部重跑、显式契约子流程拆解、AI 交互 →</div>
+          </div>
+          <div class="flow-step" onclick="jumpTo('mod-4', 'mod-4')">
+            <div class="flow-step-num">第 4 块 · 跑闭环</div>
+            <div class="flow-step-name">四步目标工作流</div>
+            <div class="flow-step-desc">拆解 → 执行 → 核验 → 迭代更新的完整落地 →</div>
+          </div>
+        </div>
+      ` : "";
+
+      const sectionsHtml = (mod.sections || []).map(sec => {
+        const thHtml = sec.headers.map(h => `<th>${esc(h)}</th>`).join("");
+        const rowsHtml = sec.rows.map(r => {
+          if (sec.extraCol) {
+            return `
+              <tr id="${r.id}">
+                <td class="col-key">${r.key}</td>
+                <td>${r.col2}</td>
+                <td>${r.what}</td>
+                <td class="col-why">${r.why}</td>
+              </tr>`;
+          }
+          return `
+            <tr id="${r.id}">
+              <td class="col-key">${r.key}</td>
+              <td class="col-what">${r.what}</td>
+              <td class="col-why">${r.why}</td>
+            </tr>`;
+        }).join("");
+
+        return `
+          <section id="${sec.id}" class="sub-block">
+            <div class="sub-header">
+              <h3 class="sub-title">${esc(sec.title)}</h3>
+              <span class="sub-role-badge">${esc(sec.role)}</span>
+            </div>
+            <p class="sub-lead">${esc(sec.lead)}</p>
+            <table>
+              <thead><tr>${thHtml}</tr></thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </section>
+        `;
+      }).join("");
+
+      return `
+        <article id="${mod.id}" class="module-card">
+          <div class="module-eyebrow">${esc(mod.eyebrow)}</div>
+          <h2 class="module-title">${esc(mod.title)}</h2>
+          <div class="one-liner">${mod.oneLiner}</div>
+          ${flowCardsHtml}
+          ${sectionsHtml}
+        </article>
+      `;
+    }
+
+    function renderContent() {
+      const container = document.getElementById("contentContainer");
+      if (readMode === "all") {
+        container.innerHTML = MODULES.map(renderModuleHtml).join("");
+        return;
+      }
+
+      const idx = MODULES.findIndex(m => m.id === activeModuleId);
+      const mod = MODULES[idx >= 0 ? idx : 0];
+      const prev = idx > 0 ? MODULES[idx - 1] : null;
+      const next = idx < MODULES.length - 1 ? MODULES[idx + 1] : null;
+
+      const footerHtml = `
+        <div class="footer-nav">
+          <div>${prev ? `<button class="nav-btn" onclick="jumpTo('${prev.id}', '${prev.id}')">← 上一模块：${esc(prev.navTitle)}</button>` : ""}</div>
+          <div>${next ? `<button class="nav-btn" onclick="jumpTo('${next.id}', '${next.id}')">下一模块：${esc(next.navTitle)} →</button>` : ""}</div>
+        </div>
+      `;
+
+      container.innerHTML = renderModuleHtml(mod) + footerHtml;
+    }
+
+    function jumpTo(moduleId, targetId) {
+      const moduleChanged = activeModuleId !== moduleId;
+      activeModuleId = moduleId;
+      activeTargetId = targetId;
+      buildNav();
+
+      if (readMode === "single" && moduleChanged) {
+        renderContent();
+      }
+
+      const mainEl = document.getElementById("mainScroll");
+      if (targetId === moduleId && readMode === "single") {
+        mainEl.scrollTop = 0;
+        return;
+      }
+
+      requestAnimationFrame(() => {
+        const el = document.getElementById(targetId);
+        if (el) {
+          el.scrollIntoView({ behavior: "smooth", block: "center" });
+          el.classList.remove("flash-focus");
+          void el.offsetWidth;
+          el.classList.add("flash-focus");
         }
       });
     }
-    indexTree(TREE, 1, []);
-    // 默认展开第一个一级模块，方便打开即感知多级结构，其余保持收起不造成视觉干扰
-    expandedIds.add(TREE[0].id);
 
-    function renderNav() {
-      const container = document.getElementById("navTree");
-      const html = [];
-
-      function walk(nodes) {
-        nodes.forEach(node => {
-          const hasChildren = node.children && node.children.length > 0;
-          const isExpanded = expandedIds.has(node.id);
-          const isActive = node.id === currentId;
-
-          html.push(`
-            <div class="nav-row lv-${node._level} ${isActive ? 'active' : ''}" onclick="selectNode('${node.id}')">
-              ${hasChildren
-                ? `<span class="toggle-icon" onclick="toggleExpand(event, '${node.id}')">${isExpanded ? '▾' : '▸'}</span>`
-                : `<span class="toggle-placeholder"></span>`}
-              <span class="nav-label">${esc(node.title)}</span>
-            </div>
-          `);
-
-          if (hasChildren && isExpanded) {
-            walk(node.children);
-          }
-        });
-      }
-
-      walk(TREE);
-      container.innerHTML = html.join("");
-    }
-
-    function renderReader() {
-      const node = nodeMap.get(currentId);
-      if (!node) return;
-
-      const crumbs = node._ancestors.map(a =>
-        `<span class="crumb-link" onclick="selectNode('${a.id}')">${esc(a.title)}</span><span>/</span>`
-      ).join("") + `<span>${esc(node.title)}</span>`;
-
-      const levelLabels = { 1: "一级主干", 2: "二级模块", 3: "三级细化要求" };
-      const pointsHtml = (node.points && node.points.length > 0)
-        ? `
-          <div class="points-title">核心要点</div>
-          <ul class="points-list">
-            ${node.points.map(p => `<li>${esc(p)}</li>`).join("")}
-          </ul>`
-        : "";
-
-      const childrenHtml = (node.children && node.children.length > 0)
-        ? `
-          <div class="children-section">
-            <div class="points-title">下属拆解项（点击深入阅读）</div>
-            <div class="child-cards">
-              ${node.children.map(c => `
-                <div class="child-card" onclick="selectNode('${c.id}')">
-                  <div class="child-card-title">
-                    <span>${esc(c.title)}</span>
-                    <span style="color:#94a3b8;font-size:13px;">→</span>
-                  </div>
-                  <div class="child-card-summary">${esc(c.summary)}</div>
-                </div>
-              `).join("")}
-            </div>
-          </div>`
-        : "";
-
-      const idx = flatList.findIndex(n => n.id === currentId);
-      const prev = idx > 0 ? flatList[idx - 1] : null;
-      const next = idx >= 0 && idx < flatList.length - 1 ? flatList[idx + 1] : null;
-
-      document.getElementById("reader").innerHTML = `
-        <div class="breadcrumb">${crumbs}</div>
-        <div class="level-tag">${levelLabels[node._level] || ""}</div>
-        <h2 class="detail-title">${esc(node.title)}</h2>
-        <p class="detail-summary">${esc(node.summary)}</p>
-        ${pointsHtml}
-        ${childrenHtml}
-        <div class="pager">
-          <div>${prev ? `<span class="pager-btn" onclick="selectNode('${prev.id}')">← 上一节：${esc(prev.title)}</span>` : ""}</div>
-          <div>${next ? `<span class="pager-btn" onclick="selectNode('${next.id}')">下一节：${esc(next.title)} →</span>` : ""}</div>
-        </div>
-      `;
-      document.querySelector("main").scrollTop = 0;
-    }
-
-    function selectNode(id) {
-      const node = nodeMap.get(id);
-      if (!node) return;
-      currentId = id;
-      node._ancestors.forEach(a => expandedIds.add(a.id));
-      if (node.children && node.children.length > 0) {
-        expandedIds.add(node.id);
-      }
-      renderNav();
-      renderReader();
-      location.hash = id;
-    }
-
-    function toggleExpand(ev, id) {
-      ev.stopPropagation();
-      if (expandedIds.has(id)) {
-        expandedIds.delete(id);
-      } else {
-        expandedIds.add(id);
-      }
-      renderNav();
-    }
-
-    function collapseToLevel1() {
-      expandedIds.clear();
-      renderNav();
-    }
-
-    function expandAll() {
-      flatList.forEach(n => {
-        if (n.children && n.children.length > 0) expandedIds.add(n.id);
-      });
-      renderNav();
+    function setReadMode(mode) {
+      readMode = mode;
+      document.getElementById("btnSingle").classList.toggle("active", mode === "single");
+      document.getElementById("btnAll").classList.toggle("active", mode === "all");
+      renderContent();
+      document.getElementById("mainScroll").scrollTop = 0;
     }
 
     function esc(s) {
       return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     }
 
-    window.addEventListener("hashchange", () => {
-      const hashId = location.hash.replace(/^#/, "");
-      if (nodeMap.has(hashId) && hashId !== currentId) {
-        selectNode(hashId);
-      }
-    });
-
-    const initialHash = location.hash.replace(/^#/, "");
-    if (nodeMap.has(initialHash)) {
-      selectNode(initialHash);
-    } else {
-      renderNav();
-      renderReader();
-    }
+    buildNav();
+    renderContent();
   </script>
 </body>
 </html>
