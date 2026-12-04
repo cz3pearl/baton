@@ -1,0 +1,11 @@
+# Build outputs
+**/target/
+
+# IDE & OS files
+.idea/
+*.iml
+.vscode/
+.settings/
+.classpath
+.project
+.DS_Store
