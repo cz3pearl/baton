@@ -6,6 +6,13 @@ public interface AiClient {
 
     String defaultModel();
 
+    default String resolveModel(String modelOverride) {
+        if (modelOverride != null && !modelOverride.isBlank()) {
+            return modelOverride.trim();
+        }
+        return defaultModel();
+    }
+
     default String call(String prompt) {
         return call(prompt, null);
     }

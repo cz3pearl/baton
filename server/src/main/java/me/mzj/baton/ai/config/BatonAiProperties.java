@@ -15,10 +15,10 @@ public class BatonAiProperties {
     private final HttpProviderProperties anthropic = new HttpProviderProperties(
             "https://api.anthropic.com", "claude-sonnet-4-20250514", Duration.ofSeconds(120), 4096);
     private final HttpProviderProperties gemini = new HttpProviderProperties(
-            "https://generativelanguage.googleapis.com", "gemini-2.5-pro", Duration.ofSeconds(120), null);
+            "https://generativelanguage.googleapis.com", "gemini-4-carbon", Duration.ofSeconds(120), null);
 
     private final CliProviderProperties agyCli = new CliProviderProperties(
-            "agy", "gemini-4-carbon", Duration.ofSeconds(180));
+            "agy", "gemini-4-carbon-high", Duration.ofSeconds(180));
     private final CliProviderProperties claudeCli = new CliProviderProperties(
             "claude", "", Duration.ofSeconds(180));
     private final CliProviderProperties codexCli = new CliProviderProperties(

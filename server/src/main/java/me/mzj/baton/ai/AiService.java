@@ -31,10 +31,7 @@ public class AiService {
     }
 
     public String resolveEffectiveModel(AiProvider provider, String modelOverride) {
-        if (modelOverride != null && !modelOverride.isBlank()) {
-            return modelOverride.trim();
-        }
-        return requireClient(provider).defaultModel();
+        return requireClient(provider).resolveModel(modelOverride);
     }
 
     public String call(String prompt) {

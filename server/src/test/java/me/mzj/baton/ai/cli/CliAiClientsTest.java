@@ -4,6 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
@@ -11,32 +14,62 @@ import me.mzj.baton.ai.AiException;
 import me.mzj.baton.ai.cli.CliExecutor.CliResult;
 import me.mzj.baton.ai.config.BatonAiProperties.CliProviderProperties;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 class CliAiClientsTest {
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     @Test
-    void agyCliClientDefaultsToGemini4CarbonAndParsesJsonEnvelope() {
+    void agyCliClientAutoDiscoversLocalBinaryAndNormalizesGemini4Model(@TempDir Path tempDir) throws IOException {
+        Path fakeAgy = tempDir.resolve("agy");
+        Files.writeString(fakeAgy, "#!/bin/sh\n");
+        assertThat(fakeAgy.toFile().setExecutable(true)).isTrue();
+
         AtomicReference<List<String>> capturedCmd = new AtomicReference<>();
         CliExecutor fakeExecutor = (cmd, stdin, timeout) -> {
             capturedCmd.set(cmd);
             return new CliResult(0, """
-                    {"conversation_id":"123","status":"SUCCESS","response":"Hello from local Gemini 4 Carbon"}
+                    {"conversation_id":"123","status":"SUCCESS","response":"PONG\\n"}
                     """, "");
         };
 
-        CliProviderProperties props = new CliProviderProperties("agy", "gemini-4-carbon", Duration.ofSeconds(30));
-        AgyCliClient client = new AgyCliClient(props, fakeExecutor, objectMapper);
+        CliProviderProperties props = new CliProviderProperties("agy", "gemini-4-carbon-high", Duration.ofSeconds(30));
+        AgyCliClient client = new AgyCliClient(props, fakeExecutor, objectMapper, fakeAgy);
 
-        String reply = client.call("- summarize baton");
+        String reply = client.call("- summarize baton", "gemini-4-carbon");
 
-        assertThat(reply).isEqualTo("Hello from local Gemini 4 Carbon");
+        assertThat(reply).isEqualTo("PONG");
+        assertThat(capturedCmd.get()).containsExactly(
+                fakeAgy.toAbsolutePath().toString(),
+                "--prompt=- summarize baton",
+                "--model=gemini-4-carbon-high",
+                "--output-format=json",
+                "--disable-slash-commands"
+        );
+    }
+
+    @Test
+    void agyCliClientFallsBackToPathWhenLocalDefaultBinaryMissing(@TempDir Path tempDir) {
+        Path missingBinary = tempDir.resolve("missing-agy");
+        AtomicReference<List<String>> capturedCmd = new AtomicReference<>();
+        CliExecutor fakeExecutor = (cmd, stdin, timeout) -> {
+            capturedCmd.set(cmd);
+            return new CliResult(0, """
+                    {"status":"SUCCESS","response":"OK"}
+                    """, "");
+        };
+
+        CliProviderProperties props = new CliProviderProperties("agy", "gemini-4-neon", Duration.ofSeconds(30));
+        AgyCliClient client = new AgyCliClient(props, fakeExecutor, objectMapper, missingBinary);
+
+        assertThat(client.call("test")).isEqualTo("OK");
         assertThat(capturedCmd.get()).containsExactly(
                 "agy",
-                "--prompt=- summarize baton",
-                "--model=gemini-4-carbon",
-                "--output-format=json"
+                "--prompt=test",
+                "--model=gemini-4-neon-high",
+                "--output-format=json",
+                "--disable-slash-commands"
         );
     }
 

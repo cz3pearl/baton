@@ -100,36 +100,45 @@ class HttpAiClientsTest {
     }
 
     @Test
-    void geminiClientSupportsCarbonModelAndFiltersThoughtParts() throws Exception {
+    void geminiClientUsesInteractionsApiWithGemini4AndMapsThinkingLevel() throws Exception {
         AtomicReference<String> requestPath = new AtomicReference<>();
         AtomicReference<String> apiKeyHeader = new AtomicReference<>();
+        AtomicReference<JsonNode> requestJson = new AtomicReference<>();
 
-        server.createContext("/v1beta/models/", exchange -> {
+        server.createContext("/v1beta/interactions", exchange -> {
             requestPath.set(exchange.getRequestURI().getRawPath());
             apiKeyHeader.set(exchange.getRequestHeaders().getFirst("x-goog-api-key"));
+            requestJson.set(readBodyJson(exchange));
             writeJson(exchange, 200, """
                     {
-                      "candidates": [{
-                        "content": {
-                          "parts": [
-                            {"text": "hidden thought", "thought": true},
-                            {"text": "Hello from Gemini 4 Carbon"}
+                      "object": "interaction",
+                      "model": "gemini-4-carbon",
+                      "status": "completed",
+                      "steps": [
+                        {"type": "thought", "signature": "sig_123"},
+                        {
+                          "type": "model_output",
+                          "content": [
+                            {"type": "text", "text": "Hello from Gemini 4 Carbon"}
                           ]
                         }
-                      }]
+                      ]
                     }
                     """);
         });
 
-        HttpProviderProperties props = new HttpProviderProperties(baseUrl, "gemini-2.5-pro", Duration.ofSeconds(5), null);
+        HttpProviderProperties props = new HttpProviderProperties(baseUrl, "gemini-4-carbon", Duration.ofSeconds(5), null);
         props.setApiKey("goog-test-key");
         GeminiHttpClient client = new GeminiHttpClient(props, httpSupport);
 
-        String reply = client.call("Ping Gemini", "models/gemini-4-carbon");
+        String reply = client.call("Ping Gemini", "models/gemini-4-carbon-high");
 
         assertThat(reply).isEqualTo("Hello from Gemini 4 Carbon");
-        assertThat(requestPath.get()).isEqualTo("/v1beta/models/gemini-4-carbon:generateContent");
+        assertThat(requestPath.get()).isEqualTo("/v1beta/interactions");
         assertThat(apiKeyHeader.get()).isEqualTo("goog-test-key");
+        assertThat(requestJson.get().path("model").asText()).isEqualTo("gemini-4-carbon");
+        assertThat(requestJson.get().path("input").asText()).isEqualTo("Ping Gemini");
+        assertThat(requestJson.get().path("generation_config").path("thinking_level").asText()).isEqualTo("high");
     }
 
     @Test
