@@ -1,0 +1,107 @@
+package me.mzj.baton.ai.cli;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+import me.mzj.baton.ai.AiException;
+import me.mzj.baton.ai.cli.CliExecutor.CliResult;
+import me.mzj.baton.ai.config.BatonAiProperties.CliProviderProperties;
+import org.junit.jupiter.api.Test;
+
+class CliAiClientsTest {
+
+    private final ObjectMapper objectMapper = new ObjectMapper();
+
+    @Test
+    void agyCliClientDefaultsToGemini4CarbonAndParsesJsonEnvelope() {
+        AtomicReference<List<String>> capturedCmd = new AtomicReference<>();
+        CliExecutor fakeExecutor = (cmd, stdin, timeout) -> {
+            capturedCmd.set(cmd);
+            return new CliResult(0, """
+                    {"conversation_id":"123","status":"SUCCESS","response":"Hello from local Gemini 4 Carbon"}
+                    """, "");
+        };
+
+        CliProviderProperties props = new CliProviderProperties("agy", "gemini-4-carbon", Duration.ofSeconds(30));
+        AgyCliClient client = new AgyCliClient(props, fakeExecutor, objectMapper);
+
+        String reply = client.call("- summarize baton");
+
+        assertThat(reply).isEqualTo("Hello from local Gemini 4 Carbon");
+        assertThat(capturedCmd.get()).containsExactly(
+                "agy",
+                "--prompt=- summarize baton",
+                "--model=gemini-4-carbon",
+                "--output-format=json"
+        );
+    }
+
+    @Test
+    void claudeCliClientParsesResultAndRejectsFlagLikeModel() {
+        AtomicReference<List<String>> capturedCmd = new AtomicReference<>();
+        CliExecutor fakeExecutor = (cmd, stdin, timeout) -> {
+            capturedCmd.set(cmd);
+            return new CliResult(0, """
+                    {"result":"Hello from Claude CLI","is_error":false}
+                    """, "");
+        };
+
+        CliProviderProperties props = new CliProviderProperties("claude", "", Duration.ofSeconds(30));
+        ClaudeCliClient client = new ClaudeCliClient(props, fakeExecutor, objectMapper);
+
+        String reply = client.call("Explain S1.2", "sonnet");
+
+        assertThat(reply).isEqualTo("Hello from Claude CLI");
+        assertThat(capturedCmd.get()).containsExactly(
+                "claude", "-p", "--output-format", "json",
+                "--no-session-persistence", "--tools", "",
+                "--model", "sonnet", "--", "Explain S1.2"
+        );
+
+        assertThatThrownBy(() -> client.call("hi", "--dangerously-skip-permissions"))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void codexCliClientPipesPromptViaStdin() {
+        AtomicReference<List<String>> capturedCmd = new AtomicReference<>();
+        AtomicReference<String> capturedStdin = new AtomicReference<>();
+        CliExecutor fakeExecutor = (cmd, stdin, timeout) -> {
+            capturedCmd.set(cmd);
+            capturedStdin.set(stdin);
+            return new CliResult(0, "  Hello from Codex CLI  \n", "progress log");
+        };
+
+        CliProviderProperties props = new CliProviderProperties("codex", "", Duration.ofSeconds(30));
+        CodexCliClient client = new CodexCliClient(props, fakeExecutor);
+
+        String reply = client.call("Check health");
+
+        assertThat(reply).isEqualTo("Hello from Codex CLI");
+        assertThat(capturedStdin.get()).isEqualTo("Check health");
+        assertThat(capturedCmd.get()).containsExactly(
+                "codex", "exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-"
+        );
+    }
+
+    @Test
+    void processCliExecutorHandlesStdinTimeoutAndMissingBinary() {
+        ProcessCliExecutor executor = new ProcessCliExecutor();
+
+        CliResult echoResult = executor.execute(List.of("/bin/cat"), "baton-stdin-payload", Duration.ofSeconds(5));
+        assertThat(echoResult.exitCode()).isZero();
+        assertThat(echoResult.stdout()).isEqualTo("baton-stdin-payload");
+
+        assertThatThrownBy(() -> executor.execute(List.of("non-existent-baton-cli-binary"), null, Duration.ofSeconds(2)))
+                .isInstanceOf(AiException.class)
+                .hasMessageContaining("Failed to start CLI");
+
+        assertThatThrownBy(() -> executor.execute(List.of("/bin/sleep", "5"), null, Duration.ofMillis(100)))
+                .isInstanceOf(AiException.class)
+                .hasMessageContaining("timed out");
+    }
+}
