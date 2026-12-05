@@ -1,0 +1,33 @@
+CREATE TABLE IF NOT EXISTS ai_provider_config (
+    id BIGINT NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+    config_key VARCHAR(64) NOT NULL COMMENT '通道配置唯一标识',
+    name VARCHAR(128) NOT NULL COMMENT '通道显示名称',
+    provider_type VARCHAR(32) NOT NULL COMMENT '协议类型: agy-cli | openai | anthropic | gemini | claude-cli | codex-cli',
+    base_url VARCHAR(512) NULL COMMENT 'HTTP接口基础地址(仅HTTP协议使用)',
+    api_key VARCHAR(512) NULL COMMENT 'HTTP接口访问密钥(仅HTTP协议使用)',
+    command_path VARCHAR(512) NULL COMMENT '本地CLI命令名或可执行文件路径(仅CLI协议使用)',
+    timeout_seconds INT NOT NULL DEFAULT 120 COMMENT '单次调用超时秒数',
+    max_tokens INT NULL COMMENT '默认最大输出Token数(如Anthropic接口使用)',
+    enabled TINYINT(1) NOT NULL DEFAULT 1 COMMENT '通道是否启用: 1启用, 0停用',
+    description VARCHAR(512) NULL COMMENT '通道说明与配置指引',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    PRIMARY KEY (id),
+    CONSTRAINT uk_ai_provider_config_key UNIQUE (config_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='AI调用通道配置表';
+
+CREATE TABLE IF NOT EXISTS ai_model_instance (
+    id BIGINT NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+    instance_key VARCHAR(64) NOT NULL COMMENT '模型调用实例唯一标识',
+    name VARCHAR(128) NOT NULL COMMENT '实例显示名称',
+    provider_config_id BIGINT NOT NULL COMMENT '关联通道配置ID(ai_provider_config.id)',
+    model_id VARCHAR(128) NOT NULL COMMENT '目标模型标识(传给对应通道的模型名)',
+    is_default TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否为系统默认调用实例: 1是, 0否',
+    enabled TINYINT(1) NOT NULL DEFAULT 1 COMMENT '实例是否启用: 1启用, 0停用',
+    description VARCHAR(512) NULL COMMENT '实例能力与可用性说明',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    PRIMARY KEY (id),
+    CONSTRAINT uk_ai_model_instance_key UNIQUE (instance_key),
+    CONSTRAINT fk_ai_instance_provider FOREIGN KEY (provider_config_id) REFERENCES ai_provider_config (id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='AI可用模型调用实例表';

@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Baton · 模型调用配置与实例管理</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>Baton 模型调用管理</h1>
+      <p class="subtitle">管理 AI 调用通道配置与可用模型实例（数据源：MySQL <code>baton</code> 库）</p>
+    </div>
+    <div class="topbar-actions">
+      <button id="btn-refresh" class="btn">刷新数据</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="global-alert" class="alert hidden"></div>
+
+    <!-- 1. 模型调用实例管理 -->
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2>模型调用实例</h2>
+          <p class="panel-desc">供系统直接按实例标识调用的具体模型列表；“就绪”表示通道已启用且鉴权/本机命令齐备。</p>
+        </div>
+        <div class="panel-controls">
+          <label class="checkbox-label">
+            <input type="checkbox" id="chk-only-available" />
+            <span>仅看当前就绪实例</span>
+          </label>
+          <button id="btn-new-instance" class="btn btn-primary">+ 新增模型实例</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>实例名称 / 标识</th>
+              <th>所属通道</th>
+              <th>目标模型 ID</th>
+              <th>可用状态</th>
+              <th>说明</th>
+              <th class="col-actions">操作</th>
+            </tr>
+          </thead>
+          <tbody id="instances-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 2. 调用通道配置管理 -->
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2>调用通道配置</h2>
+          <p class="panel-desc">管理底层连接协议、Base URL、API Key 或本机 CLI 命令路径；同一通道可挂载多个模型实例。</p>
+        </div>
+        <div class="panel-controls">
+          <button id="btn-new-provider" class="btn btn-primary">+ 新增调用通道</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>通道名称 / 标识</th>
+              <th>协议类型</th>
+              <th>连接 / 命令配置</th>
+              <th>超时 / 参数</th>
+              <th>启用状态</th>
+              <th>说明</th>
+              <th class="col-actions">操作</th>
+            </tr>
+          </thead>
+          <tbody id="providers-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 3. 在线单轮调用试跑 -->
+    <section class="panel" id="playground-section">
+      <div class="panel-header">
+        <div>
+          <h2>在线单轮试调</h2>
+          <p class="panel-desc">选择已就绪的模型实例发送单轮 Prompt，实时验证通道配置与模型响应。</p>
+        </div>
+      </div>
+      <form id="call-form" class="call-form">
+        <div class="form-row">
+          <label for="call-instance-select">调用实例</label>
+          <select id="call-instance-select"></select>
+        </div>
+        <div class="form-row">
+          <label for="call-prompt">Prompt</label>
+          <textarea id="call-prompt" rows="3" placeholder="输入测试内容，例如：用一句话介绍你自己"></textarea>
+        </div>
+        <div class="form-actions">
+          <button type="submit" id="btn-send-call" class="btn btn-primary">发送调用</button>
+          <span id="call-status" class="muted-note"></span>
+        </div>
+      </form>
+      <div id="call-result-box" class="result-box hidden">
+        <div id="call-result-meta" class="result-meta"></div>
+        <pre id="call-result-text" class="result-text"></pre>
+      </div>
+    </section>
+  </main>
+
+  <!-- 通道配置弹窗 -->
+  <div id="provider-modal" class="modal-backdrop hidden">
+    <div class="modal">
+      <h3 id="provider-modal-title">新增调用通道</h3>
+      <form id="provider-form">
+        <input type="hidden" id="prov-id" />
+        <div class="grid-2">
+          <div class="form-row">
+            <label for="prov-key">通道唯一标识 (configKey) *</label>
+            <input type="text" id="prov-key" required placeholder="如 openai-proxy" />
+          </div>
+          <div class="form-row">
+            <label for="prov-name">通道显示名称 *</label>
+            <input type="text" id="prov-name" required placeholder="如 OpenAI 代理通道" />
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="form-row">
+            <label for="prov-type">协议类型 *</label>
+            <select id="prov-type">
+              <option value="agy-cli">agy-cli (本机 Antigravity CLI)</option>
+              <option value="gemini">gemini (Google Gemini Interactions HTTP)</option>
+              <option value="openai">openai (OpenAI Chat Completions HTTP)</option>
+              <option value="anthropic">anthropic (Anthropic Messages HTTP)</option>
+              <option value="claude-cli">claude-cli (本机 Claude Code CLI)</option>
+              <option value="codex-cli">codex-cli (本机 OpenAI Codex CLI)</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label for="prov-timeout">超时时间 (秒) *</label>
+            <input type="number" id="prov-timeout" min="1" max="3600" value="120" required />
+          </div>
+        </div>
+
+        <div id="prov-http-fields">
+          <div class="form-row">
+            <label for="prov-baseurl">Base URL *</label>
+            <input type="url" id="prov-baseurl" placeholder="https://api.openai.com" />
+          </div>
+          <div class="grid-2">
+            <div class="form-row">
+              <label for="prov-apikey">API Key</label>
+              <input type="password" id="prov-apikey" autocomplete="off" placeholder="填入 API Key" />
+              <label id="prov-clear-key-wrap" class="checkbox-label small-top hidden">
+                <input type="checkbox" id="prov-clear-key" />
+                <span>清空已保存的 API Key</span>
+              </label>
+            </div>
+            <div class="form-row">
+              <label for="prov-maxtokens">最大输出 Token (可选，Anthropic 默认 4096)</label>
+              <input type="number" id="prov-maxtokens" min="1" placeholder="4096" />
+            </div>
+          </div>
+        </div>
+
+        <div id="prov-cli-fields" class="hidden">
+          <div class="form-row">
+            <label for="prov-cmd">CLI 可执行命令或绝对路径 *</label>
+            <input type="text" id="prov-cmd" placeholder="如 agy、claude 或 /usr/local/bin/codex" />
+          </div>
+        </div>
+
+        <div class="form-row">
+          <label for="prov-desc">说明</label>
+          <input type="text" id="prov-desc" placeholder="备注鉴权方式或用途" />
+        </div>
+        <div class="form-row">
+          <label class="checkbox-label">
+            <input type="checkbox" id="prov-enabled" checked />
+            <span>启用该调用通道</span>
+          </label>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn" data-close="provider-modal">取消</button>
+          <button type="submit" class="btn btn-primary">保存通道</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 模型实例弹窗 -->
+  <div id="instance-modal" class="modal-backdrop hidden">
+    <div class="modal">
+      <h3 id="instance-modal-title">新增模型实例</h3>
+      <form id="instance-form">
+        <input type="hidden" id="inst-id" />
+        <div class="grid-2">
+          <div class="form-row">
+            <label for="inst-key">实例唯一标识 (instanceKey) *</label>
+            <input type="text" id="inst-key" required placeholder="如 agy-gemini-4-carbon-low" />
+          </div>
+          <div class="form-row">
+            <label for="inst-name">实例显示名称 *</label>
+            <input type="text" id="inst-name" required placeholder="如 Gemini 4 Carbon (Low)" />
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="form-row">
+            <label for="inst-provider">关联调用通道 *</label>
+            <select id="inst-provider" required></select>
+          </div>
+          <div class="form-row">
+            <label for="inst-model">目标模型 ID (modelId) *</label>
+            <input type="text" id="inst-model" required placeholder="如 gemini-4-carbon-high / gpt-4o" />
+          </div>
+        </div>
+        <div class="form-row">
+          <label for="inst-desc">说明</label>
+          <input type="text" id="inst-desc" placeholder="描述该实例的推理档位或适用场景" />
+        </div>
+        <div class="grid-2">
+          <label class="checkbox-label">
+            <input type="checkbox" id="inst-enabled" checked />
+            <span>启用该实例</span>
+          </label>
+          <label class="checkbox-label">
+            <input type="checkbox" id="inst-default" />
+            <span>设为系统默认实例</span>
+          </label>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn" data-close="instance-modal">取消</button>
+          <button type="submit" class="btn btn-primary">保存实例</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

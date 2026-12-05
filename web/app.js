@@ -1,0 +1,453 @@
+(function () {
+  const API_BASE =
+    window.location.protocol.startsWith("http") && window.location.port === "8080"
+      ? ""
+      : "http://localhost:8080";
+
+  const HTTP_TYPES = new Set(["openai", "anthropic", "gemini"]);
+  const DEFAULT_BASE_URLS = {
+    openai: "https://api.openai.com",
+    anthropic: "https://api.anthropic.com",
+    gemini: "https://generativelanguage.googleapis.com"
+  };
+  const DEFAULT_COMMANDS = {
+    "agy-cli": "agy",
+    "claude-cli": "claude",
+    "codex-cli": "codex"
+  };
+
+  let providers = [];
+  let instances = [];
+
+  function esc(val) {
+    return String(val ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function showAlert(msg) {
+    const el = document.getElementById("global-alert");
+    if (!msg) {
+      el.classList.add("hidden");
+      el.textContent = "";
+      return;
+    }
+    el.textContent = msg;
+    el.classList.remove("hidden");
+  }
+
+  async function apiFetch(path, options = {}) {
+    const headers = Object.assign({ "Content-Type": "application/json" }, options.headers || {});
+    const resp = await fetch(API_BASE + path, Object.assign({}, options, { headers }));
+    if (resp.status === 204) {
+      return null;
+    }
+    const text = await resp.text();
+    let data = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch (_) {
+      data = { error: text };
+    }
+    if (!resp.ok) {
+      throw new Error((data && data.error) || `HTTP ${resp.status}`);
+    }
+    return data;
+  }
+
+  async function loadAll() {
+    showAlert("");
+    try {
+      const onlyAvailable = document.getElementById("chk-only-available").checked;
+      const [provList, instList] = await Promise.all([
+        apiFetch("/api/ai/providers"),
+        apiFetch(`/api/ai/instances?onlyAvailable=${onlyAvailable}`)
+      ]);
+      providers = provList || [];
+      instances = instList || [];
+      renderProviders();
+      renderInstances();
+      renderCallSelector();
+    } catch (err) {
+      showAlert("加载数据失败：" + err.message);
+    }
+  }
+
+  function renderInstances() {
+    const tbody = document.getElementById("instances-tbody");
+    if (!instances.length) {
+      tbody.innerHTML = `<tr><td colspan="6" class="muted-note">暂无匹配的模型调用实例</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = instances
+      .map((inst) => {
+        const defaultBadge = inst.isDefault
+          ? `<span class="badge badge-default">系统默认</span>`
+          : "";
+        const statusBadge = inst.available
+          ? `<span class="badge badge-ok">就绪</span>`
+          : `<span class="badge badge-warn">未就绪</span>`;
+        const toggleLabel = inst.enabled ? "停用" : "启用";
+        const setDefaultBtn =
+          inst.available && !inst.isDefault
+            ? `<button class="btn btn-sm" data-action="default-inst" data-id="${inst.id}">设为默认</button>`
+            : "";
+        const tryBtn = inst.available
+          ? `<button class="btn btn-sm" data-action="try-inst" data-key="${esc(inst.instanceKey)}">试调</button>`
+          : "";
+
+        return `
+          <tr>
+            <td>
+              <div class="item-title">${esc(inst.name)}${defaultBadge}</div>
+              <div class="item-sub mono">${esc(inst.instanceKey)}</div>
+            </td>
+            <td>
+              <div>${esc(inst.providerName)}</div>
+              <div class="item-sub mono">${esc(inst.providerType)}</div>
+            </td>
+            <td class="mono">${esc(inst.modelId)}</td>
+            <td>
+              ${statusBadge}
+              <div class="item-sub">${esc(inst.statusMessage)}</div>
+            </td>
+            <td>${esc(inst.description || "-")}</td>
+            <td class="col-actions">
+              ${tryBtn}
+              ${setDefaultBtn}
+              <button class="btn btn-sm" data-action="toggle-inst" data-id="${inst.id}">${toggleLabel}</button>
+              <button class="btn btn-sm" data-action="edit-inst" data-id="${inst.id}">编辑</button>
+              <button class="btn btn-sm btn-danger" data-action="del-inst" data-id="${inst.id}">删除</button>
+            </td>
+          </tr>
+        `;
+      })
+      .join("");
+  }
+
+  function renderProviders() {
+    const tbody = document.getElementById("providers-tbody");
+    if (!providers.length) {
+      tbody.innerHTML = `<tr><td colspan="7" class="muted-note">暂无通道配置</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = providers
+      .map((p) => {
+        const connInfo = p.httpProvider
+          ? `<div class="mono">${esc(p.baseUrl || "-")}</div>
+             <div class="item-sub">API Key: ${
+               p.hasApiKey ? `<span class="mono">${esc(p.apiKeyMasked)}</span>` : "未配置"
+             }</div>`
+          : `<div class="mono">命令: ${esc(p.commandPath || "-")}</div>`;
+
+        const paramInfo = `${p.timeoutSeconds}s` + (p.maxTokens ? ` / maxTokens=${p.maxTokens}` : "");
+        const stateBadge = p.enabled
+          ? `<span class="badge badge-ok">已启用</span>`
+          : `<span class="badge badge-off">已停用</span>`;
+        const toggleLabel = p.enabled ? "停用" : "启用";
+
+        return `
+          <tr>
+            <td>
+              <div class="item-title">${esc(p.name)}</div>
+              <div class="item-sub mono">${esc(p.configKey)}</div>
+            </td>
+            <td class="mono">${esc(p.providerType)}</td>
+            <td>${connInfo}</td>
+            <td class="mono">${esc(paramInfo)}</td>
+            <td>${stateBadge}</td>
+            <td>${esc(p.description || "-")}</td>
+            <td class="col-actions">
+              <button class="btn btn-sm" data-action="edit-prov" data-id="${p.id}">配置</button>
+              <button class="btn btn-sm" data-action="toggle-prov" data-id="${p.id}">${toggleLabel}</button>
+              <button class="btn btn-sm btn-danger" data-action="del-prov" data-id="${p.id}">删除</button>
+            </td>
+          </tr>
+        `;
+      })
+      .join("");
+  }
+
+  function renderCallSelector(selectedKey) {
+    const select = document.getElementById("call-instance-select");
+    const currentVal = selectedKey !== undefined ? selectedKey : select.value;
+    const readyList = instances.filter((i) => i.available);
+
+    const options = [`<option value="">(使用系统默认实例)</option>`];
+    readyList.forEach((inst) => {
+      const defMark = inst.isDefault ? " [默认]" : "";
+      options.push(
+        `<option value="${esc(inst.instanceKey)}">${esc(inst.name)} (${esc(inst.instanceKey)})${defMark}</option>`
+      );
+    });
+    select.innerHTML = options.join("");
+    if (currentVal && readyList.some((i) => i.instanceKey === currentVal)) {
+      select.value = currentVal;
+    }
+  }
+
+  function syncProviderFormFields() {
+    const type = document.getElementById("prov-type").value;
+    const isHttp = HTTP_TYPES.has(type);
+    document.getElementById("prov-http-fields").classList.toggle("hidden", !isHttp);
+    document.getElementById("prov-cli-fields").classList.toggle("hidden", isHttp);
+
+    const id = document.getElementById("prov-id").value;
+    if (!id) {
+      if (isHttp) {
+        document.getElementById("prov-baseurl").value = DEFAULT_BASE_URLS[type] || "";
+        document.getElementById("prov-maxtokens").value = type === "anthropic" ? "4096" : "";
+        document.getElementById("prov-timeout").value = "120";
+      } else {
+        document.getElementById("prov-cmd").value = DEFAULT_COMMANDS[type] || "";
+        document.getElementById("prov-timeout").value = "180";
+      }
+    } else if (isHttp && !document.getElementById("prov-baseurl").value) {
+      document.getElementById("prov-baseurl").value = DEFAULT_BASE_URLS[type] || "";
+    } else if (!isHttp && !document.getElementById("prov-cmd").value) {
+      document.getElementById("prov-cmd").value = DEFAULT_COMMANDS[type] || "";
+    }
+  }
+
+  function openProviderModal(provider) {
+    document.getElementById("provider-form").reset();
+    document.getElementById("prov-id").value = provider ? provider.id : "";
+    document.getElementById("provider-modal-title").textContent = provider
+      ? "编辑调用通道"
+      : "新增调用通道";
+
+    if (provider) {
+      document.getElementById("prov-key").value = provider.configKey;
+      document.getElementById("prov-name").value = provider.name;
+      document.getElementById("prov-type").value = provider.providerType;
+      document.getElementById("prov-timeout").value = provider.timeoutSeconds;
+      document.getElementById("prov-baseurl").value = provider.baseUrl || "";
+      document.getElementById("prov-apikey").value = "";
+      document.getElementById("prov-apikey").placeholder = provider.hasApiKey
+        ? `已保存 (${provider.apiKeyMasked})，留空保持不变`
+        : "填入 API Key";
+      document.getElementById("prov-clear-key-wrap").classList.toggle("hidden", !provider.hasApiKey);
+      document.getElementById("prov-clear-key").checked = false;
+      document.getElementById("prov-maxtokens").value = provider.maxTokens || "";
+      document.getElementById("prov-cmd").value = provider.commandPath || "";
+      document.getElementById("prov-desc").value = provider.description || "";
+      document.getElementById("prov-enabled").checked = provider.enabled;
+    } else {
+      document.getElementById("prov-apikey").placeholder = "填入 API Key";
+      document.getElementById("prov-clear-key-wrap").classList.add("hidden");
+      document.getElementById("prov-enabled").checked = true;
+    }
+
+    syncProviderFormFields();
+    document.getElementById("provider-modal").classList.remove("hidden");
+  }
+
+  function openInstanceModal(instance) {
+    if (!providers.length) {
+      showAlert("请先创建至少一个调用通道");
+      return;
+    }
+    document.getElementById("instance-form").reset();
+    document.getElementById("inst-id").value = instance ? instance.id : "";
+    document.getElementById("instance-modal-title").textContent = instance
+      ? "编辑模型调用实例"
+      : "新增模型调用实例";
+
+    const provSelect = document.getElementById("inst-provider");
+    provSelect.innerHTML = providers
+      .map(
+        (p) =>
+          `<option value="${p.id}">${esc(p.name)} (${esc(p.providerType)}${p.enabled ? "" : " · 未启用"})</option>`
+      )
+      .join("");
+
+    if (instance) {
+      document.getElementById("inst-key").value = instance.instanceKey;
+      document.getElementById("inst-name").value = instance.name;
+      provSelect.value = String(instance.providerConfigId);
+      document.getElementById("inst-model").value = instance.modelId;
+      document.getElementById("inst-desc").value = instance.description || "";
+      document.getElementById("inst-enabled").checked = instance.enabled;
+      document.getElementById("inst-default").checked = instance.isDefault;
+    } else {
+      document.getElementById("inst-enabled").checked = true;
+      document.getElementById("inst-default").checked = false;
+    }
+
+    document.getElementById("instance-modal").classList.remove("hidden");
+  }
+
+  document.getElementById("btn-refresh").addEventListener("click", loadAll);
+  document.getElementById("chk-only-available").addEventListener("change", loadAll);
+  document.getElementById("btn-new-provider").addEventListener("click", () => openProviderModal(null));
+  document.getElementById("btn-new-instance").addEventListener("click", () => openInstanceModal(null));
+  document.getElementById("prov-type").addEventListener("change", syncProviderFormFields);
+
+  document.querySelectorAll("[data-close]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.getElementById(btn.getAttribute("data-close")).classList.add("hidden");
+    });
+  });
+
+  document.getElementById("provider-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    showAlert("");
+    const id = document.getElementById("prov-id").value;
+    const maxTokensVal = document.getElementById("prov-maxtokens").value;
+    const payload = {
+      configKey: document.getElementById("prov-key").value.trim(),
+      name: document.getElementById("prov-name").value.trim(),
+      providerType: document.getElementById("prov-type").value,
+      timeoutSeconds: Number(document.getElementById("prov-timeout").value),
+      baseUrl: document.getElementById("prov-baseurl").value.trim(),
+      apiKey: document.getElementById("prov-apikey").value,
+      clearApiKey: document.getElementById("prov-clear-key").checked,
+      maxTokens: maxTokensVal ? Number(maxTokensVal) : null,
+      commandPath: document.getElementById("prov-cmd").value.trim(),
+      description: document.getElementById("prov-desc").value.trim(),
+      enabled: document.getElementById("prov-enabled").checked
+    };
+    try {
+      if (id) {
+        await apiFetch(`/api/ai/providers/${id}`, { method: "PUT", body: JSON.stringify(payload) });
+      } else {
+        await apiFetch("/api/ai/providers", { method: "POST", body: JSON.stringify(payload) });
+      }
+      document.getElementById("provider-modal").classList.add("hidden");
+      await loadAll();
+    } catch (err) {
+      showAlert("保存通道失败：" + err.message);
+    }
+  });
+
+  document.getElementById("instance-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    showAlert("");
+    const id = document.getElementById("inst-id").value;
+    const payload = {
+      instanceKey: document.getElementById("inst-key").value.trim(),
+      name: document.getElementById("inst-name").value.trim(),
+      providerConfigId: Number(document.getElementById("inst-provider").value),
+      modelId: document.getElementById("inst-model").value.trim(),
+      description: document.getElementById("inst-desc").value.trim(),
+      enabled: document.getElementById("inst-enabled").checked,
+      isDefault: document.getElementById("inst-default").checked
+    };
+    try {
+      if (id) {
+        await apiFetch(`/api/ai/instances/${id}`, { method: "PUT", body: JSON.stringify(payload) });
+      } else {
+        await apiFetch("/api/ai/instances", { method: "POST", body: JSON.stringify(payload) });
+      }
+      document.getElementById("instance-modal").classList.add("hidden");
+      await loadAll();
+    } catch (err) {
+      showAlert("保存实例失败：" + err.message);
+    }
+  });
+
+  document.getElementById("instances-tbody").addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-action]");
+    if (!btn) return;
+    const action = btn.getAttribute("data-action");
+    const id = Number(btn.getAttribute("data-id"));
+    showAlert("");
+    try {
+      if (action === "try-inst") {
+        const key = btn.getAttribute("data-key");
+        renderCallSelector(key);
+        document.getElementById("playground-section").scrollIntoView({ behavior: "smooth" });
+        document.getElementById("call-prompt").focus();
+      } else if (action === "default-inst") {
+        await apiFetch(`/api/ai/instances/${id}/default`, { method: "POST" });
+        await loadAll();
+      } else if (action === "toggle-inst") {
+        const inst = instances.find((i) => i.id === id);
+        if (!inst) return;
+        await apiFetch(`/api/ai/instances/${id}`, {
+          method: "PUT",
+          body: JSON.stringify({ enabled: !inst.enabled })
+        });
+        await loadAll();
+      } else if (action === "edit-inst") {
+        const inst = instances.find((i) => i.id === id);
+        if (inst) openInstanceModal(inst);
+      } else if (action === "del-inst") {
+        if (!window.confirm("确认删除该模型实例？")) return;
+        await apiFetch(`/api/ai/instances/${id}`, { method: "DELETE" });
+        await loadAll();
+      }
+    } catch (err) {
+      showAlert("操作失败：" + err.message);
+    }
+  });
+
+  document.getElementById("providers-tbody").addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-action]");
+    if (!btn) return;
+    const action = btn.getAttribute("data-action");
+    const id = Number(btn.getAttribute("data-id"));
+    showAlert("");
+    try {
+      if (action === "edit-prov") {
+        const prov = providers.find((p) => p.id === id);
+        if (prov) openProviderModal(prov);
+      } else if (action === "toggle-prov") {
+        const prov = providers.find((p) => p.id === id);
+        if (!prov) return;
+        await apiFetch(`/api/ai/providers/${id}`, {
+          method: "PUT",
+          body: JSON.stringify({ enabled: !prov.enabled })
+        });
+        await loadAll();
+      } else if (action === "del-prov") {
+        if (!window.confirm("确认删除该调用通道？")) return;
+        await apiFetch(`/api/ai/providers/${id}`, { method: "DELETE" });
+        await loadAll();
+      }
+    } catch (err) {
+      showAlert("操作失败：" + err.message);
+    }
+  });
+
+  document.getElementById("call-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const prompt = document.getElementById("call-prompt").value.trim();
+    if (!prompt) {
+      showAlert("请输入测试 Prompt");
+      return;
+    }
+    showAlert("");
+    const sendBtn = document.getElementById("btn-send-call");
+    const statusEl = document.getElementById("call-status");
+    const resultBox = document.getElementById("call-result-box");
+    const metaEl = document.getElementById("call-result-meta");
+    const textEl = document.getElementById("call-result-text");
+
+    sendBtn.disabled = true;
+    statusEl.textContent = "调用中，请稍候...";
+    resultBox.classList.add("hidden");
+
+    try {
+      const instanceKey = document.getElementById("call-instance-select").value;
+      const body = instanceKey ? { instanceKey, prompt } : { prompt };
+      const res = await apiFetch("/api/ai/call", {
+        method: "POST",
+        body: JSON.stringify(body)
+      });
+      metaEl.textContent = `实例: ${res.instanceKey || "-"} | 通道: ${res.provider} | 实际模型: ${res.model} | 耗时: ${res.durationMs} ms`;
+      textEl.textContent = res.reply;
+      resultBox.classList.remove("hidden");
+      statusEl.textContent = "调用成功";
+    } catch (err) {
+      statusEl.textContent = "";
+      showAlert("调用失败：" + err.message);
+    } finally {
+      sendBtn.disabled = false;
+    }
+  });
+
+  loadAll();
+})();

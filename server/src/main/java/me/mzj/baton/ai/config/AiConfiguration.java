@@ -3,24 +3,19 @@ package me.mzj.baton.ai.config;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.net.http.HttpClient;
 import java.time.Duration;
-import me.mzj.baton.ai.AiClient;
-import me.mzj.baton.ai.cli.AgyCliClient;
-import me.mzj.baton.ai.cli.ClaudeCliClient;
 import me.mzj.baton.ai.cli.CliExecutor;
-import me.mzj.baton.ai.cli.CodexCliClient;
 import me.mzj.baton.ai.cli.ProcessCliExecutor;
-import me.mzj.baton.ai.http.AnthropicHttpClient;
-import me.mzj.baton.ai.http.GeminiHttpClient;
 import me.mzj.baton.ai.http.HttpJsonSupport;
-import me.mzj.baton.ai.http.OpenAiHttpClient;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.web.servlet.config.annotation.CorsRegistry;
+import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 @Configuration
 @EnableConfigurationProperties(BatonAiProperties.class)
-public class AiConfiguration {
+public class AiConfiguration implements WebMvcConfigurer {
 
     @Bean
     @ConditionalOnMissingBean
@@ -45,33 +40,11 @@ public class AiConfiguration {
         return new HttpJsonSupport(aiHttpClient, objectMapper);
     }
 
-    @Bean
-    public AiClient openAiHttpClient(BatonAiProperties properties, HttpJsonSupport httpJsonSupport) {
-        return new OpenAiHttpClient(properties.getOpenai(), httpJsonSupport);
-    }
-
-    @Bean
-    public AiClient anthropicHttpClient(BatonAiProperties properties, HttpJsonSupport httpJsonSupport) {
-        return new AnthropicHttpClient(properties.getAnthropic(), httpJsonSupport);
-    }
-
-    @Bean
-    public AiClient geminiHttpClient(BatonAiProperties properties, HttpJsonSupport httpJsonSupport) {
-        return new GeminiHttpClient(properties.getGemini(), httpJsonSupport);
-    }
-
-    @Bean
-    public AiClient agyCliClient(BatonAiProperties properties, CliExecutor cliExecutor, ObjectMapper objectMapper) {
-        return new AgyCliClient(properties.getAgyCli(), cliExecutor, objectMapper);
-    }
-
-    @Bean
-    public AiClient claudeCliClient(BatonAiProperties properties, CliExecutor cliExecutor, ObjectMapper objectMapper) {
-        return new ClaudeCliClient(properties.getClaudeCli(), cliExecutor, objectMapper);
-    }
-
-    @Bean
-    public AiClient codexCliClient(BatonAiProperties properties, CliExecutor cliExecutor) {
-        return new CodexCliClient(properties.getCodexCli(), cliExecutor);
+    @Override
+    public void addCorsMappings(CorsRegistry registry) {
+        registry.addMapping("/api/**")
+                .allowedOriginPatterns("http://localhost:*", "http://127.0.0.1:*", "null")
+                .allowedMethods("GET", "POST", "PUT", "DELETE", "OPTIONS")
+                .allowedHeaders("*");
     }
 }
