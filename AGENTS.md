@@ -24,3 +24,14 @@
    - 若审查发现任何偏离用户意图或未达标之处，**不得提交**，立即继续修改完善并重新核查 `git diff`，直至完全符合要求。
 4. **确认符合后主动提交**：
    - 核查确认修改完全符合用户意图与质量标准后，**主动执行** `git add` 与清晰的语义化 `git commit`，保持工作区干净闭环。
+
+## 3. 需求原话固化与状态闭环约定
+
+每次与用户协作推进需求时，必须将用户提出的需求完整固化至本地 MySQL `baton.requirement` 表（通过 `python3 scripts/req-cli.py` 执行，自动优先走 `/api/requirements` HTTP 接口，本地服务未启动时自动直写 MySQL 兜底）：
+
+1. **提需求即原样登记**：
+   - 每当用户提出新需求或独立变更诉求时，第一时间执行 `python3 scripts/req-cli.py create --raw "<用户原话全文>" --conversation-id "<会话ID>"` 录入数据库（初始状态 `CAPTURED`），确保原始需求描述一字不漏。
+2. **澄清确认更新同一单（严禁噪音建单）**：
+   - 当用户回复澄清问题或确认设计方案时，不得将“确认/同意”类回复重复建为新需求单；须执行 `python3 scripts/req-cli.py update --code <REQ-...> --spec "<对齐后的明确口径>" --status IN_PROGRESS` 更新同一需求单。
+3. **提交后回写交付闭环**：
+   - 完成 `git commit` 后，立即执行 `python3 scripts/req-cli.py update --code <REQ-...> --status COMPLETED --delivery "<交付摘要及 Commit 号>"` 完成需求闭环。

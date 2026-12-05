@@ -15,7 +15,20 @@
     "claude-cli": "claude",
     "codex-cli": "codex"
   };
+  const STATUS_META = {
+    CAPTURED: { label: "已记录待确认", cls: "badge-warn" },
+    IN_PROGRESS: { label: "实施中", cls: "badge-info" },
+    COMPLETED: { label: "已完成", cls: "badge-ok" },
+    CANCELED: { label: "已取消", cls: "badge-off" }
+  };
+  const SOURCE_LABELS = {
+    AI_CHAT: "对话录入",
+    WEB_UI: "网页录入",
+    API: "接口录入"
+  };
 
+  let activeTab = "requirements";
+  let requirements = [];
   let providers = [];
   let instances = [];
 
@@ -25,6 +38,11 @@
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
+  }
+
+  function fmtTime(val) {
+    if (!val) return "-";
+    return String(val).replace("T", " ").slice(0, 19);
   }
 
   function showAlert(msg) {
@@ -57,22 +75,115 @@
     return data;
   }
 
+  function switchTab(tabName) {
+    activeTab = tabName === "models" ? "models" : "requirements";
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-tab") === activeTab);
+    });
+    document.getElementById("tab-requirements").classList.toggle("hidden", activeTab !== "requirements");
+    document.getElementById("tab-models").classList.toggle("hidden", activeTab !== "models");
+    window.location.hash = activeTab;
+  }
+
+  async function loadRequirements() {
+    const status = document.getElementById("req-filter-status").value;
+    const keyword = document.getElementById("req-filter-keyword").value.trim();
+    const params = new URLSearchParams();
+    if (status) params.set("status", status);
+    if (keyword) params.set("keyword", keyword);
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    requirements = (await apiFetch(`/api/requirements${qs}`)) || [];
+    renderRequirements();
+  }
+
+  async function loadModels() {
+    const onlyAvailable = document.getElementById("chk-only-available").checked;
+    const [provList, instList] = await Promise.all([
+      apiFetch("/api/ai/providers"),
+      apiFetch(`/api/ai/instances?onlyAvailable=${onlyAvailable}`)
+    ]);
+    providers = provList || [];
+    instances = instList || [];
+    renderProviders();
+    renderInstances();
+    renderCallSelector();
+  }
+
   async function loadAll() {
     showAlert("");
     try {
-      const onlyAvailable = document.getElementById("chk-only-available").checked;
-      const [provList, instList] = await Promise.all([
-        apiFetch("/api/ai/providers"),
-        apiFetch(`/api/ai/instances?onlyAvailable=${onlyAvailable}`)
-      ]);
-      providers = provList || [];
-      instances = instList || [];
-      renderProviders();
-      renderInstances();
-      renderCallSelector();
+      await Promise.all([loadRequirements(), loadModels()]);
     } catch (err) {
       showAlert("加载数据失败：" + err.message);
     }
+  }
+
+  function renderRequirements() {
+    const listEl = document.getElementById("requirements-list");
+    if (!requirements.length) {
+      listEl.innerHTML = `<div class="muted-note">暂无匹配的需求记录</div>`;
+      return;
+    }
+    listEl.innerHTML = requirements
+      .map((req) => {
+        const st = STATUS_META[req.status] || { label: req.status, cls: "badge-off" };
+        const src = SOURCE_LABELS[req.source] || req.source;
+        const specHtml = req.clarifiedSpec
+          ? `<div class="req-block req-block-spec">
+               <div class="req-block-label">澄清确认口径</div>
+               <div class="req-block-text">${esc(req.clarifiedSpec)}</div>
+             </div>`
+          : "";
+        const deliveryHtml = req.deliveryNote
+          ? `<div class="req-delivery">交付记录：${esc(req.deliveryNote)}</div>`
+          : "";
+        const convText = req.conversationId ? ` · 会话 ${esc(req.conversationId.slice(0, 8))}` : "";
+
+        return `
+          <article class="req-card">
+            <div class="req-card-header">
+              <div>
+                <div class="req-title-row">
+                  <span class="req-code mono">${esc(req.reqCode)}</span>
+                  <span class="req-title">${esc(req.title)}</span>
+                  <span class="badge ${st.cls}">${esc(st.label)}</span>
+                </div>
+                <div class="req-meta">来源：${esc(src)}${convText} · 提出时间：${esc(fmtTime(req.createdAt))} · 更新时间：${esc(fmtTime(req.updatedAt))}</div>
+              </div>
+              <div>
+                <button class="btn btn-sm" data-req-action="edit" data-id="${req.id}">编辑 / 更新</button>
+                <button class="btn btn-sm btn-danger" data-req-action="del" data-id="${req.id}">删除</button>
+              </div>
+            </div>
+            <div class="req-block">
+              <div class="req-block-label">原始需求描述</div>
+              <div class="req-block-text">${esc(req.rawDescription)}</div>
+            </div>
+            ${specHtml}
+            ${deliveryHtml}
+          </article>
+        `;
+      })
+      .join("");
+  }
+
+  function openRequirementModal(req) {
+    document.getElementById("requirement-form").reset();
+    document.getElementById("req-id").value = req ? req.id : "";
+    document.getElementById("req-modal-title").textContent = req
+      ? `编辑需求 (${req.reqCode})`
+      : "新增需求记录";
+
+    if (req) {
+      document.getElementById("req-title").value = req.title || "";
+      document.getElementById("req-status").value = req.status || "CAPTURED";
+      document.getElementById("req-raw").value = req.rawDescription || "";
+      document.getElementById("req-spec").value = req.clarifiedSpec || "";
+      document.getElementById("req-delivery").value = req.deliveryNote || "";
+    } else {
+      document.getElementById("req-status").value = "CAPTURED";
+    }
+    document.getElementById("requirement-modal").classList.remove("hidden");
   }
 
   function renderInstances() {
@@ -279,8 +390,30 @@
     document.getElementById("instance-modal").classList.remove("hidden");
   }
 
+  document.querySelectorAll(".tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => switchTab(btn.getAttribute("data-tab")));
+  });
+
   document.getElementById("btn-refresh").addEventListener("click", loadAll);
-  document.getElementById("chk-only-available").addEventListener("change", loadAll);
+  document.getElementById("btn-search-req").addEventListener("click", () => {
+    showAlert("");
+    loadRequirements().catch((err) => showAlert("查询需求失败：" + err.message));
+  });
+  document.getElementById("req-filter-status").addEventListener("change", () => {
+    showAlert("");
+    loadRequirements().catch((err) => showAlert("查询需求失败：" + err.message));
+  });
+  document.getElementById("req-filter-keyword").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      loadRequirements().catch((err) => showAlert("查询需求失败：" + err.message));
+    }
+  });
+  document.getElementById("btn-new-req").addEventListener("click", () => openRequirementModal(null));
+
+  document.getElementById("chk-only-available").addEventListener("change", () => {
+    loadModels().catch((err) => showAlert("加载实例失败：" + err.message));
+  });
   document.getElementById("btn-new-provider").addEventListener("click", () => openProviderModal(null));
   document.getElementById("btn-new-instance").addEventListener("click", () => openInstanceModal(null));
   document.getElementById("prov-type").addEventListener("change", syncProviderFormFields);
@@ -289,6 +422,52 @@
     btn.addEventListener("click", () => {
       document.getElementById(btn.getAttribute("data-close")).classList.add("hidden");
     });
+  });
+
+  document.getElementById("requirement-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    showAlert("");
+    const id = document.getElementById("req-id").value;
+    const titleVal = document.getElementById("req-title").value.trim();
+    const payload = {
+      title: titleVal || null,
+      rawDescription: document.getElementById("req-raw").value,
+      clarifiedSpec: document.getElementById("req-spec").value,
+      status: document.getElementById("req-status").value,
+      deliveryNote: document.getElementById("req-delivery").value
+    };
+    try {
+      if (id) {
+        await apiFetch(`/api/requirements/${id}`, { method: "PUT", body: JSON.stringify(payload) });
+      } else {
+        payload.source = "WEB_UI";
+        await apiFetch("/api/requirements", { method: "POST", body: JSON.stringify(payload) });
+      }
+      document.getElementById("requirement-modal").classList.add("hidden");
+      await loadRequirements();
+    } catch (err) {
+      showAlert("保存需求失败：" + err.message);
+    }
+  });
+
+  document.getElementById("requirements-list").addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-req-action]");
+    if (!btn) return;
+    const action = btn.getAttribute("data-req-action");
+    const id = Number(btn.getAttribute("data-id"));
+    showAlert("");
+    try {
+      if (action === "edit") {
+        const req = requirements.find((r) => r.id === id);
+        if (req) openRequirementModal(req);
+      } else if (action === "del") {
+        if (!window.confirm("确认删除该需求记录？")) return;
+        await apiFetch(`/api/requirements/${id}`, { method: "DELETE" });
+        await loadRequirements();
+      }
+    } catch (err) {
+      showAlert("操作失败：" + err.message);
+    }
   });
 
   document.getElementById("provider-form").addEventListener("submit", async (e) => {
@@ -316,7 +495,7 @@
         await apiFetch("/api/ai/providers", { method: "POST", body: JSON.stringify(payload) });
       }
       document.getElementById("provider-modal").classList.add("hidden");
-      await loadAll();
+      await loadModels();
     } catch (err) {
       showAlert("保存通道失败：" + err.message);
     }
@@ -342,7 +521,7 @@
         await apiFetch("/api/ai/instances", { method: "POST", body: JSON.stringify(payload) });
       }
       document.getElementById("instance-modal").classList.add("hidden");
-      await loadAll();
+      await loadModels();
     } catch (err) {
       showAlert("保存实例失败：" + err.message);
     }
@@ -362,7 +541,7 @@
         document.getElementById("call-prompt").focus();
       } else if (action === "default-inst") {
         await apiFetch(`/api/ai/instances/${id}/default`, { method: "POST" });
-        await loadAll();
+        await loadModels();
       } else if (action === "toggle-inst") {
         const inst = instances.find((i) => i.id === id);
         if (!inst) return;
@@ -370,14 +549,14 @@
           method: "PUT",
           body: JSON.stringify({ enabled: !inst.enabled })
         });
-        await loadAll();
+        await loadModels();
       } else if (action === "edit-inst") {
         const inst = instances.find((i) => i.id === id);
         if (inst) openInstanceModal(inst);
       } else if (action === "del-inst") {
         if (!window.confirm("确认删除该模型实例？")) return;
         await apiFetch(`/api/ai/instances/${id}`, { method: "DELETE" });
-        await loadAll();
+        await loadModels();
       }
     } catch (err) {
       showAlert("操作失败：" + err.message);
@@ -401,11 +580,11 @@
           method: "PUT",
           body: JSON.stringify({ enabled: !prov.enabled })
         });
-        await loadAll();
+        await loadModels();
       } else if (action === "del-prov") {
         if (!window.confirm("确认删除该调用通道？")) return;
         await apiFetch(`/api/ai/providers/${id}`, { method: "DELETE" });
-        await loadAll();
+        await loadModels();
       }
     } catch (err) {
       showAlert("操作失败：" + err.message);
@@ -449,5 +628,10 @@
     }
   });
 
+  if (window.location.hash === "#models") {
+    switchTab("models");
+  } else {
+    switchTab("requirements");
+  }
   loadAll();
 })();

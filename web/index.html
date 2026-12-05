@@ -3,14 +3,20 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Baton · 模型调用配置与实例管理</title>
+  <title>Baton · 需求管理与模型调用控制台</title>
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
   <header class="topbar">
-    <div>
-      <h1>Baton 模型调用管理</h1>
-      <p class="subtitle">管理 AI 调用通道配置与可用模型实例（数据源：MySQL <code>baton</code> 库）</p>
+    <div class="topbar-left">
+      <div>
+        <h1>Baton 控制台</h1>
+        <p class="subtitle">需求固化追踪与 AI 模型调用管理（数据源：MySQL <code>baton</code> 库）</p>
+      </div>
+      <nav class="tab-nav">
+        <button type="button" class="tab-btn active" data-tab="requirements">需求管理</button>
+        <button type="button" class="tab-btn" data-tab="models">模型调用管理</button>
+      </nav>
     </div>
     <div class="topbar-actions">
       <button id="btn-refresh" class="btn">刷新数据</button>
@@ -20,95 +26,164 @@
   <main class="container">
     <div id="global-alert" class="alert hidden"></div>
 
-    <!-- 1. 模型调用实例管理 -->
-    <section class="panel">
-      <div class="panel-header">
-        <div>
-          <h2>模型调用实例</h2>
-          <p class="panel-desc">供系统直接按实例标识调用的具体模型列表；“就绪”表示通道已启用且鉴权/本机命令齐备。</p>
+    <!-- 页签一：需求管理 -->
+    <div id="tab-requirements" class="tab-pane">
+      <section class="panel">
+        <div class="panel-header">
+          <div>
+            <h2>需求记录列表</h2>
+            <p class="panel-desc">完整固化每次提出的原始需求描述、对齐后的澄清口径、执行状态与交付提交记录。</p>
+          </div>
+          <div class="panel-controls">
+            <select id="req-filter-status" class="filter-select">
+              <option value="">全部状态</option>
+              <option value="CAPTURED">已记录待确认 (CAPTURED)</option>
+              <option value="IN_PROGRESS">实施中 (IN_PROGRESS)</option>
+              <option value="COMPLETED">已完成 (COMPLETED)</option>
+              <option value="CANCELED">已取消 (CANCELED)</option>
+            </select>
+            <input type="text" id="req-filter-keyword" class="filter-input" placeholder="搜索编号 / 标题 / 需求原话..." />
+            <button id="btn-search-req" class="btn">查询</button>
+            <button id="btn-new-req" class="btn btn-primary">+ 新增需求</button>
+          </div>
         </div>
-        <div class="panel-controls">
-          <label class="checkbox-label">
-            <input type="checkbox" id="chk-only-available" />
-            <span>仅看当前就绪实例</span>
-          </label>
-          <button id="btn-new-instance" class="btn btn-primary">+ 新增模型实例</button>
-        </div>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>实例名称 / 标识</th>
-              <th>所属通道</th>
-              <th>目标模型 ID</th>
-              <th>可用状态</th>
-              <th>说明</th>
-              <th class="col-actions">操作</th>
-            </tr>
-          </thead>
-          <tbody id="instances-tbody"></tbody>
-        </table>
-      </div>
-    </section>
+        <div id="requirements-list" class="req-list"></div>
+      </section>
+    </div>
 
-    <!-- 2. 调用通道配置管理 -->
-    <section class="panel">
-      <div class="panel-header">
-        <div>
-          <h2>调用通道配置</h2>
-          <p class="panel-desc">管理底层连接协议、Base URL、API Key 或本机 CLI 命令路径；同一通道可挂载多个模型实例。</p>
+    <!-- 页签二：模型调用管理 -->
+    <div id="tab-models" class="tab-pane hidden">
+      <!-- 1. 模型调用实例管理 -->
+      <section class="panel">
+        <div class="panel-header">
+          <div>
+            <h2>模型调用实例</h2>
+            <p class="panel-desc">供系统直接按实例标识调用的具体模型列表；“就绪”表示通道已启用且鉴权/本机命令齐备。</p>
+          </div>
+          <div class="panel-controls">
+            <label class="checkbox-label">
+              <input type="checkbox" id="chk-only-available" />
+              <span>仅看当前就绪实例</span>
+            </label>
+            <button id="btn-new-instance" class="btn btn-primary">+ 新增模型实例</button>
+          </div>
         </div>
-        <div class="panel-controls">
-          <button id="btn-new-provider" class="btn btn-primary">+ 新增调用通道</button>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>实例名称 / 标识</th>
+                <th>所属通道</th>
+                <th>目标模型 ID</th>
+                <th>可用状态</th>
+                <th>说明</th>
+                <th class="col-actions">操作</th>
+              </tr>
+            </thead>
+            <tbody id="instances-tbody"></tbody>
+          </table>
         </div>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>通道名称 / 标识</th>
-              <th>协议类型</th>
-              <th>连接 / 命令配置</th>
-              <th>超时 / 参数</th>
-              <th>启用状态</th>
-              <th>说明</th>
-              <th class="col-actions">操作</th>
-            </tr>
-          </thead>
-          <tbody id="providers-tbody"></tbody>
-        </table>
-      </div>
-    </section>
+      </section>
 
-    <!-- 3. 在线单轮调用试跑 -->
-    <section class="panel" id="playground-section">
-      <div class="panel-header">
-        <div>
-          <h2>在线单轮试调</h2>
-          <p class="panel-desc">选择已就绪的模型实例发送单轮 Prompt，实时验证通道配置与模型响应。</p>
+      <!-- 2. 调用通道配置管理 -->
+      <section class="panel">
+        <div class="panel-header">
+          <div>
+            <h2>调用通道配置</h2>
+            <p class="panel-desc">管理底层连接协议、Base URL、API Key 或本机 CLI 命令路径；同一通道可挂载多个模型实例。</p>
+          </div>
+          <div class="panel-controls">
+            <button id="btn-new-provider" class="btn btn-primary">+ 新增调用通道</button>
+          </div>
         </div>
-      </div>
-      <form id="call-form" class="call-form">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>通道名称 / 标识</th>
+                <th>协议类型</th>
+                <th>连接 / 命令配置</th>
+                <th>超时 / 参数</th>
+                <th>启用状态</th>
+                <th>说明</th>
+                <th class="col-actions">操作</th>
+              </tr>
+            </thead>
+            <tbody id="providers-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 3. 在线单轮调用试跑 -->
+      <section class="panel" id="playground-section">
+        <div class="panel-header">
+          <div>
+            <h2>在线单轮试调</h2>
+            <p class="panel-desc">选择已就绪的模型实例发送单轮 Prompt，实时验证通道配置与模型响应。</p>
+          </div>
+        </div>
+        <form id="call-form" class="call-form">
+          <div class="form-row">
+            <label for="call-instance-select">调用实例</label>
+            <select id="call-instance-select"></select>
+          </div>
+          <div class="form-row">
+            <label for="call-prompt">Prompt</label>
+            <textarea id="call-prompt" rows="3" placeholder="输入测试内容，例如：用一句话介绍你自己"></textarea>
+          </div>
+          <div class="form-actions">
+            <button type="submit" id="btn-send-call" class="btn btn-primary">发送调用</button>
+            <span id="call-status" class="muted-note"></span>
+          </div>
+        </form>
+        <div id="call-result-box" class="result-box hidden">
+          <div id="call-result-meta" class="result-meta"></div>
+          <pre id="call-result-text" class="result-text"></pre>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- 需求新增/编辑弹窗 -->
+  <div id="requirement-modal" class="modal-backdrop hidden">
+    <div class="modal modal-wide">
+      <h3 id="req-modal-title">新增需求记录</h3>
+      <form id="requirement-form">
+        <input type="hidden" id="req-id" />
+        <div class="grid-2">
+          <div class="form-row">
+            <label for="req-title">需求标题（留空则自动根据原话首行提炼）</label>
+            <input type="text" id="req-title" placeholder="一句话概括需求目标" />
+          </div>
+          <div class="form-row">
+            <label for="req-status">当前状态 *</label>
+            <select id="req-status">
+              <option value="CAPTURED">CAPTURED (已记录待确认)</option>
+              <option value="IN_PROGRESS">IN_PROGRESS (实施中)</option>
+              <option value="COMPLETED">COMPLETED (已完成)</option>
+              <option value="CANCELED">CANCELED (已取消)</option>
+            </select>
+          </div>
+        </div>
         <div class="form-row">
-          <label for="call-instance-select">调用实例</label>
-          <select id="call-instance-select"></select>
+          <label for="req-raw">原始需求描述全文 (rawDescription) *</label>
+          <textarea id="req-raw" rows="4" required placeholder="完整记录提出的原始需求描述..."></textarea>
         </div>
         <div class="form-row">
-          <label for="call-prompt">Prompt</label>
-          <textarea id="call-prompt" rows="3" placeholder="输入测试内容，例如：用一句话介绍你自己"></textarea>
+          <label for="req-spec">澄清确认后的实施口径 (clarifiedSpec)</label>
+          <textarea id="req-spec" rows="3" placeholder="记录问答澄清或方案确认后的具体范围与约定..."></textarea>
         </div>
-        <div class="form-actions">
-          <button type="submit" id="btn-send-call" class="btn btn-primary">发送调用</button>
-          <span id="call-status" class="muted-note"></span>
+        <div class="form-row">
+          <label for="req-delivery">交付摘要 / Git Commit</label>
+          <input type="text" id="req-delivery" placeholder="如：已完成功能验证与提交（Commit: xxxxxxx）" />
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn" data-close="requirement-modal">取消</button>
+          <button type="submit" class="btn btn-primary">保存需求</button>
         </div>
       </form>
-      <div id="call-result-box" class="result-box hidden">
-        <div id="call-result-meta" class="result-meta"></div>
-        <pre id="call-result-text" class="result-text"></pre>
-      </div>
-    </section>
-  </main>
+    </div>
+  </div>
 
   <!-- 通道配置弹窗 -->
   <div id="provider-modal" class="modal-backdrop hidden">

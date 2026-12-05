@@ -31,3 +31,19 @@ CREATE TABLE IF NOT EXISTS ai_model_instance (
     CONSTRAINT uk_ai_model_instance_key UNIQUE (instance_key),
     CONSTRAINT fk_ai_instance_provider FOREIGN KEY (provider_config_id) REFERENCES ai_provider_config (id) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='AI可用模型调用实例表';
+
+CREATE TABLE IF NOT EXISTS requirement (
+    id BIGINT NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+    req_code VARCHAR(32) NOT NULL COMMENT '易读需求编号(如 REQ-20261205-001)',
+    title VARCHAR(200) NOT NULL COMMENT '一句话需求标题',
+    raw_description TEXT NOT NULL COMMENT '用户提出的原始需求描述全文',
+    clarified_spec TEXT NULL COMMENT '澄清确认后的明确实施口径',
+    status VARCHAR(32) NOT NULL DEFAULT 'CAPTURED' COMMENT '状态: CAPTURED | IN_PROGRESS | COMPLETED | CANCELED',
+    source VARCHAR(32) NOT NULL DEFAULT 'AI_CHAT' COMMENT '来源: AI_CHAT | WEB_UI | API',
+    conversation_id VARCHAR(64) NULL COMMENT '关联会话ID',
+    delivery_note VARCHAR(512) NULL COMMENT '交付摘要及Git Commit记录',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '提出时间',
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '最后更新时间',
+    PRIMARY KEY (id),
+    CONSTRAINT uk_requirement_code UNIQUE (req_code)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='需求管理表';

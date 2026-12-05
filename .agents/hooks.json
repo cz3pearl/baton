@@ -1,0 +1,11 @@
+{
+  "baton-requirement-tracker": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "/usr/bin/python3 ./hooks/remind_requirement.py",
+        "timeout": 5
+      }
+    ]
+  }
+}
