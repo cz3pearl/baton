@@ -149,13 +149,66 @@ class AiControllerTests {
     }
 
     @Test
-    void callingUnavailableInstanceReturnsBadGatewayWithReason() throws Exception {
+    void callingUnavailableInstanceReturnsBadGatewayWithReasonAndPersistsFailedCallLog() throws Exception {
         mockMvc.perform(post("/api/ai/call")
+                        .header(ApiRequestLoggingFilter.REQUEST_ID_HEADER, "req-call-fail-01")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"instanceKey":"gemini-http-carbon","prompt":"Hello"}
+                                {"instanceKey":"gemini-http-carbon","prompt":"Hello fail test"}
                                 """))
                 .andExpect(status().isBadGateway())
+                .andExpect(jsonPath("$.error").exists());
+
+        mockMvc.perform(get("/api/ai/call-logs")
+                        .param("status", "FAILED")
+                        .param("instanceKey", "gemini-http-carbon"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].requestId").value("req-call-fail-01"))
+                .andExpect(jsonPath("$[0].instanceKey").value("gemini-http-carbon"))
+                .andExpect(jsonPath("$[0].providerType").value("gemini"))
+                .andExpect(jsonPath("$[0].status").value("FAILED"))
+                .andExpect(jsonPath("$[0].prompt").value("Hello fail test"))
+                .andExpect(jsonPath("$[0].errorMessage").exists());
+    }
+
+    @Test
+    void successfulCallPersistsFullPromptReplyAndSupportsQueryByIdAndFilters() throws Exception {
+        when(cliExecutor.execute(any(), any(), any()))
+                .thenReturn(new CliResult(0, """
+                        {"status":"SUCCESS","response":"Full reply content from model\\n"}
+                        """, ""));
+
+        mockMvc.perform(post("/api/ai/call")
+                        .header(ApiRequestLoggingFilter.REQUEST_ID_HEADER, "req-call-ok-01")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"instanceKey":"agy-gemini-4-carbon-high","prompt":"Explain Baton workflow"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.reply").value("Full reply content from model"));
+
+        String logsJson = mockMvc.perform(get("/api/ai/call-logs")
+                        .param("status", "SUCCESS")
+                        .param("instanceKey", "agy-gemini-4-carbon-high")
+                        .param("limit", "10"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].requestId").value("req-call-ok-01"))
+                .andExpect(jsonPath("$[0].instanceKey").value("agy-gemini-4-carbon-high"))
+                .andExpect(jsonPath("$[0].providerType").value("agy-cli"))
+                .andExpect(jsonPath("$[0].modelId").value("gemini-4-carbon-high"))
+                .andExpect(jsonPath("$[0].prompt").value("Explain Baton workflow"))
+                .andExpect(jsonPath("$[0].reply").value("Full reply content from model"))
+                .andExpect(jsonPath("$[0].status").value("SUCCESS"))
+                .andReturn().getResponse().getContentAsString();
+
+        long logId = objectMapper.readTree(logsJson).get(0).path("id").asLong();
+        mockMvc.perform(get("/api/ai/call-logs/{id}", logId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(logId))
+                .andExpect(jsonPath("$.reply").value("Full reply content from model"));
+
+        mockMvc.perform(get("/api/ai/call-logs").param("status", "UNKNOWN"))
+                .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error").exists());
     }
 }

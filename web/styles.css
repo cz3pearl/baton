@@ -308,6 +308,29 @@ tbody tr:hover {
   color: var(--off-text);
 }
 
+.badge-danger {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.call-log-details {
+  margin-top: 8px;
+}
+
+.call-log-details summary {
+  cursor: pointer;
+  color: var(--primary);
+  font-size: 12.5px;
+  font-weight: 500;
+  user-select: none;
+}
+
+.call-log-error {
+  background: #fef2f2;
+  border-left-color: var(--danger);
+  color: #991b1b;
+}
+
 .badge-default {
   background: var(--info-bg);
   color: var(--info-text);

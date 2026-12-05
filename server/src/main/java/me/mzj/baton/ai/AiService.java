@@ -2,6 +2,9 @@ package me.mzj.baton.ai;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Duration;
+import java.util.List;
+import java.util.Locale;
+import java.util.NoSuchElementException;
 import me.mzj.baton.ai.AiConfigManagementService.AvailabilityStatus;
 import me.mzj.baton.ai.cli.AgyCliClient;
 import me.mzj.baton.ai.cli.ClaudeCliClient;
@@ -13,21 +16,31 @@ import me.mzj.baton.ai.http.AnthropicHttpClient;
 import me.mzj.baton.ai.http.GeminiHttpClient;
 import me.mzj.baton.ai.http.HttpJsonSupport;
 import me.mzj.baton.ai.http.OpenAiHttpClient;
+import me.mzj.baton.ai.model.AiCallLogEntity;
 import me.mzj.baton.ai.model.ModelInstanceEntity;
 import me.mzj.baton.ai.model.ProviderConfigEntity;
+import me.mzj.baton.ai.repository.AiCallLogRepository;
 import me.mzj.baton.ai.repository.ModelInstanceRepository;
 import me.mzj.baton.ai.repository.ProviderConfigRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.stereotype.Service;
 
 @Service
 public class AiService {
 
+    public static final String STATUS_SUCCESS = "SUCCESS";
+    public static final String STATUS_FAILED = "FAILED";
+    private static final String MDC_REQUEST_ID_KEY = "requestId";
+    private static final int DEFAULT_LOG_LIMIT = 50;
+    private static final int MAX_LOG_LIMIT = 200;
+
     private static final Logger log = LoggerFactory.getLogger(AiService.class);
 
     private final ProviderConfigRepository providerRepository;
     private final ModelInstanceRepository instanceRepository;
+    private final AiCallLogRepository callLogRepository;
     private final AiConfigManagementService managementService;
     private final HttpJsonSupport httpJsonSupport;
     private final CliExecutor cliExecutor;
@@ -36,12 +49,14 @@ public class AiService {
     public AiService(
             ProviderConfigRepository providerRepository,
             ModelInstanceRepository instanceRepository,
+            AiCallLogRepository callLogRepository,
             AiConfigManagementService managementService,
             HttpJsonSupport httpJsonSupport,
             CliExecutor cliExecutor,
             ObjectMapper objectMapper) {
         this.providerRepository = providerRepository;
         this.instanceRepository = instanceRepository;
+        this.callLogRepository = callLogRepository;
         this.managementService = managementService;
         this.httpJsonSupport = httpJsonSupport;
         this.cliExecutor = cliExecutor;
@@ -73,10 +88,31 @@ public class AiService {
         return callProviderWithMetadata(provider, model, prompt).reply();
     }
 
+    public List<AiCallLogEntity> listCallLogs(String status, String instanceKey, Integer limit) {
+        String normalizedStatus = null;
+        if (status != null && !status.isBlank()) {
+            normalizedStatus = status.trim().toUpperCase(Locale.ROOT);
+            if (!STATUS_SUCCESS.equals(normalizedStatus) && !STATUS_FAILED.equals(normalizedStatus)) {
+                throw new IllegalArgumentException("不支持的调用状态筛选: " + status);
+            }
+        }
+        int effectiveLimit = (limit == null) ? DEFAULT_LOG_LIMIT : Math.max(1, Math.min(limit, MAX_LOG_LIMIT));
+        return callLogRepository.findRecent(normalizedStatus, instanceKey, effectiveLimit);
+    }
+
+    public AiCallLogEntity getCallLog(Long id) {
+        return callLogRepository.findById(id)
+                .orElseThrow(() -> new NoSuchElementException("AI call log not found: " + id));
+    }
+
     public AiCallResult callDefaultWithMetadata(String prompt) {
         validatePrompt(prompt);
         ModelInstanceEntity instance = instanceRepository.findDefaultInstance()
-                .orElseThrow(() -> new AiException("尚未配置系统默认模型调用实例"));
+                .orElseGet(() -> {
+                    String msg = "尚未配置系统默认模型调用实例";
+                    persistCallLog(null, null, null, prompt, null, STATUS_FAILED, msg, 0L);
+                    throw new AiException(msg);
+                });
         return executeInstance(instance, prompt);
     }
 
@@ -85,8 +121,13 @@ public class AiService {
         if (instanceKey == null || instanceKey.isBlank()) {
             throw new IllegalArgumentException("instanceKey must not be blank");
         }
-        ModelInstanceEntity instance = instanceRepository.findByInstanceKey(instanceKey.trim())
-                .orElseThrow(() -> new IllegalArgumentException("未找到模型调用实例: " + instanceKey));
+        String trimmedKey = instanceKey.trim();
+        ModelInstanceEntity instance = instanceRepository.findByInstanceKey(trimmedKey)
+                .orElseGet(() -> {
+                    String msg = "未找到模型调用实例: " + trimmedKey;
+                    persistCallLog(trimmedKey, null, null, prompt, null, STATUS_FAILED, msg, 0L);
+                    throw new IllegalArgumentException(msg);
+                });
         return executeInstance(instance, prompt);
     }
 
@@ -95,53 +136,102 @@ public class AiService {
             throw new IllegalArgumentException("AI provider must not be null");
         }
         validatePrompt(prompt);
-        ProviderConfigEntity providerConfig = providerRepository.findFirstEnabledByType(provider)
-                .orElseGet(() -> providerRepository.findAll().stream()
-                        .filter(p -> p.providerType() == provider)
-                        .findFirst()
-                        .orElseThrow(() -> new AiException("数据库中未配置通道: " + provider.code())));
 
-        if (!providerConfig.enabled()) {
-            throw new AiException("通道 [" + providerConfig.name() + "] 当前未启用");
-        }
-
-        AiClient client = buildClient(providerConfig, model);
-        String effectiveModel = client.resolveModel(model);
-        log.info("Invoking AI provider={} model={} promptLen={}",
-                provider.code(), effectiveModel, prompt.length());
         long startNs = System.nanoTime();
-        String reply = client.call(prompt, model);
-        long durationMs = (System.nanoTime() - startNs) / 1_000_000L;
-        log.info("Completed AI provider={} model={} durationMs={} replyLen={}",
-                provider.code(), effectiveModel, durationMs, reply.length());
-        return new AiCallResult(null, provider, effectiveModel, durationMs, reply);
+        String effectiveModel = model;
+        try {
+            ProviderConfigEntity providerConfig = providerRepository.findFirstEnabledByType(provider)
+                    .orElseGet(() -> providerRepository.findAll().stream()
+                            .filter(p -> p.providerType() == provider)
+                            .findFirst()
+                            .orElseThrow(() -> new AiException("数据库中未配置通道: " + provider.code())));
+
+            if (!providerConfig.enabled()) {
+                throw new AiException("通道 [" + providerConfig.name() + "] 当前未启用");
+            }
+
+            AiClient client = buildClient(providerConfig, model);
+            effectiveModel = client.resolveModel(model);
+            log.info("Invoking AI provider={} model={} promptLen={}",
+                    provider.code(), effectiveModel, prompt.length());
+            String reply = client.call(prompt, model);
+            long durationMs = (System.nanoTime() - startNs) / 1_000_000L;
+            log.info("Completed AI provider={} model={} durationMs={} replyLen={}",
+                    provider.code(), effectiveModel, durationMs, reply.length());
+            persistCallLog(null, provider.code(), effectiveModel, prompt, reply, STATUS_SUCCESS, null, durationMs);
+            return new AiCallResult(null, provider, effectiveModel, durationMs, reply);
+        } catch (RuntimeException ex) {
+            long durationMs = (System.nanoTime() - startNs) / 1_000_000L;
+            persistCallLog(null, provider.code(), effectiveModel, prompt, null, STATUS_FAILED, ex.getMessage(), durationMs);
+            throw ex;
+        }
     }
 
     private AiCallResult executeInstance(ModelInstanceEntity instance, String prompt) {
-        ProviderConfigEntity providerConfig = providerRepository.findById(instance.providerConfigId())
-                .orElseThrow(() -> new AiException("实例关联的通道配置不存在: " + instance.providerConfigId()));
-
-        AvailabilityStatus status = managementService.evaluateAvailability(instance, providerConfig);
-        if (!status.available()) {
-            throw new AiException("模型实例 [" + instance.instanceKey() + "] 当前不可用: " + status.statusMessage());
-        }
-
-        AiClient client = buildClient(providerConfig, instance.modelId());
-        String effectiveModel = client.resolveModel(instance.modelId());
-        log.info("Invoking AI instance={} provider={} model={} promptLen={}",
-                instance.instanceKey(), providerConfig.providerType().code(), effectiveModel, prompt.length());
         long startNs = System.nanoTime();
-        String reply = client.call(prompt, instance.modelId());
-        long durationMs = (System.nanoTime() - startNs) / 1_000_000L;
-        log.info("Completed AI instance={} provider={} model={} durationMs={} replyLen={}",
-                instance.instanceKey(), providerConfig.providerType().code(), effectiveModel, durationMs, reply.length());
-        return new AiCallResult(
-                instance.instanceKey(),
-                providerConfig.providerType(),
-                effectiveModel,
-                durationMs,
-                reply
-        );
+        String providerType = null;
+        String effectiveModel = instance.modelId();
+        try {
+            ProviderConfigEntity providerConfig = providerRepository.findById(instance.providerConfigId())
+                    .orElseThrow(() -> new AiException("实例关联的通道配置不存在: " + instance.providerConfigId()));
+            providerType = providerConfig.providerType().code();
+
+            AvailabilityStatus status = managementService.evaluateAvailability(instance, providerConfig);
+            if (!status.available()) {
+                throw new AiException("模型实例 [" + instance.instanceKey() + "] 当前不可用: " + status.statusMessage());
+            }
+
+            AiClient client = buildClient(providerConfig, instance.modelId());
+            effectiveModel = client.resolveModel(instance.modelId());
+            log.info("Invoking AI instance={} provider={} model={} promptLen={}",
+                    instance.instanceKey(), providerType, effectiveModel, prompt.length());
+            String reply = client.call(prompt, instance.modelId());
+            long durationMs = (System.nanoTime() - startNs) / 1_000_000L;
+            log.info("Completed AI instance={} provider={} model={} durationMs={} replyLen={}",
+                    instance.instanceKey(), providerType, effectiveModel, durationMs, reply.length());
+            persistCallLog(instance.instanceKey(), providerType, effectiveModel, prompt, reply, STATUS_SUCCESS, null, durationMs);
+            return new AiCallResult(
+                    instance.instanceKey(),
+                    providerConfig.providerType(),
+                    effectiveModel,
+                    durationMs,
+                    reply
+            );
+        } catch (RuntimeException ex) {
+            long durationMs = (System.nanoTime() - startNs) / 1_000_000L;
+            persistCallLog(instance.instanceKey(), providerType, effectiveModel, prompt, null, STATUS_FAILED, ex.getMessage(), durationMs);
+            throw ex;
+        }
+    }
+
+    private void persistCallLog(
+            String instanceKey,
+            String providerType,
+            String modelId,
+            String prompt,
+            String reply,
+            String status,
+            String errorMessage,
+            long durationMs) {
+        try {
+            String requestId = MDC.get(MDC_REQUEST_ID_KEY);
+            callLogRepository.insert(new AiCallLogEntity(
+                    null,
+                    requestId,
+                    instanceKey,
+                    providerType,
+                    modelId,
+                    prompt,
+                    reply,
+                    status,
+                    errorMessage,
+                    durationMs,
+                    null
+            ));
+        } catch (Exception ex) {
+            log.error("Failed to persist AI call log (instance={} provider={} status={}): {}",
+                    instanceKey, providerType, status, ex.getMessage(), ex);
+        }
     }
 
     private AiClient buildClient(ProviderConfigEntity config, String fallbackModel) {

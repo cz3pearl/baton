@@ -47,3 +47,21 @@ CREATE TABLE IF NOT EXISTS requirement (
     PRIMARY KEY (id),
     CONSTRAINT uk_requirement_code UNIQUE (req_code)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='需求管理表';
+
+CREATE TABLE IF NOT EXISTS ai_call_log (
+    id BIGINT NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+    request_id VARCHAR(64) NULL COMMENT '关联HTTP请求追踪ID(MDC requestId)',
+    instance_key VARCHAR(64) NULL COMMENT '模型调用实例标识(按通道直调时可为空)',
+    provider_type VARCHAR(32) NULL COMMENT '通道协议类型',
+    model_id VARCHAR(128) NULL COMMENT '实际调用的模型标识',
+    prompt LONGTEXT NOT NULL COMMENT '完整提示词全文',
+    reply LONGTEXT NULL COMMENT '模型回复全文(失败时为空)',
+    status VARCHAR(16) NOT NULL COMMENT '调用状态: SUCCESS | FAILED',
+    error_message TEXT NULL COMMENT '失败时的错误信息',
+    duration_ms BIGINT NOT NULL DEFAULT 0 COMMENT '调用耗时(毫秒)',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '调用时间',
+    PRIMARY KEY (id),
+    INDEX idx_ai_call_log_created_at (created_at),
+    INDEX idx_ai_call_log_status (status),
+    INDEX idx_ai_call_log_instance_key (instance_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='AI模型调用记录表';

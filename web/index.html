@@ -141,6 +141,28 @@
           <pre id="call-result-text" class="result-text"></pre>
         </div>
       </section>
+
+      <!-- 4. 模型调用历史记录 -->
+      <section class="panel" id="call-logs-section">
+        <div class="panel-header">
+          <div>
+            <h2>模型调用记录</h2>
+            <p class="panel-desc">持久化记录系统发起的全部模型调用（含完整 Prompt、回复全文、失败原因、耗时及请求追踪 ID）。</p>
+          </div>
+          <div class="panel-controls">
+            <select id="call-log-filter-status" class="filter-select">
+              <option value="">全部状态</option>
+              <option value="SUCCESS">成功 (SUCCESS)</option>
+              <option value="FAILED">失败 (FAILED)</option>
+            </select>
+            <select id="call-log-filter-instance" class="filter-select">
+              <option value="">全部实例</option>
+            </select>
+            <button id="btn-refresh-call-logs" class="btn">刷新记录</button>
+          </div>
+        </div>
+        <div id="call-logs-list" class="req-list"></div>
+      </section>
     </div>
   </main>
 

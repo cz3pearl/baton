@@ -7,6 +7,7 @@ import me.mzj.baton.ai.AiConfigManagementService.ProviderUpsertCommand;
 import me.mzj.baton.ai.AiProvider;
 import me.mzj.baton.ai.AiService;
 import me.mzj.baton.ai.AiService.AiCallResult;
+import me.mzj.baton.ai.model.AiCallLogEntity;
 import me.mzj.baton.ai.model.ModelInstanceView;
 import me.mzj.baton.ai.model.ProviderConfigView;
 import org.springframework.http.HttpStatus;
@@ -113,5 +114,18 @@ public class AiController {
             result = aiService.callDefaultWithMetadata(request.prompt());
         }
         return AiCallResponse.fromResult(result);
+    }
+
+    @GetMapping("/call-logs")
+    public List<AiCallLogEntity> listCallLogs(
+            @RequestParam(name = "status", required = false) String status,
+            @RequestParam(name = "instanceKey", required = false) String instanceKey,
+            @RequestParam(name = "limit", required = false) Integer limit) {
+        return aiService.listCallLogs(status, instanceKey, limit);
+    }
+
+    @GetMapping("/call-logs/{id}")
+    public AiCallLogEntity getCallLog(@PathVariable Long id) {
+        return aiService.getCallLog(id);
     }
 }
