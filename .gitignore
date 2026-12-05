@@ -2,6 +2,7 @@
 **/target/
 **/logs/
 *.log
+*.pid
 
 # IDE & OS files
 .idea/
