@@ -17,10 +17,14 @@ import me.mzj.baton.ai.model.ModelInstanceEntity;
 import me.mzj.baton.ai.model.ProviderConfigEntity;
 import me.mzj.baton.ai.repository.ModelInstanceRepository;
 import me.mzj.baton.ai.repository.ProviderConfigRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 @Service
 public class AiService {
+
+    private static final Logger log = LoggerFactory.getLogger(AiService.class);
 
     private final ProviderConfigRepository providerRepository;
     private final ModelInstanceRepository instanceRepository;
@@ -103,9 +107,13 @@ public class AiService {
 
         AiClient client = buildClient(providerConfig, model);
         String effectiveModel = client.resolveModel(model);
+        log.info("Invoking AI provider={} model={} promptLen={}",
+                provider.code(), effectiveModel, prompt.length());
         long startNs = System.nanoTime();
         String reply = client.call(prompt, model);
         long durationMs = (System.nanoTime() - startNs) / 1_000_000L;
+        log.info("Completed AI provider={} model={} durationMs={} replyLen={}",
+                provider.code(), effectiveModel, durationMs, reply.length());
         return new AiCallResult(null, provider, effectiveModel, durationMs, reply);
     }
 
@@ -120,9 +128,13 @@ public class AiService {
 
         AiClient client = buildClient(providerConfig, instance.modelId());
         String effectiveModel = client.resolveModel(instance.modelId());
+        log.info("Invoking AI instance={} provider={} model={} promptLen={}",
+                instance.instanceKey(), providerConfig.providerType().code(), effectiveModel, prompt.length());
         long startNs = System.nanoTime();
         String reply = client.call(prompt, instance.modelId());
         long durationMs = (System.nanoTime() - startNs) / 1_000_000L;
+        log.info("Completed AI instance={} provider={} model={} durationMs={} replyLen={}",
+                instance.instanceKey(), providerConfig.providerType().code(), effectiveModel, durationMs, reply.length());
         return new AiCallResult(
                 instance.instanceKey(),
                 providerConfig.providerType(),

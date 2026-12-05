@@ -1,21 +1,16 @@
 package me.mzj.baton.web;
 
 import java.util.List;
-import java.util.Map;
-import java.util.NoSuchElementException;
 import me.mzj.baton.ai.AiConfigManagementService;
 import me.mzj.baton.ai.AiConfigManagementService.InstanceUpsertCommand;
 import me.mzj.baton.ai.AiConfigManagementService.ProviderUpsertCommand;
-import me.mzj.baton.ai.AiException;
 import me.mzj.baton.ai.AiProvider;
 import me.mzj.baton.ai.AiService;
 import me.mzj.baton.ai.AiService.AiCallResult;
 import me.mzj.baton.ai.model.ModelInstanceView;
 import me.mzj.baton.ai.model.ProviderConfigView;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
-import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -118,20 +113,5 @@ public class AiController {
             result = aiService.callDefaultWithMetadata(request.prompt());
         }
         return AiCallResponse.fromResult(result);
-    }
-
-    @ExceptionHandler(IllegalArgumentException.class)
-    public ResponseEntity<Map<String, String>> handleBadRequest(IllegalArgumentException ex) {
-        return ResponseEntity.badRequest().body(Map.of("error", ex.getMessage()));
-    }
-
-    @ExceptionHandler(NoSuchElementException.class)
-    public ResponseEntity<Map<String, String>> handleNotFound(NoSuchElementException ex) {
-        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", ex.getMessage()));
-    }
-
-    @ExceptionHandler(AiException.class)
-    public ResponseEntity<Map<String, String>> handleAiFailure(AiException ex) {
-        return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(Map.of("error", ex.getMessage()));
     }
 }

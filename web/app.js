@@ -70,7 +70,13 @@
       data = { error: text };
     }
     if (!resp.ok) {
-      throw new Error((data && data.error) || `HTTP ${resp.status}`);
+      const method = options.method || "GET";
+      const rawErr = data && data.error;
+      const detail =
+        rawErr && rawErr !== "Not Found"
+          ? rawErr
+          : `${method} ${path} -> HTTP ${resp.status}${rawErr ? " (" + rawErr + ")" : ""}`;
+      throw new Error(detail);
     }
     return data;
   }

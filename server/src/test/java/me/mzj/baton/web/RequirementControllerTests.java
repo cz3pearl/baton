@@ -102,4 +102,11 @@ class RequirementControllerTests {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error").exists());
     }
+
+    @Test
+    void unmappedApiRouteReturnsStructuredNotFoundWithPath() throws Exception {
+        mockMvc.perform(get("/api/unknown-endpoint"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error").value("Not Found: /api/unknown-endpoint"));
+    }
 }

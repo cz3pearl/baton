@@ -5,11 +5,15 @@ import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.regex.Pattern;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class RequirementService {
+
+    private static final Logger log = LoggerFactory.getLogger(RequirementService.class);
 
     private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.BASIC_ISO_DATE;
     private static final Pattern REQ_CODE_PATTERN = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9_-]{1,31}$");
@@ -111,6 +115,8 @@ public class RequirementService {
                 null
         );
         Long id = repository.insert(entity);
+        log.info("Created requirement code={} source={} status={} title={}",
+                reqCode, source, status, title);
         return getById(id);
     }
 
@@ -128,8 +134,9 @@ public class RequirementService {
 
     @Transactional
     public void deleteRequirement(Long id) {
-        getById(id);
+        RequirementEntity existing = getById(id);
         repository.deleteById(id);
+        log.info("Deleted requirement id={} code={}", id, existing.reqCode());
     }
 
     private RequirementEntity applyUpdate(RequirementEntity existing, UpdateRequirementCommand cmd) {
@@ -185,6 +192,8 @@ public class RequirementService {
                 existing.updatedAt()
         );
         repository.update(updated);
+        log.info("Updated requirement code={} status={} deliveryNotePresent={}",
+                existing.reqCode(), status, deliveryNote != null);
         return getById(existing.id());
     }
 

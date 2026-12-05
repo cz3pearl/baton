@@ -20,11 +20,15 @@ import me.mzj.baton.ai.model.ProviderConfigEntity;
 import me.mzj.baton.ai.model.ProviderConfigView;
 import me.mzj.baton.ai.repository.ModelInstanceRepository;
 import me.mzj.baton.ai.repository.ProviderConfigRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class AiConfigManagementService {
+
+    private static final Logger log = LoggerFactory.getLogger(AiConfigManagementService.class);
 
     private static final Pattern KEY_PATTERN = Pattern.compile("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$");
 
@@ -91,6 +95,8 @@ public class AiConfigManagementService {
         AiProvider type = AiProvider.fromValue(cmd.providerType());
         ProviderConfigEntity toSave = buildProviderEntity(null, key, type, cmd, null);
         Long id = providerRepository.insert(toSave);
+        log.info("Created AI provider config id={} key={} type={} enabled={}",
+                id, key, type.code(), toSave.enabled());
         return ProviderConfigView.fromEntity(getProviderEntity(id));
     }
 
@@ -115,17 +121,20 @@ public class AiConfigManagementService {
 
         ProviderConfigEntity updated = buildProviderEntity(id, key, type, cmd, existing);
         providerRepository.update(updated);
+        log.info("Updated AI provider config id={} key={} type={} enabled={} hasApiKey={}",
+                id, key, type.code(), updated.enabled(), updated.hasApiKey());
         return ProviderConfigView.fromEntity(getProviderEntity(id));
     }
 
     @Transactional
     public void deleteProvider(Long id) {
-        getProviderEntity(id);
+        ProviderConfigEntity existing = getProviderEntity(id);
         long refCount = instanceRepository.countByProviderConfigId(id);
         if (refCount > 0) {
             throw new IllegalArgumentException("该通道下仍有关联的 " + refCount + " 个模型实例，请先删除或调整关联实例");
         }
         providerRepository.deleteById(id);
+        log.info("Deleted AI provider config id={} key={}", id, existing.configKey());
     }
 
     public List<ModelInstanceView> listInstances(boolean onlyAvailable) {
@@ -193,6 +202,8 @@ public class AiConfigManagementService {
                 null
         );
         Long id = instanceRepository.insert(entity);
+        log.info("Created AI model instance id={} key={} model={} enabled={} default={}",
+                id, key, modelId, enabled, makeDefault);
         return getInstanceView(id);
     }
 
@@ -245,6 +256,8 @@ public class AiConfigManagementService {
                 existing.updatedAt()
         );
         instanceRepository.update(updated);
+        log.info("Updated AI model instance id={} key={} model={} enabled={} default={}",
+                id, key, modelId, enabled, makeDefault);
         return getInstanceView(id);
     }
 
@@ -255,13 +268,15 @@ public class AiConfigManagementService {
         ensureCanBeDefault(instance.enabled(), provider);
         instanceRepository.clearAllDefaults();
         instanceRepository.setDefaultById(id);
+        log.info("Switched default AI model instance to id={} key={}", id, instance.instanceKey());
         return getInstanceView(id);
     }
 
     @Transactional
     public void deleteInstance(Long id) {
-        getInstanceEntity(id);
+        ModelInstanceEntity existing = getInstanceEntity(id);
         instanceRepository.deleteById(id);
+        log.info("Deleted AI model instance id={} key={}", id, existing.instanceKey());
     }
 
     public AvailabilityStatus evaluateAvailability(ModelInstanceEntity instance, ProviderConfigEntity provider) {
