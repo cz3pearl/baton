@@ -27,7 +27,9 @@
     API: "接口录入"
   };
 
+  const AI_SUBTABS = new Set(["providers", "instances", "playground", "call-logs"]);
   let activeTab = "requirements";
+  let activeAiSubtab = "providers";
   let requirements = [];
   let providers = [];
   let instances = [];
@@ -82,14 +84,34 @@
     return data;
   }
 
-  function switchTab(tabName) {
-    activeTab = tabName === "models" ? "models" : "requirements";
+  function switchAiSubtab(subtabName, updateHash = true) {
+    activeAiSubtab = AI_SUBTABS.has(subtabName) ? subtabName : "providers";
+    document.querySelectorAll(".subtab-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-subtab") === activeAiSubtab);
+    });
+    document.querySelectorAll(".subtab-pane").forEach((pane) => {
+      pane.classList.toggle("hidden", pane.id !== `subtab-${activeAiSubtab}`);
+    });
+    if (updateHash && activeTab === "ai-models") {
+      window.location.hash = `ai-models/${activeAiSubtab}`;
+    }
+    if (activeAiSubtab === "call-logs") {
+      loadCallLogs().catch((err) => showAlert("加载调用日志失败：" + err.message));
+    }
+  }
+
+  function switchTab(tabName, subtabName) {
+    activeTab = tabName === "ai-models" || tabName === "models" ? "ai-models" : "requirements";
     document.querySelectorAll(".tab-btn").forEach((btn) => {
       btn.classList.toggle("active", btn.getAttribute("data-tab") === activeTab);
     });
     document.getElementById("tab-requirements").classList.toggle("hidden", activeTab !== "requirements");
-    document.getElementById("tab-models").classList.toggle("hidden", activeTab !== "models");
-    window.location.hash = activeTab;
+    document.getElementById("tab-ai-models").classList.toggle("hidden", activeTab !== "ai-models");
+    if (activeTab === "ai-models") {
+      switchAiSubtab(subtabName || activeAiSubtab, true);
+    } else {
+      window.location.hash = "requirements";
+    }
   }
 
   async function loadRequirements() {
@@ -485,6 +507,10 @@
     btn.addEventListener("click", () => switchTab(btn.getAttribute("data-tab")));
   });
 
+  document.querySelectorAll(".subtab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => switchAiSubtab(btn.getAttribute("data-subtab")));
+  });
+
   document.getElementById("btn-refresh").addEventListener("click", loadAll);
   document.getElementById("btn-search-req").addEventListener("click", () => {
     showAlert("");
@@ -640,7 +666,7 @@
       if (action === "try-inst") {
         const key = btn.getAttribute("data-key");
         renderCallSelector(key);
-        document.getElementById("playground-section").scrollIntoView({ behavior: "smooth" });
+        switchAiSubtab("playground");
         document.getElementById("call-prompt").focus();
       } else if (action === "default-inst") {
         await apiFetch(`/api/ai/instances/${id}/default`, { method: "POST" });
@@ -732,8 +758,11 @@
     }
   });
 
-  if (window.location.hash === "#models") {
-    switchTab("models");
+  const initialHash = window.location.hash.replace(/^#/, "");
+  if (initialHash === "models" || initialHash === "ai-models") {
+    switchTab("ai-models", "providers");
+  } else if (initialHash.startsWith("ai-models/")) {
+    switchTab("ai-models", initialHash.slice("ai-models/".length));
   } else {
     switchTab("requirements");
   }

@@ -15,7 +15,7 @@
       </div>
       <nav class="tab-nav">
         <button type="button" class="tab-btn active" data-tab="requirements">需求管理</button>
-        <button type="button" class="tab-btn" data-tab="models">模型调用管理</button>
+        <button type="button" class="tab-btn" data-tab="ai-models">AI模型</button>
       </nav>
     </div>
     <div class="topbar-actions">
@@ -51,13 +51,49 @@
       </section>
     </div>
 
-    <!-- 页签二：模型调用管理 -->
-    <div id="tab-models" class="tab-pane hidden">
-      <!-- 1. 模型调用实例管理 -->
-      <section class="panel">
+    <!-- 页签二：AI模型（二级子页签组织） -->
+    <div id="tab-ai-models" class="tab-pane hidden">
+      <nav class="subtab-nav" aria-label="AI模型子模块">
+        <button type="button" class="subtab-btn active" data-subtab="providers">模型配置</button>
+        <button type="button" class="subtab-btn" data-subtab="instances">模型实例</button>
+        <button type="button" class="subtab-btn" data-subtab="playground">在线试调</button>
+        <button type="button" class="subtab-btn" data-subtab="call-logs">调用日志</button>
+      </nav>
+
+      <!-- 1. 模型配置（调用通道配置） -->
+      <section class="panel subtab-pane" id="subtab-providers">
         <div class="panel-header">
           <div>
-            <h2>模型调用实例</h2>
+            <h2>模型配置（调用通道）</h2>
+            <p class="panel-desc">管理底层连接协议、Base URL、API Key 或本机 CLI 命令路径；同一通道可挂载多个模型实例。</p>
+          </div>
+          <div class="panel-controls">
+            <button id="btn-new-provider" class="btn btn-primary">+ 新增调用通道</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>通道名称 / 标识</th>
+                <th>协议类型</th>
+                <th>连接 / 命令配置</th>
+                <th>超时 / 参数</th>
+                <th>启用状态</th>
+                <th>说明</th>
+                <th class="col-actions">操作</th>
+              </tr>
+            </thead>
+            <tbody id="providers-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 2. 模型实例 -->
+      <section class="panel subtab-pane hidden" id="subtab-instances">
+        <div class="panel-header">
+          <div>
+            <h2>模型实例</h2>
             <p class="panel-desc">供系统直接按实例标识调用的具体模型列表；“就绪”表示通道已启用且鉴权/本机命令齐备。</p>
           </div>
           <div class="panel-controls">
@@ -85,40 +121,11 @@
         </div>
       </section>
 
-      <!-- 2. 调用通道配置管理 -->
-      <section class="panel">
+      <!-- 3. 在线试调 -->
+      <section class="panel subtab-pane hidden" id="subtab-playground">
         <div class="panel-header">
           <div>
-            <h2>调用通道配置</h2>
-            <p class="panel-desc">管理底层连接协议、Base URL、API Key 或本机 CLI 命令路径；同一通道可挂载多个模型实例。</p>
-          </div>
-          <div class="panel-controls">
-            <button id="btn-new-provider" class="btn btn-primary">+ 新增调用通道</button>
-          </div>
-        </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>通道名称 / 标识</th>
-                <th>协议类型</th>
-                <th>连接 / 命令配置</th>
-                <th>超时 / 参数</th>
-                <th>启用状态</th>
-                <th>说明</th>
-                <th class="col-actions">操作</th>
-              </tr>
-            </thead>
-            <tbody id="providers-tbody"></tbody>
-          </table>
-        </div>
-      </section>
-
-      <!-- 3. 在线单轮调用试跑 -->
-      <section class="panel" id="playground-section">
-        <div class="panel-header">
-          <div>
-            <h2>在线单轮试调</h2>
+            <h2>在线试调</h2>
             <p class="panel-desc">选择已就绪的模型实例发送单轮 Prompt，实时验证通道配置与模型响应。</p>
           </div>
         </div>
@@ -142,11 +149,11 @@
         </div>
       </section>
 
-      <!-- 4. 模型调用历史记录 -->
-      <section class="panel" id="call-logs-section">
+      <!-- 4. 调用日志 -->
+      <section class="panel subtab-pane hidden" id="subtab-call-logs">
         <div class="panel-header">
           <div>
-            <h2>模型调用记录</h2>
+            <h2>调用日志</h2>
             <p class="panel-desc">持久化记录系统发起的全部模型调用（含完整 Prompt、回复全文、失败原因、耗时及请求追踪 ID）。</p>
           </div>
           <div class="panel-controls">
