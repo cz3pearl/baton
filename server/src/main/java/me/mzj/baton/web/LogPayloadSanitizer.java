@@ -28,6 +28,8 @@ public class LogPayloadSanitizer {
             "passwd",
             "secret",
             "token",
+            "x-baton-token",
+            "baton_token",
             "accesstoken",
             "access_token",
             "refreshtoken",

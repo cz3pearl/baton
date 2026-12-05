@@ -302,6 +302,11 @@ public class AiConfigManagementService {
         String cmd = (provider.commandPath() != null && !provider.commandPath().isBlank())
                 ? provider.commandPath().trim()
                 : defaultCliCommand(provider.providerType());
+        try {
+            cmd = CliExecutor.validateCliCommandPath(provider.providerType(), cmd);
+        } catch (IllegalArgumentException ex) {
+            return new AvailabilityStatus(false, ex.getMessage());
+        }
         if (cliExecutor instanceof ProcessCliExecutor && !isCliExecutableFound(provider.providerType(), cmd)) {
             return new AvailabilityStatus(false, "本机未找到可执行命令: " + cmd);
         }
@@ -375,10 +380,10 @@ public class AiConfigManagementService {
             String rawCmd = cmd.commandPath() != null
                     ? trimToNull(cmd.commandPath())
                     : (existing != null ? existing.commandPath() : null);
-            commandPath = rawCmd != null ? rawCmd : defaultCliCommand(type);
-            if (commandPath.startsWith("-")) {
-                throw new IllegalArgumentException("无效的 CLI 命令路径: " + commandPath);
-            }
+            commandPath = CliExecutor.validateCliCommandPath(
+                    type,
+                    rawCmd != null ? rawCmd : defaultCliCommand(type)
+            );
         }
 
         int defaultTimeout = isHttp ? 120 : 180;

@@ -18,6 +18,7 @@ import urllib.parse
 import urllib.request
 
 DEFAULT_API_BASE = os.environ.get("BATON_API_BASE", "http://127.0.0.1:8080")
+API_TOKEN = os.environ.get("BATON_API_TOKEN", "").strip()
 DB_HOST = os.environ.get("BATON_DB_HOST", "127.0.0.1")
 DB_PORT = os.environ.get("BATON_DB_PORT", "3306")
 DB_USER = os.environ.get("BATON_DB_USERNAME", "root")
@@ -86,10 +87,13 @@ def run_mysql(sql: str) -> str:
 def try_http(method: str, path: str, payload=None):
     url = DEFAULT_API_BASE.rstrip("/") + path
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+    headers = {"Content-Type": "application/json"}
+    if API_TOKEN:
+        headers["Authorization"] = f"Bearer {API_TOKEN}"
     req = urllib.request.Request(
         url,
         data=data,
-        headers={"Content-Type": "application/json"},
+        headers=headers,
         method=method,
     )
     try:

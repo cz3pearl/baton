@@ -63,7 +63,7 @@ echo "正在优雅停止 Baton 服务 (PID: ${TARGET_PIDS})..."
 # shellcheck disable=SC2086
 kill ${TARGET_PIDS} 2>/dev/null || true
 
-MAX_WAIT_TICKS=30
+MAX_WAIT_TICKS="${STOP_TIMEOUT_TICKS:-70}"
 for ((i = 1; i <= MAX_WAIT_TICKS; i++)); do
   STILL_ALIVE=0
   for pid in ${TARGET_PIDS}; do

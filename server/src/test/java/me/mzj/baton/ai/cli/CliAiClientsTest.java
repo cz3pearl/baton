@@ -11,6 +11,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import me.mzj.baton.ai.AiException;
+import me.mzj.baton.ai.AiProvider;
 import me.mzj.baton.ai.cli.CliExecutor.CliResult;
 import me.mzj.baton.ai.config.BatonAiProperties.CliProviderProperties;
 import org.junit.jupiter.api.Test;
@@ -136,5 +137,43 @@ class CliAiClientsTest {
         assertThatThrownBy(() -> executor.execute(List.of("/bin/sleep", "5"), null, Duration.ofMillis(100)))
                 .isInstanceOf(AiException.class)
                 .hasMessageContaining("timed out");
+    }
+
+    @Test
+    void processCliExecutorTerminatesDescendantSubprocessesOnTimeout(@TempDir Path tempDir) throws Exception {
+        ProcessCliExecutor executor = new ProcessCliExecutor();
+        Path pidFile = tempDir.resolve("grandchild.pid");
+
+        assertThatThrownBy(() -> executor.execute(
+                List.of("/bin/sh", "-c", "/bin/sleep 30 & echo $! > " + pidFile + "; wait"),
+                null,
+                Duration.ofMillis(250)
+        ))
+                .isInstanceOf(AiException.class)
+                .hasMessageContaining("timed out");
+
+        assertThat(executor.activeProcessCount()).isZero();
+        if (Files.exists(pidFile)) {
+            long childPid = Long.parseLong(Files.readString(pidFile).trim());
+            ProcessHandle.of(childPid).ifPresent(handle -> assertThat(handle.isAlive()).isFalse());
+        }
+    }
+
+    @Test
+    void validateCliCommandPathEnforcesExpectedBinaryAndCanonicalAbsolutePath() {
+        assertThat(CliExecutor.validateCliCommandPath(AiProvider.AGY_CLI, "agy")).isEqualTo("agy");
+        assertThat(CliExecutor.validateCliCommandPath(AiProvider.AGY_CLI, "/Users/demo/.gemini/bin/agy"))
+                .isEqualTo("/Users/demo/.gemini/bin/agy");
+        assertThat(CliExecutor.validateCliCommandPath(AiProvider.CLAUDE_CLI, "/opt/homebrew/bin/claude"))
+                .isEqualTo("/opt/homebrew/bin/claude");
+
+        assertThatThrownBy(() -> CliExecutor.validateCliCommandPath(AiProvider.AGY_CLI, "/bin/sh"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> CliExecutor.validateCliCommandPath(AiProvider.AGY_CLI, "../bin/agy"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> CliExecutor.validateCliCommandPath(AiProvider.AGY_CLI, "/opt/../bin/agy"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> CliExecutor.validateCliCommandPath(AiProvider.CODEX_CLI, "codex --help"))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 }

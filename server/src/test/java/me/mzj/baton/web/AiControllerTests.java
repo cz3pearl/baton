@@ -1,5 +1,6 @@
 package me.mzj.baton.web;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
@@ -17,11 +18,14 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import me.mzj.baton.ai.cli.CliExecutor;
 import me.mzj.baton.ai.cli.CliExecutor.CliResult;
+import me.mzj.baton.ai.repository.ProviderConfigRepository;
+import me.mzj.baton.security.ApiKeyCryptoService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.annotation.Transactional;
@@ -36,6 +40,12 @@ class AiControllerTests {
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired
+    private JdbcClient jdbcClient;
+
+    @Autowired
+    private ProviderConfigRepository providerConfigRepository;
 
     @MockitoBean
     private CliExecutor cliExecutor;
@@ -100,6 +110,29 @@ class AiControllerTests {
                 .andExpect(jsonPath("$.apiKeyMasked").value("sk-p...cdef"))
                 .andExpect(jsonPath("$.apiKey").doesNotExist())
                 .andExpect(jsonPath("$.enabled").value(true));
+
+        String storedRawColumn = jdbcClient.sql("SELECT api_key FROM ai_provider_config WHERE id = :id")
+                .param("id", openAiProviderId)
+                .query(String.class)
+                .single();
+        assertThat(storedRawColumn)
+                .startsWith(ApiKeyCryptoService.CIPHERTEXT_PREFIX)
+                .doesNotContain("sk-proj-1234567890abcdef");
+        assertThat(providerConfigRepository.findById(openAiProviderId).orElseThrow().apiKey())
+                .isEqualTo("sk-proj-1234567890abcdef");
+
+        // Verify legacy plaintext migration encrypts in-place while preserving decrypted read
+        jdbcClient.sql("UPDATE ai_provider_config SET api_key = 'sk-legacy-plaintext-9999' WHERE id = :id")
+                .param("id", openAiProviderId)
+                .update();
+        assertThat(providerConfigRepository.migratePlaintextApiKeys()).isEqualTo(1);
+        String migratedColumn = jdbcClient.sql("SELECT api_key FROM ai_provider_config WHERE id = :id")
+                .param("id", openAiProviderId)
+                .query(String.class)
+                .single();
+        assertThat(migratedColumn).startsWith(ApiKeyCryptoService.CIPHERTEXT_PREFIX);
+        assertThat(providerConfigRepository.findById(openAiProviderId).orElseThrow().apiKey())
+                .isEqualTo("sk-legacy-plaintext-9999");
 
         mockMvc.perform(get("/api/ai/instances").param("onlyAvailable", "true"))
                 .andExpect(status().isOk())
@@ -210,5 +243,38 @@ class AiControllerTests {
         mockMvc.perform(get("/api/ai/call-logs").param("status", "UNKNOWN"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error").exists());
+    }
+
+    @Test
+    void cliProviderRejectsArbitraryOrTraversalCommandPaths() throws Exception {
+        for (String unsafeCmd : new String[]{"/bin/sh", "/usr/bin/curl", "./agy", "/opt/../bin/agy", "agy;id"}) {
+            mockMvc.perform(post("/api/ai/providers")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "configKey": "unsafe-cli-test",
+                                      "name": "Unsafe CLI",
+                                      "providerType": "agy-cli",
+                                      "commandPath": "%s",
+                                      "enabled": false
+                                    }
+                                    """.formatted(unsafeCmd)))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error").exists());
+        }
+
+        mockMvc.perform(post("/api/ai/providers")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "configKey": "valid-custom-agy",
+                                  "name": "Valid Custom AGY Path",
+                                  "providerType": "agy-cli",
+                                  "commandPath": "/opt/baton/bin/agy",
+                                  "enabled": false
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.commandPath").value("/opt/baton/bin/agy"));
     }
 }

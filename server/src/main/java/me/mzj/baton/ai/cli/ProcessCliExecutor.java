@@ -1,18 +1,27 @@
 package me.mzj.baton.ai.cli;
 
+import jakarta.annotation.PreDestroy;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import me.mzj.baton.ai.AiException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public class ProcessCliExecutor implements CliExecutor {
+
+    private static final Logger log = LoggerFactory.getLogger(ProcessCliExecutor.class);
+
+    private final Set<Process> activeProcesses = ConcurrentHashMap.newKeySet();
 
     @Override
     public CliResult execute(List<String> command, String stdinInput, Duration timeout) {
@@ -37,6 +46,7 @@ public class ProcessCliExecutor implements CliExecutor {
             );
         }
 
+        activeProcesses.add(process);
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             Future<String> stdoutFuture = executor.submit(() -> readAll(process.getInputStream()));
             Future<String> stderrFuture = executor.submit(() -> readAll(process.getErrorStream()));
@@ -52,7 +62,7 @@ public class ProcessCliExecutor implements CliExecutor {
 
             boolean finished = process.waitFor(effectiveTimeout.toMillis(), TimeUnit.MILLISECONDS);
             if (!finished) {
-                process.destroyForcibly();
+                destroyProcessTree(process);
                 throw new AiException("CLI '" + command.getFirst() + "' timed out after " + effectiveTimeout);
             }
 
@@ -60,12 +70,67 @@ public class ProcessCliExecutor implements CliExecutor {
             String stderr = stderrFuture.get();
             return new CliResult(process.exitValue(), stdout, stderr);
         } catch (InterruptedException e) {
-            process.destroyForcibly();
+            destroyProcessTree(process);
             Thread.currentThread().interrupt();
             throw new AiException("CLI '" + command.getFirst() + "' execution was interrupted", e);
         } catch (ExecutionException e) {
-            process.destroyForcibly();
+            destroyProcessTree(process);
             throw new AiException("Failed reading output from CLI '" + command.getFirst() + "'", e.getCause());
+        } finally {
+            activeProcesses.remove(process);
+        }
+    }
+
+    @PreDestroy
+    public void shutdownActiveProcesses() {
+        if (activeProcesses.isEmpty()) {
+            return;
+        }
+        log.info("Cleaning up {} active CLI subprocess(es) on shutdown", activeProcesses.size());
+        for (Process process : List.copyOf(activeProcesses)) {
+            destroyProcessTree(process);
+            activeProcesses.remove(process);
+        }
+    }
+
+    int activeProcessCount() {
+        return activeProcesses.size();
+    }
+
+    static void destroyProcessTree(Process process) {
+        if (process == null) {
+            return;
+        }
+        List<ProcessHandle> initialDescendants = process.descendants().toList();
+        for (ProcessHandle child : initialDescendants) {
+            child.destroyForcibly();
+        }
+        process.destroyForcibly();
+        for (ProcessHandle child : process.descendants().toList()) {
+            child.destroyForcibly();
+        }
+
+        boolean interrupted = false;
+        try {
+            process.waitFor(2, TimeUnit.SECONDS);
+            for (ProcessHandle child : initialDescendants) {
+                if (child.isAlive()) {
+                    try {
+                        child.onExit().get(500, TimeUnit.MILLISECONDS);
+                    } catch (InterruptedException ie) {
+                        interrupted = true;
+                        break;
+                    } catch (Exception ignored) {
+                        // Best-effort wait for descendant exit
+                    }
+                }
+            }
+        } catch (InterruptedException ie) {
+            interrupted = true;
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 

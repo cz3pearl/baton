@@ -260,20 +260,39 @@ public class AiService {
                 yield new GeminiHttpClient(props, httpJsonSupport);
             }
             case AGY_CLI -> new AgyCliClient(
-                    new CliProviderProperties(config.commandPath(), defaultModel, timeout),
+                    new CliProviderProperties(
+                            validateOptionalCliCommand(AiProvider.AGY_CLI, config.commandPath()),
+                            defaultModel,
+                            timeout
+                    ),
                     cliExecutor,
                     objectMapper
             );
             case CLAUDE_CLI -> new ClaudeCliClient(
-                    new CliProviderProperties(config.commandPath(), stripDefaultSentinel(defaultModel), timeout),
+                    new CliProviderProperties(
+                            validateOptionalCliCommand(AiProvider.CLAUDE_CLI, config.commandPath()),
+                            stripDefaultSentinel(defaultModel),
+                            timeout
+                    ),
                     cliExecutor,
                     objectMapper
             );
             case CODEX_CLI -> new CodexCliClient(
-                    new CliProviderProperties(config.commandPath(), stripDefaultSentinel(defaultModel), timeout),
+                    new CliProviderProperties(
+                            validateOptionalCliCommand(AiProvider.CODEX_CLI, config.commandPath()),
+                            stripDefaultSentinel(defaultModel),
+                            timeout
+                    ),
                     cliExecutor
             );
         };
+    }
+
+    private static String validateOptionalCliCommand(AiProvider provider, String commandPath) {
+        if (commandPath == null || commandPath.isBlank()) {
+            return "";
+        }
+        return CliExecutor.validateCliCommandPath(provider, commandPath);
     }
 
     private static String stripDefaultSentinel(String model) {

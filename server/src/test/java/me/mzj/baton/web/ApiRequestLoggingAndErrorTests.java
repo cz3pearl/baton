@@ -49,7 +49,7 @@ class ApiRequestLoggingAndErrorTests {
         assertThat(generatedId).matches("^[a-f0-9]{12}$");
         assertThat(output.getOut()).contains("req=" + generatedId);
         assertThat(output.getOut()).contains("HTTP GET /api/health -> 200");
-        assertThat(output.getOut()).contains("respBody={\"status\":\"ok\"}");
+        assertThat(output.getOut()).contains("respBody={\"status\":\"ok\",\"database\":\"up\"}");
 
         mockMvc.perform(get("/api/health").header(ApiRequestLoggingFilter.REQUEST_ID_HEADER, "trace-custom-001"))
                 .andExpect(status().isOk())

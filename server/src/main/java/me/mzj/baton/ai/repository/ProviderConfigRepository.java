@@ -8,6 +8,11 @@ import java.util.List;
 import java.util.Optional;
 import me.mzj.baton.ai.AiProvider;
 import me.mzj.baton.ai.model.ProviderConfigEntity;
+import me.mzj.baton.security.ApiKeyCryptoService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
@@ -17,12 +22,52 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class ProviderConfigRepository {
 
-    private static final RowMapper<ProviderConfigEntity> ROW_MAPPER = ProviderConfigRepository::mapRow;
+    private static final Logger log = LoggerFactory.getLogger(ProviderConfigRepository.class);
 
     private final JdbcClient jdbcClient;
+    private final ApiKeyCryptoService cryptoService;
+    private final RowMapper<ProviderConfigEntity> rowMapper;
 
-    public ProviderConfigRepository(JdbcClient jdbcClient) {
+    public ProviderConfigRepository(JdbcClient jdbcClient, ApiKeyCryptoService cryptoService) {
         this.jdbcClient = jdbcClient;
+        this.cryptoService = cryptoService;
+        this.rowMapper = this::mapRow;
+    }
+
+    @EventListener(ApplicationReadyEvent.class)
+    public int migratePlaintextApiKeys() {
+        record RawKeyRow(Long id, String configKey, String rawApiKey) {
+        }
+        List<RawKeyRow> rows = jdbcClient.sql("""
+                SELECT id, config_key, api_key
+                FROM ai_provider_config
+                WHERE api_key IS NOT NULL AND api_key <> ''
+                """)
+                .query((rs, rowNum) -> new RawKeyRow(
+                        rs.getLong("id"),
+                        rs.getString("config_key"),
+                        rs.getString("api_key")
+                ))
+                .list();
+
+        int migrated = 0;
+        for (RawKeyRow row : rows) {
+            if (!cryptoService.isEncrypted(row.rawApiKey())) {
+                String encrypted = cryptoService.encrypt(row.rawApiKey());
+                jdbcClient.sql("""
+                        UPDATE ai_provider_config
+                        SET api_key = :apiKey, updated_at = CURRENT_TIMESTAMP
+                        WHERE id = :id
+                        """)
+                        .param("apiKey", encrypted)
+                        .param("id", row.id())
+                        .update();
+                migrated++;
+                log.info("Migrated legacy plaintext API key to encrypted storage for provider id={} key={}",
+                        row.id(), row.configKey());
+            }
+        }
+        return migrated;
     }
 
     public List<ProviderConfigEntity> findAll() {
@@ -32,7 +77,7 @@ public class ProviderConfigRepository {
                 FROM ai_provider_config
                 ORDER BY enabled DESC, id ASC
                 """)
-                .query(ROW_MAPPER)
+                .query(rowMapper)
                 .list();
     }
 
@@ -44,7 +89,7 @@ public class ProviderConfigRepository {
                 WHERE id = :id
                 """)
                 .param("id", id)
-                .query(ROW_MAPPER)
+                .query(rowMapper)
                 .optional();
     }
 
@@ -56,7 +101,7 @@ public class ProviderConfigRepository {
                 WHERE config_key = :configKey
                 """)
                 .param("configKey", configKey)
-                .query(ROW_MAPPER)
+                .query(rowMapper)
                 .optional();
     }
 
@@ -70,7 +115,7 @@ public class ProviderConfigRepository {
                 LIMIT 1
                 """)
                 .param("providerType", providerType.code())
-                .query(ROW_MAPPER)
+                .query(rowMapper)
                 .optional();
     }
 
@@ -88,7 +133,7 @@ public class ProviderConfigRepository {
                 .param("name", entity.name())
                 .param("providerType", entity.providerType().code())
                 .param("baseUrl", entity.baseUrl())
-                .param("apiKey", entity.apiKey())
+                .param("apiKey", cryptoService.encrypt(entity.apiKey()))
                 .param("commandPath", entity.commandPath())
                 .param("timeoutSeconds", entity.timeoutSeconds())
                 .param("maxTokens", entity.maxTokens())
@@ -123,7 +168,7 @@ public class ProviderConfigRepository {
                 .param("name", entity.name())
                 .param("providerType", entity.providerType().code())
                 .param("baseUrl", entity.baseUrl())
-                .param("apiKey", entity.apiKey())
+                .param("apiKey", cryptoService.encrypt(entity.apiKey()))
                 .param("commandPath", entity.commandPath())
                 .param("timeoutSeconds", entity.timeoutSeconds())
                 .param("maxTokens", entity.maxTokens())
@@ -138,16 +183,17 @@ public class ProviderConfigRepository {
                 .update();
     }
 
-    private static ProviderConfigEntity mapRow(ResultSet rs, int rowNum) throws SQLException {
+    private ProviderConfigEntity mapRow(ResultSet rs, int rowNum) throws SQLException {
         int maxTokensRaw = rs.getInt("max_tokens");
         Integer maxTokens = rs.wasNull() ? null : maxTokensRaw;
+        String decryptedApiKey = cryptoService.decrypt(rs.getString("api_key"));
         return new ProviderConfigEntity(
                 rs.getLong("id"),
                 rs.getString("config_key"),
                 rs.getString("name"),
                 AiProvider.fromValue(rs.getString("provider_type")),
                 rs.getString("base_url"),
-                rs.getString("api_key"),
+                decryptedApiKey,
                 rs.getString("command_path"),
                 rs.getInt("timeout_seconds"),
                 maxTokens,
