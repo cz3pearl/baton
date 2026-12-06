@@ -109,4 +109,42 @@ class RequirementControllerTests {
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.error").value("Not Found: /api/unknown-endpoint"));
     }
+
+    @Test
+    void listRequirementsSupportsPaginationHeadersLimitCapAndValidation() throws Exception {
+        String page1Json = mockMvc.perform(get("/api/requirements")
+                        .param("limit", "2")
+                        .param("offset", "0"))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                        .exists(RequirementController.HEADER_TOTAL_COUNT))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                        .string(RequirementController.HEADER_PAGE_LIMIT, "2"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                        .string(RequirementController.HEADER_PAGE_OFFSET, "0"))
+                .andExpect(jsonPath("$.length()").value(2))
+                .andReturn().getResponse().getContentAsString();
+
+        String page2Json = mockMvc.perform(get("/api/requirements")
+                        .param("limit", "2")
+                        .param("offset", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2))
+                .andReturn().getResponse().getContentAsString();
+
+        long firstPageFirstId = objectMapper.readTree(page1Json).get(0).path("id").asLong();
+        long secondPageFirstId = objectMapper.readTree(page2Json).get(0).path("id").asLong();
+        org.assertj.core.api.Assertions.assertThat(firstPageFirstId).isGreaterThan(secondPageFirstId);
+
+        mockMvc.perform(get("/api/requirements").param("limit", "9999"))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                        .string(RequirementController.HEADER_PAGE_LIMIT, "200"));
+
+        mockMvc.perform(get("/api/requirements").param("limit", "0"))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(get("/api/requirements").param("offset", "-1"))
+                .andExpect(status().isBadRequest());
+    }
 }

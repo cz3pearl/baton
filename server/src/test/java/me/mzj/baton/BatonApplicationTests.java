@@ -1,15 +1,14 @@
 package me.mzj.baton;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.hamcrest.Matchers.containsString;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import me.mzj.baton.web.HealthController;
 import org.junit.jupiter.api.Test;
@@ -52,9 +51,16 @@ class BatonApplicationTests {
     }
 
     @Test
-    void rootStaticIndexIsServed() throws Exception {
-        mockMvc.perform(get("/index.html"))
+    void rootStaticIndexServesRealWebConsoleWithoutLegacyPlaceholder() throws Exception {
+        String html = mockMvc.perform(get("/index.html"))
                 .andExpect(status().isOk())
-                .andExpect(content().string(containsString("Baton")));
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+
+        assertThat(html)
+                .contains("Baton 控制台")
+                .contains("tab-ai-models")
+                .doesNotContain("Web service is running.");
     }
 }

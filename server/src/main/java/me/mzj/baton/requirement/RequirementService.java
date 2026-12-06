@@ -18,6 +18,8 @@ public class RequirementService {
     private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.BASIC_ISO_DATE;
     private static final Pattern REQ_CODE_PATTERN = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9_-]{1,31}$");
     private static final int MAX_AUTO_TITLE_LEN = 60;
+    public static final int DEFAULT_PAGE_LIMIT = 50;
+    public static final int MAX_PAGE_LIMIT = 200;
 
     private final RequirementRepository repository;
 
@@ -48,11 +50,38 @@ public class RequirementService {
     ) {
     }
 
-    public List<RequirementEntity> listRequirements(String status, String keyword) {
+    public record RequirementPage(List<RequirementEntity> items, long total, int limit, int offset) {
+    }
+
+    public RequirementPage listRequirements(String status, String keyword, Integer limit, Integer offset) {
         RequirementStatus statusEnum = (status != null && !status.isBlank())
                 ? RequirementStatus.fromValue(status)
                 : null;
-        return repository.findAll(statusEnum, keyword);
+        int effectiveLimit = normalizeLimit(limit, DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT);
+        int effectiveOffset = normalizeOffset(offset);
+        long total = repository.count(statusEnum, keyword);
+        List<RequirementEntity> items = repository.findPage(statusEnum, keyword, effectiveLimit, effectiveOffset);
+        return new RequirementPage(items, total, effectiveLimit, effectiveOffset);
+    }
+
+    private static int normalizeLimit(Integer limit, int defaultLimit, int maxLimit) {
+        if (limit == null) {
+            return defaultLimit;
+        }
+        if (limit < 1) {
+            throw new IllegalArgumentException("limit 必须大于等于 1");
+        }
+        return Math.min(limit, maxLimit);
+    }
+
+    private static int normalizeOffset(Integer offset) {
+        if (offset == null) {
+            return 0;
+        }
+        if (offset < 0) {
+            throw new IllegalArgumentException("offset 不能为负数");
+        }
+        return offset;
     }
 
     public RequirementEntity getById(Long id) {

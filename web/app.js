@@ -27,13 +27,21 @@
     API: "接口录入"
   };
 
+  const REQ_PAGE_SIZE = 20;
+  const CALL_LOG_PAGE_SIZE = 20;
   const AI_SUBTABS = new Set(["providers", "instances", "playground", "call-logs"]);
+
   let activeTab = "requirements";
   let activeAiSubtab = "providers";
   let requirements = [];
+  let reqOffset = 0;
+  let reqTotal = 0;
   let providers = [];
   let instances = [];
   let callLogs = [];
+  let callLogOffset = 0;
+  let callLogTotal = 0;
+  const callLogDetailsCache = new Map();
 
   function esc(val) {
     return String(val ?? "")
@@ -59,11 +67,11 @@
     el.classList.remove("hidden");
   }
 
-  async function apiFetch(path, options = {}) {
+  async function apiFetchWithHeaders(path, options = {}) {
     const headers = Object.assign({ "Content-Type": "application/json" }, options.headers || {});
     const resp = await fetch(API_BASE + path, Object.assign({}, options, { headers }));
     if (resp.status === 204) {
-      return null;
+      return { data: null, headers: resp.headers };
     }
     const text = await resp.text();
     let data = null;
@@ -81,7 +89,39 @@
           : `${method} ${path} -> HTTP ${resp.status}${rawErr ? " (" + rawErr + ")" : ""}`;
       throw new Error(detail);
     }
-    return data;
+    return { data, headers: resp.headers };
+  }
+
+  async function apiFetch(path, options = {}) {
+    const res = await apiFetchWithHeaders(path, options);
+    return res.data;
+  }
+
+  function parseTotalHeader(headers, fallbackCount) {
+    const raw = headers && headers.get("X-Total-Count");
+    const parsed = raw !== null && raw !== undefined ? Number(raw) : NaN;
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallbackCount;
+  }
+
+  function renderPager({ barId, infoId, prevId, nextId, offset, pageSize, itemCount, total }) {
+    const bar = document.getElementById(barId);
+    const info = document.getElementById(infoId);
+    const prevBtn = document.getElementById(prevId);
+    const nextBtn = document.getElementById(nextId);
+    if (!bar || !info || !prevBtn || !nextBtn) return;
+
+    if (total <= 0) {
+      bar.classList.add("hidden");
+      return;
+    }
+    bar.classList.remove("hidden");
+    const start = offset + 1;
+    const end = Math.min(offset + itemCount, total);
+    const currentPage = Math.floor(offset / pageSize) + 1;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    info.textContent = `显示第 ${start}-${end} 条，共 ${total} 条（第 ${currentPage}/${totalPages} 页）`;
+    prevBtn.disabled = offset <= 0;
+    nextBtn.disabled = offset + itemCount >= total;
   }
 
   function switchAiSubtab(subtabName, updateHash = true) {
@@ -114,24 +154,47 @@
     }
   }
 
-  async function loadRequirements() {
+  async function loadRequirements(resetPage = false) {
+    if (resetPage) {
+      reqOffset = 0;
+    }
     const status = document.getElementById("req-filter-status").value;
     const keyword = document.getElementById("req-filter-keyword").value.trim();
-    const params = new URLSearchParams();
+    const params = new URLSearchParams({
+      limit: String(REQ_PAGE_SIZE),
+      offset: String(reqOffset)
+    });
     if (status) params.set("status", status);
     if (keyword) params.set("keyword", keyword);
-    const qs = params.toString() ? `?${params.toString()}` : "";
-    requirements = (await apiFetch(`/api/requirements${qs}`)) || [];
+    const { data, headers } = await apiFetchWithHeaders(`/api/requirements?${params.toString()}`);
+    requirements = data || [];
+    reqTotal = parseTotalHeader(headers, requirements.length);
+    if (requirements.length === 0 && reqOffset > 0 && reqTotal > 0) {
+      reqOffset = Math.max(0, Math.floor((reqTotal - 1) / REQ_PAGE_SIZE) * REQ_PAGE_SIZE);
+      return loadRequirements(false);
+    }
     renderRequirements();
   }
 
-  async function loadCallLogs() {
+  async function loadCallLogs(resetPage = false) {
+    if (resetPage) {
+      callLogOffset = 0;
+    }
     const status = document.getElementById("call-log-filter-status").value;
     const instanceKey = document.getElementById("call-log-filter-instance").value;
-    const params = new URLSearchParams({ limit: "50" });
+    const params = new URLSearchParams({
+      limit: String(CALL_LOG_PAGE_SIZE),
+      offset: String(callLogOffset)
+    });
     if (status) params.set("status", status);
     if (instanceKey) params.set("instanceKey", instanceKey);
-    callLogs = (await apiFetch(`/api/ai/call-logs?${params.toString()}`)) || [];
+    const { data, headers } = await apiFetchWithHeaders(`/api/ai/call-logs?${params.toString()}`);
+    callLogs = data || [];
+    callLogTotal = parseTotalHeader(headers, callLogs.length);
+    if (callLogs.length === 0 && callLogOffset > 0 && callLogTotal > 0) {
+      callLogOffset = Math.max(0, Math.floor((callLogTotal - 1) / CALL_LOG_PAGE_SIZE) * CALL_LOG_PAGE_SIZE);
+      return loadCallLogs(false);
+    }
     renderCallLogs();
   }
 
@@ -147,13 +210,13 @@
     renderInstances();
     renderCallSelector();
     renderCallLogFilterInstances();
-    await loadCallLogs();
+    await loadCallLogs(false);
   }
 
   async function loadAll() {
     showAlert("");
     try {
-      await Promise.all([loadRequirements(), loadModels()]);
+      await Promise.all([loadRequirements(false), loadModels()]);
     } catch (err) {
       showAlert("加载数据失败：" + err.message);
     }
@@ -163,49 +226,59 @@
     const listEl = document.getElementById("requirements-list");
     if (!requirements.length) {
       listEl.innerHTML = `<div class="muted-note">暂无匹配的需求记录</div>`;
-      return;
-    }
-    listEl.innerHTML = requirements
-      .map((req) => {
-        const st = STATUS_META[req.status] || { label: req.status, cls: "badge-off" };
-        const src = SOURCE_LABELS[req.source] || req.source;
-        const specHtml = req.clarifiedSpec
-          ? `<div class="req-block req-block-spec">
-               <div class="req-block-label">澄清确认口径</div>
-               <div class="req-block-text">${esc(req.clarifiedSpec)}</div>
-             </div>`
-          : "";
-        const deliveryHtml = req.deliveryNote
-          ? `<div class="req-delivery">交付记录：${esc(req.deliveryNote)}</div>`
-          : "";
-        const convText = req.conversationId ? ` · 会话 ${esc(req.conversationId.slice(0, 8))}` : "";
+    } else {
+      listEl.innerHTML = requirements
+        .map((req) => {
+          const st = STATUS_META[req.status] || { label: req.status, cls: "badge-off" };
+          const src = SOURCE_LABELS[req.source] || req.source;
+          const specHtml = req.clarifiedSpec
+            ? `<div class="req-block req-block-spec">
+                 <div class="req-block-label">澄清确认口径</div>
+                 <div class="req-block-text">${esc(req.clarifiedSpec)}</div>
+               </div>`
+            : "";
+          const deliveryHtml = req.deliveryNote
+            ? `<div class="req-delivery">交付记录：${esc(req.deliveryNote)}</div>`
+            : "";
+          const convText = req.conversationId ? ` · 会话 ${esc(req.conversationId.slice(0, 8))}` : "";
 
-        return `
-          <article class="req-card">
-            <div class="req-card-header">
-              <div>
-                <div class="req-title-row">
-                  <span class="req-code mono">${esc(req.reqCode)}</span>
-                  <span class="req-title">${esc(req.title)}</span>
-                  <span class="badge ${st.cls}">${esc(st.label)}</span>
+          return `
+            <article class="req-card">
+              <div class="req-card-header">
+                <div>
+                  <div class="req-title-row">
+                    <span class="req-code mono">${esc(req.reqCode)}</span>
+                    <span class="req-title">${esc(req.title)}</span>
+                    <span class="badge ${st.cls}">${esc(st.label)}</span>
+                  </div>
+                  <div class="req-meta">来源：${esc(src)}${convText} · 提出时间：${esc(fmtTime(req.createdAt))} · 更新时间：${esc(fmtTime(req.updatedAt))}</div>
                 </div>
-                <div class="req-meta">来源：${esc(src)}${convText} · 提出时间：${esc(fmtTime(req.createdAt))} · 更新时间：${esc(fmtTime(req.updatedAt))}</div>
+                <div>
+                  <button class="btn btn-sm" data-req-action="edit" data-id="${req.id}">编辑 / 更新</button>
+                  <button class="btn btn-sm btn-danger" data-req-action="del" data-id="${req.id}">删除</button>
+                </div>
               </div>
-              <div>
-                <button class="btn btn-sm" data-req-action="edit" data-id="${req.id}">编辑 / 更新</button>
-                <button class="btn btn-sm btn-danger" data-req-action="del" data-id="${req.id}">删除</button>
+              <div class="req-block">
+                <div class="req-block-label">原始需求描述</div>
+                <div class="req-block-text">${esc(req.rawDescription)}</div>
               </div>
-            </div>
-            <div class="req-block">
-              <div class="req-block-label">原始需求描述</div>
-              <div class="req-block-text">${esc(req.rawDescription)}</div>
-            </div>
-            ${specHtml}
-            ${deliveryHtml}
-          </article>
-        `;
-      })
-      .join("");
+              ${specHtml}
+              ${deliveryHtml}
+            </article>
+          `;
+        })
+        .join("");
+    }
+    renderPager({
+      barId: "requirements-pager",
+      infoId: "req-page-info",
+      prevId: "btn-req-prev",
+      nextId: "btn-req-next",
+      offset: reqOffset,
+      pageSize: REQ_PAGE_SIZE,
+      itemCount: requirements.length,
+      total: reqTotal
+    });
   }
 
   function openRequirementModal(req) {
@@ -353,63 +426,93 @@
     }
   }
 
+  function renderCallLogDetailBody(detail) {
+    const isOk = detail.status === "SUCCESS";
+    const resultBlock = isOk
+      ? `<div class="req-block req-block-spec">
+           <div class="req-block-label">模型回复全文</div>
+           <div class="req-block-text">${esc(detail.reply || "")}</div>
+         </div>`
+      : `<div class="req-block call-log-error">
+           <div class="req-block-label">失败原因</div>
+           <div class="req-block-text">${esc(detail.errorMessage || "未知错误")}</div>
+         </div>`;
+
+    return `
+      <div class="req-block">
+        <div class="req-block-label">完整 Prompt</div>
+        <div class="req-block-text">${esc(detail.prompt || "")}</div>
+      </div>
+      ${resultBlock}
+    `;
+  }
+
   function renderCallLogs() {
     const listEl = document.getElementById("call-logs-list");
     if (!callLogs.length) {
       listEl.innerHTML = `<div class="muted-note">暂无模型调用记录</div>`;
-      return;
-    }
-    listEl.innerHTML = callLogs
-      .map((item) => {
-        const isOk = item.status === "SUCCESS";
-        const statusBadge = isOk
-          ? `<span class="badge badge-ok">成功</span>`
-          : `<span class="badge badge-danger">失败</span>`;
-        const reqIdPart = item.requestId ? ` · reqId: ${esc(item.requestId)}` : "";
-        const targetTitle = item.instanceKey || item.providerType || "未知通道";
-        const modelPart = item.modelId ? ` / ${esc(item.modelId)}` : "";
-        const previewPrompt =
-          item.prompt && item.prompt.length > 140
-            ? item.prompt.slice(0, 140) + "..."
-            : item.prompt || "";
-        const resultBlock = isOk
-          ? `<div class="req-block req-block-spec">
-               <div class="req-block-label">模型回复全文</div>
-               <div class="req-block-text">${esc(item.reply || "")}</div>
-             </div>`
-          : `<div class="req-block call-log-error">
-               <div class="req-block-label">失败原因</div>
-               <div class="req-block-text">${esc(item.errorMessage || "未知错误")}</div>
-             </div>`;
+    } else {
+      listEl.innerHTML = callLogs
+        .map((item) => {
+          const isOk = item.status === "SUCCESS";
+          const statusBadge = isOk
+            ? `<span class="badge badge-ok">成功</span>`
+            : `<span class="badge badge-danger">失败</span>`;
+          const reqIdPart = item.requestId ? ` · reqId: ${esc(item.requestId)}` : "";
+          const targetTitle = item.instanceKey || item.providerType || "未知通道";
+          const modelPart = item.modelId ? ` / ${esc(item.modelId)}` : "";
+          const lenMeta = isOk
+            ? ` · Prompt ${item.promptLength ?? 0} 字 / 回复 ${item.replyLength ?? 0} 字`
+            : ` · Prompt ${item.promptLength ?? 0} 字`;
+          const previewPrompt = item.promptPreview ?? "";
+          const errorSummaryBlock =
+            !isOk && item.errorMessage
+              ? `<div class="req-block call-log-error">
+                   <div class="req-block-label">错误摘要</div>
+                   <div class="req-block-text">${esc(item.errorMessage)}</div>
+                 </div>`
+              : "";
+          const cached = callLogDetailsCache.get(item.id);
+          const detailInner = cached
+            ? renderCallLogDetailBody(cached)
+            : `<div class="muted-note">正在加载全文详情...</div>`;
 
-        return `
-          <article class="req-card">
-            <div class="req-card-header">
-              <div>
-                <div class="req-title-row">
-                  ${statusBadge}
-                  <span class="req-code mono">#${item.id}</span>
-                  <span class="req-title mono">${esc(targetTitle)}${modelPart}</span>
+          return `
+            <article class="req-card">
+              <div class="req-card-header">
+                <div>
+                  <div class="req-title-row">
+                    ${statusBadge}
+                    <span class="req-code mono">#${item.id}</span>
+                    <span class="req-title mono">${esc(targetTitle)}${modelPart}</span>
+                  </div>
+                  <div class="req-meta">通道：${esc(item.providerType || "-")} · 耗时：${item.durationMs} ms${lenMeta}${reqIdPart} · 时间：${esc(fmtTime(item.createdAt))}</div>
                 </div>
-                <div class="req-meta">通道：${esc(item.providerType || "-")} · 耗时：${item.durationMs} ms${reqIdPart} · 时间：${esc(fmtTime(item.createdAt))}</div>
               </div>
-            </div>
-            <div class="req-block">
-              <div class="req-block-label">Prompt 摘要</div>
-              <div class="req-block-text">${esc(previewPrompt)}</div>
-            </div>
-            <details class="call-log-details">
-              <summary>展开完整 Prompt 与${isOk ? "回复" : "错误"}详情</summary>
               <div class="req-block">
-                <div class="req-block-label">完整 Prompt</div>
-                <div class="req-block-text">${esc(item.prompt || "")}</div>
+                <div class="req-block-label">Prompt 摘要</div>
+                <div class="req-block-text">${esc(previewPrompt)}</div>
               </div>
-              ${resultBlock}
-            </details>
-          </article>
-        `;
-      })
-      .join("");
+              ${errorSummaryBlock}
+              <details class="call-log-details" data-log-id="${item.id}">
+                <summary>按需展开完整 Prompt 与${isOk ? "回复" : "错误"}详情</summary>
+                <div class="call-log-detail-content">${detailInner}</div>
+              </details>
+            </article>
+          `;
+        })
+        .join("");
+    }
+    renderPager({
+      barId: "call-logs-pager",
+      infoId: "call-logs-page-info",
+      prevId: "btn-logs-prev",
+      nextId: "btn-logs-next",
+      offset: callLogOffset,
+      pageSize: CALL_LOG_PAGE_SIZE,
+      itemCount: callLogs.length,
+      total: callLogTotal
+    });
   }
 
   function syncProviderFormFields() {
@@ -514,17 +617,25 @@
   document.getElementById("btn-refresh").addEventListener("click", loadAll);
   document.getElementById("btn-search-req").addEventListener("click", () => {
     showAlert("");
-    loadRequirements().catch((err) => showAlert("查询需求失败：" + err.message));
+    loadRequirements(true).catch((err) => showAlert("查询需求失败：" + err.message));
   });
   document.getElementById("req-filter-status").addEventListener("change", () => {
     showAlert("");
-    loadRequirements().catch((err) => showAlert("查询需求失败：" + err.message));
+    loadRequirements(true).catch((err) => showAlert("查询需求失败：" + err.message));
   });
   document.getElementById("req-filter-keyword").addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
-      loadRequirements().catch((err) => showAlert("查询需求失败：" + err.message));
+      loadRequirements(true).catch((err) => showAlert("查询需求失败：" + err.message));
     }
+  });
+  document.getElementById("btn-req-prev").addEventListener("click", () => {
+    reqOffset = Math.max(0, reqOffset - REQ_PAGE_SIZE);
+    loadRequirements(false).catch((err) => showAlert("翻页失败：" + err.message));
+  });
+  document.getElementById("btn-req-next").addEventListener("click", () => {
+    reqOffset += REQ_PAGE_SIZE;
+    loadRequirements(false).catch((err) => showAlert("翻页失败：" + err.message));
   });
   document.getElementById("btn-new-req").addEventListener("click", () => openRequirementModal(null));
 
@@ -535,16 +646,53 @@
   document.getElementById("btn-new-instance").addEventListener("click", () => openInstanceModal(null));
   document.getElementById("call-log-filter-status").addEventListener("change", () => {
     showAlert("");
-    loadCallLogs().catch((err) => showAlert("加载调用记录失败：" + err.message));
+    loadCallLogs(true).catch((err) => showAlert("加载调用记录失败：" + err.message));
   });
   document.getElementById("call-log-filter-instance").addEventListener("change", () => {
     showAlert("");
-    loadCallLogs().catch((err) => showAlert("加载调用记录失败：" + err.message));
+    loadCallLogs(true).catch((err) => showAlert("加载调用记录失败：" + err.message));
   });
   document.getElementById("btn-refresh-call-logs").addEventListener("click", () => {
     showAlert("");
-    loadCallLogs().catch((err) => showAlert("加载调用记录失败：" + err.message));
+    loadCallLogs(false).catch((err) => showAlert("加载调用记录失败：" + err.message));
   });
+  document.getElementById("btn-logs-prev").addEventListener("click", () => {
+    callLogOffset = Math.max(0, callLogOffset - CALL_LOG_PAGE_SIZE);
+    loadCallLogs(false).catch((err) => showAlert("翻页失败：" + err.message));
+  });
+  document.getElementById("btn-logs-next").addEventListener("click", () => {
+    callLogOffset += CALL_LOG_PAGE_SIZE;
+    loadCallLogs(false).catch((err) => showAlert("翻页失败：" + err.message));
+  });
+  document.getElementById("call-logs-list").addEventListener(
+    "toggle",
+    async (e) => {
+      const detailsEl = e.target;
+      if (!detailsEl || detailsEl.tagName !== "DETAILS" || !detailsEl.open) {
+        return;
+      }
+      const logId = Number(detailsEl.getAttribute("data-log-id"));
+      if (!logId || callLogDetailsCache.has(logId)) {
+        return;
+      }
+      const container = detailsEl.querySelector(".call-log-detail-content");
+      if (container) {
+        container.innerHTML = `<div class="muted-note">正在按需加载全文详情...</div>`;
+      }
+      try {
+        const detail = await apiFetch(`/api/ai/call-logs/${logId}`);
+        callLogDetailsCache.set(logId, detail);
+        if (container) {
+          container.innerHTML = renderCallLogDetailBody(detail);
+        }
+      } catch (err) {
+        if (container) {
+          container.innerHTML = `<div class="req-block call-log-error"><div class="req-block-text">加载详情失败：${esc(err.message)}</div></div>`;
+        }
+      }
+    },
+    true
+  );
   document.getElementById("prov-type").addEventListener("change", syncProviderFormFields);
 
   document.querySelectorAll("[data-close]").forEach((btn) => {
@@ -568,12 +716,13 @@
     try {
       if (id) {
         await apiFetch(`/api/requirements/${id}`, { method: "PUT", body: JSON.stringify(payload) });
+        await loadRequirements(false);
       } else {
         payload.source = "WEB_UI";
         await apiFetch("/api/requirements", { method: "POST", body: JSON.stringify(payload) });
+        await loadRequirements(true);
       }
       document.getElementById("requirement-modal").classList.add("hidden");
-      await loadRequirements();
     } catch (err) {
       showAlert("保存需求失败：" + err.message);
     }
@@ -592,7 +741,7 @@
       } else if (action === "del") {
         if (!window.confirm("确认删除该需求记录？")) return;
         await apiFetch(`/api/requirements/${id}`, { method: "DELETE" });
-        await loadRequirements();
+        await loadRequirements(false);
       }
     } catch (err) {
       showAlert("操作失败：" + err.message);
@@ -754,7 +903,7 @@
       showAlert("调用失败：" + err.message);
     } finally {
       sendBtn.disabled = false;
-      loadCallLogs().catch(() => {});
+      loadCallLogs(true).catch(() => {});
     }
   });
 

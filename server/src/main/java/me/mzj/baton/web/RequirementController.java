@@ -4,8 +4,10 @@ import java.util.List;
 import me.mzj.baton.requirement.RequirementEntity;
 import me.mzj.baton.requirement.RequirementService;
 import me.mzj.baton.requirement.RequirementService.CreateRequirementCommand;
+import me.mzj.baton.requirement.RequirementService.RequirementPage;
 import me.mzj.baton.requirement.RequirementService.UpdateRequirementCommand;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -21,6 +23,10 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/requirements")
 public class RequirementController {
 
+    public static final String HEADER_TOTAL_COUNT = "X-Total-Count";
+    public static final String HEADER_PAGE_LIMIT = "X-Page-Limit";
+    public static final String HEADER_PAGE_OFFSET = "X-Page-Offset";
+
     private final RequirementService requirementService;
 
     public RequirementController(RequirementService requirementService) {
@@ -28,10 +34,17 @@ public class RequirementController {
     }
 
     @GetMapping
-    public List<RequirementEntity> listRequirements(
+    public ResponseEntity<List<RequirementEntity>> listRequirements(
             @RequestParam(name = "status", required = false) String status,
-            @RequestParam(name = "keyword", required = false) String keyword) {
-        return requirementService.listRequirements(status, keyword);
+            @RequestParam(name = "keyword", required = false) String keyword,
+            @RequestParam(name = "limit", required = false) Integer limit,
+            @RequestParam(name = "offset", required = false) Integer offset) {
+        RequirementPage page = requirementService.listRequirements(status, keyword, limit, offset);
+        return ResponseEntity.ok()
+                .header(HEADER_TOTAL_COUNT, String.valueOf(page.total()))
+                .header(HEADER_PAGE_LIMIT, String.valueOf(page.limit()))
+                .header(HEADER_PAGE_OFFSET, String.valueOf(page.offset()))
+                .body(page.items());
     }
 
     @GetMapping("/{id}")

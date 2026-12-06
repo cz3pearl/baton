@@ -28,6 +28,65 @@
                                      「问题拆解 → 执行 → 核验 → 迭代更新」（综合运用 S1.1 ~ S1.4）
 ```
 
-## 交互式导览
+各节点的详细说明与交互式层级浏览见 **[overview.html](./overview.html)**。
 
-各节点的详细说明与层级浏览见 **[overview.html](./overview.html)**（左侧递归树导航，右侧明细）。
+## 工程目录结构
+
+```text
+baton/
+├── bin/                 # 服务运维脚本：start.sh / stop.sh / restart.sh / status.sh
+├── scripts/             # 协作辅助工具：req-cli.py（需求登记与状态更新 CLI）
+├── server/              # Spring Boot 3.5 + JDK 21 后端服务（Maven 工程）
+│   └── src/main/resources/db/   # MySQL 幂等建表 (schema.sql) 与种子数据 (data.sql)
+├── web/                 # 独立前端静态控制台（index.html / styles.css / app.js）
+├── logs/                # 运行态 PID 与日志文件（baton.log / console.log）
+├── AGENTS.md            # 人机协作工作原则与交付闭环约定
+└── overview.html        # 目标与能力拆解交互式导览页
+```
+
+## 环境要求与快速启动
+
+### 1. 前置依赖
+- **JDK 21 LTS**（如 Temurin 21）
+- **Maven 3.9+**
+- **MySQL 8.0+**（本地默认连接 `127.0.0.1:3306/baton`，请提前创建空库 `CREATE DATABASE IF NOT EXISTS baton DEFAULT CHARACTER SET utf8mb4;`；表结构与种子数据在服务启动时自动幂等初始化）
+
+### 2. 运维脚本（`bin/`）
+
+```bash
+# 编译打包并后台启动服务（自动等待 /api/health 就绪）
+./bin/start.sh
+
+# 只读查看当前运行状态（PID、监听端口、健康探测、日志文件位置，无副作用）
+./bin/status.sh
+
+# 优雅停止服务
+./bin/stop.sh
+
+# 一键重启服务（stop + start）
+./bin/restart.sh
+```
+
+启动成功后访问控制台：**`http://127.0.0.1:8080`**（含「需求管理」与「AI模型：模型配置 / 模型实例 / 在线试调 / 调用日志」）。
+
+### 3. 常用环境变量
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `SERVER_PORT` | `8080` | HTTP 监听端口 |
+| `BATON_SERVER_ADDRESS` | `127.0.0.1` | 绑定网卡地址（默认仅本机回环） |
+| `BATON_DB_URL` | `jdbc:mysql://127.0.0.1:3306/baton?...` | MySQL JDBC 连接串 |
+| `BATON_DB_USERNAME` | `root` | 数据库用户名 |
+| `BATON_DB_PASSWORD` | 空 | 数据库密码 |
+| `BATON_API_TOKEN` | 空（不启用鉴权） | 可选 `/api/**` 访问令牌（通过 `Authorization: Bearer` 或 `X-Baton-Token` 传递） |
+| `BATON_ENCRYPTION_KEY` | 自动管理 `~/.baton/master.key` | 用于通道 API Key 落库加密的主密钥材料 |
+
+### 4. 开发与测试
+
+```bash
+# 运行后端全量单元与集成测试（使用内存 H2 模拟 MySQL，不污染本地库）
+mvn -f server/pom.xml test
+
+# 命令行查看或维护需求单
+python3 scripts/req-cli.py list
+```

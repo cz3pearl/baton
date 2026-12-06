@@ -17,6 +17,7 @@ import me.mzj.baton.ai.http.GeminiHttpClient;
 import me.mzj.baton.ai.http.HttpJsonSupport;
 import me.mzj.baton.ai.http.OpenAiHttpClient;
 import me.mzj.baton.ai.model.AiCallLogEntity;
+import me.mzj.baton.ai.model.AiCallLogSummaryView;
 import me.mzj.baton.ai.model.ModelInstanceEntity;
 import me.mzj.baton.ai.model.ProviderConfigEntity;
 import me.mzj.baton.ai.repository.AiCallLogRepository;
@@ -88,7 +89,10 @@ public class AiService {
         return callProviderWithMetadata(provider, model, prompt).reply();
     }
 
-    public List<AiCallLogEntity> listCallLogs(String status, String instanceKey, Integer limit) {
+    public record AiCallLogPage(List<AiCallLogSummaryView> items, long total, int limit, int offset) {
+    }
+
+    public AiCallLogPage listCallLogs(String status, String instanceKey, Integer limit, Integer offset) {
         String normalizedStatus = null;
         if (status != null && !status.isBlank()) {
             normalizedStatus = status.trim().toUpperCase(Locale.ROOT);
@@ -96,8 +100,32 @@ public class AiService {
                 throw new IllegalArgumentException("不支持的调用状态筛选: " + status);
             }
         }
-        int effectiveLimit = (limit == null) ? DEFAULT_LOG_LIMIT : Math.max(1, Math.min(limit, MAX_LOG_LIMIT));
-        return callLogRepository.findRecent(normalizedStatus, instanceKey, effectiveLimit);
+        int effectiveLimit = normalizeLimit(limit, DEFAULT_LOG_LIMIT, MAX_LOG_LIMIT);
+        int effectiveOffset = normalizeOffset(offset);
+        long total = callLogRepository.count(normalizedStatus, instanceKey);
+        List<AiCallLogSummaryView> items = callLogRepository.findSummaries(
+                normalizedStatus, instanceKey, effectiveLimit, effectiveOffset);
+        return new AiCallLogPage(items, total, effectiveLimit, effectiveOffset);
+    }
+
+    private static int normalizeLimit(Integer limit, int defaultLimit, int maxLimit) {
+        if (limit == null) {
+            return defaultLimit;
+        }
+        if (limit < 1) {
+            throw new IllegalArgumentException("limit 必须大于等于 1");
+        }
+        return Math.min(limit, maxLimit);
+    }
+
+    private static int normalizeOffset(Integer offset) {
+        if (offset == null) {
+            return 0;
+        }
+        if (offset < 0) {
+            throw new IllegalArgumentException("offset 不能为负数");
+        }
+        return offset;
     }
 
     public AiCallLogEntity getCallLog(Long id) {

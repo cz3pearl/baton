@@ -6,11 +6,14 @@ import me.mzj.baton.ai.AiConfigManagementService.InstanceUpsertCommand;
 import me.mzj.baton.ai.AiConfigManagementService.ProviderUpsertCommand;
 import me.mzj.baton.ai.AiProvider;
 import me.mzj.baton.ai.AiService;
+import me.mzj.baton.ai.AiService.AiCallLogPage;
 import me.mzj.baton.ai.AiService.AiCallResult;
 import me.mzj.baton.ai.model.AiCallLogEntity;
+import me.mzj.baton.ai.model.AiCallLogSummaryView;
 import me.mzj.baton.ai.model.ModelInstanceView;
 import me.mzj.baton.ai.model.ProviderConfigView;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -117,11 +120,17 @@ public class AiController {
     }
 
     @GetMapping("/call-logs")
-    public List<AiCallLogEntity> listCallLogs(
+    public ResponseEntity<List<AiCallLogSummaryView>> listCallLogs(
             @RequestParam(name = "status", required = false) String status,
             @RequestParam(name = "instanceKey", required = false) String instanceKey,
-            @RequestParam(name = "limit", required = false) Integer limit) {
-        return aiService.listCallLogs(status, instanceKey, limit);
+            @RequestParam(name = "limit", required = false) Integer limit,
+            @RequestParam(name = "offset", required = false) Integer offset) {
+        AiCallLogPage page = aiService.listCallLogs(status, instanceKey, limit, offset);
+        return ResponseEntity.ok()
+                .header(RequirementController.HEADER_TOTAL_COUNT, String.valueOf(page.total()))
+                .header(RequirementController.HEADER_PAGE_LIMIT, String.valueOf(page.limit()))
+                .header(RequirementController.HEADER_PAGE_OFFSET, String.valueOf(page.offset()))
+                .body(page.items());
     }
 
     @GetMapping("/call-logs/{id}")

@@ -26,7 +26,19 @@ public class RequirementRepository {
         this.jdbcClient = jdbcClient;
     }
 
-    public List<RequirementEntity> findAll(RequirementStatus status, String keyword) {
+    public long count(RequirementStatus status, String keyword) {
+        StringBuilder sql = new StringBuilder("SELECT COUNT(*) FROM requirement WHERE 1 = 1");
+        Map<String, Object> params = new LinkedHashMap<>();
+        appendFilterClauses(sql, params, status, keyword);
+
+        JdbcClient.StatementSpec spec = jdbcClient.sql(sql.toString());
+        for (Map.Entry<String, Object> entry : params.entrySet()) {
+            spec = spec.param(entry.getKey(), entry.getValue());
+        }
+        return spec.query(Long.class).single();
+    }
+
+    public List<RequirementEntity> findPage(RequirementStatus status, String keyword, int limit, int offset) {
         StringBuilder sql = new StringBuilder("""
                 SELECT id, req_code, title, raw_description, clarified_spec, status, source,
                        conversation_id, delivery_note, created_at, updated_at
@@ -34,21 +46,11 @@ public class RequirementRepository {
                 WHERE 1 = 1
                 """);
         Map<String, Object> params = new LinkedHashMap<>();
+        appendFilterClauses(sql, params, status, keyword);
 
-        if (status != null) {
-            sql.append(" AND status = :status");
-            params.put("status", status.name());
-        }
-        if (keyword != null && !keyword.isBlank()) {
-            sql.append("""
-                     AND (LOWER(req_code) LIKE :kw
-                          OR LOWER(title) LIKE :kw
-                          OR LOWER(raw_description) LIKE :kw
-                          OR LOWER(COALESCE(clarified_spec, '')) LIKE :kw)
-                    """);
-            params.put("kw", "%" + keyword.trim().toLowerCase(Locale.ROOT) + "%");
-        }
-        sql.append(" ORDER BY id DESC");
+        sql.append(" ORDER BY id DESC LIMIT :limit OFFSET :offset");
+        params.put("limit", limit);
+        params.put("offset", offset);
 
         JdbcClient.StatementSpec spec = jdbcClient.sql(sql.toString());
         for (Map.Entry<String, Object> entry : params.entrySet()) {
@@ -146,6 +148,26 @@ public class RequirementRepository {
         return jdbcClient.sql("DELETE FROM requirement WHERE id = :id")
                 .param("id", id)
                 .update();
+    }
+
+    private static void appendFilterClauses(
+            StringBuilder sql,
+            Map<String, Object> params,
+            RequirementStatus status,
+            String keyword) {
+        if (status != null) {
+            sql.append(" AND status = :status");
+            params.put("status", status.name());
+        }
+        if (keyword != null && !keyword.isBlank()) {
+            sql.append("""
+                     AND (LOWER(req_code) LIKE :kw
+                          OR LOWER(title) LIKE :kw
+                          OR LOWER(raw_description) LIKE :kw
+                          OR LOWER(COALESCE(clarified_spec, '')) LIKE :kw)
+                    """);
+            params.put("kw", "%" + keyword.trim().toLowerCase(Locale.ROOT) + "%");
+        }
     }
 
     private static RequirementEntity mapRow(ResultSet rs, int rowNum) throws SQLException {
