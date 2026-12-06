@@ -12,6 +12,7 @@
   };
   const DEFAULT_COMMANDS = {
     "agy-cli": "agy",
+    "gemini-cli": "gemini",
     "claude-cli": "claude",
     "codex-cli": "codex"
   };

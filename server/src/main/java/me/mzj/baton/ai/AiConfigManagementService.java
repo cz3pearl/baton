@@ -1,8 +1,5 @@
 package me.mzj.baton.ai;
 
-import java.io.File;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -468,6 +465,7 @@ public class AiConfigManagementService {
     private static String defaultCliCommand(AiProvider type) {
         return switch (type) {
             case AGY_CLI -> "agy";
+            case GEMINI_CLI -> "gemini";
             case CLAUDE_CLI -> "claude";
             case CODEX_CLI -> "codex";
             default -> "";
@@ -475,30 +473,7 @@ public class AiConfigManagementService {
     }
 
     private static boolean isCliExecutableFound(AiProvider type, String command) {
-        Path direct = Path.of(command);
-        if (command.contains("/") || command.contains(File.separator)) {
-            return Files.isRegularFile(direct) && Files.isExecutable(direct);
-        }
-        if (type == AiProvider.AGY_CLI && "agy".equals(command)) {
-            Path localAgy = Path.of(System.getProperty("user.home", ""), ".gemini", "bin", "agy");
-            if (Files.isRegularFile(localAgy) && Files.isExecutable(localAgy)) {
-                return true;
-            }
-        }
-        String pathEnv = System.getenv("PATH");
-        if (pathEnv == null || pathEnv.isBlank()) {
-            return false;
-        }
-        for (String dir : pathEnv.split(Pattern.quote(File.pathSeparator))) {
-            if (dir == null || dir.isBlank()) {
-                continue;
-            }
-            Path candidate = Path.of(dir, command);
-            if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) {
-                return true;
-            }
-        }
-        return false;
+        return CliExecutor.findExecutableOnSystem(type, command).isPresent();
     }
 
     private static String trimToNull(String s) {

@@ -1,11 +1,14 @@
 package me.mzj.baton.ai.cli;
 
 import jakarta.annotation.PreDestroy;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -13,6 +16,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 import me.mzj.baton.ai.AiException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -33,8 +37,10 @@ public class ProcessCliExecutor implements CliExecutor {
                 ? timeout
                 : Duration.ofSeconds(180);
 
-        ProcessBuilder pb = new ProcessBuilder(command);
+        List<String> resolvedCommand = resolveExecutableIfNeeded(command);
+        ProcessBuilder pb = new ProcessBuilder(resolvedCommand);
         pb.environment().remove("CLAUDECODE");
+        ensureExecutableDirOnPath(pb, resolvedCommand.getFirst());
 
         Process process;
         try {
@@ -131,6 +137,42 @@ public class ProcessCliExecutor implements CliExecutor {
             if (interrupted) {
                 Thread.currentThread().interrupt();
             }
+        }
+    }
+
+    private static List<String> resolveExecutableIfNeeded(List<String> command) {
+        String first = command.getFirst();
+        if (first.contains("/") || first.contains(File.separator)) {
+            return command;
+        }
+        return CliExecutor.findExecutableOnSystem(null, first)
+                .map(found -> {
+                    List<String> updated = new ArrayList<>(command.size());
+                    updated.add(found.toString());
+                    updated.addAll(command.subList(1, command.size()));
+                    return List.copyOf(updated);
+                })
+                .orElse(command);
+    }
+
+    private static void ensureExecutableDirOnPath(ProcessBuilder pb, String executable) {
+        if (executable == null || (!executable.contains("/") && !executable.contains(File.separator))) {
+            return;
+        }
+        try {
+            Path parent = Path.of(executable).toAbsolutePath().getParent();
+            if (parent == null) {
+                return;
+            }
+            String parentStr = parent.toString();
+            String currentPath = pb.environment().getOrDefault("PATH", "");
+            if (currentPath.isEmpty()) {
+                pb.environment().put("PATH", parentStr);
+            } else if (!List.of(currentPath.split(Pattern.quote(File.pathSeparator))).contains(parentStr)) {
+                pb.environment().put("PATH", parentStr + File.pathSeparator + currentPath);
+            }
+        } catch (Exception ignored) {
+            // Keep default environment if path parsing fails
         }
     }
 

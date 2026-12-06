@@ -295,4 +295,42 @@ class AiControllerTests {
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.commandPath").value("/opt/baton/bin/agy"));
     }
+
+    @Test
+    void seededStandaloneGeminiCliProviderAndInstancesCallGeminiWithoutAntigravity() throws Exception {
+        mockMvc.perform(get("/api/ai/providers"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[*].configKey", hasItem("local-gemini-cli")))
+                .andExpect(jsonPath("$[*].providerType", hasItem("gemini-cli")));
+
+        mockMvc.perform(get("/api/ai/instances").param("onlyAvailable", "true"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[*].instanceKey", hasItem("gemini-cli-pro")))
+                .andExpect(jsonPath("$[*].instanceKey", hasItem("gemini-cli-flash")));
+
+        when(cliExecutor.execute(
+                argThat(cmd -> cmd != null
+                        && !cmd.isEmpty()
+                        && cmd.getFirst().endsWith("gemini")
+                        && !cmd.getFirst().endsWith("agy")
+                        && cmd.contains("--prompt=Ping standalone Gemini")
+                        && cmd.contains("--model=pro")
+                        && cmd.contains("--output-format=json")),
+                any(),
+                any()
+        )).thenReturn(new CliResult(0, """
+                {"response":"Standalone Gemini Pro reply\\n","error":null}
+                """, ""));
+
+        mockMvc.perform(post("/api/ai/call")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"instanceKey":"gemini-cli-pro","prompt":"Ping standalone Gemini"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.instanceKey").value("gemini-cli-pro"))
+                .andExpect(jsonPath("$.provider").value("gemini-cli"))
+                .andExpect(jsonPath("$.model").value("pro"))
+                .andExpect(jsonPath("$.reply").value("Standalone Gemini Pro reply"));
+    }
 }

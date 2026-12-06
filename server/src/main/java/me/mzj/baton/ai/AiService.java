@@ -10,6 +10,7 @@ import me.mzj.baton.ai.cli.AgyCliClient;
 import me.mzj.baton.ai.cli.ClaudeCliClient;
 import me.mzj.baton.ai.cli.CliExecutor;
 import me.mzj.baton.ai.cli.CodexCliClient;
+import me.mzj.baton.ai.cli.GeminiCliClient;
 import me.mzj.baton.ai.config.BatonAiProperties.CliProviderProperties;
 import me.mzj.baton.ai.config.BatonAiProperties.HttpProviderProperties;
 import me.mzj.baton.ai.http.AnthropicHttpClient;
@@ -296,6 +297,15 @@ public class AiService {
                     cliExecutor,
                     objectMapper
             );
+            case GEMINI_CLI -> new GeminiCliClient(
+                    new CliProviderProperties(
+                            validateOptionalCliCommand(AiProvider.GEMINI_CLI, config.commandPath()),
+                            stripDefaultSentinel(defaultModel),
+                            timeout
+                    ),
+                    cliExecutor,
+                    objectMapper
+            );
             case CLAUDE_CLI -> new ClaudeCliClient(
                     new CliProviderProperties(
                             validateOptionalCliCommand(AiProvider.CLAUDE_CLI, config.commandPath()),
@@ -333,7 +343,7 @@ public class AiService {
             case OPENAI -> "gpt-4o";
             case ANTHROPIC -> "claude-sonnet-4-20250514";
             case GEMINI -> "gemini-4-carbon";
-            case CLAUDE_CLI, CODEX_CLI -> "";
+            case CLAUDE_CLI, CODEX_CLI, GEMINI_CLI -> "";
         };
     }
 

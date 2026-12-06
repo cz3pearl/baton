@@ -4,6 +4,8 @@ INSERT IGNORE INTO ai_provider_config
 VALUES
     ('local-agy', '本机 Antigravity CLI', 'agy-cli', NULL, NULL, 'agy', 180, NULL, 1,
      '复用本机 Antigravity 登录态（自动定位 ~/.gemini/bin/agy），无需配置 API Key，实测直接可用'),
+    ('local-gemini-cli', '本机 Google Gemini CLI', 'gemini-cli', NULL, NULL, 'gemini', 180, NULL, 1,
+     '直接调用本机 Google 官方 gemini 命令行无头模式（不经过 Antigravity；需本机安装 @google/gemini-cli 并完成登录鉴权）'),
     ('local-claude-cli', '本机 Claude Code CLI', 'claude-cli', NULL, NULL, 'claude', 180, NULL, 1,
      '调用本机已安装的 claude 命令行无头单轮模式（需本机已完成 claude 登录鉴权）'),
     ('gemini-http', 'Google Gemini 4 HTTP 接口', 'gemini', 'https://generativelanguage.googleapis.com', NULL, NULL, 120, NULL, 0,
@@ -57,6 +59,18 @@ INSERT IGNORE INTO ai_model_instance
 SELECT 'claude-cli-sonnet', 'Claude Sonnet (本机 Claude CLI)', p.id, 'sonnet', 0, 1,
        '通过本机 claude -p 无头模式调用最新 Sonnet 模型'
 FROM ai_provider_config p WHERE p.config_key = 'local-claude-cli';
+
+INSERT IGNORE INTO ai_model_instance
+    (instance_key, name, provider_config_id, model_id, is_default, enabled, description)
+SELECT 'gemini-cli-pro', 'Gemini Pro (本机 Gemini CLI)', p.id, 'pro', 0, 1,
+       '通过本机官方 gemini CLI 无头模式直接调用旗舰 Pro 模型（不经过 Antigravity）'
+FROM ai_provider_config p WHERE p.config_key = 'local-gemini-cli';
+
+INSERT IGNORE INTO ai_model_instance
+    (instance_key, name, provider_config_id, model_id, is_default, enabled, description)
+SELECT 'gemini-cli-flash', 'Gemini Flash (本机 Gemini CLI)', p.id, 'flash', 0, 1,
+       '通过本机官方 gemini CLI 无头模式直接调用高速 Flash 模型（不经过 Antigravity）'
+FROM ai_provider_config p WHERE p.config_key = 'local-gemini-cli';
 
 INSERT IGNORE INTO ai_model_instance
     (instance_key, name, provider_config_id, model_id, is_default, enabled, description)

@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import me.mzj.baton.ai.AiException;
 import me.mzj.baton.ai.AiProvider;
@@ -164,9 +165,14 @@ class CliAiClientsTest {
         assertThat(CliExecutor.validateCliCommandPath(AiProvider.AGY_CLI, "agy")).isEqualTo("agy");
         assertThat(CliExecutor.validateCliCommandPath(AiProvider.AGY_CLI, "/Users/demo/.gemini/bin/agy"))
                 .isEqualTo("/Users/demo/.gemini/bin/agy");
+        assertThat(CliExecutor.validateCliCommandPath(AiProvider.GEMINI_CLI, "gemini")).isEqualTo("gemini");
+        assertThat(CliExecutor.validateCliCommandPath(AiProvider.GEMINI_CLI, "/opt/homebrew/bin/gemini"))
+                .isEqualTo("/opt/homebrew/bin/gemini");
         assertThat(CliExecutor.validateCliCommandPath(AiProvider.CLAUDE_CLI, "/opt/homebrew/bin/claude"))
                 .isEqualTo("/opt/homebrew/bin/claude");
 
+        assertThatThrownBy(() -> CliExecutor.validateCliCommandPath(AiProvider.GEMINI_CLI, "/Users/demo/.gemini/bin/agy"))
+                .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> CliExecutor.validateCliCommandPath(AiProvider.AGY_CLI, "/bin/sh"))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> CliExecutor.validateCliCommandPath(AiProvider.AGY_CLI, "../bin/agy"))
@@ -175,5 +181,66 @@ class CliAiClientsTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> CliExecutor.validateCliCommandPath(AiProvider.CODEX_CLI, "codex --help"))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void geminiCliClientInvokesStandaloneGeminiBinaryAndHandlesLeadingCredentialNotice(@TempDir Path tempDir) throws IOException {
+        Path fakeGemini = tempDir.resolve("gemini");
+        Files.writeString(fakeGemini, "#!/bin/sh\n");
+        assertThat(fakeGemini.toFile().setExecutable(true)).isTrue();
+
+        AtomicReference<List<String>> capturedCmd = new AtomicReference<>();
+        CliExecutor fakeExecutor = (cmd, stdin, timeout) -> {
+            capturedCmd.set(cmd);
+            return new CliResult(0, """
+                    Loaded cached credentials.
+                    {"response":"Reply from standalone Gemini CLI\\n","stats":{"totalTokens":42},"error":null}
+                    """, "");
+        };
+
+        CliProviderProperties props = new CliProviderProperties("gemini", "pro", Duration.ofSeconds(60));
+        GeminiCliClient client = new GeminiCliClient(props, fakeExecutor, objectMapper, c -> Optional.of(fakeGemini));
+
+        String reply = client.call("- explain Baton architecture", "flash");
+
+        assertThat(reply).isEqualTo("Reply from standalone Gemini CLI");
+        assertThat(capturedCmd.get()).containsExactly(
+                fakeGemini.toAbsolutePath().toString(),
+                "--prompt=- explain Baton architecture",
+                "--model=flash",
+                "--output-format=json"
+        );
+    }
+
+    @Test
+    void geminiCliClientOmitsDefaultModelSentinelAndSurfacesStructuredErrors() {
+        AtomicReference<List<String>> capturedCmd = new AtomicReference<>();
+        CliExecutor okExecutor = (cmd, stdin, timeout) -> {
+            capturedCmd.set(cmd);
+            return new CliResult(0, """
+                    {"response":"Default model reply"}
+                    """, "");
+        };
+
+        CliProviderProperties props = new CliProviderProperties("gemini", "default", Duration.ofSeconds(30));
+        GeminiCliClient client = new GeminiCliClient(props, okExecutor, objectMapper, c -> Optional.empty());
+
+        assertThat(client.call("hello", "default")).isEqualTo("Default model reply");
+        assertThat(capturedCmd.get()).containsExactly(
+                "gemini",
+                "--prompt=hello",
+                "--output-format=json"
+        );
+
+        assertThatThrownBy(() -> client.call("hello", "--yolo"))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        CliExecutor errExecutor = (cmd, stdin, timeout) -> new CliResult(1, """
+                {"response":"","error":{"message":"Authentication required: run gemini to login"}}
+                """, "");
+        GeminiCliClient errClient = new GeminiCliClient(props, errExecutor, objectMapper, c -> Optional.empty());
+        assertThatThrownBy(() -> errClient.call("hello"))
+                .isInstanceOf(AiException.class)
+                .hasMessageContaining("Authentication required");
     }
 }

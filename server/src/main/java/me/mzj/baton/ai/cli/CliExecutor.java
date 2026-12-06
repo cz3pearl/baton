@@ -1,9 +1,17 @@
 package me.mzj.baton.ai.cli;
 
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Optional;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import me.mzj.baton.ai.AiProvider;
 
 public interface CliExecutor {
@@ -35,6 +43,7 @@ public interface CliExecutor {
         }
         return switch (provider) {
             case AGY_CLI -> "agy";
+            case GEMINI_CLI -> "gemini";
             case CLAUDE_CLI -> "claude";
             case CODEX_CLI -> "codex";
             default -> throw new IllegalArgumentException("Unsupported CLI provider: " + provider);
@@ -77,6 +86,76 @@ public interface CliExecutor {
                     "非法的 CLI 命令路径: 可执行文件名必须为 '" + expectedBinary + "'");
         }
         return trimmed;
+    }
+
+    static Optional<Path> findExecutableOnSystem(AiProvider provider, String command) {
+        if (command == null || command.isBlank()) {
+            return Optional.empty();
+        }
+        String trimmed = command.trim();
+        if (trimmed.contains("/") || trimmed.contains(File.separator)) {
+            Path direct = Path.of(trimmed);
+            return isRunnableFile(direct) ? Optional.of(direct.toAbsolutePath()) : Optional.empty();
+        }
+
+        String userHome = System.getProperty("user.home", "");
+        if (provider == AiProvider.AGY_CLI && "agy".equals(trimmed) && !userHome.isBlank()) {
+            Path localAgy = Path.of(userHome, ".gemini", "bin", "agy");
+            if (isRunnableFile(localAgy)) {
+                return Optional.of(localAgy.toAbsolutePath());
+            }
+        }
+
+        String pathEnv = System.getenv("PATH");
+        if (pathEnv != null && !pathEnv.isBlank()) {
+            for (String dir : pathEnv.split(Pattern.quote(File.pathSeparator))) {
+                if (dir == null || dir.isBlank()) {
+                    continue;
+                }
+                Path candidate = Path.of(dir, trimmed);
+                if (isRunnableFile(candidate)) {
+                    return Optional.of(candidate.toAbsolutePath());
+                }
+            }
+        }
+
+        for (Path fallbackDir : standardCliDirectories(userHome)) {
+            Path candidate = fallbackDir.resolve(trimmed);
+            if (isRunnableFile(candidate)) {
+                return Optional.of(candidate.toAbsolutePath());
+            }
+        }
+        return Optional.empty();
+    }
+
+    private static List<Path> standardCliDirectories(String userHome) {
+        List<Path> dirs = new ArrayList<>();
+        dirs.add(Path.of("/opt/homebrew/bin"));
+        dirs.add(Path.of("/usr/local/bin"));
+        if (userHome != null && !userHome.isBlank()) {
+            dirs.add(Path.of(userHome, ".local", "bin"));
+            dirs.add(Path.of(userHome, ".npm-global", "bin"));
+            dirs.add(Path.of(userHome, "Library", "pnpm"));
+            dirs.add(Path.of(userHome, ".bun", "bin"));
+            dirs.add(Path.of(userHome, ".volta", "bin"));
+
+            Path nvmVersions = Path.of(userHome, ".nvm", "versions", "node");
+            if (Files.isDirectory(nvmVersions)) {
+                try (Stream<Path> children = Files.list(nvmVersions)) {
+                    children.filter(Files::isDirectory)
+                            .sorted(Comparator.comparing(p -> p.getFileName().toString(), Comparator.reverseOrder()))
+                            .map(v -> v.resolve("bin"))
+                            .forEach(dirs::add);
+                } catch (IOException ignored) {
+                    // Ignore unreadable nvm directory
+                }
+            }
+        }
+        return dirs;
+    }
+
+    private static boolean isRunnableFile(Path path) {
+        return path != null && Files.isRegularFile(path) && Files.isExecutable(path);
     }
 
     CliResult execute(List<String> command, String stdinInput, Duration timeout);

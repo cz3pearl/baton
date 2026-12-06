@@ -249,6 +249,7 @@
             <label for="prov-type">协议类型 *</label>
             <select id="prov-type">
               <option value="agy-cli">agy-cli (本机 Antigravity CLI)</option>
+              <option value="gemini-cli">gemini-cli (本机 Google Gemini CLI · 不经 AGY)</option>
               <option value="gemini">gemini (Google Gemini Interactions HTTP)</option>
               <option value="openai">openai (OpenAI Chat Completions HTTP)</option>
               <option value="anthropic">anthropic (Anthropic Messages HTTP)</option>
@@ -286,7 +287,7 @@
         <div id="prov-cli-fields" class="hidden">
           <div class="form-row">
             <label for="prov-cmd">CLI 可执行命令或绝对路径 *</label>
-            <input type="text" id="prov-cmd" placeholder="如 agy、claude 或 /usr/local/bin/codex" />
+            <input type="text" id="prov-cmd" placeholder="如 gemini、agy、claude 或 /usr/local/bin/gemini" />
           </div>
         </div>
 

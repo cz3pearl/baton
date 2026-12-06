@@ -6,6 +6,7 @@ import java.util.Arrays;
 
 public enum AiProvider {
     AGY_CLI("agy-cli"),
+    GEMINI_CLI("gemini-cli"),
     OPENAI("openai"),
     ANTHROPIC("anthropic"),
     GEMINI("gemini"),
