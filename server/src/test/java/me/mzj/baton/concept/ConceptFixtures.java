@@ -45,7 +45,8 @@ public final class ConceptFixtures {
                         new LinkedElement(
                                 new ElementKey("effect"),
                                 "作用",
-                                EFFECT_KEY
+                                EFFECT_KEY,
+                                1
                         ),
                         new DescribedElement(
                                 new ElementKey("restriction"),

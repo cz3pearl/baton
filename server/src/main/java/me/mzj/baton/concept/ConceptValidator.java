@@ -1,8 +1,6 @@
 package me.mzj.baton.concept;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -20,14 +18,17 @@ public class ConceptValidator {
 
     public List<ValidationIssue> validate(ConceptCatalog catalog) {
         List<ValidationIssue> issues = new ArrayList<>();
-        for (ConceptDefinition definition : catalog.definitions()) {
-            validateSingleDefinition(definition, catalog, issues);
+        for (ConceptKey conceptKey : catalog.conceptKeys()) {
+            for (Map.Entry<Integer, ConceptDefinition> entry : catalog.versionsOf(conceptKey).entrySet()) {
+                validateSingleVersion(entry.getKey(), entry.getValue(), catalog, issues);
+            }
         }
-        validateNoCycles(catalog, issues);
+        validateNoPathConceptCycles(catalog, issues);
         return List.copyOf(issues);
     }
 
-    private static void validateSingleDefinition(
+    private static void validateSingleVersion(
+            int versionNo,
             ConceptDefinition definition,
             ConceptCatalog catalog,
             List<ValidationIssue> issues) {
@@ -37,7 +38,7 @@ public class ConceptValidator {
                     ValidationRule.V1,
                     definition.key(),
                     definition.key().value(),
-                    "概念「" + definition.name() + "」至少需要包含一个要素"
+                    "概念「" + definition.name() + "」(v" + versionNo + ") 至少需要包含一个要素"
             ));
         }
 
@@ -54,7 +55,7 @@ public class ConceptValidator {
                         ValidationRule.V2,
                         definition.key(),
                         slotKey,
-                        "概念「" + definition.name() + "」的定义句包含未定义要素的多余槽位: {" + slotKey + "}"
+                        "概念「" + definition.name() + "」(v" + versionNo + ") 的定义句包含未定义要素的多余槽位: {" + slotKey + "}"
                 ));
             }
         }
@@ -68,7 +69,8 @@ public class ConceptValidator {
                         ValidationRule.V3,
                         definition.key(),
                         elemKey,
-                        "概念「" + definition.name() + "」的要素「" + element.name() + "」(" + elemKey + ") 未出现在定义句槽位中"
+                        "概念「" + definition.name() + "」(v" + versionNo + ") 的要素「" + element.name()
+                                + "」(" + elemKey + ") 未出现在定义句槽位中"
                 ));
             }
         }
@@ -80,8 +82,8 @@ public class ConceptValidator {
                         ValidationRule.V4,
                         definition.key(),
                         entry.getKey(),
-                        "概念「" + definition.name() + "」的定义句槽位 {" + entry.getKey() + "} 重复出现了 "
-                                + entry.getValue() + " 次"
+                        "概念「" + definition.name() + "」(v" + versionNo + ") 的定义句槽位 {" + entry.getKey()
+                                + "} 重复出现了 " + entry.getValue() + " 次"
                 ));
             }
         }
@@ -97,7 +99,8 @@ public class ConceptValidator {
                         ValidationRule.V5,
                         definition.key(),
                         element.key().value(),
-                        "概念「" + definition.name() + "」内存在重复的要素标识: " + element.key().value()
+                        "概念「" + definition.name() + "」(v" + versionNo + ") 内存在重复的要素标识: "
+                                + element.key().value()
                 ));
             }
             if (!seenNames.add(element.name()) && reportedDupNames.add(element.name())) {
@@ -105,20 +108,22 @@ public class ConceptValidator {
                         ValidationRule.V5,
                         definition.key(),
                         element.key().value(),
-                        "概念「" + definition.name() + "」内存在重复的要素名称: " + element.name()
+                        "概念「" + definition.name() + "」(v" + versionNo + ") 内存在重复的要素名称: " + element.name()
                 ));
             }
         }
 
-        // V6 (存在性): 下一层必须指向目录里存在的概念
+        // V6 (存在性): 下一层指向的概念版本必须存在
         for (Element element : elements) {
-            if (element instanceof LinkedElement linked && catalog.find(linked.childConcept()).isEmpty()) {
+            if (element instanceof LinkedElement linked
+                    && catalog.find(linked.childConcept(), linked.childVersion()).isEmpty()) {
                 issues.add(new ValidationIssue(
                         ValidationRule.V6,
                         definition.key(),
                         linked.childConcept().value(),
-                        "概念「" + definition.name() + "」的要素「" + linked.name() + "」指向不存在的下一层概念: "
-                                + linked.childConcept().value()
+                        "概念「" + definition.name() + "」(v" + versionNo + ") 的要素「" + linked.name()
+                                + "」指向不存在的下一层概念版本: "
+                                + linked.childConcept().value() + " v" + linked.childVersion()
                 ));
             }
         }
@@ -137,140 +142,145 @@ public class ConceptValidator {
         return counts;
     }
 
-    private static void validateNoCycles(ConceptCatalog catalog, List<ValidationIssue> issues) {
-        List<ConceptDefinition> nodes = List.copyOf(catalog.definitions());
+    private static void validateNoPathConceptCycles(ConceptCatalog catalog, List<ValidationIssue> issues) {
+        List<VersionNode> nodes = new ArrayList<>();
+        for (ConceptKey conceptKey : catalog.conceptKeys()) {
+            for (Map.Entry<Integer, ConceptDefinition> entry : catalog.versionsOf(conceptKey).entrySet()) {
+                nodes.add(new VersionNode(nodes.size(), conceptKey, entry.getKey(), entry.getValue()));
+            }
+        }
         int n = nodes.size();
         if (n == 0) {
             return;
         }
 
-        Map<ConceptKey, Integer> indexByKey = new HashMap<>(n * 2);
-        for (int i = 0; i < n; i++) {
-            indexByKey.put(nodes.get(i).key(), i);
+        Map<VersionRef, VersionNode> nodeByRef = new HashMap<>(n * 2);
+        for (VersionNode node : nodes) {
+            nodeByRef.put(node.ref(), node);
         }
 
-        List<List<Integer>> outgoing = new ArrayList<>(n);
-        List<List<Integer>> incoming = new ArrayList<>(n);
+        List<List<VersionNode>> outgoing = new ArrayList<>(n);
         for (int i = 0; i < n; i++) {
             outgoing.add(new ArrayList<>());
-            incoming.add(new ArrayList<>());
         }
 
-        for (int u = 0; u < n; u++) {
-            Set<Integer> distinctTargets = new LinkedHashSet<>();
-            for (Element element : nodes.get(u).elements()) {
+        for (VersionNode node : nodes) {
+            Set<VersionRef> distinctTargets = new LinkedHashSet<>();
+            for (Element element : node.definition().elements()) {
                 if (element instanceof LinkedElement linked) {
-                    Integer v = indexByKey.get(linked.childConcept());
-                    if (v != null && distinctTargets.add(v)) {
-                        outgoing.get(u).add(v);
-                        incoming.get(v).add(u);
+                    VersionRef targetRef = new VersionRef(linked.childConcept(), linked.childVersion());
+                    VersionNode targetNode = nodeByRef.get(targetRef);
+                    if (targetNode != null && distinctTargets.add(targetRef)) {
+                        outgoing.get(node.index()).add(targetNode);
                     }
                 }
             }
         }
 
-        Set<List<Integer>> reportedCycles = new HashSet<>();
-        for (int start = 0; start < n; start++) {
-            Set<Integer> canReachStart = computeNodesReachingStart(start, incoming);
-            if (!canReachStart.contains(start)) {
-                continue;
-            }
-            List<Integer> currentPath = new ArrayList<>();
-            Set<Integer> onPath = new HashSet<>();
-            currentPath.add(start);
-            onPath.add(start);
-            findElementaryCyclesFromStart(
-                    start,
-                    start,
-                    outgoing,
-                    canReachStart,
-                    currentPath,
-                    onPath,
-                    reportedCycles,
-                    nodes,
-                    issues
-            );
+        Set<List<VersionRef>> reportedLoops = new HashSet<>();
+        for (VersionNode startNode : nodes) {
+            List<VersionNode> path = new ArrayList<>();
+            path.add(startNode);
+            explorePathsForRepeatedConcepts(outgoing, path, reportedLoops, issues);
         }
     }
 
-    private static Set<Integer> computeNodesReachingStart(int start, List<List<Integer>> incoming) {
-        Set<Integer> reachable = new HashSet<>();
-        Deque<Integer> queue = new ArrayDeque<>();
-        for (int pred : incoming.get(start)) {
-            if (pred >= start && reachable.add(pred)) {
-                queue.push(pred);
-            }
-        }
-        while (!queue.isEmpty()) {
-            int curr = queue.pop();
-            for (int pred : incoming.get(curr)) {
-                if (pred >= start && reachable.add(pred)) {
-                    queue.push(pred);
-                }
-            }
-        }
-        return reachable;
-    }
-
-    private static void findElementaryCyclesFromStart(
-            int start,
-            int current,
-            List<List<Integer>> outgoing,
-            Set<Integer> canReachStart,
-            List<Integer> currentPath,
-            Set<Integer> onPath,
-            Set<List<Integer>> reportedCycles,
-            List<ConceptDefinition> nodes,
+    private static void explorePathsForRepeatedConcepts(
+            List<List<VersionNode>> outgoing,
+            List<VersionNode> path,
+            Set<List<VersionRef>> reportedLoops,
             List<ValidationIssue> issues) {
-        for (int next : outgoing.get(current)) {
-            if (next < start || !canReachStart.contains(next)) {
-                continue;
-            }
-            if (next == start) {
-                List<Integer> cycleSignature = List.copyOf(currentPath);
-                if (reportedCycles.add(cycleSignature)) {
-                    ConceptDefinition startDef = nodes.get(start);
+        VersionNode current = path.getLast();
+        for (VersionNode next : outgoing.get(current.index())) {
+            int repeatIdx = indexOfConceptInPath(path, next.concept());
+            if (repeatIdx >= 0) {
+                VersionNode firstNode = path.get(repeatIdx);
+                List<VersionNode> body = path.subList(repeatIdx, path.size());
+
+                List<VersionNode> canonicalBody;
+                VersionNode closingNode;
+                if (firstNode.versionNo() == next.versionNo()) {
+                    canonicalBody = rotateToMinIndex(body);
+                    closingNode = canonicalBody.getFirst();
+                } else {
+                    canonicalBody = List.copyOf(body);
+                    closingNode = next;
+                }
+
+                List<VersionRef> signature = new ArrayList<>(canonicalBody.size() + 1);
+                for (VersionNode node : canonicalBody) {
+                    signature.add(node.ref());
+                }
+                signature.add(closingNode.ref());
+
+                if (reportedLoops.add(List.copyOf(signature))) {
+                    VersionNode head = canonicalBody.getFirst();
                     issues.add(new ValidationIssue(
                             ValidationRule.V6,
-                            startDef.key(),
-                            startDef.key().value(),
-                            "下一层概念链接成环: " + formatCycleMessage(currentPath, start, nodes)
+                            head.concept(),
+                            head.concept().value(),
+                            "下一层概念链接成环: " + formatLoopMessage(canonicalBody, closingNode)
                     ));
                 }
-            } else if (onPath.add(next)) {
-                currentPath.add(next);
-                findElementaryCyclesFromStart(
-                        start,
-                        next,
-                        outgoing,
-                        canReachStart,
-                        currentPath,
-                        onPath,
-                        reportedCycles,
-                        nodes,
-                        issues
-                );
-                currentPath.removeLast();
-                onPath.remove(next);
+            } else {
+                path.add(next);
+                explorePathsForRepeatedConcepts(outgoing, path, reportedLoops, issues);
+                path.removeLast();
             }
         }
     }
 
-    private static String formatCycleMessage(
-            List<Integer> cycleIndices,
-            int closingIndex,
-            List<ConceptDefinition> nodes) {
-        List<ConceptDefinition> cycleDefs = new ArrayList<>(cycleIndices.size() + 1);
-        for (int idx : cycleIndices) {
-            cycleDefs.add(nodes.get(idx));
+    private static int indexOfConceptInPath(List<VersionNode> path, ConceptKey conceptKey) {
+        for (int i = 0; i < path.size(); i++) {
+            if (path.get(i).concept().equals(conceptKey)) {
+                return i;
+            }
         }
-        cycleDefs.add(nodes.get(closingIndex));
-        String names = cycleDefs.stream()
-                .map(ConceptDefinition::name)
+        return -1;
+    }
+
+    private static List<VersionNode> rotateToMinIndex(List<VersionNode> cycleBody) {
+        int m = cycleBody.size();
+        int minPos = 0;
+        int minIndex = cycleBody.getFirst().index();
+        for (int i = 1; i < m; i++) {
+            if (cycleBody.get(i).index() < minIndex) {
+                minIndex = cycleBody.get(i).index();
+                minPos = i;
+            }
+        }
+        if (minPos == 0) {
+            return List.copyOf(cycleBody);
+        }
+        List<VersionNode> rotated = new ArrayList<>(m);
+        for (int i = 0; i < m; i++) {
+            rotated.add(cycleBody.get((minPos + i) % m));
+        }
+        return rotated;
+    }
+
+    private static String formatLoopMessage(List<VersionNode> loopBody, VersionNode closingNode) {
+        List<VersionNode> fullPath = new ArrayList<>(loopBody.size() + 1);
+        fullPath.addAll(loopBody);
+        fullPath.add(closingNode);
+        String names = fullPath.stream()
+                .map(node -> node.definition().name())
                 .collect(Collectors.joining(" -> "));
-        String keys = cycleDefs.stream()
-                .map(def -> def.key().value())
+        String keys = fullPath.stream()
+                .map(node -> node.concept().value())
                 .collect(Collectors.joining(" -> "));
-        return names + " (" + keys + ")";
+        String versionedKeys = fullPath.stream()
+                .map(node -> node.concept().value() + " v" + node.versionNo())
+                .collect(Collectors.joining(" -> "));
+        return names + " (" + keys + ", 版本路径: " + versionedKeys + ")";
+    }
+
+    private record VersionRef(ConceptKey concept, int versionNo) {
+    }
+
+    private record VersionNode(int index, ConceptKey concept, int versionNo, ConceptDefinition definition) {
+        VersionRef ref() {
+            return new VersionRef(concept, versionNo);
+        }
     }
 }
