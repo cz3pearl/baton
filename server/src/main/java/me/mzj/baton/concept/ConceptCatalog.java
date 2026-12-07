@@ -80,4 +80,25 @@ public class ConceptCatalog {
             case UNDECIDED -> "（待定）";
         };
     }
+
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) {
+            return true;
+        }
+        if (!(o instanceof ConceptCatalog that)) {
+            return false;
+        }
+        return definitions.equals(that.definitions);
+    }
+
+    @Override
+    public int hashCode() {
+        return definitions.hashCode();
+    }
+
+    @Override
+    public String toString() {
+        return "ConceptCatalog" + definitions.values();
+    }
 }

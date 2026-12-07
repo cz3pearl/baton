@@ -133,3 +133,65 @@ VALUES
      'COMPLETED', 'AI_CHAT', '5179aa1c-0ff7-40fb-a8f6-ea44ee00031c',
      '已完成 requirement 库表、REST 接口、web/ 双页签面板及 Hook/CLI 登记闭环',
      '2026-12-05 17:13:12');
+
+-- 4. 初始化概念定义拆解内容（幂等插入，先插概念再插要素）
+INSERT IGNORE INTO concept_definition
+    (concept_key, name, template)
+VALUES
+    ('goal', '目标', '{beneficiary}在某{scenario}下产生某种{effect}；在{restriction}和{resource}之内，通过某个{solution}实现，并且能{verdict}是否达成。'),
+    ('effect', '作用', '从{current_state}到{expected_state}的可观察变化。');
+
+INSERT IGNORE INTO concept_element
+    (concept_id, sort_order, element_key, name, kind, description, criterion, termination, child_concept_id)
+SELECT c.id, 1, 'beneficiary', '受益者', 'DESCRIBED',
+       '作用落在其身上的角色', '能指出具体是哪个角色', 'LEAF', NULL
+FROM concept_definition c WHERE c.concept_key = 'goal';
+
+INSERT IGNORE INTO concept_element
+    (concept_id, sort_order, element_key, name, kind, description, criterion, termination, child_concept_id)
+SELECT c.id, 2, 'scenario', '场景', 'DESCRIBED',
+       '作用发生的情境：在什么情况下、做什么事', '能重现', 'SPLIT', NULL
+FROM concept_definition c WHERE c.concept_key = 'goal';
+
+INSERT IGNORE INTO concept_element
+    (concept_id, sort_order, element_key, name, kind, description, criterion, termination, child_concept_id)
+SELECT c.id, 3, 'effect', '作用', 'LINKED',
+       NULL, NULL, NULL,
+       (SELECT child.id FROM concept_definition child WHERE child.concept_key = 'effect')
+FROM concept_definition c WHERE c.concept_key = 'goal';
+
+INSERT IGNORE INTO concept_element
+    (concept_id, sort_order, element_key, name, kind, description, criterion, termination, child_concept_id)
+SELECT c.id, 4, 'restriction', '限制', 'DESCRIBED',
+       '达成过程中不能违反的条件', '每一条都能判断有没有被违反', 'LEAF', NULL
+FROM concept_definition c WHERE c.concept_key = 'goal';
+
+INSERT IGNORE INTO concept_element
+    (concept_id, sort_order, element_key, name, kind, description, criterion, termination, child_concept_id)
+SELECT c.id, 5, 'resource', '资源', 'DESCRIBED',
+       '达成目标可以动用的东西', '还要获取的写明从哪里来', 'LEAF', NULL
+FROM concept_definition c WHERE c.concept_key = 'goal';
+
+INSERT IGNORE INTO concept_element
+    (concept_id, sort_order, element_key, name, kind, description, criterion, termination, child_concept_id)
+SELECT c.id, 6, 'solution', '方案', 'DESCRIBED',
+       '实现作用的做法', '挂在它服务的作用下面', 'DEFERRED', NULL
+FROM concept_definition c WHERE c.concept_key = 'goal';
+
+INSERT IGNORE INTO concept_element
+    (concept_id, sort_order, element_key, name, kind, description, criterion, termination, child_concept_id)
+SELECT c.id, 7, 'verdict', '判定', 'DESCRIBED',
+       '判断某条作用有没有发生的标准', '拿到结果能回答是或否；需要时间才显现的，写明观察时点', 'UNDECIDED', NULL
+FROM concept_definition c WHERE c.concept_key = 'goal';
+
+INSERT IGNORE INTO concept_element
+    (concept_id, sort_order, element_key, name, kind, description, criterion, termination, child_concept_id)
+SELECT c.id, 1, 'current_state', '现状', 'DESCRIBED',
+       '变化的起点', '只写事实，不带评价词', 'UNDECIDED', NULL
+FROM concept_definition c WHERE c.concept_key = 'effect';
+
+INSERT IGNORE INTO concept_element
+    (concept_id, sort_order, element_key, name, kind, description, criterion, termination, child_concept_id)
+SELECT c.id, 2, 'expected_state', '期望', 'DESCRIBED',
+       '变化的终点', '能度量，衡量方式与现状一致', 'UNDECIDED', NULL
+FROM concept_definition c WHERE c.concept_key = 'effect';
