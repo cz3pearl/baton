@@ -3,16 +3,14 @@ package me.mzj.baton.concept;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import java.nio.charset.StandardCharsets;
-import javax.sql.DataSource;
+import java.util.List;
+import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.output.MigrateResult;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.core.io.ClassPathResource;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.jdbc.datasource.init.DatabasePopulatorUtils;
-import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.transaction.annotation.Transactional;
 
 @SpringBootTest
@@ -26,7 +24,7 @@ class ConceptDefinitionRepositoryTest {
     private JdbcClient jdbcClient;
 
     @Autowired
-    private DataSource dataSource;
+    private Flyway flyway;
 
     @Test
     void loadedCatalogMatchesFixturesValidatesCleanlyAndExpandsExpectedTree() {
@@ -56,21 +54,43 @@ class ConceptDefinitionRepositoryTest {
     }
 
     @Test
-    void reExecutingDataSqlKeepsRowCountsUnchanged() {
-        long defCountBefore = countRows("concept_definition");
-        long elemCountBefore = countRows("concept_element");
+    void deletingConceptElementAndReRunningFlywayMigrateDoesNotReInsertDeletedRow() {
+        assertThat(countRows("concept_element")).isEqualTo(9L);
 
-        assertThat(defCountBefore).isEqualTo(2L);
-        assertThat(elemCountBefore).isEqualTo(9L);
+        int deleted = jdbcClient.sql("DELETE FROM concept_element WHERE element_key = 'verdict'")
+                .update();
+        assertThat(deleted).isEqualTo(1);
+        assertThat(countRows("concept_element")).isEqualTo(8L);
 
-        ResourceDatabasePopulator populator = new ResourceDatabasePopulator();
-        populator.setSqlScriptEncoding(StandardCharsets.UTF_8.name());
-        populator.addScript(new ClassPathResource("db/data.sql"));
-        DatabasePopulatorUtils.execute(populator, dataSource);
+        MigrateResult migrateResult = flyway.migrate();
 
-        assertThat(countRows("concept_definition")).isEqualTo(defCountBefore);
-        assertThat(countRows("concept_element")).isEqualTo(elemCountBefore);
-        assertThat(repository.loadCatalog()).isEqualTo(ConceptFixtures.catalog());
+        assertThat(migrateResult.migrationsExecuted).isZero();
+        assertThat(countRows("concept_element")).isEqualTo(8L);
+    }
+
+    @Test
+    void flywaySchemaHistoryContainsSuccessfulV1V2AndV3Migrations() {
+        record HistoryRow(String version, String type, boolean success) {
+        }
+
+        List<HistoryRow> rows = jdbcClient.sql("""
+                SELECT version, type, success
+                FROM flyway_schema_history
+                WHERE version IS NOT NULL
+                ORDER BY installed_rank ASC
+                """)
+                .query((rs, rowNum) -> new HistoryRow(
+                        rs.getString("version"),
+                        rs.getString("type"),
+                        rs.getBoolean("success")
+                ))
+                .list();
+
+        assertThat(rows).containsExactly(
+                new HistoryRow("1", "SQL", true),
+                new HistoryRow("2", "SQL", true),
+                new HistoryRow("3", "SQL", true)
+        );
     }
 
     private long countRows(String tableName) {

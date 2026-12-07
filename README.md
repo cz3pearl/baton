@@ -37,7 +37,7 @@ baton/
 ├── bin/                 # 服务运维脚本：start.sh / stop.sh / restart.sh / status.sh
 ├── scripts/             # 协作辅助工具：req-cli.py（需求登记与状态更新 CLI）
 ├── server/              # Spring Boot 3.5 + JDK 21 后端服务（Maven 工程）
-│   └── src/main/resources/db/   # MySQL 幂等建表 (schema.sql) 与种子数据 (data.sql)
+│   └── src/main/resources/db/migration/   # Flyway 版本化建表与初始数据迁移脚本 (V1, V2, V3...)
 ├── web/                 # 独立前端静态控制台（index.html / styles.css / app.js）
 ├── logs/                # 运行态 PID 与日志文件（baton.log / console.log）
 ├── AGENTS.md            # 人机协作工作原则与交付闭环约定
@@ -49,7 +49,7 @@ baton/
 ### 1. 前置依赖
 - **JDK 21 LTS**（如 Temurin 21）
 - **Maven 3.9+**
-- **MySQL 8.0+**（本地默认连接 `127.0.0.1:3306/baton`，请提前创建空库 `CREATE DATABASE IF NOT EXISTS baton DEFAULT CHARACTER SET utf8mb4;`；表结构与种子数据在服务启动时自动幂等初始化）
+- **MySQL 8.0+**（本地默认连接 `127.0.0.1:3306/baton`，请提前创建空库 `CREATE DATABASE IF NOT EXISTS baton DEFAULT CHARACTER SET utf8mb4;`；表结构与初始种子数据由 Flyway 在服务启动时按版本迁移脚本自动执行，已执行过的版本不会重复运行）
 
 ### 2. 运维脚本（`bin/`）
 
