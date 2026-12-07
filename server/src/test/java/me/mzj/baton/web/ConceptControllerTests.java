@@ -173,6 +173,8 @@ class ConceptControllerTests {
     void staticConsoleIncludesConceptTabAndStandaloneConceptsScript() throws Exception {
         String indexHtml = mockMvc.perform(get("/index.html"))
                 .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                        .string("Cache-Control", "no-cache"))
                 .andReturn()
                 .getResponse()
                 .getContentAsString(StandardCharsets.UTF_8);
@@ -180,10 +182,12 @@ class ConceptControllerTests {
         assertThat(indexHtml)
                 .contains("data-tab=\"concepts\"")
                 .contains("概念定义")
-                .contains("./concepts.js");
+                .contains("./concepts.js?v=");
 
         String conceptsJs = mockMvc.perform(get("/concepts.js"))
                 .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                        .string("Cache-Control", "no-cache"))
                 .andReturn()
                 .getResponse()
                 .getContentAsString(StandardCharsets.UTF_8);

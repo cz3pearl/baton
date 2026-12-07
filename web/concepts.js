@@ -76,7 +76,7 @@
     return data;
   }
 
-  function switchSubtab(subtabName, updateHash = true) {
+  function switchSubtab(subtabName, updateHash = true, triggerLoad = true) {
     activeSubtab = CONCEPT_SUBTABS.has(subtabName) ? subtabName : "list";
     document.querySelectorAll("#tab-concepts [data-concept-subtab]").forEach((btn) => {
       btn.classList.toggle("active", btn.getAttribute("data-concept-subtab") === activeSubtab);
@@ -90,7 +90,7 @@
       window.location.hash = `concepts/${activeSubtab}`;
     }
 
-    if (activeSubtab === "tree") {
+    if (triggerLoad && activeSubtab === "tree") {
       loadAndRenderTreeSection().catch((err) => showAlert("加载拆解树失败：" + err.message));
     }
   }
@@ -511,7 +511,7 @@
   function activate(subtabName) {
     bindEventsOnce();
     const target = subtabName && CONCEPT_SUBTABS.has(subtabName) ? subtabName : activeSubtab;
-    switchSubtab(target, true);
+    switchSubtab(target, true, false);
     loadConceptList()
       .then(() => {
         if (activeSubtab === "list" && currentDetail) {
