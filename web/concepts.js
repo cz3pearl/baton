@@ -1,8 +1,7 @@
 (function () {
-  const API_BASE =
-    window.location.protocol.startsWith("http") && window.location.port === "8080"
-      ? ""
-      : "http://localhost:8080";
+  const API_BASE = window.location.protocol.startsWith("http")
+    ? ""
+    : "http://localhost:8080";
 
   const CONCEPT_SUBTABS = new Set(["list", "tree"]);
 

@@ -34,11 +34,11 @@
 
 ```text
 baton/
-├── bin/                 # 服务运维脚本：start.sh / stop.sh / restart.sh / status.sh
+├── bin/                 # 服务运维与自检脚本：start.sh / stop.sh / restart.sh / status.sh / check.sh
 ├── scripts/             # 协作辅助工具：req-cli.py（需求登记与状态更新 CLI）
 ├── server/              # Spring Boot 3.5 + JDK 21 后端服务（Maven 工程）
 │   └── src/main/resources/db/migration/   # Flyway 版本化建表与初始数据迁移脚本 (V1, V2, V3...)
-├── web/                 # 独立前端静态控制台（index.html / styles.css / app.js）
+├── web/                 # 独立前端静态控制台（index.html / styles.css / app.js / concepts.js）
 ├── logs/                # 运行态 PID 与日志文件（baton.log / console.log）
 ├── AGENTS.md            # 人机协作工作原则与交付闭环约定
 └── overview.html        # 目标与能力拆解交互式导览页
@@ -67,7 +67,7 @@ baton/
 ./bin/restart.sh
 ```
 
-启动成功后访问控制台：**`http://127.0.0.1:8080`**（含「需求管理」与「AI模型：模型配置 / 模型实例 / 在线试调 / 调用日志」）。
+启动成功后访问控制台：**`http://127.0.0.1:8080`**（含「需求管理」、「概念定义」与「AI模型：模型配置 / 模型实例 / 在线试调 / 调用日志」）。
 
 ### 3. 常用环境变量
 
@@ -84,8 +84,11 @@ baton/
 ### 4. 开发与测试
 
 ```bash
-# 运行后端全量单元与集成测试（使用内存 H2 模拟 MySQL，不污染本地库）
+# 运行日常后端全量单元与集成测试（使用内存 H2 模拟 MySQL，不污染本地库；默认不跑页面冒烟测试）
 mvn -f server/pom.xml test
+
+# 一键串联运行后端全部测试 + Playwright 无头浏览器页面自动冒烟测试（改动 web/ 或接口后提交前必跑）
+./bin/check.sh
 
 # 命令行查看或维护需求单
 python3 scripts/req-cli.py list
