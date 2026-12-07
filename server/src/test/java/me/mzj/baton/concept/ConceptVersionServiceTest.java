@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import me.mzj.baton.concept.ConceptVersionService.ConceptSubmitOutcome;
 import me.mzj.baton.concept.ConceptVersionService.ElementDiff;
+import me.mzj.baton.concept.ConceptVersionService.FieldChange;
 import me.mzj.baton.concept.ConceptVersionService.IssueType;
 import me.mzj.baton.concept.ConceptVersionService.SubmitIssue;
 import me.mzj.baton.concept.ConceptVersionService.SubmitResult;
@@ -55,7 +56,14 @@ class ConceptVersionServiceTest {
         assertThat(outcome.elementDiff().added()).isEmpty();
         assertThat(outcome.elementDiff().removed()).isEmpty();
         assertThat(outcome.elementDiff().modified()).containsExactly(
-                entry(new ElementKey("current_state"), List.of("criterion"))
+                entry(
+                        new ElementKey("current_state"),
+                        List.of(new FieldChange(
+                                "criterion",
+                                "只写事实，不带评价词",
+                                "只写可核查事实与基线数据，不带评价词"
+                        ))
+                )
         );
 
         List<ConceptVersion> effectVersions = repository.listVersions(ConceptFixtures.EFFECT_KEY);
@@ -94,7 +102,10 @@ class ConceptVersionServiceTest {
         assertThat(goalOutcome.versionNo()).isEqualTo(2);
         assertThat(goalOutcome.summary()).isEqualTo("生成 v2");
         assertThat(goalOutcome.elementDiff().modified()).containsExactly(
-                entry(new ElementKey("effect"), List.of("childVersion"))
+                entry(
+                        new ElementKey("effect"),
+                        List.of(new FieldChange("childVersion", "1", "2"))
+                )
         );
 
         ConceptSubmitOutcome effectOutcome = result.outcomes().get(1);
@@ -178,7 +189,14 @@ class ConceptVersionServiceTest {
         assertThat(goalOutcome.elementDiff().modified()).containsExactly(
                 entry(
                         new ElementKey("scenario"),
-                        List.of("kind", "description", "criterion", "termination", "childConcept", "childVersion")
+                        List.of(
+                                new FieldChange("kind", "DESCRIBED", "LINKED"),
+                                new FieldChange("description", "作用发生的情境：在什么情况下、做什么事", null),
+                                new FieldChange("criterion", "能重现", null),
+                                new FieldChange("termination", "SPLIT", null),
+                                new FieldChange("childConcept", null, "scenario"),
+                                new FieldChange("childVersion", null, "1")
+                        )
                 )
         );
 

@@ -289,6 +289,136 @@ class ConsoleSmokeTest {
         }
     }
 
+    @Test
+    @Order(3)
+    void conceptImportModalEnforcesPreviewBeforeConfirmAndUpdatesConceptList() {
+        String baseUrl = "http://127.0.0.1:" + port;
+        try (BrowserContext context = browser.newContext();
+             Page page = context.newPage()) {
+            SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+
+            try {
+                tracker.setContext("初始加载", "document");
+                page.navigate(baseUrl + "/index.html");
+                tracker.waitForSettled();
+                tracker.assertHealthy();
+
+                // 1. 切换到「概念定义」并点击「导入」打开弹窗
+                page.locator("header .tab-nav button[data-tab='concepts']").click();
+                tracker.waitForSettled();
+                page.locator("#btn-concept-import").click();
+                tracker.waitForSettled();
+
+                Locator modal = page.locator("#concept-import-modal");
+                Locator textarea = page.locator("#concept-import-textarea");
+                Locator previewBtn = page.locator("#btn-concept-import-preview");
+                Locator confirmBtn = page.locator("#btn-concept-import-confirm");
+
+                assertThat(modal.isVisible()).as("点击「导入」后导入弹窗应打开").isTrue();
+                assertThat(confirmBtn.isDisabled()).as("尚未预览时「确认导入」按钮必须禁用").isTrue();
+
+                // 2. 填入带错误的内容预览 -> 列出问题 + 复制问题按钮，确认导入仍禁用
+                textarea.fill("{\"format\": \"wrong-format\", \"concepts\": []}");
+                previewBtn.click();
+                tracker.waitForSettled();
+                tracker.assertHealthy();
+
+                assertThat(page.locator("#concept-import-issues-box").isVisible())
+                        .as("校验失败时应展示问题列表")
+                        .isTrue();
+                assertThat(page.locator("#btn-concept-copy-issues").isVisible())
+                        .as("存在问题时应展示「复制问题」按钮")
+                        .isTrue();
+                assertThat(confirmBtn.isDisabled()).as("预览未通过时「确认导入」必须禁用").isTrue();
+
+                // 3. 填入模拟外部 AI 代码块回复（修改 effect 现状判据 + changeNote）并预览
+                String aiReplyPayload = """
+                        我已为你细化了「作用」概念中现状要素的判据：
+
+                        ```json
+                        {
+                          "format": "baton-concepts/1",
+                          "concepts": [
+                            {
+                              "key": "effect",
+                              "name": "作用",
+                              "baseVersion": 1,
+                              "changeNote": "页面冒烟测试细化现状判据",
+                              "template": "从{current_state}到{expected_state}的可观察变化。",
+                              "elements": [
+                                {
+                                  "key": "current_state",
+                                  "name": "现状",
+                                  "kind": "DESCRIBED",
+                                  "description": "变化的起点",
+                                  "criterion": "只写可核查事实记录，不带评价词",
+                                  "termination": "UNDECIDED"
+                                },
+                                {
+                                  "key": "expected_state",
+                                  "name": "期望",
+                                  "kind": "DESCRIBED",
+                                  "description": "变化的终点",
+                                  "criterion": "能度量，衡量方式与现状一致",
+                                  "termination": "UNDECIDED"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                        ```
+
+                        如有其他修改需求请继续告诉我。
+                        """;
+                textarea.fill(aiReplyPayload);
+                previewBtn.click();
+                tracker.waitForSettled();
+                tracker.assertHealthy();
+
+                assertThat(page.locator("#concept-import-preview-box").isVisible())
+                        .as("预览通过后应展示预览结果表")
+                        .isTrue();
+                String previewTableText = page.locator("#concept-import-preview-tbody").innerText();
+                assertThat(previewTableText)
+                        .contains("作用")
+                        .contains("生成 v2")
+                        .contains("只写事实，不带评价词")
+                        .contains("只写可核查事实记录，不带评价词");
+                assertThat(confirmBtn.isDisabled()).as("预览通过且未改动文本时「确认导入」应可点击").isFalse();
+
+                // 4. 预览后改动文本 -> 「确认导入」立即禁用并出现改动提示
+                textarea.fill(aiReplyPayload + "\n ");
+                assertThat(confirmBtn.isDisabled())
+                        .as("预览之后文本发生改动时「确认导入」必须立即禁用")
+                        .isTrue();
+                assertThat(page.locator("#concept-import-dirty-hint").isVisible())
+                        .as("预览后改动文本应显示需重新预览提示")
+                        .isTrue();
+
+                // 5. 重新预览并确认导入 -> 关闭弹窗、刷新列表为 v2 并显示导入成功提示
+                previewBtn.click();
+                tracker.waitForSettled();
+                tracker.assertHealthy();
+                assertThat(confirmBtn.isDisabled()).isFalse();
+
+                confirmBtn.click();
+                tracker.waitForSettled();
+                tracker.assertHealthy();
+
+                assertThat(modal.isVisible()).as("导入成功后应自动关闭弹窗").isFalse();
+                Locator effectRow = page.locator("#concepts-tbody tr.clickable-row[data-concept-key='effect']");
+                assertThat(effectRow.innerText()).contains("v2");
+                assertThat(page.locator("#concept-list-copy-tip").innerText())
+                        .contains("导入成功")
+                        .contains("作用 生成 v2");
+
+                tracker.assertHealthy();
+            } catch (Throwable t) {
+                throw failWithScreenshot(page, tracker, "concept-import-flow", t);
+            }
+        }
+    }
+
     private static int crawlPanelElements(
             Page page,
             SmokeTracker tracker,

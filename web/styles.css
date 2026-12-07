@@ -744,6 +744,131 @@ input:focus, select:focus, textarea:focus {
   line-height: 1.55;
 }
 
+.concept-import-modal-dialog {
+  width: 820px;
+}
+
+.concept-import-upload-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+
+.concept-import-alert {
+  margin-top: 10px;
+}
+
+.concept-import-dirty-hint {
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: #fef3c7;
+  border: 1px solid #fde68a;
+  color: #92400e;
+  font-size: 13px;
+}
+
+.concept-import-box {
+  margin-top: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #f8fafc;
+  padding: 12px 14px;
+}
+
+.concept-import-issues-box {
+  background: #fffafa;
+  border-color: #fecaca;
+}
+
+.concept-import-box-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.concept-import-issues-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.concept-import-table th,
+.concept-import-table td {
+  vertical-align: top;
+}
+
+.concept-diff-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.concept-diff-line {
+  line-height: 1.55;
+}
+
+.concept-diff-elem-title {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.concept-diff-fields {
+  list-style: none;
+  margin-top: 3px;
+  padding-left: 10px;
+  border-left: 2px solid #cbd5e1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.concept-diff-old {
+  background: #fee2e2;
+  color: #991b1b;
+  padding: 1px 5px;
+  border-radius: 4px;
+  word-break: break-all;
+}
+
+.concept-diff-new {
+  background: #dcfce7;
+  color: #166534;
+  padding: 1px 5px;
+  border-radius: 4px;
+  word-break: break-all;
+}
+
+.concept-import-issues-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--body);
+}
+
+.concept-import-issue-item {
+  line-height: 1.6;
+  padding: 6px 8px;
+  background: #ffffff;
+  border: 1px solid #fee2e2;
+  border-radius: 6px;
+}
+
+.concept-import-issue-loc {
+  color: #1e40af;
+  font-weight: 600;
+  margin: 0 4px;
+  word-break: break-all;
+}
+
 .hidden {
   display: none !important;
 }

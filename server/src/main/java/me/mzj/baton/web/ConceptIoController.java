@@ -4,11 +4,16 @@ import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import me.mzj.baton.concept.io.ConceptExportService;
+import me.mzj.baton.concept.io.ConceptImportService;
+import me.mzj.baton.concept.io.ConceptImportService.ConceptImportResult;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -17,15 +22,22 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/concept-io")
 public class ConceptIoController {
 
+    public record ConceptImportRequest(String text) {
+    }
+
     private static final MediaType APPLICATION_JSON_UTF8 =
             new MediaType("application", "json", StandardCharsets.UTF_8);
     private static final MediaType TEXT_PLAIN_UTF8 =
             new MediaType("text", "plain", StandardCharsets.UTF_8);
 
     private final ConceptExportService conceptExportService;
+    private final ConceptImportService conceptImportService;
 
-    public ConceptIoController(ConceptExportService conceptExportService) {
+    public ConceptIoController(
+            ConceptExportService conceptExportService,
+            ConceptImportService conceptImportService) {
         this.conceptExportService = conceptExportService;
+        this.conceptImportService = conceptImportService;
     }
 
     @GetMapping("/export")
@@ -50,6 +62,34 @@ public class ConceptIoController {
         return ResponseEntity.ok()
                 .contentType(TEXT_PLAIN_UTF8)
                 .body(pack);
+    }
+
+    @PostMapping("/import/preview")
+    public ResponseEntity<ConceptImportResult> previewImport(
+            @RequestBody(required = false) ConceptImportRequest request) {
+        String rawText = request != null ? request.text() : null;
+        ConceptImportResult result = conceptImportService.preview(rawText);
+        return ResponseEntity.ok()
+                .contentType(APPLICATION_JSON_UTF8)
+                .body(result);
+    }
+
+    @PostMapping("/import")
+    public ResponseEntity<ConceptImportResult> confirmImport(
+            @RequestBody(required = false) ConceptImportRequest request) {
+        String rawText = request != null ? request.text() : null;
+        ConceptImportResult result = conceptImportService.confirmImport(rawText);
+        if (result.succeeded()) {
+            return ResponseEntity.ok()
+                    .contentType(APPLICATION_JSON_UTF8)
+                    .body(result);
+        }
+        HttpStatus failureStatus = result.hasOnlyConflictIssues()
+                ? HttpStatus.CONFLICT
+                : HttpStatus.BAD_REQUEST;
+        return ResponseEntity.status(failureStatus)
+                .contentType(APPLICATION_JSON_UTF8)
+                .body(result);
     }
 
     private static String buildExportFilename(String concept) {

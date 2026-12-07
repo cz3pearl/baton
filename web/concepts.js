@@ -20,6 +20,16 @@
     UNDECIDED: "（待定）"
   };
 
+  const DIFF_FIELD_LABELS = {
+    name: "名称 (name)",
+    kind: "类型 (kind)",
+    description: "是什么 (description)",
+    criterion: "判据 (criterion)",
+    termination: "终止状态 (termination)",
+    childConcept: "下一层概念 (childConcept)",
+    childVersion: "下一层版本 (childVersion)"
+  };
+
   let initialized = false;
   let activeSubtab = "list";
   let concepts = [];
@@ -28,6 +38,11 @@
   let treeVersionNo = null;
   let treeVersions = [];
   const copyTipTimers = new Map();
+
+  let importPreviewState = "idle"; // "idle" | "passed" | "failed" | "dirty"
+  let importPreviewedText = null;
+  let importIssuesText = "";
+  let importBusy = false;
 
   function esc(val) {
     return String(val ?? "")
@@ -137,7 +152,7 @@
     document.getElementById("concept-list-panel").classList.remove("hidden");
   }
 
-  function showCopyTip(tipId, text) {
+  function showCopyTip(tipId, text, durationMs = 2500) {
     const el = document.getElementById(tipId);
     if (!el) return;
     if (copyTipTimers.has(tipId)) {
@@ -149,7 +164,7 @@
       el.classList.add("hidden");
       el.textContent = "";
       copyTipTimers.delete(tipId);
-    }, 2500);
+    }, durationMs);
     copyTipTimers.set(tipId, timer);
   }
 
@@ -216,14 +231,35 @@
     setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
   }
 
-  function openAiPackFallbackModal(packText) {
+  function openAiPackFallbackModal(packText, customTitle) {
     const modal = document.getElementById("ai-pack-modal");
+    const titleEl = document.getElementById("ai-pack-modal-title");
     const textarea = document.getElementById("ai-pack-modal-textarea");
     if (!modal || !textarea) return;
+    if (titleEl) {
+      titleEl.textContent = customTitle || "复制给 AI · 提示包";
+    }
     textarea.value = packText;
     modal.classList.remove("hidden");
     textarea.focus();
     textarea.select();
+  }
+
+  async function writeTextToClipboardOrFallback(text, tipId, fallbackTitle) {
+    let copied = false;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      try {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      } catch (_) {
+        copied = false;
+      }
+    }
+    if (copied) {
+      showCopyTip(tipId, "已复制");
+    } else {
+      openAiPackFallbackModal(text, fallbackTitle);
+    }
   }
 
   async function copyAiPromptPack(conceptKey, tipId) {
@@ -234,21 +270,335 @@
       throw new Error(await extractErrorMessage(resp, "GET", path));
     }
     const packText = await resp.text();
+    await writeTextToClipboardOrFallback(packText, tipId, "复制给 AI · 提示包");
+  }
 
-    let copied = false;
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-      try {
-        await navigator.clipboard.writeText(packText);
-        copied = true;
-      } catch (_) {
-        copied = false;
-      }
+  function showImportModalError(msg) {
+    const el = document.getElementById("concept-import-error");
+    if (!el) return;
+    if (!msg) {
+      el.classList.add("hidden");
+      el.textContent = "";
+      return;
+    }
+    el.textContent = msg;
+    el.classList.remove("hidden");
+  }
+
+  function syncImportModalControls() {
+    const textarea = document.getElementById("concept-import-textarea");
+    const confirmBtn = document.getElementById("btn-concept-import-confirm");
+    const previewBtn = document.getElementById("btn-concept-import-preview");
+    const uploadBtn = document.getElementById("btn-concept-import-upload");
+    const dirtyHint = document.getElementById("concept-import-dirty-hint");
+
+    const currentText = textarea ? textarea.value : "";
+    const canConfirm =
+      !importBusy &&
+      importPreviewState === "passed" &&
+      importPreviewedText !== null &&
+      currentText === importPreviewedText;
+
+    if (confirmBtn) {
+      confirmBtn.disabled = !canConfirm;
+    }
+    if (previewBtn) {
+      previewBtn.disabled = importBusy;
+    }
+    if (uploadBtn) {
+      uploadBtn.disabled = importBusy;
+    }
+    if (dirtyHint) {
+      dirtyHint.classList.toggle("hidden", importPreviewState !== "dirty");
+    }
+  }
+
+  function resetImportFeedbackPanels() {
+    showImportModalError("");
+    hideCopyTip("concept-issues-copy-tip");
+    const previewBox = document.getElementById("concept-import-preview-box");
+    const issuesBox = document.getElementById("concept-import-issues-box");
+    const previewTbody = document.getElementById("concept-import-preview-tbody");
+    const issuesList = document.getElementById("concept-import-issues-list");
+    if (previewBox) previewBox.classList.add("hidden");
+    if (issuesBox) issuesBox.classList.add("hidden");
+    if (previewTbody) previewTbody.innerHTML = "";
+    if (issuesList) issuesList.innerHTML = "";
+  }
+
+  function openImportModal() {
+    showAlert("");
+    const modal = document.getElementById("concept-import-modal");
+    const textarea = document.getElementById("concept-import-textarea");
+    const fileInput = document.getElementById("concept-import-file");
+    const fileName = document.getElementById("concept-import-file-name");
+    if (!modal || !textarea) return;
+
+    importPreviewState = "idle";
+    importPreviewedText = null;
+    importIssuesText = "";
+    importBusy = false;
+
+    textarea.value = "";
+    if (fileInput) fileInput.value = "";
+    if (fileName) fileName.textContent = "";
+
+    resetImportFeedbackPanels();
+    syncImportModalControls();
+    modal.classList.remove("hidden");
+    textarea.focus();
+  }
+
+  function formatDiffVal(val) {
+    if (val === null || val === undefined) {
+      return "(无)";
+    }
+    if (val === "") {
+      return '""';
+    }
+    return String(val);
+  }
+
+  function renderImportElementDiffHtml(outcome) {
+    if (outcome.action === "UNCHANGED") {
+      return `<span class="muted-note">无变化</span>`;
     }
 
-    if (copied) {
-      showCopyTip(tipId, "已复制");
-    } else {
-      openAiPackFallbackModal(packText);
+    const lines = [];
+    const added = outcome.addedElements || [];
+    const removed = outcome.removedElements || [];
+    const modified = outcome.modifiedElements || [];
+
+    if (added.length > 0) {
+      const label = outcome.action === "CREATED" ? "初始要素" : "新增要素";
+      const tags = added.map((k) => `<code class="mono">${esc(k)}</code>`).join("、");
+      lines.push(`<div class="concept-diff-line"><span class="badge badge-ok">${label}</span> ${tags}</div>`);
+    }
+
+    if (removed.length > 0) {
+      const tags = removed.map((k) => `<code class="mono">${esc(k)}</code>`).join("、");
+      lines.push(`<div class="concept-diff-line"><span class="badge badge-danger">删除要素</span> ${tags}</div>`);
+    }
+
+    modified.forEach((mod) => {
+      const fieldItems = (mod.changes || [])
+        .map((ch) => {
+          const fieldLabel = DIFF_FIELD_LABELS[ch.field] || ch.field;
+          return (
+            `<li>` +
+            `<span class="mono">${esc(fieldLabel)}</span>：` +
+            `<span class="concept-diff-old">${esc(formatDiffVal(ch.oldValue))}</span>` +
+            ` → ` +
+            `<span class="concept-diff-new">${esc(formatDiffVal(ch.newValue))}</span>` +
+            `</li>`
+          );
+        })
+        .join("");
+      lines.push(
+        `<div class="concept-diff-line">` +
+          `<div><span class="badge badge-warn">修改要素</span> <span class="concept-diff-elem-title">${esc(mod.elementName)}</span> <span class="mono muted-note">(${esc(mod.elementKey)})</span></div>` +
+          `<ul class="concept-diff-fields">${fieldItems}</ul>` +
+          `</div>`
+      );
+    });
+
+    if (lines.length === 0) {
+      return `<span class="muted-note">定义句模板或要素顺序变化</span>`;
+    }
+    return `<div class="concept-diff-group">${lines.join("")}</div>`;
+  }
+
+  function renderImportPreviewSuccess(outcomes) {
+    const previewBox = document.getElementById("concept-import-preview-box");
+    const issuesBox = document.getElementById("concept-import-issues-box");
+    const summaryEl = document.getElementById("concept-import-preview-summary");
+    const tbody = document.getElementById("concept-import-preview-tbody");
+    if (!previewBox || !tbody) return;
+
+    if (issuesBox) issuesBox.classList.add("hidden");
+    hideCopyTip("concept-issues-copy-tip");
+
+    const list = outcomes || [];
+    const createdCount = list.filter((o) => o.action === "CREATED").length;
+    const updatedCount = list.filter((o) => o.action === "UPDATED").length;
+    const unchangedCount = list.filter((o) => o.action === "UNCHANGED").length;
+
+    if (summaryEl) {
+      summaryEl.textContent = `预览通过（共 ${list.length} 个概念：新建 ${createdCount}，更新 ${updatedCount}，无变化 ${unchangedCount}）`;
+    }
+
+    tbody.innerHTML = list
+      .map((o) => {
+        let actionBadgeCls = "badge-off";
+        if (o.action === "CREATED") {
+          actionBadgeCls = "badge-info";
+        } else if (o.action === "UPDATED") {
+          actionBadgeCls = "badge-warn";
+        }
+        return `
+          <tr>
+            <td>
+              <div class="item-title">${esc(o.name)}</div>
+              <div class="item-sub mono">${esc(o.conceptKey)}</div>
+            </td>
+            <td><span class="badge ${actionBadgeCls} mono">${esc(o.summary)}</span></td>
+            <td>${renderImportElementDiffHtml(o)}</td>
+          </tr>
+        `;
+      })
+      .join("");
+
+    previewBox.classList.remove("hidden");
+  }
+
+  function renderImportIssues(issues, issuesText) {
+    const previewBox = document.getElementById("concept-import-preview-box");
+    const issuesBox = document.getElementById("concept-import-issues-box");
+    const summaryEl = document.getElementById("concept-import-issues-summary");
+    const listEl = document.getElementById("concept-import-issues-list");
+    if (!issuesBox || !listEl) return;
+
+    if (previewBox) previewBox.classList.add("hidden");
+    hideCopyTip("concept-issues-copy-tip");
+
+    const list = issues || [];
+    importIssuesText = issuesText || "";
+
+    if (summaryEl) {
+      summaryEl.textContent = `校验未通过（共 ${list.length} 个问题）`;
+    }
+
+    listEl.innerHTML = list
+      .map(
+        (iss, idx) =>
+          `<li class="concept-import-issue-item">` +
+          `<span class="mono muted-note">${idx + 1}.</span> ` +
+          `<span class="badge badge-danger">${esc(iss.typeLabel || iss.type)}</span>` +
+          `<code class="mono concept-import-issue-loc">${esc(iss.location || "-")}</code>：` +
+          `<span>${esc(iss.message)}</span>` +
+          `</li>`
+      )
+      .join("");
+
+    issuesBox.classList.remove("hidden");
+  }
+
+  async function postImportEndpoint(path, rawText) {
+    const resp = await fetch(API_BASE + path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: rawText })
+    });
+    const bodyText = await resp.text();
+    let data = null;
+    try {
+      data = bodyText ? JSON.parse(bodyText) : null;
+    } catch (_) {
+      data = null;
+    }
+    return { resp, data, bodyText };
+  }
+
+  async function runImportPreview() {
+    if (importBusy) return;
+    const textarea = document.getElementById("concept-import-textarea");
+    if (!textarea) return;
+
+    showImportModalError("");
+    const snapshotText = textarea.value;
+    importBusy = true;
+    syncImportModalControls();
+
+    try {
+      const path = "/api/concept-io/import/preview";
+      const { resp, data } = await postImportEndpoint(path, snapshotText);
+      if (!data || typeof data.succeeded !== "boolean") {
+        importPreviewState = "failed";
+        importPreviewedText = null;
+        const msg = (data && data.error) || `POST ${path} -> HTTP ${resp.status}`;
+        showImportModalError("预览请求失败：" + msg);
+        return;
+      }
+
+      if (data.succeeded) {
+        renderImportPreviewSuccess(data.outcomes);
+        if (textarea.value === snapshotText) {
+          importPreviewState = "passed";
+          importPreviewedText = snapshotText;
+        } else {
+          importPreviewState = "dirty";
+          importPreviewedText = null;
+        }
+      } else {
+        importPreviewState = "failed";
+        importPreviewedText = null;
+        renderImportIssues(data.issues, data.issuesText);
+      }
+    } catch (err) {
+      importPreviewState = "failed";
+      importPreviewedText = null;
+      showImportModalError("预览请求失败：" + err.message);
+    } finally {
+      importBusy = false;
+      syncImportModalControls();
+    }
+  }
+
+  async function runImportConfirm() {
+    const textarea = document.getElementById("concept-import-textarea");
+    if (!textarea || importBusy) return;
+    if (
+      importPreviewState !== "passed" ||
+      importPreviewedText === null ||
+      textarea.value !== importPreviewedText
+    ) {
+      syncImportModalControls();
+      return;
+    }
+
+    showImportModalError("");
+    const confirmedText = importPreviewedText;
+    importBusy = true;
+    syncImportModalControls();
+
+    try {
+      const path = "/api/concept-io/import";
+      const { resp, data } = await postImportEndpoint(path, confirmedText);
+      if (resp.ok && data && data.succeeded) {
+        const modal = document.getElementById("concept-import-modal");
+        if (modal) modal.classList.add("hidden");
+
+        importPreviewState = "idle";
+        importPreviewedText = null;
+
+        showListPanel();
+        await loadConceptList();
+
+        const outcomes = data.outcomes || [];
+        const changed = outcomes.filter((o) => o.action !== "UNCHANGED");
+        const summaryTip =
+          changed.length > 0
+            ? "导入成功：" + changed.map((o) => `${o.name} ${o.summary}`).join("，")
+            : `导入完成：${outcomes.length} 个概念均无变化`;
+        showCopyTip("concept-list-copy-tip", summaryTip, 4500);
+        return;
+      }
+
+      importPreviewState = "failed";
+      importPreviewedText = null;
+      if (data && Array.isArray(data.issues) && data.issues.length > 0) {
+        renderImportIssues(data.issues, data.issuesText);
+      } else {
+        const msg = (data && data.error) || `POST ${path} -> HTTP ${resp.status}`;
+        showImportModalError("确认导入失败：" + msg);
+      }
+    } catch (err) {
+      importPreviewState = "failed";
+      importPreviewedText = null;
+      showImportModalError("确认导入失败：" + err.message);
+    } finally {
+      importBusy = false;
+      syncImportModalControls();
     }
   }
 
@@ -563,6 +913,82 @@
       backBtn.addEventListener("click", () => {
         showAlert("");
         showListPanel();
+      });
+    }
+
+    const importBtn = document.getElementById("btn-concept-import");
+    if (importBtn) {
+      importBtn.addEventListener("click", () => {
+        openImportModal();
+      });
+    }
+
+    const importUploadBtn = document.getElementById("btn-concept-import-upload");
+    const importFileInput = document.getElementById("concept-import-file");
+    if (importUploadBtn && importFileInput) {
+      importUploadBtn.addEventListener("click", () => {
+        if (importBusy) return;
+        importFileInput.click();
+      });
+      importFileInput.addEventListener("change", async () => {
+        const file = importFileInput.files && importFileInput.files[0];
+        if (!file) return;
+        try {
+          const text = await file.text();
+          const textarea = document.getElementById("concept-import-textarea");
+          const fileNameEl = document.getElementById("concept-import-file-name");
+          if (textarea) {
+            textarea.value = text;
+          }
+          if (fileNameEl) {
+            fileNameEl.textContent = `已加载文件：${file.name}`;
+          }
+          importPreviewState = "idle";
+          importPreviewedText = null;
+          resetImportFeedbackPanels();
+          syncImportModalControls();
+        } catch (err) {
+          showImportModalError("读取上传文件失败：" + err.message);
+        } finally {
+          importFileInput.value = "";
+        }
+      });
+    }
+
+    const importTextarea = document.getElementById("concept-import-textarea");
+    if (importTextarea) {
+      importTextarea.addEventListener("input", () => {
+        if (importPreviewState === "passed" && importTextarea.value !== importPreviewedText) {
+          importPreviewState = "dirty";
+          importPreviewedText = null;
+        }
+        syncImportModalControls();
+      });
+    }
+
+    const importPreviewBtn = document.getElementById("btn-concept-import-preview");
+    if (importPreviewBtn) {
+      importPreviewBtn.addEventListener("click", () => {
+        runImportPreview();
+      });
+    }
+
+    const importConfirmBtn = document.getElementById("btn-concept-import-confirm");
+    if (importConfirmBtn) {
+      importConfirmBtn.addEventListener("click", () => {
+        runImportConfirm();
+      });
+    }
+
+    const copyIssuesBtn = document.getElementById("btn-concept-copy-issues");
+    if (copyIssuesBtn) {
+      copyIssuesBtn.addEventListener("click", () => {
+        if (!importIssuesText) return;
+        writeTextToClipboardOrFallback(
+          importIssuesText,
+          "concept-issues-copy-tip",
+          "复制问题 · 修正提示"
+        ).catch((err) => showImportModalError("复制问题失败：" + err.message));
       });
     }
 

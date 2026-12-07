@@ -52,21 +52,32 @@ public class ConceptVersionService {
         }
     }
 
+    public record FieldChange(
+            String field,
+            String oldValue,
+            String newValue
+    ) {
+
+        public FieldChange {
+            Objects.requireNonNull(field, "field must not be null");
+        }
+    }
+
     public record ElementDiff(
             List<ElementKey> added,
             List<ElementKey> removed,
-            Map<ElementKey, List<String>> modified
+            Map<ElementKey, List<FieldChange>> modified
     ) {
 
         public ElementDiff {
             added = List.copyOf(Objects.requireNonNull(added, "added must not be null"));
             removed = List.copyOf(Objects.requireNonNull(removed, "removed must not be null"));
             Objects.requireNonNull(modified, "modified must not be null");
-            Map<ElementKey, List<String>> copied = new LinkedHashMap<>();
-            for (Map.Entry<ElementKey, List<String>> entry : modified.entrySet()) {
+            Map<ElementKey, List<FieldChange>> copied = new LinkedHashMap<>();
+            for (Map.Entry<ElementKey, List<FieldChange>> entry : modified.entrySet()) {
                 copied.put(
                         Objects.requireNonNull(entry.getKey(), "elementKey must not be null"),
-                        List.copyOf(Objects.requireNonNull(entry.getValue(), "changedFields must not be null"))
+                        List.copyOf(Objects.requireNonNull(entry.getValue(), "fieldChanges must not be null"))
                 );
             }
             modified = Collections.unmodifiableMap(copied);
@@ -96,6 +107,7 @@ public class ConceptVersionService {
     public record SubmitIssue(
             IssueType type,
             ConceptKey concept,
+            ElementKey element,
             ValidationRule rule,
             String message
     ) {
@@ -107,25 +119,30 @@ public class ConceptVersionService {
         }
 
         public static SubmitIssue conflict(ConceptKey concept, String message) {
-            return new SubmitIssue(IssueType.CONFLICT, concept, null, message);
+            return new SubmitIssue(IssueType.CONFLICT, concept, null, null, message);
         }
 
         public static SubmitIssue name(ConceptKey concept, String message) {
-            return new SubmitIssue(IssueType.NAME, concept, null, message);
+            return new SubmitIssue(IssueType.NAME, concept, null, null, message);
         }
 
         public static SubmitIssue missingChangeNote(ConceptKey concept, String message) {
-            return new SubmitIssue(IssueType.MISSING_CHANGE_NOTE, concept, null, message);
+            return new SubmitIssue(IssueType.MISSING_CHANGE_NOTE, concept, null, null, message);
         }
 
-        public static SubmitIssue link(ConceptKey concept, String message) {
-            return new SubmitIssue(IssueType.LINK, concept, null, message);
+        public static SubmitIssue link(ConceptKey concept, ElementKey element, String message) {
+            return new SubmitIssue(IssueType.LINK, concept, element, null, message);
         }
 
-        public static SubmitIssue validation(ConceptKey concept, ValidationRule rule, String message) {
+        public static SubmitIssue validation(
+                ConceptKey concept,
+                ElementKey element,
+                ValidationRule rule,
+                String message) {
             return new SubmitIssue(
                     IssueType.VALIDATION,
                     concept,
+                    element,
                     Objects.requireNonNull(rule, "rule must not be null"),
                     message
             );
@@ -396,6 +413,7 @@ public class ConceptVersionService {
                             if (targetCtx == null) {
                                 issues.add(SubmitIssue.link(
                                         ctx.key,
+                                        link.key(),
                                         "概念 " + ctx.key.value() + " 的要素「" + link.name()
                                                 + "」(" + link.key().value() + ") 未指定链接版本号，且目标概念 "
                                                 + link.childConcept().value() + " 不在本批提交中"
@@ -421,6 +439,7 @@ public class ConceptVersionService {
                             if (targetVer < 1 || existingCatalog.find(link.childConcept(), targetVer).isEmpty()) {
                                 issues.add(SubmitIssue.link(
                                         ctx.key,
+                                        link.key(),
                                         "概念 " + ctx.key.value() + " 的要素「" + link.name()
                                                 + "」(" + link.key().value() + ") 指向的概念版本不存在: "
                                                 + link.childConcept().value() + " v" + targetVer
@@ -467,7 +486,8 @@ public class ConceptVersionService {
             if (isSuppressedMissingLinkIssue(vi, suppressedV6MissingTargets)) {
                 continue;
             }
-            issues.add(SubmitIssue.validation(vi.concept(), vi.rule(), vi.message()));
+            ElementKey relatedElement = resolveValidationElementKey(vi, batchByKey.get(vi.concept()));
+            issues.add(SubmitIssue.validation(vi.concept(), relatedElement, vi.rule(), vi.message()));
         }
 
         if (!issues.isEmpty()) {
@@ -621,6 +641,31 @@ public class ConceptVersionService {
         return false;
     }
 
+    private static ElementKey resolveValidationElementKey(ValidationIssue issue, SubmissionContext ctx) {
+        if (ctx == null || ctx.resolvedDefinition == null || issue.subject() == null) {
+            return null;
+        }
+        return switch (issue.rule()) {
+            case V3, V4, V5 -> {
+                ElementKey candidate = new ElementKey(issue.subject());
+                yield ctx.resolvedDefinition.findElement(candidate).isPresent() ? candidate : null;
+            }
+            case V6 -> {
+                if (!issue.message().contains("指向不存在的下一层概念版本: ")) {
+                    yield null;
+                }
+                ConceptKey targetConcept = new ConceptKey(issue.subject());
+                for (Element elem : ctx.resolvedDefinition.elements()) {
+                    if (elem instanceof LinkedElement linked && linked.childConcept().equals(targetConcept)) {
+                        yield linked.key();
+                    }
+                }
+                yield null;
+            }
+            default -> null;
+        };
+    }
+
     private static ElementDiff computeElementDiff(ConceptDefinition oldDef, ConceptDefinition newDef) {
         Map<ElementKey, Element> oldByKey = new LinkedHashMap<>();
         for (Element oldElem : oldDef.elements()) {
@@ -633,7 +678,7 @@ public class ConceptVersionService {
         }
 
         List<ElementKey> added = new ArrayList<>();
-        Map<ElementKey, List<String>> modified = new LinkedHashMap<>();
+        Map<ElementKey, List<FieldChange>> modified = new LinkedHashMap<>();
         for (Map.Entry<ElementKey, Element> entry : newByKey.entrySet()) {
             ElementKey key = entry.getKey();
             Element newElem = entry.getValue();
@@ -641,9 +686,9 @@ public class ConceptVersionService {
             if (oldElem == null) {
                 added.add(key);
             } else {
-                List<String> changedFields = diffElementFields(oldElem, newElem);
-                if (!changedFields.isEmpty()) {
-                    modified.put(key, changedFields);
+                List<FieldChange> fieldChanges = diffElementFields(oldElem, newElem);
+                if (!fieldChanges.isEmpty()) {
+                    modified.put(key, fieldChanges);
                 }
             }
         }
@@ -658,41 +703,59 @@ public class ConceptVersionService {
         return new ElementDiff(added, removed, modified);
     }
 
-    private static List<String> diffElementFields(Element oldElem, Element newElem) {
-        List<String> changed = new ArrayList<>();
+    private static List<FieldChange> diffElementFields(Element oldElem, Element newElem) {
+        List<FieldChange> changed = new ArrayList<>();
         if (oldElem instanceof DescribedElement oldD && newElem instanceof DescribedElement newD) {
             if (!Objects.equals(oldD.name(), newD.name())) {
-                changed.add("name");
+                changed.add(new FieldChange("name", oldD.name(), newD.name()));
             }
             if (!Objects.equals(oldD.description(), newD.description())) {
-                changed.add("description");
+                changed.add(new FieldChange("description", oldD.description(), newD.description()));
             }
             if (!Objects.equals(oldD.criterion(), newD.criterion())) {
-                changed.add("criterion");
+                changed.add(new FieldChange("criterion", oldD.criterion(), newD.criterion()));
             }
             if (oldD.termination() != newD.termination()) {
-                changed.add("termination");
+                changed.add(new FieldChange("termination", oldD.termination().name(), newD.termination().name()));
             }
         } else if (oldElem instanceof LinkedElement oldL && newElem instanceof LinkedElement newL) {
             if (!Objects.equals(oldL.name(), newL.name())) {
-                changed.add("name");
+                changed.add(new FieldChange("name", oldL.name(), newL.name()));
             }
             if (!Objects.equals(oldL.childConcept(), newL.childConcept())) {
-                changed.add("childConcept");
+                changed.add(new FieldChange(
+                        "childConcept",
+                        oldL.childConcept().value(),
+                        newL.childConcept().value()
+                ));
             }
             if (oldL.childVersion() != newL.childVersion()) {
-                changed.add("childVersion");
+                changed.add(new FieldChange(
+                        "childVersion",
+                        String.valueOf(oldL.childVersion()),
+                        String.valueOf(newL.childVersion())
+                ));
             }
-        } else {
-            changed.add("kind");
-            if (!Objects.equals(oldElem.name(), newElem.name())) {
-                changed.add("name");
+        } else if (oldElem instanceof DescribedElement oldD && newElem instanceof LinkedElement newL) {
+            changed.add(new FieldChange("kind", "DESCRIBED", "LINKED"));
+            if (!Objects.equals(oldD.name(), newL.name())) {
+                changed.add(new FieldChange("name", oldD.name(), newL.name()));
             }
-            changed.add("description");
-            changed.add("criterion");
-            changed.add("termination");
-            changed.add("childConcept");
-            changed.add("childVersion");
+            changed.add(new FieldChange("description", oldD.description(), null));
+            changed.add(new FieldChange("criterion", oldD.criterion(), null));
+            changed.add(new FieldChange("termination", oldD.termination().name(), null));
+            changed.add(new FieldChange("childConcept", null, newL.childConcept().value()));
+            changed.add(new FieldChange("childVersion", null, String.valueOf(newL.childVersion())));
+        } else if (oldElem instanceof LinkedElement oldL && newElem instanceof DescribedElement newD) {
+            changed.add(new FieldChange("kind", "LINKED", "DESCRIBED"));
+            if (!Objects.equals(oldL.name(), newD.name())) {
+                changed.add(new FieldChange("name", oldL.name(), newD.name()));
+            }
+            changed.add(new FieldChange("description", null, newD.description()));
+            changed.add(new FieldChange("criterion", null, newD.criterion()));
+            changed.add(new FieldChange("termination", null, newD.termination().name()));
+            changed.add(new FieldChange("childConcept", oldL.childConcept().value(), null));
+            changed.add(new FieldChange("childVersion", String.valueOf(oldL.childVersion()), null));
         }
         return List.copyOf(changed);
     }

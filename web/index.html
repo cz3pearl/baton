@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Baton · 需求管理与模型调用控制台</title>
   <link rel="icon" href="data:," />
-  <link rel="stylesheet" href="./styles.css?v=20261207-9" />
+  <link rel="stylesheet" href="./styles.css?v=20261207-10" />
 </head>
 <body>
   <header class="topbar">
@@ -77,6 +77,7 @@
             </div>
             <div class="panel-controls">
               <span id="concept-list-copy-tip" class="badge badge-ok hidden"></span>
+              <button type="button" id="btn-concept-import" class="btn">导入</button>
               <button type="button" id="btn-concept-export-all" class="btn">导出全部</button>
               <button type="button" id="btn-concept-copy-ai-all" class="btn btn-primary">复制给 AI（全部）</button>
             </div>
@@ -491,6 +492,61 @@
     </div>
   </div>
 
+  <!-- 概念定义导入（预览、确认）弹窗 -->
+  <div id="concept-import-modal" class="modal-backdrop hidden">
+    <div class="modal modal-wide concept-import-modal-dialog">
+      <h3>导入概念定义</h3>
+      <p class="muted-note ai-pack-modal-desc">粘贴 <code>baton-concepts/1</code> JSON 或外部 AI 的完整回复（自动提取 <code>json</code> 代码块），或上传 <code>.json</code> 文件；须先预览无误且未再改动文本后方可确认导入。</p>
+      <div class="concept-import-upload-bar">
+        <input type="file" id="concept-import-file" accept=".json,application/json" class="hidden" />
+        <button type="button" id="btn-concept-import-upload" class="btn btn-sm">上传 .json 文件</button>
+        <span id="concept-import-file-name" class="muted-note"></span>
+      </div>
+      <div class="form-row">
+        <textarea id="concept-import-textarea" class="mono ai-pack-textarea" rows="11" aria-label="导入概念定义文本" placeholder="在此粘贴 JSON 或外部 AI 返回的全文..."></textarea>
+      </div>
+
+      <div id="concept-import-error" class="alert hidden concept-import-alert"></div>
+
+      <div id="concept-import-dirty-hint" class="concept-import-dirty-hint hidden">文本在预览后已改动，请重新点击「预览」后再确认导入。</div>
+
+      <div id="concept-import-preview-box" class="concept-import-box hidden">
+        <div class="concept-import-box-header">
+          <span id="concept-import-preview-summary" class="badge badge-ok">预览通过</span>
+        </div>
+        <div class="table-wrap">
+          <table class="concept-import-table">
+            <thead>
+              <tr>
+                <th>概念</th>
+                <th>预览结果</th>
+                <th>要素变化</th>
+              </tr>
+            </thead>
+            <tbody id="concept-import-preview-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div id="concept-import-issues-box" class="concept-import-box concept-import-issues-box hidden">
+        <div class="concept-import-box-header">
+          <span id="concept-import-issues-summary" class="badge badge-danger">发现问题</span>
+          <div class="concept-import-issues-actions">
+            <span id="concept-issues-copy-tip" class="badge badge-ok hidden"></span>
+            <button type="button" id="btn-concept-copy-issues" class="btn btn-sm">复制问题</button>
+          </div>
+        </div>
+        <ul id="concept-import-issues-list" class="concept-import-issues-list"></ul>
+      </div>
+
+      <div class="modal-actions">
+        <button type="button" class="btn" data-close="concept-import-modal">取消</button>
+        <button type="button" id="btn-concept-import-preview" class="btn">预览</button>
+        <button type="button" id="btn-concept-import-confirm" class="btn btn-primary" disabled>确认导入</button>
+      </div>
+    </div>
+  </div>
+
   <!-- AI 提示包手动复制弹窗（剪贴板不可用时展示） -->
   <div id="ai-pack-modal" class="modal-backdrop hidden">
     <div class="modal modal-wide">
@@ -505,7 +561,7 @@
     </div>
   </div>
 
-  <script src="./concepts.js?v=20261207-9"></script>
-  <script src="./app.js?v=20261207-9"></script>
+  <script src="./concepts.js?v=20261207-10"></script>
+  <script src="./app.js?v=20261207-10"></script>
 </body>
 </html>
