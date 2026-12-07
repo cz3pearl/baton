@@ -15,6 +15,9 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class ConceptDefinitionRepository {
 
+    public record ConceptVersionRef(ConceptKey concept, String conceptName, int versionNo) {
+    }
+
     private static final String KIND_DESCRIBED = "DESCRIBED";
     private static final String KIND_LINKED = "LINKED";
 
@@ -53,6 +56,10 @@ public class ConceptDefinitionRepository {
     }
 
     public ConceptCatalog loadCatalog() {
+        return ConceptCatalog.ofVersions(listAllVersions());
+    }
+
+    public List<ConceptVersion> listAllVersions() {
         List<VersionRow> versionRows = jdbcClient.sql(
                         BASE_VERSION_SELECT + " ORDER BY c.id ASC, v.version_no ASC"
                 )
@@ -60,7 +67,7 @@ public class ConceptDefinitionRepository {
                 .list();
 
         if (versionRows.isEmpty()) {
-            return ConceptCatalog.ofVersions(List.of());
+            return List.of();
         }
 
         List<ElementRow> elementRows = jdbcClient.sql(
@@ -69,7 +76,19 @@ public class ConceptDefinitionRepository {
                 .query(ConceptDefinitionRepository::mapElementRow)
                 .list();
 
-        return ConceptCatalog.ofVersions(assembleVersions(versionRows, elementRows));
+        return assembleVersions(versionRows, elementRows);
+    }
+
+    public boolean existsConcept(ConceptKey conceptKey) {
+        Long count = jdbcClient.sql("""
+                SELECT COUNT(*)
+                FROM concept_definition
+                WHERE concept_key = :conceptKey
+                """)
+                .param("conceptKey", conceptKey.value())
+                .query(Long.class)
+                .single();
+        return count != null && count > 0;
     }
 
     public List<ConceptVersion> listVersions(ConceptKey conceptKey) {
@@ -126,6 +145,31 @@ public class ConceptDefinitionRepository {
 
         List<ConceptVersion> assembled = assembleVersions(List.of(versionRow), elementRows);
         return Optional.of(assembled.getFirst());
+    }
+
+    public List<ConceptVersionRef> findReferencingVersions(ConceptKey targetConceptKey, int targetVersionNo) {
+        return jdbcClient.sql("""
+                SELECT DISTINCT c.id AS parent_concept_id,
+                                c.concept_key,
+                                c.name AS concept_name,
+                                v.version_no
+                FROM concept_element e
+                INNER JOIN concept_version v ON v.id = e.version_id
+                INNER JOIN concept_definition c ON c.id = v.concept_id
+                INNER JOIN concept_version target_v ON target_v.id = e.child_version_id
+                INNER JOIN concept_definition target_c ON target_c.id = target_v.concept_id
+                WHERE target_c.concept_key = :conceptKey
+                  AND target_v.version_no = :versionNo
+                ORDER BY c.id ASC, v.version_no ASC
+                """)
+                .param("conceptKey", targetConceptKey.value())
+                .param("versionNo", targetVersionNo)
+                .query((rs, rowNum) -> new ConceptVersionRef(
+                        new ConceptKey(rs.getString("concept_key")),
+                        rs.getString("concept_name"),
+                        rs.getInt("version_no")
+                ))
+                .list();
     }
 
     private static List<ConceptVersion> assembleVersions(

@@ -11,10 +11,11 @@
     <div class="topbar-left">
       <div>
         <h1>Baton 控制台</h1>
-        <p class="subtitle">需求固化追踪与 AI 模型调用管理（数据源：MySQL <code>baton</code> 库）</p>
+        <p class="subtitle">需求固化追踪、概念定义拆解与 AI 模型调用管理（数据源：MySQL <code>baton</code> 库）</p>
       </div>
       <nav class="tab-nav">
         <button type="button" class="tab-btn active" data-tab="requirements">需求管理</button>
+        <button type="button" class="tab-btn" data-tab="concepts">概念定义</button>
         <button type="button" class="tab-btn" data-tab="ai-models">AI模型</button>
       </nav>
     </div>
@@ -58,7 +59,131 @@
       </section>
     </div>
 
-    <!-- 页签二：AI模型（二级子页签组织） -->
+    <!-- 页签二：概念定义（二级子页签：概念列表 / 拆解树） -->
+    <div id="tab-concepts" class="tab-pane hidden">
+      <nav class="subtab-nav" aria-label="概念定义子模块">
+        <button type="button" class="subtab-btn active" data-concept-subtab="list">概念列表</button>
+        <button type="button" class="subtab-btn" data-concept-subtab="tree">拆解树</button>
+      </nav>
+
+      <!-- 子页签 1：概念列表 + 页签内概念版本详情 -->
+      <div id="concept-subtab-list">
+        <section class="panel" id="concept-list-panel">
+          <div class="panel-header">
+            <div>
+              <h2>概念列表</h2>
+              <p class="panel-desc">查看已固化的全部概念及最新版要素数与结构校验状态；点击任意一行打开该概念最新版的详情。</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>名称</th>
+                  <th>标识</th>
+                  <th>最新版本</th>
+                  <th>要素数</th>
+                  <th>校验状态</th>
+                  <th>最新版保存时间</th>
+                </tr>
+              </thead>
+              <tbody id="concepts-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="panel hidden" id="concept-detail-panel">
+          <div class="panel-header concept-detail-header">
+            <div class="concept-detail-title-group">
+              <button type="button" id="btn-concept-back" class="btn">← 返回列表</button>
+              <div>
+                <div class="req-title-row">
+                  <h2 id="concept-detail-name">-</h2>
+                  <span id="concept-detail-key" class="req-code mono">-</span>
+                </div>
+                <p id="concept-detail-meta" class="req-meta"></p>
+              </div>
+            </div>
+            <div class="panel-controls">
+              <label for="concept-detail-version-select" class="inline-field-label">版本</label>
+              <select id="concept-detail-version-select" class="filter-select"></select>
+            </div>
+          </div>
+
+          <div class="concept-section">
+            <h3 class="concept-section-title">定义句</h3>
+            <div id="concept-detail-sentence" class="concept-sentence-box"></div>
+            <div class="item-sub">模板：<code id="concept-detail-template"></code></div>
+          </div>
+
+          <div class="concept-section">
+            <h3 class="concept-section-title">要素表</h3>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>名称</th>
+                    <th>标识</th>
+                    <th>类型</th>
+                    <th>是什么</th>
+                    <th>判据</th>
+                    <th>终止状态 / 下一层</th>
+                  </tr>
+                </thead>
+                <tbody id="concept-detail-elements-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="concept-detail-grid">
+            <div class="concept-section">
+              <h3 class="concept-section-title">校验结果</h3>
+              <div id="concept-detail-validation" class="concept-card-box"></div>
+            </div>
+
+            <div class="concept-section">
+              <h3 class="concept-section-title">被以下上层链接</h3>
+              <div id="concept-detail-referenced-by" class="concept-card-box concept-ref-list"></div>
+            </div>
+          </div>
+
+          <div class="concept-section">
+            <h3 class="concept-section-title">版本历史</h3>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>版本号</th>
+                    <th>保存时间</th>
+                    <th>变更说明</th>
+                  </tr>
+                </thead>
+                <tbody id="concept-detail-versions-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- 子页签 2：拆解树 -->
+      <section class="panel hidden" id="concept-subtab-tree">
+        <div class="panel-header">
+          <div>
+            <h2>拆解树</h2>
+            <p class="panel-desc">从选定的根概念与具体版本出发按层展开；链接节点可点击直接跳转到对应版本的详情。</p>
+          </div>
+          <div class="panel-controls">
+            <label for="concept-tree-root-select" class="inline-field-label">根概念</label>
+            <select id="concept-tree-root-select" class="filter-select"></select>
+            <label for="concept-tree-version-select" class="inline-field-label">版本</label>
+            <select id="concept-tree-version-select" class="filter-select"></select>
+          </div>
+        </div>
+        <div id="concept-tree-container" class="concept-tree-box"></div>
+      </section>
+    </div>
+
+    <!-- 页签三：AI模型（二级子页签组织） -->
     <div id="tab-ai-models" class="tab-pane hidden">
       <nav class="subtab-nav" aria-label="AI模型子模块">
         <button type="button" class="subtab-btn active" data-subtab="providers">模型配置</button>
@@ -357,6 +482,7 @@
     </div>
   </div>
 
+  <script src="./concepts.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

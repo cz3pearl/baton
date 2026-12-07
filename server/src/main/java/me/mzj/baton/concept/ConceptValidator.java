@@ -7,6 +7,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -23,7 +24,18 @@ public class ConceptValidator {
                 validateSingleVersion(entry.getKey(), entry.getValue(), catalog, issues);
             }
         }
-        validateNoPathConceptCycles(catalog, issues);
+        validateNoPathConceptCycles(catalog, null, issues);
+        return List.copyOf(issues);
+    }
+
+    public List<ValidationIssue> validateVersion(ConceptCatalog catalog, ConceptKey conceptKey, int versionNo) {
+        ConceptDefinition definition = catalog.find(conceptKey, versionNo)
+                .orElseThrow(() -> new NoSuchElementException(
+                        "概念版本不存在: " + conceptKey.value() + " v" + versionNo
+                ));
+        List<ValidationIssue> issues = new ArrayList<>();
+        validateSingleVersion(versionNo, definition, catalog, issues);
+        validateNoPathConceptCycles(catalog, new VersionRef(conceptKey, versionNo), issues);
         return List.copyOf(issues);
     }
 
@@ -142,7 +154,10 @@ public class ConceptValidator {
         return counts;
     }
 
-    private static void validateNoPathConceptCycles(ConceptCatalog catalog, List<ValidationIssue> issues) {
+    private static void validateNoPathConceptCycles(
+            ConceptCatalog catalog,
+            VersionRef onlyStartFrom,
+            List<ValidationIssue> issues) {
         List<VersionNode> nodes = new ArrayList<>();
         for (ConceptKey conceptKey : catalog.conceptKeys()) {
             for (Map.Entry<Integer, ConceptDefinition> entry : catalog.versionsOf(conceptKey).entrySet()) {
@@ -178,16 +193,27 @@ public class ConceptValidator {
         }
 
         Set<List<VersionRef>> reportedLoops = new HashSet<>();
+        if (onlyStartFrom != null) {
+            VersionNode startNode = nodeByRef.get(onlyStartFrom);
+            if (startNode != null) {
+                List<VersionNode> path = new ArrayList<>();
+                path.add(startNode);
+                explorePathsForRepeatedConcepts(outgoing, path, false, reportedLoops, issues);
+            }
+            return;
+        }
+
         for (VersionNode startNode : nodes) {
             List<VersionNode> path = new ArrayList<>();
             path.add(startNode);
-            explorePathsForRepeatedConcepts(outgoing, path, reportedLoops, issues);
+            explorePathsForRepeatedConcepts(outgoing, path, true, reportedLoops, issues);
         }
     }
 
     private static void explorePathsForRepeatedConcepts(
             List<List<VersionNode>> outgoing,
             List<VersionNode> path,
+            boolean rotateClosedCyclesToGlobalMin,
             Set<List<VersionRef>> reportedLoops,
             List<ValidationIssue> issues) {
         VersionNode current = path.getLast();
@@ -199,7 +225,7 @@ public class ConceptValidator {
 
                 List<VersionNode> canonicalBody;
                 VersionNode closingNode;
-                if (firstNode.versionNo() == next.versionNo()) {
+                if (rotateClosedCyclesToGlobalMin && firstNode.versionNo() == next.versionNo()) {
                     canonicalBody = rotateToMinIndex(body);
                     closingNode = canonicalBody.getFirst();
                 } else {
@@ -214,17 +240,21 @@ public class ConceptValidator {
                 signature.add(closingNode.ref());
 
                 if (reportedLoops.add(List.copyOf(signature))) {
-                    VersionNode head = canonicalBody.getFirst();
+                    VersionNode issueOwner = rotateClosedCyclesToGlobalMin
+                            ? canonicalBody.getFirst()
+                            : path.getFirst();
                     issues.add(new ValidationIssue(
                             ValidationRule.V6,
-                            head.concept(),
-                            head.concept().value(),
+                            issueOwner.concept(),
+                            canonicalBody.getFirst().concept().value(),
                             "下一层概念链接成环: " + formatLoopMessage(canonicalBody, closingNode)
                     ));
                 }
             } else {
                 path.add(next);
-                explorePathsForRepeatedConcepts(outgoing, path, reportedLoops, issues);
+                explorePathsForRepeatedConcepts(
+                        outgoing, path, rotateClosedCyclesToGlobalMin, reportedLoops, issues
+                );
                 path.removeLast();
             }
         }

@@ -127,10 +127,10 @@
 
   function switchAiSubtab(subtabName, updateHash = true) {
     activeAiSubtab = AI_SUBTABS.has(subtabName) ? subtabName : "providers";
-    document.querySelectorAll(".subtab-btn").forEach((btn) => {
+    document.querySelectorAll("#tab-ai-models .subtab-btn").forEach((btn) => {
       btn.classList.toggle("active", btn.getAttribute("data-subtab") === activeAiSubtab);
     });
-    document.querySelectorAll(".subtab-pane").forEach((pane) => {
+    document.querySelectorAll("#tab-ai-models .subtab-pane").forEach((pane) => {
       pane.classList.toggle("hidden", pane.id !== `subtab-${activeAiSubtab}`);
     });
     if (updateHash && activeTab === "ai-models") {
@@ -142,14 +142,30 @@
   }
 
   function switchTab(tabName, subtabName) {
-    activeTab = tabName === "ai-models" || tabName === "models" ? "ai-models" : "requirements";
+    if (tabName === "ai-models" || tabName === "models") {
+      activeTab = "ai-models";
+    } else if (tabName === "concepts") {
+      activeTab = "concepts";
+    } else {
+      activeTab = "requirements";
+    }
+
     document.querySelectorAll(".tab-btn").forEach((btn) => {
       btn.classList.toggle("active", btn.getAttribute("data-tab") === activeTab);
     });
     document.getElementById("tab-requirements").classList.toggle("hidden", activeTab !== "requirements");
+    const conceptsTabEl = document.getElementById("tab-concepts");
+    if (conceptsTabEl) {
+      conceptsTabEl.classList.toggle("hidden", activeTab !== "concepts");
+    }
     document.getElementById("tab-ai-models").classList.toggle("hidden", activeTab !== "ai-models");
+
     if (activeTab === "ai-models") {
       switchAiSubtab(subtabName || activeAiSubtab, true);
+    } else if (activeTab === "concepts") {
+      if (window.BatonConcepts && typeof window.BatonConcepts.activate === "function") {
+        window.BatonConcepts.activate(subtabName);
+      }
     } else {
       window.location.hash = "requirements";
     }
@@ -217,7 +233,11 @@
   async function loadAll() {
     showAlert("");
     try {
-      await Promise.all([loadRequirements(false), loadModels()]);
+      const tasks = [loadRequirements(false), loadModels()];
+      if (activeTab === "concepts" && window.BatonConcepts && typeof window.BatonConcepts.refresh === "function") {
+        tasks.push(window.BatonConcepts.refresh());
+      }
+      await Promise.all(tasks);
     } catch (err) {
       showAlert("加载数据失败：" + err.message);
     }
@@ -611,7 +631,7 @@
     btn.addEventListener("click", () => switchTab(btn.getAttribute("data-tab")));
   });
 
-  document.querySelectorAll(".subtab-btn").forEach((btn) => {
+  document.querySelectorAll("#tab-ai-models .subtab-btn").forEach((btn) => {
     btn.addEventListener("click", () => switchAiSubtab(btn.getAttribute("data-subtab")));
   });
 
@@ -913,6 +933,10 @@
     switchTab("ai-models", "providers");
   } else if (initialHash.startsWith("ai-models/")) {
     switchTab("ai-models", initialHash.slice("ai-models/".length));
+  } else if (initialHash === "concepts") {
+    switchTab("concepts", "list");
+  } else if (initialHash.startsWith("concepts/")) {
+    switchTab("concepts", initialHash.slice("concepts/".length));
   } else {
     switchTab("requirements");
   }
