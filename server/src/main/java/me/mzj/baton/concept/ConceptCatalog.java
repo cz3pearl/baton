@@ -7,6 +7,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 public class ConceptCatalog {
 
@@ -26,6 +27,10 @@ public class ConceptCatalog {
 
     public Optional<ConceptDefinition> find(ConceptKey key) {
         return Optional.ofNullable(definitions.get(key));
+    }
+
+    public Collection<ConceptDefinition> definitions() {
+        return definitions.values();
     }
 
     public String renderSentence(ConceptKey key) {
@@ -50,26 +55,75 @@ public class ConceptCatalog {
     }
 
     public String expandTree(ConceptKey rootKey) {
-        ConceptDefinition root = find(rootKey).orElseThrow();
+        ConceptDefinition root = find(rootKey)
+                .orElseThrow(() -> new IllegalStateException("概念不存在: " + rootKey.value()));
         List<String> lines = new ArrayList<>();
+        List<ConceptDefinition> activePath = new ArrayList<>();
+        activePath.add(root);
         lines.add(root.name());
-        appendElements(root.elements(), 1, lines);
+        appendElements(root, 1, lines, activePath);
         return String.join("\n", lines);
     }
 
-    private void appendElements(List<Element> elements, int depth, List<String> lines) {
+    private void appendElements(
+            ConceptDefinition parent,
+            int depth,
+            List<String> lines,
+            List<ConceptDefinition> activePath) {
         String indent = "  ".repeat(depth);
-        for (Element element : elements) {
+        for (Element element : parent.elements()) {
             switch (element) {
                 case DescribedElement described ->
                         lines.add(indent + described.name() + terminationSuffix(described.termination()));
                 case LinkedElement linked -> {
+                    ConceptDefinition child = find(linked.childConcept())
+                            .orElseThrow(() -> new IllegalStateException(
+                                    "概念「" + parent.name() + "」(" + parent.key().value()
+                                            + ") 的要素「" + linked.name() + "」指向不存在的下一层概念: "
+                                            + linked.childConcept().value()
+                            ));
+                    int cycleStartIndex = indexOfConcept(activePath, child.key());
+                    if (cycleStartIndex >= 0) {
+                        throw new IllegalStateException(
+                                "下一层概念链接成环: " + formatCyclePath(activePath, cycleStartIndex, child)
+                        );
+                    }
                     lines.add(indent + linked.name());
-                    ConceptDefinition child = find(linked.childConcept()).orElseThrow();
-                    appendElements(child.elements(), depth + 1, lines);
+                    activePath.add(child);
+                    try {
+                        appendElements(child, depth + 1, lines, activePath);
+                    } finally {
+                        activePath.removeLast();
+                    }
                 }
             }
         }
+    }
+
+    private static int indexOfConcept(List<ConceptDefinition> path, ConceptKey key) {
+        for (int i = 0; i < path.size(); i++) {
+            if (path.get(i).key().equals(key)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static String formatCyclePath(
+            List<ConceptDefinition> activePath,
+            int cycleStartIndex,
+            ConceptDefinition closingConcept) {
+        List<ConceptDefinition> cycleNodes = new ArrayList<>(
+                activePath.subList(cycleStartIndex, activePath.size())
+        );
+        cycleNodes.add(closingConcept);
+        String namesPath = cycleNodes.stream()
+                .map(ConceptDefinition::name)
+                .collect(Collectors.joining(" -> "));
+        String keysPath = cycleNodes.stream()
+                .map(def -> def.key().value())
+                .collect(Collectors.joining(" -> "));
+        return namesPath + " (" + keysPath + ")";
     }
 
     private static String terminationSuffix(TerminationStatus status) {

@@ -29,10 +29,11 @@ class ConceptDefinitionRepositoryTest {
     private DataSource dataSource;
 
     @Test
-    void loadedCatalogMatchesFixturesAndExpandsExpectedTree() {
+    void loadedCatalogMatchesFixturesValidatesCleanlyAndExpandsExpectedTree() {
         ConceptCatalog loaded = repository.loadCatalog();
 
         assertThat(loaded).isEqualTo(ConceptFixtures.catalog());
+        assertThat(new ConceptValidator().validate(loaded)).isEmpty();
         assertThat(loaded.expandTree(ConceptFixtures.GOAL_KEY))
                 .isEqualTo(ConceptFixtures.EXPECTED_GOAL_TREE);
     }
