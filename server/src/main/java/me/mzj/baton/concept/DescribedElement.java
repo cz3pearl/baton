@@ -6,5 +6,5 @@ public record DescribedElement(
         String description,
         String criterion,
         TerminationStatus termination
-) implements Element {
+) implements Element, SubmittedElement {
 }

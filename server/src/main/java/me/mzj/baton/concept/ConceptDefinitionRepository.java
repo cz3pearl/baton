@@ -10,12 +10,17 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.stereotype.Repository;
 
 @Repository
 public class ConceptDefinitionRepository {
 
     public record ConceptVersionRef(ConceptKey concept, String conceptName, int versionNo) {
+    }
+
+    public record ConceptRecord(long id, ConceptKey key, String name) {
     }
 
     private static final String KIND_DESCRIBED = "DESCRIBED";
@@ -170,6 +175,106 @@ public class ConceptDefinitionRepository {
                         rs.getInt("version_no")
                 ))
                 .list();
+    }
+
+    public List<ConceptRecord> listAllConcepts() {
+        return jdbcClient.sql("""
+                SELECT id, concept_key, name
+                FROM concept_definition
+                ORDER BY id ASC
+                """)
+                .query((rs, rowNum) -> new ConceptRecord(
+                        rs.getLong("id"),
+                        new ConceptKey(rs.getString("concept_key")),
+                        rs.getString("name")
+                ))
+                .list();
+    }
+
+    public Optional<Long> findVersionId(ConceptKey conceptKey, int versionNo) {
+        return jdbcClient.sql("""
+                SELECT v.id
+                FROM concept_version v
+                INNER JOIN concept_definition c ON c.id = v.concept_id
+                WHERE c.concept_key = :conceptKey
+                  AND v.version_no = :versionNo
+                """)
+                .param("conceptKey", conceptKey.value())
+                .param("versionNo", versionNo)
+                .query(Long.class)
+                .optional();
+    }
+
+    public long insertConcept(ConceptKey conceptKey, String name) {
+        KeyHolder keyHolder = new GeneratedKeyHolder();
+        jdbcClient.sql("""
+                INSERT INTO concept_definition (concept_key, name)
+                VALUES (:conceptKey, :name)
+                """)
+                .param("conceptKey", conceptKey.value())
+                .param("name", name)
+                .update(keyHolder, "id");
+        Number key = keyHolder.getKey();
+        if (key == null) {
+            throw new IllegalStateException("Failed to retrieve generated id for concept_definition");
+        }
+        return key.longValue();
+    }
+
+    public long insertVersion(long conceptId, int versionNo, String template, String changeNote) {
+        KeyHolder keyHolder = new GeneratedKeyHolder();
+        jdbcClient.sql("""
+                INSERT INTO concept_version (concept_id, version_no, template, change_note)
+                VALUES (:conceptId, :versionNo, :template, :changeNote)
+                """)
+                .param("conceptId", conceptId)
+                .param("versionNo", versionNo)
+                .param("template", template)
+                .param("changeNote", changeNote)
+                .update(keyHolder, "id");
+        Number key = keyHolder.getKey();
+        if (key == null) {
+            throw new IllegalStateException("Failed to retrieve generated id for concept_version");
+        }
+        return key.longValue();
+    }
+
+    public void insertDescribedElement(long versionId, int sortOrder, DescribedElement element) {
+        jdbcClient.sql("""
+                INSERT INTO concept_element
+                    (version_id, sort_order, element_key, name, kind,
+                     description, criterion, termination, child_version_id)
+                VALUES
+                    (:versionId, :sortOrder, :elementKey, :name, :kind,
+                     :description, :criterion, :termination, NULL)
+                """)
+                .param("versionId", versionId)
+                .param("sortOrder", sortOrder)
+                .param("elementKey", element.key().value())
+                .param("name", element.name())
+                .param("kind", KIND_DESCRIBED)
+                .param("description", element.description())
+                .param("criterion", element.criterion())
+                .param("termination", element.termination().name())
+                .update();
+    }
+
+    public void insertLinkedElement(long versionId, int sortOrder, LinkedElement element, long childVersionId) {
+        jdbcClient.sql("""
+                INSERT INTO concept_element
+                    (version_id, sort_order, element_key, name, kind,
+                     description, criterion, termination, child_version_id)
+                VALUES
+                    (:versionId, :sortOrder, :elementKey, :name, :kind,
+                     NULL, NULL, NULL, :childVersionId)
+                """)
+                .param("versionId", versionId)
+                .param("sortOrder", sortOrder)
+                .param("elementKey", element.key().value())
+                .param("name", element.name())
+                .param("kind", KIND_LINKED)
+                .param("childVersionId", childVersionId)
+                .update();
     }
 
     private static List<ConceptVersion> assembleVersions(
