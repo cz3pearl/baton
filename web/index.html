@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Baton · 需求管理与模型调用控制台</title>
   <link rel="icon" href="data:," />
-  <link rel="stylesheet" href="./styles.css?v=20261207-7" />
+  <link rel="stylesheet" href="./styles.css?v=20261207-9" />
 </head>
 <body>
   <header class="topbar">
@@ -75,6 +75,11 @@
               <h2>概念列表</h2>
               <p class="panel-desc">查看已固化的全部概念及最新版要素数与结构校验状态；点击任意一行打开该概念最新版的详情。</p>
             </div>
+            <div class="panel-controls">
+              <span id="concept-list-copy-tip" class="badge badge-ok hidden"></span>
+              <button type="button" id="btn-concept-export-all" class="btn">导出全部</button>
+              <button type="button" id="btn-concept-copy-ai-all" class="btn btn-primary">复制给 AI（全部）</button>
+            </div>
           </div>
           <div class="table-wrap">
             <table>
@@ -106,8 +111,11 @@
               </div>
             </div>
             <div class="panel-controls">
+              <span id="concept-detail-copy-tip" class="badge badge-ok hidden"></span>
               <label for="concept-detail-version-select" class="inline-field-label">版本</label>
               <select id="concept-detail-version-select" class="filter-select"></select>
+              <button type="button" id="btn-concept-export-one" class="btn">导出</button>
+              <button type="button" id="btn-concept-copy-ai-one" class="btn btn-primary">复制给 AI</button>
             </div>
           </div>
 
@@ -483,7 +491,21 @@
     </div>
   </div>
 
-  <script src="./concepts.js?v=20261207-7"></script>
-  <script src="./app.js?v=20261207-7"></script>
+  <!-- AI 提示包手动复制弹窗（剪贴板不可用时展示） -->
+  <div id="ai-pack-modal" class="modal-backdrop hidden">
+    <div class="modal modal-wide">
+      <h3 id="ai-pack-modal-title">复制给 AI · 提示包</h3>
+      <p class="muted-note ai-pack-modal-desc">当前环境无法直接写入剪贴板，请手动全选复制以下全文粘贴给外部 AI：</p>
+      <div class="form-row">
+        <textarea id="ai-pack-modal-textarea" class="mono ai-pack-textarea" rows="16" readonly aria-label="AI 提示包全文"></textarea>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-close="ai-pack-modal">取消</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./concepts.js?v=20261207-9"></script>
+  <script src="./app.js?v=20261207-9"></script>
 </body>
 </html>

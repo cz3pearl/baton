@@ -27,6 +27,7 @@
   let treeRootKey = "goal";
   let treeVersionNo = null;
   let treeVersions = [];
+  const copyTipTimers = new Map();
 
   function esc(val) {
     return String(val ?? "")
@@ -131,8 +132,124 @@
 
   function showListPanel() {
     currentDetail = null;
+    hideCopyTip("concept-detail-copy-tip");
     document.getElementById("concept-detail-panel").classList.add("hidden");
     document.getElementById("concept-list-panel").classList.remove("hidden");
+  }
+
+  function showCopyTip(tipId, text) {
+    const el = document.getElementById(tipId);
+    if (!el) return;
+    if (copyTipTimers.has(tipId)) {
+      clearTimeout(copyTipTimers.get(tipId));
+    }
+    el.textContent = text;
+    el.classList.remove("hidden");
+    const timer = setTimeout(() => {
+      el.classList.add("hidden");
+      el.textContent = "";
+      copyTipTimers.delete(tipId);
+    }, 2500);
+    copyTipTimers.set(tipId, timer);
+  }
+
+  function hideCopyTip(tipId) {
+    const el = document.getElementById(tipId);
+    if (!el) return;
+    if (copyTipTimers.has(tipId)) {
+      clearTimeout(copyTipTimers.get(tipId));
+      copyTipTimers.delete(tipId);
+    }
+    el.classList.add("hidden");
+    el.textContent = "";
+  }
+
+  function buildConceptIoQuery(conceptKey) {
+    return conceptKey ? `?concept=${encodeURIComponent(conceptKey)}` : "";
+  }
+
+  function parseAttachmentFilename(dispositionHeader, fallbackName) {
+    if (!dispositionHeader) return fallbackName;
+    const match = dispositionHeader.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i);
+    if (match && match[1]) {
+      try {
+        return decodeURIComponent(match[1].trim());
+      } catch (_) {
+        return match[1].trim();
+      }
+    }
+    return fallbackName;
+  }
+
+  async function extractErrorMessage(resp, method, path) {
+    const text = await resp.text();
+    let rawErr = null;
+    try {
+      const parsed = text ? JSON.parse(text) : null;
+      rawErr = parsed && parsed.error;
+    } catch (_) {
+      rawErr = text;
+    }
+    return rawErr && rawErr !== "Not Found"
+      ? rawErr
+      : `${method} ${path} -> HTTP ${resp.status}${rawErr ? " (" + rawErr + ")" : ""}`;
+  }
+
+  async function downloadExportJson(conceptKey) {
+    showAlert("");
+    const path = `/api/concept-io/export${buildConceptIoQuery(conceptKey)}`;
+    const resp = await fetch(API_BASE + path);
+    if (!resp.ok) {
+      throw new Error(await extractErrorMessage(resp, "GET", path));
+    }
+    const fallback = conceptKey ? `baton-concepts-${conceptKey}.json` : "baton-concepts.json";
+    const filename = parseAttachmentFilename(resp.headers.get("Content-Disposition"), fallback);
+    const blob = await resp.blob();
+    const blobUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = blobUrl;
+    link.download = filename;
+    link.style.display = "none";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+  }
+
+  function openAiPackFallbackModal(packText) {
+    const modal = document.getElementById("ai-pack-modal");
+    const textarea = document.getElementById("ai-pack-modal-textarea");
+    if (!modal || !textarea) return;
+    textarea.value = packText;
+    modal.classList.remove("hidden");
+    textarea.focus();
+    textarea.select();
+  }
+
+  async function copyAiPromptPack(conceptKey, tipId) {
+    showAlert("");
+    const path = `/api/concept-io/ai-pack${buildConceptIoQuery(conceptKey)}`;
+    const resp = await fetch(API_BASE + path);
+    if (!resp.ok) {
+      throw new Error(await extractErrorMessage(resp, "GET", path));
+    }
+    const packText = await resp.text();
+
+    let copied = false;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      try {
+        await navigator.clipboard.writeText(packText);
+        copied = true;
+      } catch (_) {
+        copied = false;
+      }
+    }
+
+    if (copied) {
+      showCopyTip(tipId, "已复制");
+    } else {
+      openAiPackFallbackModal(packText);
+    }
   }
 
   function renderHighlightedSentence(template, elements) {
@@ -169,6 +286,7 @@
 
   async function openConceptDetail(conceptKey, versionNo) {
     showAlert("");
+    hideCopyTip("concept-detail-copy-tip");
     if (activeSubtab !== "list") {
       switchSubtab("list", true);
     }
@@ -445,6 +563,42 @@
       backBtn.addEventListener("click", () => {
         showAlert("");
         showListPanel();
+      });
+    }
+
+    const exportAllBtn = document.getElementById("btn-concept-export-all");
+    if (exportAllBtn) {
+      exportAllBtn.addEventListener("click", () => {
+        downloadExportJson(null).catch((err) => showAlert("导出全部概念失败：" + err.message));
+      });
+    }
+
+    const copyAiAllBtn = document.getElementById("btn-concept-copy-ai-all");
+    if (copyAiAllBtn) {
+      copyAiAllBtn.addEventListener("click", () => {
+        copyAiPromptPack(null, "concept-list-copy-tip").catch((err) =>
+          showAlert("生成 AI 提示包失败：" + err.message)
+        );
+      });
+    }
+
+    const exportOneBtn = document.getElementById("btn-concept-export-one");
+    if (exportOneBtn) {
+      exportOneBtn.addEventListener("click", () => {
+        if (!currentDetail) return;
+        downloadExportJson(currentDetail.conceptKey).catch((err) =>
+          showAlert("导出概念失败：" + err.message)
+        );
+      });
+    }
+
+    const copyAiOneBtn = document.getElementById("btn-concept-copy-ai-one");
+    if (copyAiOneBtn) {
+      copyAiOneBtn.addEventListener("click", () => {
+        if (!currentDetail) return;
+        copyAiPromptPack(currentDetail.conceptKey, "concept-detail-copy-tip").catch((err) =>
+          showAlert("生成 AI 提示包失败：" + err.message)
+        );
       });
     }
 

@@ -734,6 +734,16 @@ input:focus, select:focus, textarea:focus {
   font-size: 13px;
 }
 
+.ai-pack-modal-desc {
+  margin-bottom: 10px;
+}
+
+.ai-pack-textarea {
+  width: 100%;
+  resize: vertical;
+  line-height: 1.55;
+}
+
 .hidden {
   display: none !important;
 }

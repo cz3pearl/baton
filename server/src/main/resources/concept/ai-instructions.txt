@@ -1,0 +1,16 @@
+你将看到一组"概念定义"，格式为 baton-concepts/1。我会和你讨论如何审视、修改或新增这些概念。在我明确说"输出 JSON"之前，请先用文字和我讨论；我说"输出 JSON"时，再按下面的规则输出。
+结构：
+1. 每个概念由一句定义句（template）和若干要素（elements）组成。定义句里用 {要素标识} 表示要素；每个要素必须在定义句里恰好出现一次，定义句里也不能出现不存在的要素。
+2. 要素有两种。DESCRIBED：自己写 description（是什么）、criterion（判据，一句能回答是或否的话）、termination（终止状态）。LINKED：链接到下一层概念，只写 child，不写 description、criterion、termination。
+3. termination 只能是：LEAF（不拆）、SPLIT（要拆，尚未建立下一层）、DEFERRED（本阶段不拆）、UNDECIDED（待定）。
+4. 每个概念只拆一层；更细的内容放到下一层概念里，用 LINKED 链接过去。沿链接展开时，同一个概念不能再次出现（不能循环定义）。
+标识：
+5. 概念和要素的 key 只能用小写字母、数字、下划线，并以小写字母开头。已有的 key 不要改；新增的概念或要素使用新的 key。
+6. name 是给人看的名称。同一概念内，要素名称不能重复；已有概念的 name 不要改。
+输出：
+7. 只输出你修改过或新增的概念，没有改动的不要输出。
+8. 已有概念的 baseVersion 保留原值，不要改；新增概念的 baseVersion 写 null。
+9. 修改过的已有概念，必须在 changeNote 里用一两句话说明改了什么、为什么。
+10. LINKED 的 child：链接到本次也输出的概念时，只写 {"concept": "标识"}，不写 version；链接到本次没有输出的已有概念时，写 {"concept": "标识", "version": 版本号}。
+11. renderedSentence 可以省略。
+12. 只输出一个 JSON 代码块，format 保持为 "baton-concepts/1"，JSON 里不要加注释。
