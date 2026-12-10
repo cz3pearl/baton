@@ -2,7 +2,7 @@
   "format": "baton-cases/1",
   "group": "TC-NAME",
   "title": "名字与位置",
-  "spec_version": "9.6",
+  "spec_version": "9.8",
   "matrix": [
     {
       "row": "IDENT",
@@ -17,7 +17,8 @@
         "错误.非英文字母",
         "错误.其他符号",
         "错误.含空白",
-        "错误.空串"
+        "错误.空串",
+        "错误.末尾换行"
       ]
     },
     {
@@ -26,7 +27,11 @@
       "title": "内置类型名",
       "cells": [
         "正例",
-        "错误.带版本"
+        "错误.带版本",
+        "边界.不在内置类型表中",
+        "错误.多段",
+        "错误.只有core",
+        "错误.core后末尾斜杠"
       ]
     },
     {
@@ -50,7 +55,8 @@
       "spec": "二、5 草稿的引用",
       "title": "静态类型名（同一设计内的草稿，不带版本）",
       "cells": [
-        "正例"
+        "正例",
+        "正例.一级命名空间"
       ]
     },
     {
@@ -67,7 +73,8 @@
         "错误.前导斜杠",
         "错误.段以数字开头",
         "错误.段含大写",
-        "错误.含空白"
+        "错误.含空白",
+        "错误.末尾换行"
       ]
     },
     {
@@ -94,7 +101,8 @@
         "正例.静态带版本",
         "正例.内置",
         "正例.草稿不带版本",
-        "错误.类型部分不合法"
+        "错误.类型部分不合法",
+        "错误.类型位置的写法"
       ]
     },
     {
@@ -139,7 +147,12 @@
         "错误.缺字段",
         "错误.序号为0",
         "错误.字段不合规则",
-        "错误.关键字用错"
+        "错误.关键字用错",
+        "边界.两位数序号",
+        "错误.缺序号",
+        "错误.序号前导零",
+        "错误.序号非数字",
+        "错误.序号后多余段"
       ]
     },
     {
@@ -151,7 +164,8 @@
         "错误.多个#",
         "错误.字段不合规则",
         "错误.字段后接非校验段",
-        "错误.未知关键字"
+        "错误.未知关键字",
+        "错误.类型部分不合法"
       ]
     },
     {
@@ -165,7 +179,11 @@
         "错误.只到根实例",
         "错误.末段带标识",
         "错误.中间段缺标识",
-        "错误.缺根实例标识"
+        "错误.缺根实例标识",
+        "错误.带版本",
+        "正例.成员为参数",
+        "正例.成员为类型校验",
+        "正例.成员为字段校验"
       ]
     },
     {
@@ -180,7 +198,9 @@
         "错误.标识含大写",
         "错误.标识以数字开头",
         "错误.标识含下划线",
-        "错误.根不是inst"
+        "错误.根不是inst",
+        "正例.环节标识含下划线和数字",
+        "边界.单字母标识"
       ]
     },
     {
@@ -197,7 +217,11 @@
         "错误.末尾斜杠",
         "错误.括号不配对",
         "错误.段不合规则",
-        "错误.一段两个标识"
+        "错误.一段两个标识",
+        "错误.段的标识为空",
+        "错误.段的标识含下划线",
+        "错误.段的标识以数字开头",
+        "错误.段的标识含大写"
       ]
     },
     {
@@ -217,7 +241,14 @@
         "错误.缺止",
         "错误.含空格",
         "错误.根不是src",
-        "错误.末尾斜杠"
+        "错误.末尾斜杠",
+        "错误.起前导零",
+        "错误.止前导零",
+        "错误.缺文档号",
+        "错误.有~缺起",
+        "错误.有~缺止",
+        "错误.多个~",
+        "错误.多余段"
       ]
     },
     {
@@ -868,7 +899,7 @@
         "DEF.TYPE/错误.类型部分不合法"
       ],
       "title": "版本号为 0",
-      "input": "def/goal/effect@0#expected",
+      "input": "def/goal/effect@0",
       "expect": {
         "error": "DEF_POSITION_INVALID"
       }
@@ -1900,6 +1931,457 @@
       "input": "def/goal/effect@3#indicator/传参$observables/x",
       "expect": {
         "error": "DEF_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-118",
+      "capability": "lex.identifier",
+      "covers": [
+        "IDENT/错误.末尾换行"
+      ],
+      "title": "末尾带换行符（防止只在行尾锚定的匹配）",
+      "input": "due\n",
+      "expect": {
+        "error": "IDENTIFIER_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-119",
+      "capability": "lex.type",
+      "covers": [
+        "TYPE.BUILTIN/边界.不在内置类型表中"
+      ],
+      "title": "词法只看写法；是否存在由目录查找判断",
+      "input": "def/core/unknown",
+      "expect": {
+        "ok": {
+          "kind": "builtin",
+          "name": "def/core/unknown"
+        }
+      }
+    },
+    {
+      "id": "TC-NAME-120",
+      "capability": "lex.type",
+      "covers": [
+        "TYPE.BUILTIN/错误.多段"
+      ],
+      "title": "内置类型的全名是 def/core/ 加一段标识符（v9.8 一、2）",
+      "input": "def/core/sub/foo",
+      "expect": {
+        "error": "TYPE_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-121",
+      "capability": "lex.type",
+      "covers": [
+        "TYPE.BUILTIN/错误.只有core"
+      ],
+      "title": "def/core 后没有类型名",
+      "input": "def/core",
+      "expect": {
+        "error": "TYPE_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-122",
+      "capability": "lex.type",
+      "covers": [
+        "TYPE.BUILTIN/错误.core后末尾斜杠"
+      ],
+      "title": "def/core/ 后为空",
+      "input": "def/core/",
+      "expect": {
+        "error": "TYPE_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-123",
+      "capability": "lex.type",
+      "covers": [
+        "TYPE.DRAFT/正例.一级命名空间"
+      ],
+      "title": "一级命名空间的草稿",
+      "input": "def/goal/effect",
+      "expect": {
+        "ok": {
+          "kind": "static",
+          "name": "def/goal/effect"
+        }
+      }
+    },
+    {
+      "id": "TC-NAME-124",
+      "capability": "lex.type",
+      "covers": [
+        "TYPE.COMMON/错误.末尾换行"
+      ],
+      "title": "末尾带换行符",
+      "input": "def/goal/effect\n",
+      "expect": {
+        "error": "TYPE_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-125",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.TYPE/错误.类型位置的写法"
+      ],
+      "title": "{X} 只用在类型位置，不是定义位置",
+      "input": "{value_form}",
+      "expect": {
+        "error": "DEF_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-126",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.TYPE/错误.类型位置的写法"
+      ],
+      "title": "{X} 带成员也不是定义位置",
+      "input": "{indicator.value_form}#base",
+      "expect": {
+        "error": "DEF_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-127",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.MEMBER/错误.类型部分不合法"
+      ],
+      "title": "带成员时类型部分不合法",
+      "input": "def/goal/effect@0#expected",
+      "expect": {
+        "error": "DEF_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-128",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.DYNAMIC/错误.带版本"
+      ],
+      "title": "动态类型没有版本（V10）",
+      "input": "dyn/goal[r01]/scene_structure@1",
+      "expect": {
+        "error": "DEF_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-129",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.DYNAMIC/正例.成员为参数"
+      ],
+      "title": "动态类型的参数",
+      "input": "dyn/goal[r01]/scene_structure#$obs",
+      "expect": {
+        "ok": {
+          "type": {
+            "kind": "dynamic",
+            "stage": "goal",
+            "root": "r01",
+            "path": [
+              {
+                "field": "scene_structure"
+              }
+            ]
+          },
+          "member": {
+            "param": "obs"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-NAME-130",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.DYNAMIC/正例.成员为类型校验"
+      ],
+      "title": "动态类型的类型校验",
+      "input": "dyn/goal[r01]/scene_structure#类型校验1",
+      "expect": {
+        "ok": {
+          "type": {
+            "kind": "dynamic",
+            "stage": "goal",
+            "root": "r01",
+            "path": [
+              {
+                "field": "scene_structure"
+              }
+            ]
+          },
+          "member": {
+            "type_check": 1
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-NAME-131",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.DYNAMIC/正例.成员为字段校验"
+      ],
+      "title": "动态类型的字段校验",
+      "input": "dyn/goal[r01]/scene_structure#amount/字段校验1",
+      "expect": {
+        "ok": {
+          "type": {
+            "kind": "dynamic",
+            "stage": "goal",
+            "root": "r01",
+            "path": [
+              {
+                "field": "scene_structure"
+              }
+            ]
+          },
+          "member": {
+            "field": "amount",
+            "field_check": 1
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-NAME-132",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.FIELD_CHECK/边界.两位数序号"
+      ],
+      "title": "第 12 条字段校验",
+      "input": "def/goal/effect@3#expected/字段校验12",
+      "expect": {
+        "ok": {
+          "type": {
+            "kind": "static",
+            "name": "def/goal/effect",
+            "version": 3
+          },
+          "member": {
+            "field": "expected",
+            "field_check": 12
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-NAME-133",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.FIELD_CHECK/错误.缺序号"
+      ],
+      "title": "没有序号",
+      "input": "def/goal/effect@3#expected/字段校验",
+      "expect": {
+        "error": "DEF_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-134",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.FIELD_CHECK/错误.序号前导零"
+      ],
+      "title": "序号不写前导零（v9.8 一、3）",
+      "input": "def/goal/effect@3#expected/字段校验01",
+      "expect": {
+        "error": "DEF_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-135",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.FIELD_CHECK/错误.序号非数字"
+      ],
+      "title": "序号用汉字",
+      "input": "def/goal/effect@3#expected/字段校验一",
+      "expect": {
+        "error": "DEF_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-136",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.FIELD_CHECK/错误.序号后多余段"
+      ],
+      "title": "校验之后不能再有段",
+      "input": "def/goal/effect@3#expected/字段校验1/x",
+      "expect": {
+        "error": "DEF_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-137",
+      "capability": "lex.instance_position",
+      "covers": [
+        "INST.ROOT/正例.环节标识含下划线和数字"
+      ],
+      "title": "环节标识可以有下划线和数字，实例标识不能有下划线",
+      "input": "inst/stage_1[r01]",
+      "expect": {
+        "ok": {
+          "stage": "stage_1",
+          "root": "r01",
+          "path": []
+        }
+      }
+    },
+    {
+      "id": "TC-NAME-138",
+      "capability": "lex.instance_position",
+      "covers": [
+        "INST.ROOT/边界.单字母标识"
+      ],
+      "title": "最短的实例标识",
+      "input": "inst/goal[r]",
+      "expect": {
+        "ok": {
+          "stage": "goal",
+          "root": "r",
+          "path": []
+        }
+      }
+    },
+    {
+      "id": "TC-NAME-139",
+      "capability": "lex.instance_position",
+      "covers": [
+        "INST.PATH/错误.段的标识为空"
+      ],
+      "title": "路径段的方括号里为空",
+      "input": "inst/goal[r01]/effects[]",
+      "expect": {
+        "error": "INSTANCE_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-140",
+      "capability": "lex.instance_position",
+      "covers": [
+        "INST.PATH/错误.段的标识含下划线"
+      ],
+      "title": "路径段的标识含下划线",
+      "input": "inst/goal[r01]/effects[r_01]",
+      "expect": {
+        "error": "INSTANCE_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-141",
+      "capability": "lex.instance_position",
+      "covers": [
+        "INST.PATH/错误.段的标识以数字开头"
+      ],
+      "title": "路径段的标识以数字开头",
+      "input": "inst/goal[r01]/effects[01]",
+      "expect": {
+        "error": "INSTANCE_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-142",
+      "capability": "lex.instance_position",
+      "covers": [
+        "INST.PATH/错误.段的标识含大写"
+      ],
+      "title": "路径段的标识含大写",
+      "input": "inst/goal[r01]/effects[R01]",
+      "expect": {
+        "error": "INSTANCE_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-143",
+      "capability": "lex.material_position",
+      "covers": [
+        "SRC/错误.起前导零"
+      ],
+      "title": "起不写前导零（v9.8 一、3）",
+      "input": "src/d1/01~5",
+      "expect": {
+        "error": "MATERIAL_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-144",
+      "capability": "lex.material_position",
+      "covers": [
+        "SRC/错误.止前导零"
+      ],
+      "title": "止不写前导零",
+      "input": "src/d1/1~05",
+      "expect": {
+        "error": "MATERIAL_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-145",
+      "capability": "lex.material_position",
+      "covers": [
+        "SRC/错误.缺文档号"
+      ],
+      "title": "d 后没有文档号",
+      "input": "src/d",
+      "expect": {
+        "error": "MATERIAL_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-146",
+      "capability": "lex.material_position",
+      "covers": [
+        "SRC/错误.有~缺起"
+      ],
+      "title": "~ 前没有起",
+      "input": "src/d1/~168",
+      "expect": {
+        "error": "MATERIAL_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-147",
+      "capability": "lex.material_position",
+      "covers": [
+        "SRC/错误.有~缺止"
+      ],
+      "title": "~ 后没有止",
+      "input": "src/d1/120~",
+      "expect": {
+        "error": "MATERIAL_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-148",
+      "capability": "lex.material_position",
+      "covers": [
+        "SRC/错误.多个~"
+      ],
+      "title": "两个 ~",
+      "input": "src/d1/1~5~9",
+      "expect": {
+        "error": "MATERIAL_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-149",
+      "capability": "lex.material_position",
+      "covers": [
+        "SRC/错误.多余段"
+      ],
+      "title": "范围之后还有段",
+      "input": "src/d1/1~5/x",
+      "expect": {
+        "error": "MATERIAL_POSITION_INVALID"
       }
     }
   ]

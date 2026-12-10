@@ -7,10 +7,16 @@
 每个能力返回 {"ok": 结果} 或 {"error": 错误码}，结果的结构见 docs/tests/README.md。
 """
 import re
+import unicodedata
 
 IDENT = r"[a-z][a-z0-9_]*"
 INST_ID = r"[a-z][a-z0-9]*"
 POS_INT = r"[1-9][0-9]*"
+
+
+def has_control(s):
+    """含控制字符（Unicode 类别 Cc，以及行分隔符、段分隔符）。v9.8 一、5"""
+    return any(unicodedata.category(c) == "Cc" or c in "\u2028\u2029" for c in s)
 
 
 def ok(v):
@@ -38,8 +44,8 @@ def _def_name(s, allow_version):
     name = "def/" + "/".join(segs)
     version = m.group(2)
     if segs[0] == "core":
-        if version is not None:
-            return None  # 内置类型没有版本
+        if version is not None or len(segs) != 2:
+            return None  # 内置类型没有版本；全名是 def/core/ 加一段标识符（v9.8 一、2）
         return {"kind": "builtin", "name": name}
     if version is not None and not allow_version:
         return None
@@ -187,19 +193,21 @@ def _time_span(s):
     a, b = _time_point(parts[0]), _time_point(parts[1])
     if not a or not b or _instant(a, False) > _instant(b, True):
         return None
+    if b.get("time") == "23:59":
+        return None  # 止为 23:59 与只写日期包含的时刻相同，只写日期（v9.8 一、5）
     return {"start": a, "end": b}
 
 
 def _text(s):
     m = re.fullmatch(TEXT_RE, s)
-    if not m or not m.group(1).strip():
+    if not m or not m.group(1).strip() or has_control(m.group(1)):
         return None
     return {"value": m.group(1)}
 
 
 def _relative(s):
     m = re.fullmatch(REL_RE, s)
-    if not m or not m.group(1).strip():
+    if not m or not m.group(1).strip() or has_control(m.group(1)):
         return None
     return {"event": m.group(1), "direction": m.group(2), "amount": int(m.group(3)), "unit": m.group(4)}
 

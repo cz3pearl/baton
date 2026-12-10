@@ -9,7 +9,7 @@ import re
 import sys
 from collections import OrderedDict
 
-LANG_VERSION = "9.5"
+LANG_VERSION = "9.8"
 OPS = ("不属于", "不等于", "不低于", "不高于", "属于", "等于")
 
 # ---------- 规范序列化 ----------
@@ -105,15 +105,15 @@ def parse_appendix(spec_text):
     return types
 
 
-def parse_builtin_check(field_id, text):
+def parse_builtin_check(field_id, text, scope="本身"):
     text = text.strip()
     m = re.fullmatch(r"内置 ([a-z][a-z0-9_]*)：.+", text)
     if m:
-        return {"scope": "本身", "form": "内置", "content": m.group(1)}
+        return {"scope": scope, "form": "内置", "content": m.group(1)}
     if text.startswith("表达式："):
-        return {"scope": "本身", "form": "表达式", "content": text[len("表达式："):].strip()}
+        return {"scope": scope, "form": "表达式", "content": text[len("表达式："):].strip()}
     # 字段校验的简写
-    return {"scope": "本身", "form": "表达式", "content": expand_shorthand(field_id, text)}
+    return {"scope": scope, "form": "表达式", "content": expand_shorthand(field_id, text)}
 
 
 def parse_builtin_block(block):
@@ -148,6 +148,8 @@ def parse_builtin_block(block):
                     f["description"] = strip_ticks(c[len("描述："):])  # 反引号只是 md 排版
                 elif c.startswith("字段校验："):
                     checks.append(parse_builtin_check(f["identifier"], c[len("字段校验："):]))
+                elif c.startswith("字段校验（每项）："):
+                    checks.append(parse_builtin_check(f["identifier"], c[len("字段校验（每项）："):], "每项"))
                 else:
                     raise AssertionError(("字段列不认识", c))
             f["field_checks"] = checks

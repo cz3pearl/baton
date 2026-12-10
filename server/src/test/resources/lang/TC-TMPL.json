@@ -2,7 +2,7 @@
   "format": "baton-cases/1",
   "group": "TC-TMPL",
   "title": "定义句",
-  "spec_version": "9.5",
+  "spec_version": "9.8",
   "matrix": [
     {
       "row": "BASIC",
@@ -14,7 +14,13 @@
         "正例.文字开头和结尾",
         "边界.相邻槽位",
         "边界.文字含空格",
-        "错误.空定义句"
+        "错误.空定义句",
+        "正例.没有槽位",
+        "错误.只有空白",
+        "错误.开头空白",
+        "错误.末尾空白",
+        "错误.含换行",
+        "错误.含制表符"
       ]
     },
     {
@@ -49,7 +55,13 @@
         "错误.为空时的写法含槽位",
         "错误.片段嵌套",
         "错误.缺右方括号",
-        "错误.多个竖线"
+        "错误.多个竖线",
+        "错误.竖线右边缺空格",
+        "错误.为空时的写法只有空白",
+        "错误.片段开头空白",
+        "错误.片段末尾空白",
+        "错误.为空时的写法开头空白",
+        "错误.为空时的写法末尾空白"
       ]
     },
     {
@@ -61,7 +73,11 @@
         "错误.文字含右花括号",
         "错误.文字含方括号",
         "错误.片段外的竖线",
-        "错误.多余右方括号"
+        "错误.多余右方括号",
+        "错误.为空时的写法含右花括号",
+        "错误.为空时的写法含左花括号",
+        "错误.片段文字含右花括号",
+        "错误.双重花括号"
       ]
     },
     {
@@ -82,7 +98,8 @@
         "正例.片段",
         "正例.相邻槽位",
         "错误.槽位没有对应字段",
-        "错误.定义句不合法"
+        "错误.定义句不合法",
+        "错误.片段里的槽位没有对应字段"
       ]
     }
   ],
@@ -617,8 +634,8 @@
       "covers": [
         "CHARS/错误.文字含方括号"
       ],
-      "title": "文字中的方括号会被当成片段",
-      "input": "{a}[注]",
+      "title": "为空时的写法里不能有方括号",
+      "input": "[{a} | 无[注]",
       "expect": {
         "error": "TEMPLATE_INVALID"
       }
@@ -912,6 +929,221 @@
       },
       "expect": {
         "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-040",
+      "capability": "syntax.template",
+      "covers": [
+        "BASIC/正例.没有槽位"
+      ],
+      "title": "句法不要求有槽位；槽位是否齐全由 S1 检查（v9.8 三、1 写法）",
+      "input": "纯文字",
+      "expect": {
+        "ok": {
+          "parts": [
+            {
+              "text": "纯文字"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-TMPL-041",
+      "capability": "syntax.template",
+      "covers": [
+        "BASIC/错误.只有空白"
+      ],
+      "title": "只有空格",
+      "input": "   ",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-042",
+      "capability": "syntax.template",
+      "covers": [
+        "BASIC/错误.开头空白"
+      ],
+      "title": "首尾不留空白（v9.8 三、1 写法）",
+      "input": " {a}",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-043",
+      "capability": "syntax.template",
+      "covers": [
+        "BASIC/错误.末尾空白"
+      ],
+      "title": "首尾不留空白",
+      "input": "{a} ",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-044",
+      "capability": "syntax.template",
+      "covers": [
+        "BASIC/错误.含换行"
+      ],
+      "title": "不含控制字符",
+      "input": "{a}\n{b}",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-045",
+      "capability": "syntax.template",
+      "covers": [
+        "BASIC/错误.含制表符"
+      ],
+      "title": "不含控制字符",
+      "input": "{a}\t{b}",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-046",
+      "capability": "syntax.template",
+      "covers": [
+        "FRAGMENT/错误.竖线右边缺空格"
+      ],
+      "title": "竖线右边缺空格",
+      "input": "[{a} |无]",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-047",
+      "capability": "syntax.template",
+      "covers": [
+        "FRAGMENT/错误.为空时的写法只有空白"
+      ],
+      "title": "为空时的写法至少一个非空白字符",
+      "input": "[{a} |  ]",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-048",
+      "capability": "syntax.template",
+      "covers": [
+        "FRAGMENT/错误.片段开头空白"
+      ],
+      "title": "片段不以空白开头（v9.8 三、1 写法）",
+      "input": "[ {a} | 无]",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-049",
+      "capability": "syntax.template",
+      "covers": [
+        "FRAGMENT/错误.片段末尾空白"
+      ],
+      "title": "竖线左边两个空格：片段以空白结尾",
+      "input": "[{a}  | 无]",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-050",
+      "capability": "syntax.template",
+      "covers": [
+        "FRAGMENT/错误.为空时的写法开头空白"
+      ],
+      "title": "竖线右边两个空格：为空时的写法以空白开头",
+      "input": "[{a} |  无]",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-051",
+      "capability": "syntax.template",
+      "covers": [
+        "FRAGMENT/错误.为空时的写法末尾空白"
+      ],
+      "title": "为空时的写法以空白结尾",
+      "input": "[{a} | 无 ]",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-052",
+      "capability": "syntax.template",
+      "covers": [
+        "CHARS/错误.为空时的写法含右花括号"
+      ],
+      "title": "为空时的写法里不能有 }",
+      "input": "[{a} | 无}]",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-053",
+      "capability": "syntax.template",
+      "covers": [
+        "CHARS/错误.为空时的写法含左花括号"
+      ],
+      "title": "为空时的写法里不能有 {",
+      "input": "[{a} | 无{]",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-054",
+      "capability": "syntax.template",
+      "covers": [
+        "CHARS/错误.片段文字含右花括号"
+      ],
+      "title": "片段的文字里不能有 }",
+      "input": "[{a}} | 无]",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-055",
+      "capability": "syntax.template",
+      "covers": [
+        "CHARS/错误.双重花括号"
+      ],
+      "title": "槽位外多一层花括号",
+      "input": "{{a}}",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-056",
+      "capability": "syntax.template_display",
+      "covers": [
+        "DISPLAY/错误.片段里的槽位没有对应字段"
+      ],
+      "title": "片段里的槽位找不到字段",
+      "input": {
+        "sentence": "{a}[，{b} | ，无]",
+        "names": {
+          "a": "甲"
+        }
+      },
+      "expect": {
+        "error": "SLOT_UNKNOWN"
       }
     }
   ]

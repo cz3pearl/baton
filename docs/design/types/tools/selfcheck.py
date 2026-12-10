@@ -154,16 +154,17 @@ def field_kind(lib, f):
     return "static", ty
 
 
-def resolve_path(lib, t, segs, visible, where, rule):
-    """沿路径取值。visible：第一段可以用的字段标识符集合。返回终点字段，或 None。"""
+def resolve_path(lib, t, segs, visible, where, rule, item_field=None):
+    """沿路径取值。visible：第一段可以用的字段标识符集合。返回终点字段，或 None。
+    item_field：“每项”校验所在的字段；路径从它开始时，第一段指当前这一项（v9.7 S11），不算穿过列表。"""
     flds = fields_of(t)
     head = segs[0]
     if head not in visible or head not in flds:
         report(rule, where, f"名字不可见或不存在：{head}")
         return None
     cur = flds[head]
-    for seg in segs[1:]:
-        if cur["quantity"] == "列表":
+    for i, seg in enumerate(segs[1:]):
+        if cur["quantity"] == "列表" and not (i == 0 and head == item_field):
             report(rule, where, f"路径穿过了列表：{'.'.join(segs)}")
             return None
         kind, ty = field_kind(lib, cur)
@@ -190,7 +191,7 @@ def names_in(text):
     return NAME_RE.findall(text)
 
 
-def check_names(lib, t, text, visible_fields, where, rule="S11"):
+def check_names(lib, t, text, visible_fields, where, rule="S11", item_field=None):
     params = params_of(t)
     if BAD_BRACE.search(text):
         report(rule, where, f"花括号里不是合法的名字：{text}")
@@ -201,7 +202,7 @@ def check_names(lib, t, text, visible_fields, where, rule="S11"):
                 report(rule, where, f"没有参数 {n}")
             used.add(n[1:])
         else:
-            resolve_path(lib, t, n.split("."), visible_fields, where, rule)
+            resolve_path(lib, t, n.split("."), visible_fields, where, rule, item_field)
     return used
 
 
@@ -373,7 +374,8 @@ def check_type(lib, t, kind, byref, where):
         vis = set(before) | {f["identifier"]}
         for c in f.get("field_checks", []):
             if c["form"] != "内置":
-                used_params |= check_names(lib, t, c["content"], vis, fw)
+                item = f["identifier"] if c["scope"] == "每项" else None
+                used_params |= check_names(lib, t, c["content"], vis, fw, item_field=item)
         # 传参 S7、S8、S10
         args = f.get("arguments", [])
         sub = lib.composite(ty) if k == "static" else None

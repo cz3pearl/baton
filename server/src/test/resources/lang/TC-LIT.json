@@ -2,7 +2,7 @@
   "format": "baton-cases/1",
   "group": "TC-LIT",
   "title": "字面量",
-  "spec_version": "9.4",
+  "spec_version": "9.8",
   "matrix": [
     {
       "row": "TIME_POINT.DATE",
@@ -22,7 +22,11 @@
         "错误.未补零",
         "错误.分隔符",
         "错误.两位年份",
-        "错误.中文写法"
+        "错误.中文写法",
+        "边界.最小年份",
+        "错误.年份0000",
+        "错误.日未补零",
+        "错误.首尾空格"
       ]
     },
     {
@@ -40,7 +44,9 @@
         "错误.T分隔",
         "错误.两个空格",
         "错误.小时未补零",
-        "错误.日期不合法"
+        "错误.日期不合法",
+        "错误.分钟未补零",
+        "错误.小时25"
       ]
     },
     {
@@ -59,7 +65,16 @@
         "错误.缺止",
         "错误.起不合法",
         "错误.用汉字连接",
-        "错误.多段"
+        "错误.多段",
+        "边界.带时间的起止相同",
+        "边界.止为23:58",
+        "错误.止为23:59",
+        "错误.止为00:00",
+        "错误.止不合法",
+        "错误.缺起",
+        "错误.~左边缺空格",
+        "错误.~右边缺空格",
+        "错误.多余空格"
       ]
     },
     {
@@ -84,7 +99,11 @@
         "错误.事件名缺引号",
         "错误.中文引号",
         "错误.缺空格",
-        "错误.多余空格"
+        "错误.多余空格",
+        "边界.事件名含方向词",
+        "错误.数量与单位之间缺空格",
+        "错误.方向与数量之间缺空格",
+        "错误.事件名含换行"
       ]
     },
     {
@@ -110,7 +129,12 @@
         "错误.缺整数部分",
         "错误.缺小数部分",
         "错误.全角数字",
-        "错误.空串"
+        "错误.空串",
+        "边界.小数中间有零",
+        "错误.小数的整数部分前导零",
+        "错误.负零小数",
+        "错误.多个小数点",
+        "错误.负号后有空格"
       ]
     },
     {
@@ -122,7 +146,9 @@
         "正例.否",
         "错误.英文",
         "错误.加引号",
-        "错误.其他汉字"
+        "错误.其他汉字",
+        "错误.空串",
+        "错误.首尾空格"
       ]
     },
     {
@@ -140,7 +166,12 @@
         "错误.只有一边引号",
         "错误.含英文双引号",
         "错误.单引号",
-        "错误.中文引号作外层"
+        "错误.中文引号作外层",
+        "边界.末尾是反斜杠",
+        "错误.只有制表符",
+        "错误.只有全角空格",
+        "错误.含换行",
+        "错误.含制表符"
       ]
     },
     {
@@ -166,7 +197,10 @@
         "错误.嵌套集合",
         "错误.末尾逗号",
         "错误.元素不是规范写法",
-        "错误.缺右括号"
+        "错误.缺右括号",
+        "边界.文本元素含右花括号",
+        "边界.相对时间事件名含逗号",
+        "错误.元素不相邻重复"
       ]
     }
   ],
@@ -2027,6 +2061,587 @@
       "input": {
         "kind": "set",
         "text": "{\"研发\""
+      },
+      "expect": {
+        "error": "SET_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-111",
+      "capability": "lex.literal",
+      "covers": [
+        "TIME_POINT.DATE/边界.最小年份"
+      ],
+      "title": "年份从 0001 起（v9.8 一、5）",
+      "input": {
+        "kind": "time_point",
+        "text": "0001-01-01"
+      },
+      "expect": {
+        "ok": {
+          "date": "0001-01-01"
+        }
+      }
+    },
+    {
+      "id": "TC-LIT-112",
+      "capability": "lex.literal",
+      "covers": [
+        "TIME_POINT.DATE/错误.年份0000"
+      ],
+      "title": "没有 0000 年",
+      "input": {
+        "kind": "time_point",
+        "text": "0000-01-01"
+      },
+      "expect": {
+        "error": "TIME_POINT_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-113",
+      "capability": "lex.literal",
+      "covers": [
+        "TIME_POINT.DATE/错误.日未补零"
+      ],
+      "title": "日没补零",
+      "input": {
+        "kind": "time_point",
+        "text": "2026-01-5"
+      },
+      "expect": {
+        "error": "TIME_POINT_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-114",
+      "capability": "lex.literal",
+      "covers": [
+        "TIME_POINT.DATE/错误.首尾空格"
+      ],
+      "title": "开头有空格",
+      "input": {
+        "kind": "time_point",
+        "text": " 2026-12-31"
+      },
+      "expect": {
+        "error": "TIME_POINT_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-115",
+      "capability": "lex.literal",
+      "covers": [
+        "TIME_POINT.TIME/错误.分钟未补零"
+      ],
+      "title": "分钟没补零",
+      "input": {
+        "kind": "time_point",
+        "text": "2026-12-31 09:5"
+      },
+      "expect": {
+        "error": "TIME_POINT_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-116",
+      "capability": "lex.literal",
+      "covers": [
+        "TIME_POINT.TIME/错误.小时25"
+      ],
+      "title": "小时超出",
+      "input": {
+        "kind": "time_point",
+        "text": "2026-12-31 25:00"
+      },
+      "expect": {
+        "error": "TIME_POINT_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-117",
+      "capability": "lex.literal",
+      "covers": [
+        "TIME_SPAN/边界.带时间的起止相同"
+      ],
+      "title": "起止是同一分钟",
+      "input": {
+        "kind": "time_span",
+        "text": "2026-09-01 18:00 ~ 2026-09-01 18:00"
+      },
+      "expect": {
+        "ok": {
+          "start": {
+            "date": "2026-09-01",
+            "time": "18:00"
+          },
+          "end": {
+            "date": "2026-09-01",
+            "time": "18:00"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-LIT-118",
+      "capability": "lex.literal",
+      "covers": [
+        "TIME_SPAN/边界.止为23:58"
+      ],
+      "title": "只有 23:59 要写成只有日期",
+      "input": {
+        "kind": "time_span",
+        "text": "2026-09-01 ~ 2026-11-30 23:58"
+      },
+      "expect": {
+        "ok": {
+          "start": {
+            "date": "2026-09-01"
+          },
+          "end": {
+            "date": "2026-11-30",
+            "time": "23:58"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-LIT-119",
+      "capability": "lex.literal",
+      "covers": [
+        "TIME_SPAN/错误.止为23:59"
+      ],
+      "title": "与只写日期包含的时刻相同，只写日期（v9.8 一、5）",
+      "input": {
+        "kind": "time_span",
+        "text": "2026-09-01 ~ 2026-11-30 23:59"
+      },
+      "expect": {
+        "error": "TIME_SPAN_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-120",
+      "capability": "lex.literal",
+      "covers": [
+        "TIME_SPAN/错误.止为00:00"
+      ],
+      "title": "止不是合法的时点（00:00 不写）",
+      "input": {
+        "kind": "time_span",
+        "text": "2026-09-01 ~ 2026-09-01 00:00"
+      },
+      "expect": {
+        "error": "TIME_SPAN_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-121",
+      "capability": "lex.literal",
+      "covers": [
+        "TIME_SPAN/错误.止不合法"
+      ],
+      "title": "止的日期不存在",
+      "input": {
+        "kind": "time_span",
+        "text": "2026-09-01 ~ 2026-11-31"
+      },
+      "expect": {
+        "error": "TIME_SPAN_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-122",
+      "capability": "lex.literal",
+      "covers": [
+        "TIME_SPAN/错误.缺起"
+      ],
+      "title": "只有止",
+      "input": {
+        "kind": "time_span",
+        "text": " ~ 2026-09-01"
+      },
+      "expect": {
+        "error": "TIME_SPAN_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-123",
+      "capability": "lex.literal",
+      "covers": [
+        "TIME_SPAN/错误.~左边缺空格"
+      ],
+      "title": "~ 左边没有空格",
+      "input": {
+        "kind": "time_span",
+        "text": "2026-09-01~ 2026-11-30"
+      },
+      "expect": {
+        "error": "TIME_SPAN_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-124",
+      "capability": "lex.literal",
+      "covers": [
+        "TIME_SPAN/错误.~右边缺空格"
+      ],
+      "title": "~ 右边没有空格",
+      "input": {
+        "kind": "time_span",
+        "text": "2026-09-01 ~2026-11-30"
+      },
+      "expect": {
+        "error": "TIME_SPAN_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-125",
+      "capability": "lex.literal",
+      "covers": [
+        "TIME_SPAN/错误.多余空格"
+      ],
+      "title": "~ 左边两个空格",
+      "input": {
+        "kind": "time_span",
+        "text": "2026-09-01  ~ 2026-11-30"
+      },
+      "expect": {
+        "error": "TIME_SPAN_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-126",
+      "capability": "lex.literal",
+      "covers": [
+        "RELATIVE_TIME/边界.事件名含方向词"
+      ],
+      "title": "事件名里的“后”不是方向",
+      "input": {
+        "kind": "relative_time",
+        "text": "\"上线 后 复盘\" 后 3 天"
+      },
+      "expect": {
+        "ok": {
+          "event": "上线 后 复盘",
+          "direction": "后",
+          "amount": 3,
+          "unit": "天"
+        }
+      }
+    },
+    {
+      "id": "TC-LIT-127",
+      "capability": "lex.literal",
+      "covers": [
+        "RELATIVE_TIME/错误.数量与单位之间缺空格"
+      ],
+      "title": "数量与单位之间缺空格",
+      "input": {
+        "kind": "relative_time",
+        "text": "\"上线\" 后 3天"
+      },
+      "expect": {
+        "error": "RELATIVE_TIME_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-128",
+      "capability": "lex.literal",
+      "covers": [
+        "RELATIVE_TIME/错误.方向与数量之间缺空格"
+      ],
+      "title": "方向与数量之间缺空格",
+      "input": {
+        "kind": "relative_time",
+        "text": "\"上线\" 后3 天"
+      },
+      "expect": {
+        "error": "RELATIVE_TIME_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-129",
+      "capability": "lex.literal",
+      "covers": [
+        "RELATIVE_TIME/错误.事件名含换行"
+      ],
+      "title": "事件名不含控制字符（v9.8 一、5）",
+      "input": {
+        "kind": "relative_time",
+        "text": "\"上\n线\" 后 3 天"
+      },
+      "expect": {
+        "error": "RELATIVE_TIME_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-130",
+      "capability": "lex.literal",
+      "covers": [
+        "NUMBER/边界.小数中间有零"
+      ],
+      "title": "小数部分中间的 0",
+      "input": {
+        "kind": "number",
+        "text": "0.05"
+      },
+      "expect": {
+        "ok": {
+          "value": "0.05"
+        }
+      }
+    },
+    {
+      "id": "TC-LIT-131",
+      "capability": "lex.literal",
+      "covers": [
+        "NUMBER/边界.小数中间有零"
+      ],
+      "title": "负数，整数部分和小数部分都有 0",
+      "input": {
+        "kind": "number",
+        "text": "-10.02"
+      },
+      "expect": {
+        "ok": {
+          "value": "-10.02"
+        }
+      }
+    },
+    {
+      "id": "TC-LIT-132",
+      "capability": "lex.literal",
+      "covers": [
+        "NUMBER/错误.小数的整数部分前导零"
+      ],
+      "title": "小数的整数部分有前导零",
+      "input": {
+        "kind": "number",
+        "text": "00.5"
+      },
+      "expect": {
+        "error": "NUMBER_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-133",
+      "capability": "lex.literal",
+      "covers": [
+        "NUMBER/错误.负零小数"
+      ],
+      "title": "没有 -0",
+      "input": {
+        "kind": "number",
+        "text": "-0.0"
+      },
+      "expect": {
+        "error": "NUMBER_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-134",
+      "capability": "lex.literal",
+      "covers": [
+        "NUMBER/错误.多个小数点"
+      ],
+      "title": "两个小数点",
+      "input": {
+        "kind": "number",
+        "text": "1.2.3"
+      },
+      "expect": {
+        "error": "NUMBER_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-135",
+      "capability": "lex.literal",
+      "covers": [
+        "NUMBER/错误.负号后有空格"
+      ],
+      "title": "负号后不留空格",
+      "input": {
+        "kind": "number",
+        "text": "- 3"
+      },
+      "expect": {
+        "error": "NUMBER_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-136",
+      "capability": "lex.literal",
+      "covers": [
+        "BOOLEAN/错误.空串"
+      ],
+      "title": "空串",
+      "input": {
+        "kind": "boolean",
+        "text": ""
+      },
+      "expect": {
+        "error": "BOOLEAN_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-137",
+      "capability": "lex.literal",
+      "covers": [
+        "BOOLEAN/错误.首尾空格"
+      ],
+      "title": "开头有空格",
+      "input": {
+        "kind": "boolean",
+        "text": " 是"
+      },
+      "expect": {
+        "error": "BOOLEAN_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-138",
+      "capability": "lex.literal",
+      "covers": [
+        "TEXT/边界.末尾是反斜杠"
+      ],
+      "title": "没有转义：反斜杠是普通字符",
+      "input": {
+        "kind": "text",
+        "text": "\"abc\\\""
+      },
+      "expect": {
+        "ok": {
+          "value": "abc\\"
+        }
+      }
+    },
+    {
+      "id": "TC-LIT-139",
+      "capability": "lex.literal",
+      "covers": [
+        "TEXT/错误.只有制表符"
+      ],
+      "title": "只有制表符",
+      "input": {
+        "kind": "text",
+        "text": "\"\t\""
+      },
+      "expect": {
+        "error": "TEXT_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-140",
+      "capability": "lex.literal",
+      "covers": [
+        "TEXT/错误.只有全角空格"
+      ],
+      "title": "全角空格也是空白（v9.8 一、5）",
+      "input": {
+        "kind": "text",
+        "text": "\"　\""
+      },
+      "expect": {
+        "error": "TEXT_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-141",
+      "capability": "lex.literal",
+      "covers": [
+        "TEXT/错误.含换行"
+      ],
+      "title": "不含控制字符（v9.8 一、5）",
+      "input": {
+        "kind": "text",
+        "text": "\"第一行\n第二行\""
+      },
+      "expect": {
+        "error": "TEXT_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-142",
+      "capability": "lex.literal",
+      "covers": [
+        "TEXT/错误.含制表符"
+      ],
+      "title": "不含控制字符",
+      "input": {
+        "kind": "text",
+        "text": "\"a\tb\""
+      },
+      "expect": {
+        "error": "TEXT_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-143",
+      "capability": "lex.literal",
+      "covers": [
+        "SET/边界.文本元素含右花括号"
+      ],
+      "title": "元素里的右花括号不结束集合",
+      "input": {
+        "kind": "set",
+        "text": "{\"a}\", \"b\"}"
+      },
+      "expect": {
+        "ok": {
+          "element_kind": "text",
+          "elements": [
+            {
+              "value": "a}"
+            },
+            {
+              "value": "b"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LIT-144",
+      "capability": "lex.literal",
+      "covers": [
+        "SET/边界.相对时间事件名含逗号"
+      ],
+      "title": "事件名里的逗号不是分隔符",
+      "input": {
+        "kind": "set",
+        "text": "{\"阶段一, 阶段二\" 后 1 天, \"阶段三\" 后 2 天}"
+      },
+      "expect": {
+        "ok": {
+          "element_kind": "relative_time",
+          "elements": [
+            {
+              "event": "阶段一, 阶段二",
+              "direction": "后",
+              "amount": 1,
+              "unit": "天"
+            },
+            {
+              "event": "阶段三",
+              "direction": "后",
+              "amount": 2,
+              "unit": "天"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LIT-145",
+      "capability": "lex.literal",
+      "covers": [
+        "SET/错误.元素不相邻重复"
+      ],
+      "title": "重复的元素不相邻",
+      "input": {
+        "kind": "set",
+        "text": "{1, 2, 1}"
       },
       "expect": {
         "error": "SET_INVALID"

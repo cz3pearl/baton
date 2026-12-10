@@ -14,6 +14,7 @@
 |---|---|
 | 本说明、覆盖矩阵 `coverage.md` | `docs/tests/` |
 | 用例文件，每个用例组一个，如 `TC-NAME.json` | `server/src/test/resources/lang/` |
+| 独立审查意见的处理记录，每次审查一份，如 `0.5.1-0.5.2.md` | `docs/tests/reviews/` |
 | 设计阶段的核对工具：`casecheck.py`，参考实现 `reference_lex.py`、`reference_syntax.py`、`reference_model.py`、`reference_check.py` | `docs/tests/tools/`（不是产品代码） |
 
 `mvn test` 和验证台读的是同一份用例文件（计划五、1 原则 4）。
@@ -27,7 +28,7 @@
 | `format` | 固定为 `baton-cases/1` |
 | `group` | 用例组，如 `TC-NAME` |
 | `title` | 用例组的名称 |
-| `spec_version` | 依据的规范版本，如 `9.4` |
+| `spec_version` | 这组用例最后一次修订时依据的规范版本，如 `9.8`。规范升级时，内容不受影响的用例组不改这个版本号：它们在新版本下依然成立，由参考实现按当前版本全部通过来保证 |
 | `matrix` | 覆盖矩阵的行，见第四节 |
 | `cases` | 用例 |
 
@@ -45,7 +46,7 @@
 比较规则：
 
 - `ok` 的结果按 JSON 精确比较：键、取值、数组顺序都一致；结果里没有的键表示没有这一项（如只写日期的时点没有 `time`）。
-- `error` 精确比较错误码。词法、句法、模型层的用例，每个只含一处毛病，所以错误码只区分“哪种写法不合法”，不区分具体原因。静态语义层（0.5.3）的报错要精确到规则编号和定义位置，格式届时在本文件补充。
+- `error` 精确比较错误码。词法、句法、模型层的用例，每个只含一处毛病，所以错误码只区分“哪种写法不合法”，不区分具体原因。静态语义层的报错要精确到规则编号和定义位置，见第三节第 4 小节。
 - 个别能力的 `ok` 不是直接给出结果，而是给出比较的方法，见第三节中该能力的说明（目前只有 `model.roundtrip`）。
 - 文件写法与交换格式相同：2 个空格缩进、UTF-8、中文不转义、LF、结尾一个换行。
 
@@ -111,6 +112,7 @@
 | 名字 | `{"name": [段…]}`，第一段是字段标识符或 `$参数标识符`，其后是下层字段 | `{team.members}` → `{"name": ["team", "members"]}`；`{$people}` → `{"name": ["$people"]}` |
 | 字面量 | `{"literal": 种类, "value": 与 lex.literal 相同的结果}` | `0` → `{"literal": "number", "value": {"value": "0"}}` |
 | 类型字面量 | `{"type": 与 lex.type 相同的结果}`（只有内置、静态两种） | `def/core/text` → `{"type": {"kind": "builtin", "name": "def/core/text"}}` |
+| 集合 | `{"literal": "set", "value": 与 lex.literal 的集合结果相同}` | `{"研发"}` → `{"literal": "set", "value": {"element_kind": "text", "elements": [{"value": "研发"}]}}` |
 
 **表达式结点**：
 
@@ -131,11 +133,12 @@
 
 | 能力 | 输入 | `ok` 的结果 | 错误码 |
 |---|---|---|---|
-| `model.roundtrip` | `{"sample": 文件名}` 或 `{"package": 一个包}` | 读入再写出的文本，比较方法见下 | 见下 |
+| `model.roundtrip` | `{"sample": 文件名}`、`{"package": 一个包}` 或 `{"text": 原文}` | 读入再写出的文本，比较方法见下 | 见下 |
 | `model.catalog_lookup` | `{"load": [文件名…], "name": 类型全名}` | `{"status": "内置"或"草稿"}` | `TYPE_INVALID`（不是合法的类型全名）、`TYPE_NOT_FOUND` |
 
 - `sample` 指交换格式的样例文件，位于 `docs/design/types/`。测试代码从工作目录向上找到含有 `docs/design/types/` 的目录，即仓库根目录。
 - `package` 是写在用例里的一个包。它对应的原文，是把它按交换格式第八节的写法打印出来（键按用例文件中的顺序）。
+- `text` 直接给出原文，用来考读入宽松（缩进、换行符）和原文层面的错误（不是合法的 JSON、同一对象里键重复）。
 - `model.roundtrip` 的 `ok` 写成 `{"text_of": "input"}` 或 `{"text_of": 用例编号}`：写出的文本必须与本用例输入的原文、或指定用例输入的原文逐字相同。前者检查往返不变；后者用于“键的顺序不同也能读入，写出时按规范顺序”。
 - 模型只做格式层面的检查（交换格式第七节第 1 条），不解析表达式、定义句、传参的值，也不做静态语义检查。
 - 内存目录里只有读入的内置类型和草稿，没有已定稿的版本，所以带版本的全名一律找不到。
@@ -144,11 +147,13 @@
 
 | 错误码 | 什么时候 |
 |---|---|
-| `FORMAT_UNSUPPORTED` | `format` 不是 `baton-types/2`；或 `language_version` 的主版本与当前不同、或高于当前版本（当前为 9.7） |
-| `FORMAT_KEY_MISSING` | 缺少必须写的键 |
-| `FORMAT_KEY_UNKNOWN` | 出现了格式没有规定的键 |
-| `FORMAT_STRUCTURE_INVALID` | 结构不对：值为 null、空数组或空对象；只有列表字段才写、也必须写 `list_spec`；`type` 与 `ref_target` 不是恰好写一个；该是对象或数组的地方不是 |
-| `FORMAT_VALUE_INVALID` | 值不对：`language_version` 不是“主版本.次版本”的写法；`package`、数量、作用对象、写法不在规定范围；标识符、类型名、引用目标的写法不合法；该写非空文字的地方为空；项数不是非负整数；条目的全名不合要求（设计包中是不带版本的静态类型，内置包中是 `def/core/` 下的类型）；设计包中出现内置校验；类型校验的作用对象不是“本身”；参数的类型是动态类型 |
+| `FORMAT_UNSUPPORTED` | `format` 不是 `baton-types/2`；或 `language_version` 的主版本与当前不同、或高于当前版本（当前为 9.8） |
+| `FORMAT_KEY_MISSING` | 缺少不论其他键取什么值都必须写的键 |
+| `FORMAT_KEY_UNKNOWN` | 出现了不论其他键取什么值都不该有的键（如参数写 `list_spec`） |
+| `FORMAT_STRUCTURE_INVALID` | 结构不对：原文不是合法的 JSON，或同一对象里有重复的键；该是对象或数组的地方不是；对象或数组为空；值为 null；条件键该写没写、不该写却写了（`design`、`value_types` 取决于 `package`，`list_spec` 取决于 `quantity`，`type` 与 `ref_target` 恰好写一个） |
+| `FORMAT_VALUE_INVALID` | 值不对：`language_version` 不是“主版本.次版本”的写法；`package`、数量、作用对象、写法不在规定范围；标识符、类型名、引用目标的写法不合法；名称、描述（包括设计的名称、说明）不合文本的规则：为空、只有空白、含控制字符或英文双引号；定义句、校验原文、传参的值为空、只有空白或含控制字符；项数不是非负整数；字段校验的作用对象与数量不符（非列表字段为“本身”，列表字段为“每项”或“整体”）；同一个包里全名重复；条目的全名不合要求（设计包中是不带版本的静态类型，内置包中是 `def/core/` 下的类型）；设计包中出现内置校验；类型校验的作用对象不是“本身”；参数的类型是动态类型 |
+
+检查的顺序：每个对象先查结构，再查键，最后查值；外层先查 `format`、`language_version`、`package` 的取值，再查 `design`、`value_types` 该不该有。一处毛病同时符合两行时，按这个顺序取前者：值为 null 报 `FORMAT_STRUCTURE_INVALID`，不按这个键的取值规则报；空对象报 `FORMAT_STRUCTURE_INVALID`，不报它缺的键；`package` 写错时报 `FORMAT_VALUE_INVALID`，不再判断 `design`、`value_types`。
 
 ### 4. 静态检查（计划 1.5–1.8）
 

@@ -2,7 +2,7 @@
   "format": "baton-cases/1",
   "group": "TC-ARG",
   "title": "传参的值",
-  "spec_version": "9.5",
+  "spec_version": "9.8",
   "matrix": [
     {
       "row": "VALUE",
@@ -18,7 +18,12 @@
         "正例.时点",
         "正例.布尔",
         "正例.相对时间",
-        "正例.类型字面量"
+        "正例.类型字面量",
+        "正例.时间段",
+        "正例.带时间的时点",
+        "正例.参数路径",
+        "正例.静态类型字面量",
+        "正例.草稿类型字面量"
       ]
     },
     {
@@ -33,7 +38,12 @@
         "错误.名字不合法",
         "错误.字面量不合法",
         "错误.括号",
-        "错误.带运算"
+        "错误.带运算",
+        "错误.末尾空格",
+        "错误.裸标识符",
+        "错误.动态类型的身份",
+        "错误.空集合",
+        "错误.集合元素重复"
       ]
     }
   ],
@@ -312,6 +322,158 @@
       ],
       "title": "简写不是值",
       "input": "等于 {a}",
+      "expect": {
+        "error": "ARG_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-ARG-019",
+      "capability": "syntax.arg_value",
+      "covers": [
+        "VALUE/正例.时间段"
+      ],
+      "title": "时间段",
+      "input": "2026-09-01 ~ 2026-11-30",
+      "expect": {
+        "ok": {
+          "literal": "time_span",
+          "value": {
+            "start": {
+              "date": "2026-09-01"
+            },
+            "end": {
+              "date": "2026-11-30"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-ARG-020",
+      "capability": "syntax.arg_value",
+      "covers": [
+        "VALUE/正例.带时间的时点"
+      ],
+      "title": "带时间的时点",
+      "input": "2026-12-31 18:00",
+      "expect": {
+        "ok": {
+          "literal": "time_point",
+          "value": {
+            "date": "2026-12-31",
+            "time": "18:00"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-ARG-021",
+      "capability": "syntax.arg_value",
+      "covers": [
+        "VALUE/正例.参数路径"
+      ],
+      "title": "参数的子字段",
+      "input": "{$project.budget}",
+      "expect": {
+        "ok": {
+          "name": [
+            "$project",
+            "budget"
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-ARG-022",
+      "capability": "syntax.arg_value",
+      "covers": [
+        "VALUE/正例.静态类型字面量"
+      ],
+      "title": "带版本的类型字面量（句法允许，S8 不允许传类型）",
+      "input": "def/goal/effect@3",
+      "expect": {
+        "ok": {
+          "type": {
+            "kind": "static",
+            "name": "def/goal/effect",
+            "version": 3
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-ARG-023",
+      "capability": "syntax.arg_value",
+      "covers": [
+        "VALUE/正例.草稿类型字面量"
+      ],
+      "title": "草稿的类型字面量",
+      "input": "def/sample/basic/person",
+      "expect": {
+        "ok": {
+          "type": {
+            "kind": "static",
+            "name": "def/sample/basic/person"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-ARG-024",
+      "capability": "syntax.arg_value",
+      "covers": [
+        "ERROR/错误.末尾空格"
+      ],
+      "title": "末尾有空格",
+      "input": "{a} ",
+      "expect": {
+        "error": "ARG_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-ARG-025",
+      "capability": "syntax.arg_value",
+      "covers": [
+        "ERROR/错误.裸标识符"
+      ],
+      "title": "名字要加花括号（引用目标的写法不是值）",
+      "input": "due",
+      "expect": {
+        "error": "ARG_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-ARG-026",
+      "capability": "syntax.arg_value",
+      "covers": [
+        "ERROR/错误.动态类型的身份"
+      ],
+      "title": "不是值",
+      "input": "dyn/goal[r01]/scene_structure",
+      "expect": {
+        "error": "ARG_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-ARG-027",
+      "capability": "syntax.arg_value",
+      "covers": [
+        "ERROR/错误.空集合"
+      ],
+      "title": "空集合",
+      "input": "{}",
+      "expect": {
+        "error": "ARG_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-ARG-028",
+      "capability": "syntax.arg_value",
+      "covers": [
+        "ERROR/错误.集合元素重复"
+      ],
+      "title": "集合元素重复",
+      "input": "{1, 1}",
       "expect": {
         "error": "ARG_VALUE_INVALID"
       }

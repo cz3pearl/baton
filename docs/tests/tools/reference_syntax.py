@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """句法层的参考实现（设计阶段的核对工具，不是产品代码）。
 
-按《元逻辑 v9.5》三、1 实现表达式、定义句、传参的值的解析与生成，以及字段校验简写的展开。
+按《元逻辑》三、1 实现表达式、定义句、传参的值的解析与生成，以及字段校验简写的展开。
 结果的结构见 docs/tests/README.md。每个能力返回 {"ok": 结果} 或 {"error": 错误码}。
 """
 import re
@@ -296,6 +296,8 @@ def _parts(s, allow_fragment):
             if not (inner[k - 1:k] == " " and inner[k + 1:k + 2] == " "):
                 raise Bad("竖线两边的空格")
             frag, empty = inner[:k - 1], inner[k + 2:]
+            if frag != frag.strip() or empty != empty.strip():
+                raise Bad("片段、为空时的写法首尾不留空白")  # v9.8 三、1 写法
             fparts = _parts(frag, False)
             if not any("slot" in p for p in fparts):
                 raise Bad("片段没有槽位")
@@ -327,8 +329,8 @@ def gen_parts(parts):
 
 def template(s):
     try:
-        if not s:
-            raise Bad("空")
+        if not s or s != s.strip() or L.has_control(s):
+            raise Bad("空、首尾空白或控制字符")  # v9.8 三、1 写法
         return {"ok": {"parts": _parts(s, True)}}
     except Bad:
         return {"error": "TEMPLATE_INVALID"}

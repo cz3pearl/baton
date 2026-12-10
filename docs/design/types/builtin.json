@@ -1,6 +1,6 @@
 {
   "format": "baton-types/2",
-  "language_version": "9.5",
+  "language_version": "9.8",
   "package": "内置",
   "value_types": [
     {
@@ -260,7 +260,14 @@
           "name": "引用目标",
           "quantity": "可选",
           "type": "def/core/text",
-          "description": "引用哪个列表的项（取值方式为引用时），写成名字：排在前面的列表字段写它的标识符，列表参数写 $参数标识符"
+          "description": "引用哪个列表的项（取值方式为引用时），写成名字：排在前面的列表字段写它的标识符，列表参数写 $参数标识符",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "内置",
+              "content": "ref_target_syntax"
+            }
+          ]
         },
         {
           "identifier": "arguments",
@@ -285,7 +292,14 @@
           "list_spec": {
             "min_items": 0
           },
-          "type": "def/core/check"
+          "type": "def/core/check",
+          "field_checks": [
+            {
+              "scope": "每项",
+              "form": "表达式",
+              "content": "({quantity} 等于 \"列表\" 且 {field_checks.scope} 不等于 \"本身\") 或 ({quantity} 不等于 \"列表\" 且 {field_checks.scope} 等于 \"本身\")"
+            }
+          ]
         }
       ],
       "type_checks": [
@@ -316,14 +330,28 @@
           "name": "至少几项",
           "quantity": "必填",
           "type": "def/core/number",
-          "description": "列表至少要有几项"
+          "description": "列表至少要有几项",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "内置",
+              "content": "non_negative_integer"
+            }
+          ]
         },
         {
           "identifier": "max_items",
           "name": "最多几项",
           "quantity": "可选",
           "type": "def/core/number",
-          "description": "列表最多能有几项"
+          "description": "列表最多能有几项",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "内置",
+              "content": "non_negative_integer"
+            }
+          ]
         }
       ],
       "type_checks": [
@@ -379,7 +407,14 @@
           "name": "类型",
           "quantity": "必填",
           "type": "def/core/type_ref",
-          "description": "参数的类型；列表参数写元素的类型"
+          "description": "参数的类型；列表参数写元素的类型",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "内置",
+              "content": "param_type_static"
+            }
+          ]
         }
       ]
     },
@@ -393,7 +428,14 @@
           "name": "参数标识符",
           "quantity": "必填",
           "type": "def/core/text",
-          "description": "给哪个参数传值，写参数的标识符，不带 $"
+          "description": "给哪个参数传值，写参数的标识符，不带 $",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "内置",
+              "content": "identifier_syntax"
+            }
+          ]
         },
         {
           "identifier": "value",
