@@ -62,6 +62,8 @@ cases=[
  ('S5', lambda d: F(T(d,'person'),'name').pop('description')),
  ('S6', lambda d: F(T(d,'person'),'nicknames')['list_spec'].__setitem__('max_items',-1)),
  ('S6', lambda d: F(T(d,'person'),'nicknames')['list_spec'].__setitem__('max_items',0)),
+ ('S19', lambda d: F(T(d,'metric'),'target').__setitem__('quantity','可选')),
+ ('S16', lambda d: F(T(d,'review'),'metric').__setitem__('quantity','可选')),
  ('S1', lambda d: T(d,'person').__setitem__('sentence', T(d,'person')['sentence'].replace('{name}', '[{name} | 无名]', 1))),
  ('S19', lambda d: F(T(d,'person'),'name').__setitem__('type','def/core/check')),
  ('S19', lambda d: T(d,'milestone')['params'][1].__setitem__('type','def/core/value_type_def')),

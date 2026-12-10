@@ -2,7 +2,7 @@
   "format": "baton-cases/1",
   "group": "TC-S-EXPR",
   "title": "静态检查：表达式与可见性规则",
-  "spec_version": "9.7",
+  "spec_version": "9.10",
   "matrix": [
     {
       "row": "PASS",
@@ -34,7 +34,15 @@
         "错误.不存在的子字段",
         "错误.自然语言校验用后面的字段",
         "错误.自然语言校验里不是名字的花括号",
-        "多个.一条校验两个名字都看不到"
+        "多个.一条校验两个名字都看不到",
+        "正例.二级引用的子字段",
+        "正例.参数的子字段",
+        "错误.穿过列表参数",
+        "错误.自然语言校验里花括号不成对",
+        "错误.自然语言校验里花括号嵌套",
+        "边界.路径经过类型无法解析的字段",
+        "边界.路径经过引用目标违反S9的字段",
+        "边界.自然语言校验的路径经过类型无法解析的字段"
       ]
     },
     {
@@ -58,7 +66,14 @@
         "错误.左边是列表",
         "错误.左边是类型字面量",
         "错误.非时点属于时间段",
-        "错误.左边是集合"
+        "错误.左边是集合",
+        "错误.取值待定属于复合类型列表",
+        "正例.属于元素取值待定的列表",
+        "错误.复合值属于元素取值待定的列表",
+        "正例.属于类型的值",
+        "错误.左边是定义字段",
+        "正例.每项校验里的本字段",
+        "正例.引用的项取值待定"
       ]
     },
     {
@@ -69,7 +84,7 @@
         "正例.同种值",
         "正例.两边都是类型",
         "正例.类型字面量与类型的值",
-        "正例.同一个动态类型",
+        "正例.同一个动态复合类型",
         "正例.引用与同类型的复合值",
         "正例.两个同类型的列表",
         "正例.取值待定",
@@ -77,7 +92,15 @@
         "错误.一边是类型",
         "错误.集合参与等于",
         "错误.列表与单个值",
-        "错误.不同的静态类型"
+        "错误.不同的静态类型",
+        "错误.不同的动态复合类型",
+        "错误.取值待定与复合值",
+        "正例.两个列表元素取值待定",
+        "正例.引用与字面量",
+        "正例.引用的项取值待定",
+        "正例.二级引用与同类型复合值",
+        "错误.值与类型字面量",
+        "错误.类型的列表"
       ]
     },
     {
@@ -95,7 +118,10 @@
         "错误.种类不同",
         "错误.列表",
         "错误.类型",
-        "错误.复合值"
+        "错误.复合值",
+        "错误.取值待定与复合值",
+        "错误.取值待定与无序的值",
+        "正例.引用的项取值待定"
       ]
     },
     {
@@ -110,7 +136,11 @@
         "正例.路径经过可选字段",
         "错误.必填字段",
         "错误.必填参数",
-        "错误.路径全是必填"
+        "错误.路径全是必填",
+        "正例.终点是列表的路径",
+        "正例.起点是可选参数",
+        "错误.每项校验里的本字段",
+        "正例.整体校验"
       ]
     },
     {
@@ -127,7 +157,15 @@
       "spec": "计划五、3",
       "title": "多条",
       "cells": [
-        "多个.两个条件各违反一次"
+        "多个.两个条件各违反一次",
+        "多个.已报S11的条件不再报S12",
+        "多个.一个条件S11另一个S12",
+        "边界.类型已按V3报告",
+        "边界.来源已按S16报告",
+        "边界.引用目标已按S9报告",
+        "边界.引用目标不是列表",
+        "边界.引用目标排在后面",
+        "边界.类型无法确定时不查为空"
       ]
     },
     {
@@ -136,7 +174,8 @@
       "title": "表达式中的类型字面量",
       "cells": [
         "正例.已定稿版本",
-        "错误.无法解析"
+        "错误.无法解析",
+        "错误.字段校验里的无法解析"
       ]
     },
     {
@@ -153,7 +192,12 @@
         "错误.不是定义字段",
         "错误.路径穿过列表",
         "错误.深入动态复合类型",
-        "错误.路径终点不是定义字段"
+        "错误.路径终点不是定义字段",
+        "正例.经过引用的路径",
+        "正例.经过二级引用的路径",
+        "错误.路径经过可选字段",
+        "错误.定义字段是列表",
+        "边界.路径经过类型无法确定的字段"
       ]
     }
   ],
@@ -2205,9 +2249,9 @@
       "id": "TC-S-EXPR-040",
       "capability": "check.design",
       "covers": [
-        "S12.EQ/正例.同一个动态类型"
+        "S12.EQ/正例.同一个动态复合类型"
       ],
-      "title": "两个字段的类型指向同一个定义字段",
+      "title": "两个字段的类型指向同一个复合类型定义字段",
       "input": {
         "package": {
           "format": "baton-types/2",
@@ -2220,27 +2264,27 @@
             {
               "identifier": "def/t/a",
               "name": "a",
-              "sentence": "{kind}，{a}，{b}。",
+              "sentence": "{st}，{a}，{b}。",
               "fields": [
                 {
-                  "identifier": "kind",
-                  "name": "kind名",
+                  "identifier": "st",
+                  "name": "st名",
                   "quantity": "必填",
-                  "type": "def/core/value_type_def",
+                  "type": "def/core/composite_type_def",
                   "description": "说明"
                 },
                 {
                   "identifier": "a",
                   "name": "a名",
                   "quantity": "必填",
-                  "type": "{kind}",
+                  "type": "{st}",
                   "description": "说明"
                 },
                 {
                   "identifier": "b",
                   "name": "b名",
                   "quantity": "必填",
-                  "type": "{kind}",
+                  "type": "{st}",
                   "description": "说明"
                 }
               ],
@@ -4590,6 +4634,2764 @@
             {
               "rule": "S16",
               "at": "def/t/a#amount"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-083",
+      "capability": "check.design",
+      "covers": [
+        "S11/正例.二级引用的子字段"
+      ],
+      "title": "引用的列表本身是引用列表，沿引用取子字段",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{members}，{core}，{leader}。",
+              "fields": [
+                {
+                  "identifier": "members",
+                  "name": "members名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/t/person",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "core",
+                  "name": "core名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "ref_target": "members",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "leader",
+                  "name": "leader名",
+                  "quantity": "必填",
+                  "ref_target": "core",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{leader.pname} 不等于 \"无\""
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/person",
+              "name": "person",
+              "sentence": "{pname}。",
+              "fields": [
+                {
+                  "identifier": "pname",
+                  "name": "pname名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-084",
+      "capability": "check.design",
+      "covers": [
+        "S11/正例.参数的子字段"
+      ],
+      "title": "复合类型参数的子字段",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "params": [
+                {
+                  "identifier": "proj",
+                  "name": "proj参数",
+                  "quantity": "必填",
+                  "type": "def/t/person"
+                }
+              ],
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{$proj.pname} 不等于 {x}"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/person",
+              "name": "person",
+              "sentence": "{pname}。",
+              "fields": [
+                {
+                  "identifier": "pname",
+                  "name": "pname名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-085",
+      "capability": "check.design",
+      "covers": [
+        "S11/错误.穿过列表参数"
+      ],
+      "title": "路径不能穿过列表参数",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "params": [
+                {
+                  "identifier": "people",
+                  "name": "people参数",
+                  "quantity": "列表",
+                  "type": "def/t/person"
+                }
+              ],
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{$people.pname} 不等于 {x}"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/person",
+              "name": "person",
+              "sentence": "{pname}。",
+              "fields": [
+                {
+                  "identifier": "pname",
+                  "name": "pname名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S11",
+              "at": "def/t/a#类型校验1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-086",
+      "capability": "check.design",
+      "covers": [
+        "S11/错误.自然语言校验里花括号不成对"
+      ],
+      "title": "{$cap 不是名字：另报 S11；cap 没有被写成名字，另报 S15（v9.10 S11）",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "params": [
+                {
+                  "identifier": "cap",
+                  "name": "cap参数",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                }
+              ],
+              "sentence": "{a}。",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "a名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "自然语言",
+                      "content": "金额不高于 {$cap"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S11",
+              "at": "def/t/a#a/字段校验1"
+            },
+            {
+              "rule": "S15",
+              "at": "def/t/a#$cap"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-087",
+      "capability": "check.design",
+      "covers": [
+        "S11/错误.自然语言校验里花括号嵌套"
+      ],
+      "title": "里面的 {a} 是名字，外面多出的一对花括号另报一条",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{a}。",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "a名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "自然语言",
+                      "content": "与 {{a}} 有关"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S11",
+              "at": "def/t/a#a/字段校验1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-088",
+      "capability": "check.design",
+      "covers": [
+        "S12.IN/错误.取值待定属于复合类型列表"
+      ],
+      "title": "取值待定一定是某种内置值类型（v9.10 S12）",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{kind}，{amount}，{members}。",
+              "fields": [
+                {
+                  "identifier": "kind",
+                  "name": "kind名",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "amount",
+                  "name": "amount名",
+                  "quantity": "必填",
+                  "type": "{kind}",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "members",
+                  "name": "members名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/t/person",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{amount} 属于 {members}"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/person",
+              "name": "person",
+              "sentence": "{pname}。",
+              "fields": [
+                {
+                  "identifier": "pname",
+                  "name": "pname名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S12",
+              "at": "def/t/a#类型校验1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-089",
+      "capability": "check.design",
+      "covers": [
+        "S12.IN/正例.属于元素取值待定的列表"
+      ],
+      "title": "数值属于元素取值待定的列表",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{kind}，{amounts}，{n}。",
+              "fields": [
+                {
+                  "identifier": "kind",
+                  "name": "kind名",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "amounts",
+                  "name": "amounts名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "{kind}",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "n",
+                  "name": "n名",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{n} 属于 {amounts}"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-090",
+      "capability": "check.design",
+      "covers": [
+        "S12.IN/错误.复合值属于元素取值待定的列表"
+      ],
+      "title": "复合值不会在内置值类型的列表里",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{kind}，{amounts}，{who}。",
+              "fields": [
+                {
+                  "identifier": "kind",
+                  "name": "kind名",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "amounts",
+                  "name": "amounts名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "{kind}",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "who",
+                  "name": "who名",
+                  "quantity": "必填",
+                  "type": "def/t/person",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{who} 属于 {amounts}"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/person",
+              "name": "person",
+              "sentence": "{pname}。",
+              "fields": [
+                {
+                  "identifier": "pname",
+                  "name": "pname名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S12",
+              "at": "def/t/a#类型校验1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-091",
+      "capability": "check.design",
+      "covers": [
+        "S12.IN/正例.属于类型的值"
+      ],
+      "title": "右边是类型的值",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{kind}，{n}。",
+              "fields": [
+                {
+                  "identifier": "kind",
+                  "name": "kind名",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "n",
+                  "name": "n名",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{n} 属于 {kind.base}"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-092",
+      "capability": "check.design",
+      "covers": [
+        "S12.IN/错误.左边是定义字段"
+      ],
+      "title": "定义字段指它定义的类型，不是单个值",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{kind}。",
+              "fields": [
+                {
+                  "identifier": "kind",
+                  "name": "kind名",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{kind} 属于 {\"a\"}"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S12",
+              "at": "def/t/a#类型校验1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-093",
+      "capability": "check.design",
+      "covers": [
+        "S12.IN/正例.每项校验里的本字段"
+      ],
+      "title": "“每项”校验里，本字段是当前这一项",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{tags}。",
+              "fields": [
+                {
+                  "identifier": "tags",
+                  "name": "tags名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "每项",
+                      "form": "表达式",
+                      "content": "{tags} 属于 {\"甲\", \"乙\"}"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-094",
+      "capability": "check.design",
+      "covers": [
+        "S12.IN/正例.引用的项取值待定"
+      ],
+      "title": "引用动态值类型列表的项，取值待定",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{kind}，{amounts}，{pick}。",
+              "fields": [
+                {
+                  "identifier": "kind",
+                  "name": "kind名",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "amounts",
+                  "name": "amounts名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "{kind}",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "pick",
+                  "name": "pick名",
+                  "quantity": "必填",
+                  "ref_target": "amounts",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{pick} 属于 {\"低\", \"高\"}"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-095",
+      "capability": "check.design",
+      "covers": [
+        "S12.EQ/错误.不同的动态复合类型"
+      ],
+      "title": "指向不同定义字段的动态复合类型不同（二、3）",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{st1}，{st2}，{d1}，{d2}。",
+              "fields": [
+                {
+                  "identifier": "st1",
+                  "name": "st1名",
+                  "quantity": "必填",
+                  "type": "def/core/composite_type_def",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "st2",
+                  "name": "st2名",
+                  "quantity": "必填",
+                  "type": "def/core/composite_type_def",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "d1",
+                  "name": "d1名",
+                  "quantity": "必填",
+                  "type": "{st1}",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "d2",
+                  "name": "d2名",
+                  "quantity": "必填",
+                  "type": "{st2}",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{d1} 等于 {d2}"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S12",
+              "at": "def/t/a#类型校验1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-096",
+      "capability": "check.design",
+      "covers": [
+        "S12.EQ/错误.取值待定与复合值"
+      ],
+      "title": "取值待定一定是某种内置值类型",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{kind}，{amount}，{who}。",
+              "fields": [
+                {
+                  "identifier": "kind",
+                  "name": "kind名",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "amount",
+                  "name": "amount名",
+                  "quantity": "必填",
+                  "type": "{kind}",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "who",
+                  "name": "who名",
+                  "quantity": "必填",
+                  "type": "def/t/person",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{amount} 等于 {who}"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/person",
+              "name": "person",
+              "sentence": "{pname}。",
+              "fields": [
+                {
+                  "identifier": "pname",
+                  "name": "pname名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S12",
+              "at": "def/t/a#类型校验1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-097",
+      "capability": "check.design",
+      "covers": [
+        "S12.EQ/正例.两个列表元素取值待定"
+      ],
+      "title": "一边的元素取值待定，另一边是内置值类型的列表",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{kind}，{amounts}，{nums}。",
+              "fields": [
+                {
+                  "identifier": "kind",
+                  "name": "kind名",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "amounts",
+                  "name": "amounts名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "{kind}",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "nums",
+                  "name": "nums名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/number",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{amounts} 等于 {nums}"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-098",
+      "capability": "check.design",
+      "covers": [
+        "S12.EQ/正例.引用与字面量"
+      ],
+      "title": "只有一边是引用：取它指向的那一项的值比较（v9.10 二、4）",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "params": [
+                {
+                  "identifier": "tags",
+                  "name": "tags参数",
+                  "quantity": "列表",
+                  "type": "def/core/text"
+                }
+              ],
+              "sentence": "{label}。",
+              "fields": [
+                {
+                  "identifier": "label",
+                  "name": "label名",
+                  "quantity": "必填",
+                  "ref_target": "$tags",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{label} 等于 \"甲\""
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-099",
+      "capability": "check.design",
+      "covers": [
+        "S12.EQ/正例.引用的项取值待定"
+      ],
+      "title": "引用动态值类型列表的项，与数值比较",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{kind}，{amounts}，{pick}。",
+              "fields": [
+                {
+                  "identifier": "kind",
+                  "name": "kind名",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "amounts",
+                  "name": "amounts名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "{kind}",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "pick",
+                  "name": "pick名",
+                  "quantity": "必填",
+                  "ref_target": "amounts",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{pick} 等于 5"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-100",
+      "capability": "check.design",
+      "covers": [
+        "S12.EQ/正例.二级引用与同类型复合值"
+      ],
+      "title": "二级引用的类型是 person",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{members}，{core}，{leader}，{boss}。",
+              "fields": [
+                {
+                  "identifier": "members",
+                  "name": "members名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/t/person",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "core",
+                  "name": "core名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "ref_target": "members",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "leader",
+                  "name": "leader名",
+                  "quantity": "必填",
+                  "ref_target": "core",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "boss",
+                  "name": "boss名",
+                  "quantity": "必填",
+                  "type": "def/t/person",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{leader} 等于 {boss}"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/person",
+              "name": "person",
+              "sentence": "{pname}。",
+              "fields": [
+                {
+                  "identifier": "pname",
+                  "name": "pname名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-101",
+      "capability": "check.design",
+      "covers": [
+        "S12.EQ/错误.值与类型字面量"
+      ],
+      "title": "文本与类型字面量",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{name}。",
+              "fields": [
+                {
+                  "identifier": "name",
+                  "name": "name名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{name} 等于 def/core/text"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S12",
+              "at": "def/t/a#类型校验1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-102",
+      "capability": "check.design",
+      "covers": [
+        "S12.EQ/错误.类型的列表"
+      ],
+      "title": "一列定义不是一个类型；kinds 另报 S19",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{kinds}。",
+              "fields": [
+                {
+                  "identifier": "kinds",
+                  "name": "kinds名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/value_type_def",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{kinds} 等于 def/core/number"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S12",
+              "at": "def/t/a#类型校验1"
+            },
+            {
+              "rule": "S19",
+              "at": "def/t/a#kinds"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-103",
+      "capability": "check.design",
+      "covers": [
+        "S12.ORD/错误.取值待定与复合值"
+      ],
+      "title": "复合值没有高低",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{kind}，{amount}，{who}。",
+              "fields": [
+                {
+                  "identifier": "kind",
+                  "name": "kind名",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "amount",
+                  "name": "amount名",
+                  "quantity": "必填",
+                  "type": "{kind}",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "who",
+                  "name": "who名",
+                  "quantity": "必填",
+                  "type": "def/t/person",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{amount} 不高于 {who}"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/person",
+              "name": "person",
+              "sentence": "{pname}。",
+              "fields": [
+                {
+                  "identifier": "pname",
+                  "name": "pname名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S12",
+              "at": "def/t/a#类型校验1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-104",
+      "capability": "check.design",
+      "covers": [
+        "S12.ORD/错误.取值待定与无序的值"
+      ],
+      "title": "文本没有高低，不论另一边是什么",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{kind}，{amount}，{t}。",
+              "fields": [
+                {
+                  "identifier": "kind",
+                  "name": "kind名",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "amount",
+                  "name": "amount名",
+                  "quantity": "必填",
+                  "type": "{kind}",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "t",
+                  "name": "t名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{amount} 不高于 {t}"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S12",
+              "at": "def/t/a#类型校验1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-105",
+      "capability": "check.design",
+      "covers": [
+        "S12.ORD/正例.引用的项取值待定"
+      ],
+      "title": "引用动态值类型列表的项，与数值比较高低",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{kind}，{amounts}，{pick}。",
+              "fields": [
+                {
+                  "identifier": "kind",
+                  "name": "kind名",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "amounts",
+                  "name": "amounts名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "{kind}",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "pick",
+                  "name": "pick名",
+                  "quantity": "必填",
+                  "ref_target": "amounts",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{pick} 不高于 5"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-106",
+      "capability": "check.design",
+      "covers": [
+        "S12.EMPTY/正例.终点是列表的路径"
+      ],
+      "title": "途中都是必填，终点是列表",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{team}。",
+              "fields": [
+                {
+                  "identifier": "team",
+                  "name": "team名",
+                  "quantity": "必填",
+                  "type": "def/t/team",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{team.members} 为空"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/team",
+              "name": "team",
+              "sentence": "{members}。",
+              "fields": [
+                {
+                  "identifier": "members",
+                  "name": "members名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-107",
+      "capability": "check.design",
+      "covers": [
+        "S12.EMPTY/正例.起点是可选参数"
+      ],
+      "title": "起点是可选参数",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "params": [
+                {
+                  "identifier": "opt_boss",
+                  "name": "opt_boss参数",
+                  "quantity": "可选",
+                  "type": "def/t/person"
+                }
+              ],
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{$opt_boss.pname} 为空"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/person",
+              "name": "person",
+              "sentence": "{pname}。",
+              "fields": [
+                {
+                  "identifier": "pname",
+                  "name": "pname名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-108",
+      "capability": "check.design",
+      "covers": [
+        "S12.EMPTY/错误.每项校验里的本字段"
+      ],
+      "title": "“每项”校验里，本字段是当前这一项，不能为空（v9.10 S12）",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{tags}。",
+              "fields": [
+                {
+                  "identifier": "tags",
+                  "name": "tags名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "每项",
+                      "form": "表达式",
+                      "content": "{tags} 为空"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S12",
+              "at": "def/t/a#tags/字段校验1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-109",
+      "capability": "check.design",
+      "covers": [
+        "S12.EMPTY/正例.整体校验"
+      ],
+      "title": "“整体”校验里，本字段是整张列表",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{tags}。",
+              "fields": [
+                {
+                  "identifier": "tags",
+                  "name": "tags名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "整体",
+                      "form": "表达式",
+                      "content": "{tags} 不为空"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-110",
+      "capability": "check.design",
+      "covers": [
+        "S12.MULTI/多个.已报S11的条件不再报S12"
+      ],
+      "title": "左边看不到，右边也不合要求：只报 S11",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{nothing} 属于 \"研发\""
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S11",
+              "at": "def/t/a#类型校验1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-111",
+      "capability": "check.design",
+      "covers": [
+        "S12.MULTI/多个.一个条件S11另一个S12"
+      ],
+      "title": "两个条件各报各的",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{name}。",
+              "fields": [
+                {
+                  "identifier": "name",
+                  "name": "name名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{nothing} 为空 或 {name} 等于 5"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S11",
+              "at": "def/t/a#类型校验1"
+            },
+            {
+              "rule": "S12",
+              "at": "def/t/a#类型校验1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-112",
+      "capability": "check.design",
+      "covers": [
+        "S12.MULTI/边界.类型已按V3报告"
+      ],
+      "title": "boss 的类型无法解析：只报 V3，不再按 S12 检查",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{boss}。",
+              "fields": [
+                {
+                  "identifier": "boss",
+                  "name": "boss名",
+                  "quantity": "必填",
+                  "type": "def/t/nobody",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{boss} 等于 5"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "V3",
+              "at": "def/t/a#boss"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-113",
+      "capability": "check.design",
+      "covers": [
+        "S12.MULTI/边界.来源已按S16报告"
+      ],
+      "title": "amount 的类型来源不对：只报 S16",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{amount}。",
+              "fields": [
+                {
+                  "identifier": "amount",
+                  "name": "amount名",
+                  "quantity": "必填",
+                  "type": "{nothing}",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{amount} 等于 5"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S16",
+              "at": "def/t/a#amount"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-114",
+      "capability": "check.design",
+      "covers": [
+        "S12.MULTI/边界.引用目标已按S9报告"
+      ],
+      "title": "pick 的引用目标不对：只报 S9",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{pick}。",
+              "fields": [
+                {
+                  "identifier": "pick",
+                  "name": "pick名",
+                  "quantity": "必填",
+                  "ref_target": "nothing",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{pick} 等于 5"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S9",
+              "at": "def/t/a#pick"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-115",
+      "capability": "check.design",
+      "covers": [
+        "V3/错误.字段校验里的无法解析"
+      ],
+      "title": "字段校验里的类型字面量无法解析，报在这条字段校验",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{n}。",
+              "fields": [
+                {
+                  "identifier": "n",
+                  "name": "n名",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{n} 属于 def/t/missing"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "V3",
+              "at": "def/t/a#n/字段校验1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-116",
+      "capability": "check.design",
+      "covers": [
+        "S16/正例.经过引用的路径"
+      ],
+      "title": "沿引用看到的定义字段",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{hs}，{head}，{amount}。",
+              "fields": [
+                {
+                  "identifier": "hs",
+                  "name": "hs名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/t/holder",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "head",
+                  "name": "head名",
+                  "quantity": "必填",
+                  "ref_target": "hs",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "amount",
+                  "name": "amount名",
+                  "quantity": "必填",
+                  "type": "{head.kind}",
+                  "description": "说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/holder",
+              "name": "holder",
+              "sentence": "{kind}，{label}。",
+              "fields": [
+                {
+                  "identifier": "kind",
+                  "name": "kind名",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "label",
+                  "name": "label名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-117",
+      "capability": "check.design",
+      "covers": [
+        "S16/正例.经过二级引用的路径"
+      ],
+      "title": "沿两级引用看到的定义字段",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{hs}，{core}，{head}，{amount}。",
+              "fields": [
+                {
+                  "identifier": "hs",
+                  "name": "hs名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/t/holder",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "core",
+                  "name": "core名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "ref_target": "hs",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "head",
+                  "name": "head名",
+                  "quantity": "必填",
+                  "ref_target": "core",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "amount",
+                  "name": "amount名",
+                  "quantity": "必填",
+                  "type": "{head.kind}",
+                  "description": "说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/holder",
+              "name": "holder",
+              "sentence": "{kind}，{label}。",
+              "fields": [
+                {
+                  "identifier": "kind",
+                  "name": "kind名",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "label",
+                  "name": "label名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-118",
+      "capability": "check.design",
+      "covers": [
+        "S16/错误.路径经过可选字段"
+      ],
+      "title": "h 为空时就没有类型可用（v9.10 S16）",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "[（{h}） | （无h）]，{amount}。",
+              "fields": [
+                {
+                  "identifier": "h",
+                  "name": "h名",
+                  "quantity": "可选",
+                  "type": "def/t/holder",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "amount",
+                  "name": "amount名",
+                  "quantity": "必填",
+                  "type": "{h.kind}",
+                  "description": "说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/holder",
+              "name": "holder",
+              "sentence": "{kind}，{label}。",
+              "fields": [
+                {
+                  "identifier": "kind",
+                  "name": "kind名",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "label",
+                  "name": "label名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S16",
+              "at": "def/t/a#amount"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-119",
+      "capability": "check.design",
+      "covers": [
+        "S16/错误.定义字段是列表"
+      ],
+      "title": "一列定义不能作类型；kinds 另报 S19",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{kinds}，{amount}。",
+              "fields": [
+                {
+                  "identifier": "kinds",
+                  "name": "kinds名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/value_type_def",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "amount",
+                  "name": "amount名",
+                  "quantity": "必填",
+                  "type": "{kinds}",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S16",
+              "at": "def/t/a#amount"
+            },
+            {
+              "rule": "S19",
+              "at": "def/t/a#kinds"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-120",
+      "capability": "check.design",
+      "covers": [
+        "S11/边界.路径经过类型无法解析的字段"
+      ],
+      "title": "boss 的类型无法解析：后面的段无从核对，只报 V3，不报 S11",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{boss}。",
+              "fields": [
+                {
+                  "identifier": "boss",
+                  "name": "boss名",
+                  "quantity": "必填",
+                  "type": "def/t/nope",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{boss.x} 等于 \"甲\""
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "V3",
+              "at": "def/t/a#boss"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-121",
+      "capability": "check.design",
+      "covers": [
+        "S11/边界.路径经过引用目标违反S9的字段"
+      ],
+      "title": "pick 的引用目标排在后面：类型无法确定，只报 S9，不报 S11",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{pick}，{later}。",
+              "fields": [
+                {
+                  "identifier": "pick",
+                  "name": "pick名",
+                  "quantity": "必填",
+                  "ref_target": "later",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "later",
+                  "name": "later名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/t/person",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{pick.nothing} 等于 \"甲\""
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/person",
+              "name": "person",
+              "sentence": "{pname}。",
+              "fields": [
+                {
+                  "identifier": "pname",
+                  "name": "pname名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S9",
+              "at": "def/t/a#pick"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-122",
+      "capability": "check.design",
+      "covers": [
+        "S11/边界.自然语言校验的路径经过类型无法解析的字段"
+      ],
+      "title": "自然语言校验也一样：只报 V3",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{boss}。",
+              "fields": [
+                {
+                  "identifier": "boss",
+                  "name": "boss名",
+                  "quantity": "必填",
+                  "type": "def/t/nope",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "自然语言",
+                      "content": "与 {boss.x} 有关"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "V3",
+              "at": "def/t/a#boss"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-123",
+      "capability": "check.design",
+      "covers": [
+        "S12.MULTI/边界.引用目标不是列表"
+      ],
+      "title": "pick 的目标不是列表：类型无法确定，只报 S9（不按文本与数值比较报 S12）",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{one}，{pick}。",
+              "fields": [
+                {
+                  "identifier": "one",
+                  "name": "one名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "pick",
+                  "name": "pick名",
+                  "quantity": "必填",
+                  "ref_target": "one",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{pick} 等于 1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S9",
+              "at": "def/t/a#pick"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-124",
+      "capability": "check.design",
+      "covers": [
+        "S12.MULTI/边界.引用目标排在后面"
+      ],
+      "title": "pick 的目标排在后面：类型无法确定，只报 S9",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{pick}，{later}。",
+              "fields": [
+                {
+                  "identifier": "pick",
+                  "name": "pick名",
+                  "quantity": "必填",
+                  "ref_target": "later",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "later",
+                  "name": "later名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/number",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{pick} 等于 \"甲\""
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S9",
+              "at": "def/t/a#pick"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-125",
+      "capability": "check.design",
+      "covers": [
+        "S12.MULTI/边界.类型无法确定时不查为空"
+      ],
+      "title": "必填的 pick 类型无法确定：“为空”也不再按 S12 检查",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{one}，{pick}。",
+              "fields": [
+                {
+                  "identifier": "one",
+                  "name": "one名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "pick",
+                  "name": "pick名",
+                  "quantity": "必填",
+                  "ref_target": "one",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{pick} 为空"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S9",
+              "at": "def/t/a#pick"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-126",
+      "capability": "check.design",
+      "covers": [
+        "S16/边界.路径经过类型无法确定的字段"
+      ],
+      "title": "boss 的类型无法解析：{boss.kind} 无从核对，只报 V3，不报 S16",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{boss}，{amount}。",
+              "fields": [
+                {
+                  "identifier": "boss",
+                  "name": "boss名",
+                  "quantity": "必填",
+                  "type": "def/t/nope",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "amount",
+                  "name": "amount名",
+                  "quantity": "必填",
+                  "type": "{boss.kind}",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "V3",
+              "at": "def/t/a#boss"
             }
           ]
         }

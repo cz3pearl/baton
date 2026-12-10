@@ -167,6 +167,9 @@ def resolve_path(lib, t, segs, visible, where, rule, item_field=None):
         return None
     cur = flds[head]
     for i, seg in enumerate(segs[1:]):
+        if rule == "S16" and cur["quantity"] == "可选":
+            report(rule, where, f"路径经过了可选字段：{'.'.join(segs)}")  # v9.10 S16
+            return None
         if cur["quantity"] == "列表" and not (i == 0 and head == item_field):
             report(rule, where, f"路径穿过了列表：{'.'.join(segs)}")
             return None
@@ -183,6 +186,9 @@ def resolve_path(lib, t, segs, visible, where, rule, item_field=None):
             report(rule, where, f"{ty} 没有字段 {seg}")
             return None
         cur = sf[seg]
+    if rule == "S16" and cur["quantity"] != "必填":
+        report(rule, where, f"定义字段不是必填：{'.'.join(segs)}")
+        return None
     return cur
 
 
@@ -371,6 +377,8 @@ def check_type(lib, t, kind, byref, where):
         else:
             if ty in BUILTIN_ONLY and not is_builtin:
                 report("S19", fw, f"自定义类型的字段不能是 {ty}")
+            if ty in ("def/core/value_type_def", "def/core/composite_type_def") and f["quantity"] != "必填" and not is_builtin:
+                report("S19", fw, "定义字段只能是必填")  # v9.10
             if ty not in lib.values and lib.composite(ty) is None:
                 report("类型引用", fw, f"找不到类型 {ty}")
         # S5

@@ -2,7 +2,7 @@
   "format": "baton-cases/1",
   "group": "TC-S-ARG",
   "title": "静态检查：传参规则",
-  "spec_version": "9.9",
+  "spec_version": "9.10",
   "matrix": [
     {
       "row": "S7",
@@ -49,7 +49,17 @@
         "正例.已定稿版本同版本",
         "错误.已定稿版本不同版本",
         "边界.重复传参只报一条",
-        "错误.不存在的参数传两次"
+        "错误.不存在的参数传两次",
+        "边界.动态复合类型重复传参",
+        "边界.类型无法解析时重复传参",
+        "边界.类型违反S19时重复传参",
+        "边界.来源违反S16时重复传参",
+        "边界.类型无法解析时其余S7不查",
+        "边界.下层参数类型无法解析时不比较类型",
+        "错误.传入值类型无法解析但数量不相容",
+        "错误.二级引用的元素类型不一致",
+        "边界.引用目标违反S9时不比较类型",
+        "边界.路径经过类型无法确定的字段"
       ]
     },
     {
@@ -79,7 +89,9 @@
         "错误.值类型取子字段",
         "错误.不存在的子字段",
         "错误.整体传动态复合类型的值",
-        "正例.二级引用取子字段"
+        "正例.二级引用取子字段",
+        "错误.定义数据中写作base的子字段",
+        "错误.二级引用动态类型列表的项"
       ]
     },
     {
@@ -7517,7 +7529,7 @@
       "covers": [
         "S8/错误.引用定义字段列表的项"
       ],
-      "title": "引用的项是定义字段，不能传",
+      "title": "引用的项是定义字段，不能传；定义字段只能是必填，kinds 另报 S19（v9.10）",
       "input": {
         "package": {
           "format": "baton-types/2",
@@ -7657,6 +7669,10 @@
       "expect": {
         "ok": {
           "errors": [
+            {
+              "rule": "S19",
+              "at": "def/t/parent#kinds"
+            },
             {
               "rule": "S8",
               "at": "def/t/parent#child/传参$owner"
@@ -8681,6 +8697,1277 @@
             {
               "rule": "S8",
               "at": "def/t/parent#child/传参$cap"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-ARG-066",
+      "capability": "check.design",
+      "covers": [
+        "S7/边界.动态复合类型重复传参"
+      ],
+      "title": "S7 推迟到 D2，但同一参数传了多次照报（v9.10 S7）",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/parent",
+              "name": "parent",
+              "sentence": "{st}，{detail}。",
+              "fields": [
+                {
+                  "identifier": "st",
+                  "name": "st名",
+                  "quantity": "必填",
+                  "type": "def/core/composite_type_def",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "detail",
+                  "name": "detail名",
+                  "quantity": "必填",
+                  "type": "{st}",
+                  "arguments": [
+                    {
+                      "param": "x",
+                      "value": "1"
+                    },
+                    {
+                      "param": "x",
+                      "value": "2"
+                    }
+                  ],
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S7",
+              "at": "def/t/parent#detail/传参$x"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-ARG-067",
+      "capability": "check.design",
+      "covers": [
+        "S7/边界.类型无法解析时重复传参"
+      ],
+      "title": "字段类型无法解析：其余 S7 不查，同一参数传了多次照报",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/parent",
+              "name": "parent",
+              "sentence": "{c}。",
+              "fields": [
+                {
+                  "identifier": "c",
+                  "name": "c名",
+                  "quantity": "必填",
+                  "type": "def/t/nope",
+                  "arguments": [
+                    {
+                      "param": "x",
+                      "value": "1"
+                    },
+                    {
+                      "param": "x",
+                      "value": "2"
+                    }
+                  ],
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S7",
+              "at": "def/t/parent#c/传参$x"
+            },
+            {
+              "rule": "V3",
+              "at": "def/t/parent#c"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-ARG-068",
+      "capability": "check.design",
+      "covers": [
+        "S7/边界.类型违反S19时重复传参"
+      ],
+      "title": "字段类型违反 S19：同一参数传了多次照报",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/parent",
+              "name": "parent",
+              "sentence": "{c}。",
+              "fields": [
+                {
+                  "identifier": "c",
+                  "name": "c名",
+                  "quantity": "必填",
+                  "type": "def/core/type_ref",
+                  "arguments": [
+                    {
+                      "param": "x",
+                      "value": "1"
+                    },
+                    {
+                      "param": "x",
+                      "value": "2"
+                    }
+                  ],
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S19",
+              "at": "def/t/parent#c"
+            },
+            {
+              "rule": "S7",
+              "at": "def/t/parent#c/传参$x"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-ARG-069",
+      "capability": "check.design",
+      "covers": [
+        "S7/边界.来源违反S16时重复传参"
+      ],
+      "title": "动态类型的来源不对：同一参数传了多次照报",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/parent",
+              "name": "parent",
+              "sentence": "{d}。",
+              "fields": [
+                {
+                  "identifier": "d",
+                  "name": "d名",
+                  "quantity": "必填",
+                  "type": "{nothing}",
+                  "arguments": [
+                    {
+                      "param": "x",
+                      "value": "1"
+                    },
+                    {
+                      "param": "x",
+                      "value": "2"
+                    }
+                  ],
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S16",
+              "at": "def/t/parent#d"
+            },
+            {
+              "rule": "S7",
+              "at": "def/t/parent#d/传参$x"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-ARG-070",
+      "capability": "check.design",
+      "covers": [
+        "S7/边界.类型无法解析时其余S7不查"
+      ],
+      "title": "a 不知道是不是参数，不报 S7；b 的值不合 S8，照报",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/parent",
+              "name": "parent",
+              "sentence": "{owner}，{c}，{later}。",
+              "fields": [
+                {
+                  "identifier": "owner",
+                  "name": "owner名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "c",
+                  "name": "c名",
+                  "quantity": "必填",
+                  "type": "def/t/nope",
+                  "arguments": [
+                    {
+                      "param": "a",
+                      "value": "{owner}"
+                    },
+                    {
+                      "param": "b",
+                      "value": "{later}"
+                    }
+                  ],
+                  "description": "说明"
+                },
+                {
+                  "identifier": "later",
+                  "name": "later名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S8",
+              "at": "def/t/parent#c/传参$b"
+            },
+            {
+              "rule": "V3",
+              "at": "def/t/parent#c"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-ARG-071",
+      "capability": "check.design",
+      "covers": [
+        "S7/边界.下层参数类型无法解析时不比较类型"
+      ],
+      "title": "childq 的参数 q 类型无法解析：只在 childq 报 V3，上层的传参不报 S7",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/parent",
+              "name": "parent",
+              "sentence": "{owner}，{c}。",
+              "fields": [
+                {
+                  "identifier": "owner",
+                  "name": "owner名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "c",
+                  "name": "c名",
+                  "quantity": "必填",
+                  "type": "def/t/childq",
+                  "arguments": [
+                    {
+                      "param": "q",
+                      "value": "{owner}"
+                    }
+                  ],
+                  "description": "说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/childq",
+              "name": "childq",
+              "params": [
+                {
+                  "identifier": "q",
+                  "name": "q参数",
+                  "quantity": "必填",
+                  "type": "def/t/nope"
+                }
+              ],
+              "sentence": "{n}。",
+              "fields": [
+                {
+                  "identifier": "n",
+                  "name": "n名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "自然语言",
+                      "content": "与 {$q} 有关"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "V3",
+              "at": "def/t/childq#$q"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-ARG-072",
+      "capability": "check.design",
+      "covers": [
+        "S7/错误.传入值类型无法解析但数量不相容"
+      ],
+      "title": "o 的类型无法解析，不比较类型；可选传给必填，数量照比",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/parent",
+              "name": "parent",
+              "sentence": "[（{o}） | （无o）]，{tags}，[（{cap}） | （无cap）]，{child}。",
+              "fields": [
+                {
+                  "identifier": "o",
+                  "name": "o名",
+                  "quantity": "可选",
+                  "type": "def/t/nope",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "tags",
+                  "name": "tags名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "cap",
+                  "name": "cap名",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "child",
+                  "name": "child名",
+                  "quantity": "必填",
+                  "type": "def/t/child",
+                  "arguments": [
+                    {
+                      "param": "tags",
+                      "value": "{tags}"
+                    },
+                    {
+                      "param": "owner",
+                      "value": "{o}"
+                    },
+                    {
+                      "param": "cap",
+                      "value": "{cap}"
+                    }
+                  ],
+                  "description": "说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/child",
+              "name": "child",
+              "params": [
+                {
+                  "identifier": "tags",
+                  "name": "tags参数",
+                  "quantity": "列表",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "owner",
+                  "name": "owner参数",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "cap",
+                  "name": "cap参数",
+                  "quantity": "可选",
+                  "type": "def/core/number"
+                }
+              ],
+              "sentence": "{label}，{name}，[（{cost}） | （无cost）]。",
+              "fields": [
+                {
+                  "identifier": "label",
+                  "name": "label名",
+                  "quantity": "必填",
+                  "ref_target": "$tags",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "name",
+                  "name": "name名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{name} 等于 {$owner}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "cost",
+                  "name": "cost名",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{$cap} 为空 或 {cost} 不高于 {$cap}"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S7",
+              "at": "def/t/parent#child/传参$owner"
+            },
+            {
+              "rule": "V3",
+              "at": "def/t/parent#o"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-ARG-073",
+      "capability": "check.design",
+      "covers": [
+        "S7/错误.二级引用的元素类型不一致"
+      ],
+      "title": "leader 沿两级引用追到数值，不是 person",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/parent",
+              "name": "parent",
+              "sentence": "{members}，{core}，{leader}，{c}。",
+              "fields": [
+                {
+                  "identifier": "members",
+                  "name": "members名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/number",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "core",
+                  "name": "core名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "ref_target": "members",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "leader",
+                  "name": "leader名",
+                  "quantity": "必填",
+                  "ref_target": "core",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "c",
+                  "name": "c名",
+                  "quantity": "必填",
+                  "type": "def/t/child3",
+                  "arguments": [
+                    {
+                      "param": "lead",
+                      "value": "{leader}"
+                    }
+                  ],
+                  "description": "说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/person",
+              "name": "person",
+              "sentence": "{pname}。",
+              "fields": [
+                {
+                  "identifier": "pname",
+                  "name": "pname名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/child3",
+              "name": "child3",
+              "params": [
+                {
+                  "identifier": "lead",
+                  "name": "lead参数",
+                  "quantity": "必填",
+                  "type": "def/t/person"
+                }
+              ],
+              "sentence": "{note}。",
+              "fields": [
+                {
+                  "identifier": "note",
+                  "name": "note名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "自然语言",
+                      "content": "与 {$lead} 有关"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S7",
+              "at": "def/t/parent#c/传参$lead"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-ARG-074",
+      "capability": "check.design",
+      "covers": [
+        "S7/边界.引用目标违反S9时不比较类型"
+      ],
+      "title": "pick 的目标不是列表：类型无法确定，不报 S7，只报 S9",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/parent",
+              "name": "parent",
+              "sentence": "{one}，{pick}，{tags}，[（{cap}） | （无cap）]，{child}。",
+              "fields": [
+                {
+                  "identifier": "one",
+                  "name": "one名",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "pick",
+                  "name": "pick名",
+                  "quantity": "必填",
+                  "ref_target": "one",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "tags",
+                  "name": "tags名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "cap",
+                  "name": "cap名",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "child",
+                  "name": "child名",
+                  "quantity": "必填",
+                  "type": "def/t/child",
+                  "arguments": [
+                    {
+                      "param": "tags",
+                      "value": "{tags}"
+                    },
+                    {
+                      "param": "owner",
+                      "value": "{pick}"
+                    },
+                    {
+                      "param": "cap",
+                      "value": "{cap}"
+                    }
+                  ],
+                  "description": "说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/child",
+              "name": "child",
+              "params": [
+                {
+                  "identifier": "tags",
+                  "name": "tags参数",
+                  "quantity": "列表",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "owner",
+                  "name": "owner参数",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "cap",
+                  "name": "cap参数",
+                  "quantity": "可选",
+                  "type": "def/core/number"
+                }
+              ],
+              "sentence": "{label}，{name}，[（{cost}） | （无cost）]。",
+              "fields": [
+                {
+                  "identifier": "label",
+                  "name": "label名",
+                  "quantity": "必填",
+                  "ref_target": "$tags",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "name",
+                  "name": "name名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{name} 等于 {$owner}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "cost",
+                  "name": "cost名",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{$cap} 为空 或 {cost} 不高于 {$cap}"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S9",
+              "at": "def/t/parent#pick"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-ARG-075",
+      "capability": "check.design",
+      "covers": [
+        "S7/边界.路径经过类型无法确定的字段"
+      ],
+      "title": "boss 类型无法解析：{boss.x} 后面的段无从核对，不报 S8、S7",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/parent",
+              "name": "parent",
+              "sentence": "{boss}，{tags}，[（{cap}） | （无cap）]，{child}。",
+              "fields": [
+                {
+                  "identifier": "boss",
+                  "name": "boss名",
+                  "quantity": "必填",
+                  "type": "def/t/nope",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "tags",
+                  "name": "tags名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "cap",
+                  "name": "cap名",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "child",
+                  "name": "child名",
+                  "quantity": "必填",
+                  "type": "def/t/child",
+                  "arguments": [
+                    {
+                      "param": "tags",
+                      "value": "{tags}"
+                    },
+                    {
+                      "param": "owner",
+                      "value": "{boss.x}"
+                    },
+                    {
+                      "param": "cap",
+                      "value": "{cap}"
+                    }
+                  ],
+                  "description": "说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/child",
+              "name": "child",
+              "params": [
+                {
+                  "identifier": "tags",
+                  "name": "tags参数",
+                  "quantity": "列表",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "owner",
+                  "name": "owner参数",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "cap",
+                  "name": "cap参数",
+                  "quantity": "可选",
+                  "type": "def/core/number"
+                }
+              ],
+              "sentence": "{label}，{name}，[（{cost}） | （无cost）]。",
+              "fields": [
+                {
+                  "identifier": "label",
+                  "name": "label名",
+                  "quantity": "必填",
+                  "ref_target": "$tags",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "name",
+                  "name": "name名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{name} 等于 {$owner}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "cost",
+                  "name": "cost名",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{$cap} 为空 或 {cost} 不高于 {$cap}"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "V3",
+              "at": "def/t/parent#boss"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-ARG-076",
+      "capability": "check.design",
+      "covers": [
+        "S8/错误.定义数据中写作base的子字段"
+      ],
+      "title": "{kind.min_value} 的类型是 {base}，是动态类型的值（v9.10 S8）",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/parent",
+              "name": "parent",
+              "sentence": "{kind}，{tags}，[（{cap}） | （无cap）]，{child}。",
+              "fields": [
+                {
+                  "identifier": "kind",
+                  "name": "kind名",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "tags",
+                  "name": "tags名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "cap",
+                  "name": "cap名",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "child",
+                  "name": "child名",
+                  "quantity": "必填",
+                  "type": "def/t/child",
+                  "arguments": [
+                    {
+                      "param": "tags",
+                      "value": "{tags}"
+                    },
+                    {
+                      "param": "owner",
+                      "value": "{kind.min_value}"
+                    },
+                    {
+                      "param": "cap",
+                      "value": "{cap}"
+                    }
+                  ],
+                  "description": "说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/child",
+              "name": "child",
+              "params": [
+                {
+                  "identifier": "tags",
+                  "name": "tags参数",
+                  "quantity": "列表",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "owner",
+                  "name": "owner参数",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "cap",
+                  "name": "cap参数",
+                  "quantity": "可选",
+                  "type": "def/core/number"
+                }
+              ],
+              "sentence": "{label}，{name}，[（{cost}） | （无cost）]。",
+              "fields": [
+                {
+                  "identifier": "label",
+                  "name": "label名",
+                  "quantity": "必填",
+                  "ref_target": "$tags",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "name",
+                  "name": "name名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{name} 等于 {$owner}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "cost",
+                  "name": "cost名",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{$cap} 为空 或 {cost} 不高于 {$cap}"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S8",
+              "at": "def/t/parent#child/传参$owner"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-ARG-077",
+      "capability": "check.design",
+      "covers": [
+        "S8/错误.二级引用动态类型列表的项"
+      ],
+      "title": "leader 沿两级引用追到动态类型的值，不能传",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/parent",
+              "name": "parent",
+              "sentence": "{kind}，{items}，{core}，{leader}，{tags}，[（{cap}） | （无cap）]，{child}。",
+              "fields": [
+                {
+                  "identifier": "kind",
+                  "name": "kind名",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "items",
+                  "name": "items名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "{kind}",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "core",
+                  "name": "core名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "ref_target": "items",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "leader",
+                  "name": "leader名",
+                  "quantity": "必填",
+                  "ref_target": "core",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "tags",
+                  "name": "tags名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "cap",
+                  "name": "cap名",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "child",
+                  "name": "child名",
+                  "quantity": "必填",
+                  "type": "def/t/child",
+                  "arguments": [
+                    {
+                      "param": "tags",
+                      "value": "{tags}"
+                    },
+                    {
+                      "param": "owner",
+                      "value": "{leader}"
+                    },
+                    {
+                      "param": "cap",
+                      "value": "{cap}"
+                    }
+                  ],
+                  "description": "说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/child",
+              "name": "child",
+              "params": [
+                {
+                  "identifier": "tags",
+                  "name": "tags参数",
+                  "quantity": "列表",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "owner",
+                  "name": "owner参数",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "cap",
+                  "name": "cap参数",
+                  "quantity": "可选",
+                  "type": "def/core/number"
+                }
+              ],
+              "sentence": "{label}，{name}，[（{cost}） | （无cost）]。",
+              "fields": [
+                {
+                  "identifier": "label",
+                  "name": "label名",
+                  "quantity": "必填",
+                  "ref_target": "$tags",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "name",
+                  "name": "name名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{name} 等于 {$owner}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "cost",
+                  "name": "cost名",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{$cap} 为空 或 {cost} 不高于 {$cap}"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S8",
+              "at": "def/t/parent#child/传参$owner"
             }
           ]
         }

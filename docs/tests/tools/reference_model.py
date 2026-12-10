@@ -15,17 +15,19 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "design", "types", "tools"))
 import convert  # noqa: E402  规范写法的键顺序
 
-CURRENT_VERSION = (9, 9)  # 当前的语言版本：读入接受同一主版本、不高于当前的版本；写出沿用包里的版本
+CURRENT_VERSION = (9, 10)  # 当前的语言版本：读入接受同一主版本、不高于当前的版本；写出沿用包里的版本
 QUANTITY = {"必填", "可选", "列表"}
 SCOPE = {"本身", "每项", "整体"}
 FORM = {"自然语言", "表达式"}
 SAMPLES_DIR = None  # 由调用方设置：docs/design/types
 
-# 检查的顺序（README 三、3）：每个对象先查结构，再查键，最后查值。
-#   结构 FORMAT_STRUCTURE_INVALID：不是合法的 JSON、同一对象里键重复；该是对象或数组的地方不是；
-#        对象或数组为空；值为 null；是否该写取决于同一对象里另一个键的键（条件键）该有没有、不该有却有
-#   键   FORMAT_KEY_UNKNOWN、FORMAT_KEY_MISSING：不论别的键取什么值，都不该有、都必须有的键
-#   值   FORMAT_UNSUPPORTED（format、language_version），其余 FORMAT_VALUE_INVALID
+# 检查的顺序（README 三、3），每个对象按四步，一处毛病只报最先查到的那一步：
+#   1. 结构 FORMAT_STRUCTURE_INVALID：对象为空；值为 null、空数组、空对象；该是对象或数组的键不是
+#   2. 键   FORMAT_KEY_UNKNOWN，再 FORMAT_KEY_MISSING：不论别的键取什么值，都不该有、都必须有的键
+#   3. 决定条件键的键的取值（外层 format、language_version、package；字段 quantity），
+#      通过后查条件键该不该有（design、value_types；list_spec；type 与 ref_target 恰好一个）→ 结构
+#   4. 其余的值（FORMAT_VALUE_INVALID），再进入下层对象
+#   原文不是合法的 JSON、同一对象里键重复，在读入时就报结构错误。
 
 
 class Bad(Exception):
@@ -38,10 +40,14 @@ def need(cond, code):
         raise Bad(code)
 
 
-def obj(d, required, optional, conditional=()):
+def obj(d, required, optional, conditional=(), containers=None):
+    """第 1 步（结构）和第 2 步（无条件键）。containers：该是对象或数组的键 → dict 或 list。"""
     need(isinstance(d, dict) and d, "FORMAT_STRUCTURE_INVALID")
     for v in d.values():
         need(v is not None and v != [] and v != {}, "FORMAT_STRUCTURE_INVALID")  # 没有值就不写
+    for k, kind in (containers or {}).items():
+        if k in d:
+            need(isinstance(d[k], kind), "FORMAT_STRUCTURE_INVALID")
     for k in d:
         need(k in required or k in optional or k in conditional, "FORMAT_KEY_UNKNOWN")
     for k in required:
@@ -60,6 +66,11 @@ def text_ok(v, quotes=False):
     need(quotes or '"' not in v, "FORMAT_VALUE_INVALID")
 
 
+def one_of(v, allowed):
+    """取值在规定范围内；不是字符串（如写成数组、对象）也是取值不对。"""
+    need(isinstance(v, str) and v in allowed, "FORMAT_VALUE_INVALID")
+
+
 def ident_ok(v):
     need(isinstance(v, str) and "ok" in L.identifier(v), "FORMAT_VALUE_INVALID")
 
@@ -72,17 +83,21 @@ def type_name(v):
 
 def check_check(c, builtin, type_level, quantity=None):
     obj(c, ["scope", "form", "content"], [])
-    need(c["scope"] in SCOPE, "FORMAT_VALUE_INVALID")
-    need(c["form"] in FORM or (builtin and c["form"] == "内置"), "FORMAT_VALUE_INVALID")
+    one_of(c["scope"], SCOPE)
+    one_of(c["form"], FORM | ({"内置"} if builtin else set()))
     if type_level:
         need(c["scope"] == "本身", "FORMAT_VALUE_INVALID")
     else:  # 非列表字段为本身，列表字段为每项或整体（附录 A def/core/field）
         need((c["scope"] == "本身") == (quantity != "列表"), "FORMAT_VALUE_INVALID")
-    text_ok(c["content"], quotes=True)
+    if c["form"] == "内置":
+        ident_ok(c["content"])  # 内置校验的原文是校验的代码名，写法同标识符
+    else:
+        text_ok(c["content"], quotes=True)
 
 
 def check_type_entry(t, builtin):
-    obj(t, ["identifier", "name", "sentence", "fields"], ["description", "params", "type_checks"])
+    obj(t, ["identifier", "name", "sentence", "fields"], ["description", "params", "type_checks"],
+        containers={"params": list, "fields": list, "type_checks": list})
     k = type_name(t["identifier"])
     need(k["kind"] == ("builtin" if builtin else "static") and "version" not in k, "FORMAT_VALUE_INVALID")
     text_ok(t["name"])
@@ -93,21 +108,24 @@ def check_type_entry(t, builtin):
         obj(p, ["identifier", "name", "quantity", "type"], [])
         ident_ok(p["identifier"])
         text_ok(p["name"])
-        need(p["quantity"] in QUANTITY, "FORMAT_VALUE_INVALID")
+        one_of(p["quantity"], QUANTITY)
         need(type_name(p["type"])["kind"] != "dynamic", "FORMAT_VALUE_INVALID")
     for f in arr(t["fields"]):
         obj(f, ["identifier", "name", "quantity"], ["arguments", "description", "field_checks"],
-            ["list_spec", "type", "ref_target"])
+            ["list_spec", "type", "ref_target"],
+            containers={"list_spec": dict, "arguments": list, "field_checks": list})
+        # 第 3 步：quantity 决定 list_spec 该不该有；type 与 ref_target 恰好写一个
+        one_of(f["quantity"], QUANTITY)
+        need((f["quantity"] == "列表") == ("list_spec" in f), "FORMAT_STRUCTURE_INVALID")
+        need(("type" in f) != ("ref_target" in f), "FORMAT_STRUCTURE_INVALID")
+        # 第 4 步
         ident_ok(f["identifier"])
         text_ok(f["name"])
-        need(f["quantity"] in QUANTITY, "FORMAT_VALUE_INVALID")
-        need((f["quantity"] == "列表") == ("list_spec" in f), "FORMAT_STRUCTURE_INVALID")
         if "list_spec" in f:
             ls = f["list_spec"]
             obj(ls, ["min_items"], ["max_items"])
             for v in ls.values():
                 need(isinstance(v, int) and not isinstance(v, bool) and v >= 0, "FORMAT_VALUE_INVALID")
-        need(("type" in f) != ("ref_target" in f), "FORMAT_STRUCTURE_INVALID")
         if "type" in f:
             type_name(f["type"])
         else:
@@ -127,13 +145,14 @@ def check_type_entry(t, builtin):
 
 def read(pkg):
     """校验一个包；不合格时抛出 Bad(错误码)。"""
-    obj(pkg, ["format", "language_version", "package", "types"], [], ["design", "value_types"])
+    obj(pkg, ["format", "language_version", "package", "types"], [], ["design", "value_types"],
+        containers={"design": dict, "value_types": list, "types": list})
     need(pkg["format"] == "baton-types/2", "FORMAT_UNSUPPORTED")
     lv = pkg["language_version"]
     need(isinstance(lv, str) and re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", lv), "FORMAT_VALUE_INVALID")
     major, minor = (int(x) for x in lv.split("."))
     need(major == CURRENT_VERSION[0] and minor <= CURRENT_VERSION[1], "FORMAT_UNSUPPORTED")
-    need(pkg["package"] in ("设计", "内置"), "FORMAT_VALUE_INVALID")
+    one_of(pkg["package"], {"设计", "内置"})
     builtin = pkg["package"] == "内置"
     # design 只在设计包里、value_types 只在内置包里：取决于 package 的条件键
     need(("design" in pkg) != builtin and ("value_types" in pkg) == builtin, "FORMAT_STRUCTURE_INVALID")

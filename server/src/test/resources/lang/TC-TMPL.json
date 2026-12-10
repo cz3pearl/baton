@@ -2,7 +2,7 @@
   "format": "baton-cases/1",
   "group": "TC-TMPL",
   "title": "定义句",
-  "spec_version": "9.8",
+  "spec_version": "9.10",
   "matrix": [
     {
       "row": "BASIC",
@@ -20,7 +20,9 @@
         "错误.开头空白",
         "错误.末尾空白",
         "错误.含换行",
-        "错误.含制表符"
+        "错误.含制表符",
+        "错误.含段分隔符",
+        "错误.开头不换行空格"
       ]
     },
     {
@@ -77,7 +79,8 @@
         "错误.为空时的写法含右花括号",
         "错误.为空时的写法含左花括号",
         "错误.片段文字含右花括号",
-        "错误.双重花括号"
+        "错误.双重花括号",
+        "错误.片段文字含左方括号"
       ]
     },
     {
@@ -1144,6 +1147,42 @@
       },
       "expect": {
         "error": "SLOT_UNKNOWN"
+      }
+    },
+    {
+      "id": "TC-TMPL-057",
+      "capability": "syntax.template",
+      "covers": [
+        "BASIC/错误.含段分隔符"
+      ],
+      "title": "段分隔符 U+2029 算控制字符（v9.8 一、5）",
+      "input": "甲 {a}",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-058",
+      "capability": "syntax.template",
+      "covers": [
+        "BASIC/错误.开头不换行空格"
+      ],
+      "title": "不换行空格 U+00A0 是空白：首尾不留空白",
+      "input": " {a}",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-059",
+      "capability": "syntax.template",
+      "covers": [
+        "CHARS/错误.片段文字含左方括号"
+      ],
+      "title": "片段的文字里不能有 [",
+      "input": "[{a}[注 | 无]",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
       }
     }
   ]

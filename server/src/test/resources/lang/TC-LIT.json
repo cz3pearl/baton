@@ -2,7 +2,7 @@
   "format": "baton-cases/1",
   "group": "TC-LIT",
   "title": "字面量",
-  "spec_version": "9.8",
+  "spec_version": "9.10",
   "matrix": [
     {
       "row": "TIME_POINT.DATE",
@@ -74,7 +74,8 @@
         "错误.缺起",
         "错误.~左边缺空格",
         "错误.~右边缺空格",
-        "错误.多余空格"
+        "错误.多余空格",
+        "边界.起为23:59"
       ]
     },
     {
@@ -171,7 +172,9 @@
         "错误.只有制表符",
         "错误.只有全角空格",
         "错误.含换行",
-        "错误.含制表符"
+        "错误.含制表符",
+        "错误.含行分隔符",
+        "错误.只有不换行空格"
       ]
     },
     {
@@ -2645,6 +2648,59 @@
       },
       "expect": {
         "error": "SET_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-146",
+      "capability": "lex.literal",
+      "covers": [
+        "TIME_SPAN/边界.起为23:59"
+      ],
+      "title": "只限制止：起可以是 23:59（v9.8 一、5）",
+      "input": {
+        "kind": "time_span",
+        "text": "2026-09-01 23:59 ~ 2026-09-01"
+      },
+      "expect": {
+        "ok": {
+          "start": {
+            "date": "2026-09-01",
+            "time": "23:59"
+          },
+          "end": {
+            "date": "2026-09-01"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-LIT-147",
+      "capability": "lex.literal",
+      "covers": [
+        "TEXT/错误.含行分隔符"
+      ],
+      "title": "行分隔符 U+2028 算控制字符（v9.8 一、5）",
+      "input": {
+        "kind": "text",
+        "text": "\"甲 乙\""
+      },
+      "expect": {
+        "error": "TEXT_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-148",
+      "capability": "lex.literal",
+      "covers": [
+        "TEXT/错误.只有不换行空格"
+      ],
+      "title": "不换行空格 U+00A0 是空白（v9.8 一、5）",
+      "input": {
+        "kind": "text",
+        "text": "\" \""
+      },
+      "expect": {
+        "error": "TEXT_INVALID"
       }
     }
   ]

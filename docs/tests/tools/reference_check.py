@@ -6,6 +6,10 @@
 
 本文件随用例分步补齐：0.5.3 实现结构规则与传参规则（S1、S5、S6、S7、S8、S9、S15、S19、S20，以及 V3 的类型名解析）；
 0.5.4 补上表达式与可见性规则（S11、S12、S16）和跨类型规则（S3、S10、V6）。S17、S18 由交换格式保证（读入时即被拒绝）。
+0.5.4 审查后按 v9.10 修订：取值待定只与内置值类型相容；引用动态类型列表的项分清值类型、复合类型；S16 路径不经过可选字段；
+定义字段只能是必填（S19）；S10 只报集合；自然语言校验的花括号；类型字面量按句法树收集；重名成员按对象身份区分。
+0.5.3 修订的复核后：重复传参在任何情况下都报一条 S7；参数名称对全部参数判重；引用目标违反 S9、类型无法解析时，
+类型视为无法确定，路径经过它时后面的段不再核对（README 三、4“类型无法确定”）。
 0.5.3 审查后按 v9.9 修订：S1 片段恰好一个可为空的槽位、S6、S19、S20 的参数名称；引用沿引用追到底；S15 按句法找名字；
 重复传参、重名成员、类型无法解析时的报告约定（README 三、4）。
 """
@@ -29,6 +33,18 @@ LITERAL_TYPE = {"text": "def/core/text", "number": "def/core/number", "time_poin
                 "boolean": "def/core/boolean"}
 
 
+class _Unknown:
+    """路径经过类型无法确定的成员（类型违反 V3，或引用目标违反 S9）：后面的段无从核对。"""
+
+
+UNKNOWN = _Unknown()
+
+
+def live_ids(members):
+    """同类重名只留第一个，按对象身份记（内容完全相同的两个重名成员也能区分）。"""
+    return {id(m) for m in firsts(members)}
+
+
 def firsts(members):
     """同一标识符只留第一个（README 三、4：同类重名的后一个只报 S20）。"""
     seen, out = set(), []
@@ -36,6 +52,26 @@ def firsts(members):
         if m["identifier"] not in seen:
             seen.add(m["identifier"])
             out.append(m)
+    return out
+
+
+def type_literals(text):
+    """表达式里的类型字面量（按句法树找；文本字面量里的 def/… 不算；不合句法时没有）。"""
+    r = S.expression(text)
+    out = []
+
+    def walk(x):
+        if isinstance(x, dict):
+            if "type" in x and isinstance(x["type"], dict) and "kind" in x["type"]:
+                t = x["type"]
+                out.append(t["name"] + (f"@{t['version']}" if "version" in t else ""))
+            for v in x.values():
+                walk(v)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v)
+    if "ok" in r:
+        walk(r["ok"])
     return out
 
 
@@ -105,7 +141,7 @@ class Checker:
         P = t["identifier"]
         params = firsts(t.get("params", []))
         fields = t["fields"]
-        live = firsts(fields)  # 与前面的字段同标识符的字段只报 S20，其余规则不再检查它（README 三、4）
+        live = live_ids(fields)  # 与前面的字段同标识符的字段只报 S20，其余规则不再检查它（README 三、4）
         pos_f = lambda f: f"{P}#{f}"  # noqa: E731
         # 类型名解析（V3）与 S19；类型有问题的字段不再查 S5，它的传参不再查 S7
         self.bad_type = set()
@@ -114,7 +150,9 @@ class Checker:
                 self.report("S19", f"{P}#${p['identifier']}")
             elif self.resolve(p["type"]) is None:
                 self.report("V3", f"{P}#${p['identifier']}")
-        for f in live:
+        for f in firsts(fields):
+            if f.get("type") in DEF_TYPES and f["quantity"] != "必填":
+                self.report("S19", pos_f(f["identifier"]))  # 定义字段只能是必填（v9.10）
             if "type" in f and not f["type"].startswith("{"):
                 if f["type"] in {"def/core/type_ref"} | COMPONENTS:
                     self.report("S19", pos_f(f["identifier"]))
@@ -130,7 +168,7 @@ class Checker:
             seen.add(p["identifier"])
         pnames = set()
         for p in t.get("params", []):
-            if p["name"] in pnames and p in params:
+            if p["name"] in pnames:
                 self.report("S20", f"{P}#${p['identifier']}")
             pnames.add(p["name"])
         names = set()
@@ -143,7 +181,7 @@ class Checker:
             names.add(f["name"])
         # S5、S6、S9
         for i, f in enumerate(fields):
-            if f not in live:
+            if id(f) not in live:
                 continue
             ident = f["identifier"]
             needs = ("ref_target" in f or f["type"].startswith("{") or f["type"] in VALUE_BUILTINS
@@ -166,7 +204,7 @@ class Checker:
         self.check_sentence(t)
         self.check_params_used(t)
         for i, f in enumerate(fields):
-            if f in live:
+            if id(f) in live:
                 self.check_arguments(t, i)
         self.check_dynamic_sources(t)
         self.check_checks(t)
@@ -242,15 +280,49 @@ class Checker:
         ref = self.resolve(ty)
         return ("static", ref) if ref else ("unresolved", ty)
 
-    def element_type(self, owner, target, depth=0):
-        """引用目标的元素类型：列表参数或列表字段的类型原文。"""
-        if target.startswith("$"):
-            p = next((p for p in owner.get("params", []) if p["identifier"] == target[1:]), None)
-            return p["type"] if p else None
-        g = next((g for g in owner["fields"] if g["identifier"] == target), None)
-        if g is not None and "ref_target" in g and depth < len(owner["fields"]):
-            return self.element_type(owner, g["ref_target"], depth + 1)  # 引用的列表本身是引用：取它的元素类型
-        return g.get("type") if g else None
+    def ref_ok(self, owner, f):
+        """引用字段的目标合 S9：排在前面的列表字段或列表参数；目标本身是引用时，它也要合 S9。"""
+        rt = f["ref_target"]
+        if rt.startswith("$"):
+            p = next((p for p in firsts(owner.get("params", [])) if p["identifier"] == rt[1:]), None)
+            return p is not None and p["quantity"] == "列表"
+        fields = owner["fields"]
+        i = next((k for k, g in enumerate(fields) if g is f), None)
+        j = next((k for k, g in enumerate(fields) if g["identifier"] == rt), None)
+        if i is None or j is None or j >= i or fields[j]["quantity"] != "列表":
+            return False
+        return "ref_target" not in fields[j] or self.ref_ok(owner, fields[j])
+
+    def element_type(self, owner, f):
+        """引用字段所指项的类型原文；目标不合 S9 时返回 None（类型无法确定）。"""
+        if not self.ref_ok(owner, f):
+            return None
+        rt = f["ref_target"]
+        if rt.startswith("$"):
+            return next(p for p in firsts(owner.get("params", [])) if p["identifier"] == rt[1:])["type"]
+        g = next(g for g in owner["fields"] if g["identifier"] == rt)
+        return self.element_type(owner, g) if "ref_target" in g else g["type"]  # 引用的列表本身是引用：取它的元素类型
+
+    def sub_entry(self, owner, cur):
+        """路径往下走一段：当前字段的类型条目；类型无法确定时返回 UNKNOWN；不能往下走时返回 None。"""
+        kind, detail = self.field_value_type(owner, cur)
+        if kind == "unresolved":
+            return UNKNOWN
+        if kind == "ref":
+            el = self.element_type(owner, cur)
+            if el is None:
+                return UNKNOWN
+            if el.startswith("{"):
+                return None  # 不能深入动态类型的值
+            ref = self.resolve(el)
+            if ref is None:
+                return UNKNOWN
+            return self.entry(ref) if ref[0] in ("draft", "final", "builtin") else None
+        if kind == "static":
+            return self.entry(detail)
+        if kind == "defdata":
+            return self.builtin.get(detail)
+        return None  # 值类型没有子字段；不能深入动态复合类型
 
     def source(self, t, i, value):
         """传参的值 → (类型原文, 数量)；不合 S8 时返回 None。数量为 必填 / 可选 / 列表。"""
@@ -281,19 +353,9 @@ class Checker:
         for seg in path[1:]:
             if cur_field["quantity"] == "列表":
                 return None  # 不能穿过列表
-            kind, detail = self.field_value_type(owner, cur_field)
-            if kind == "ref":
-                el = self.element_type(owner, detail)
-                ref = self.resolve(el) if el else None
-                sub = self.entry(ref) if ref and ref[0] in ("draft", "final", "builtin") else None
-            elif kind == "static":
-                sub = self.entry(detail)
-            elif kind == "defdata":
-                sub = self.builtin.get(detail)
-            else:
-                return None  # 值类型、动态类型的值不能再往下取
-            if sub is None:
-                return None
+            sub = self.sub_entry(owner, cur_field)
+            if sub is None or sub is UNKNOWN:
+                return sub  # 值类型、动态类型的值不能再往下取；类型无法确定时无从核对
             nxt = next((g for g in sub["fields"] if g["identifier"] == seg), None)
             if nxt is None:
                 return None
@@ -303,7 +365,7 @@ class Checker:
         if kind in ("dynamic", "defdata") or detail == "def/core/type_ref":
             return None  # 动态类型的值、定义字段（指它定义的类型）、类型的值，都不能传
         if kind == "ref":
-            ty = self.element_type(owner, detail)
+            ty = self.element_type(owner, cur_field)  # 目标不合 S9 时为 None：类型无法确定，不比较
             if ty and (ty.startswith("{") or ty in DEF_TYPES):
                 return None  # 引用的项是动态类型的值或定义字段，同样不能传
         elif kind == "static":
@@ -321,12 +383,17 @@ class Checker:
         counts = {}
         for a in args:
             counts[a["param"]] = counts.get(a["param"], 0) + 1
+        for pid, n in counts.items():
+            if n > 1:
+                self.report("S7", at(pid))  # 同一参数传了多次：报一条 S7（字段类型有问题时也报），这些传参不再做其他检查
         sources = {}
         for a in args:
             if counts[a["param"]] > 1:
-                continue  # 同一参数传了多次：只报一条 S7，这些传参不再做其他检查
+                continue
             src = self.source(t, i, a["value"])
-            if src is None:
+            if src is UNKNOWN:
+                pass  # 路径经过类型无法确定的字段：不查 S8，也不比较类型和数量
+            elif src is None:
                 self.report("S8", at(a["param"]))  # 违反 S8 的传参，不再检查它的类型和数量
             sources[a["param"]] = src
         kind, detail = self.field_value_type(t, f)
@@ -335,7 +402,7 @@ class Checker:
         if kind == "dynamic":
             # 动态复合类型：S7 推迟到动态链接（D2）；动态值类型没有参数
             target = self.dynamic_def_type(t, i, detail)
-            if target == "def/core/composite_type_def" or target is None:
+            if target == "def/core/composite_type_def" or target is None or target is UNKNOWN:
                 return
             params = []
         elif kind == "static":
@@ -347,17 +414,17 @@ class Checker:
         declared = {p["identifier"]: p for p in params}
         for p in params:
             n = counts.get(p["identifier"], 0)
-            if n != 1:
+            if n == 0:
                 self.report("S7", at(p["identifier"]))
-            elif sources.get(p["identifier"]) is not None:
+            elif n == 1 and sources.get(p["identifier"]) not in (None, UNKNOWN):
                 ty, q = sources[p["identifier"]]
                 tq = p["quantity"]
                 q_ok = (tq == "列表" and q == "列表") or (tq == "必填" and q == "必填") or \
                        (tq == "可选" and q in ("必填", "可选"))
                 if not q_ok or not self.same_type(ty, p["type"]):
                     self.report("S7", at(p["identifier"]))
-        for pid in counts:
-            if pid not in declared:
+        for pid, n in counts.items():
+            if pid not in declared and n == 1:
                 self.report("S7", at(pid))
 
     def same_type(self, a, b):
@@ -367,25 +434,23 @@ class Checker:
         return ra == rb
 
     def dynamic_def_type(self, t, i, text):
-        """{X} 指向的定义字段的类型；找不到时返回 None（S16 的事，0.5.4）。"""
+        """{X} 指向的定义字段的类型；不合 S16 时返回 None；路径经过类型无法确定的字段时返回 UNKNOWN。"""
         path = text[1:-1].split(".")
         fields = t["fields"]
         cur = next((g for g in fields[:i] if g["identifier"] == path[0]), None)
         owner = t
         for seg in path[1:]:
-            if cur is None or cur["quantity"] == "列表":
-                return None
-            kind, detail = self.field_value_type(owner, cur)
-            if kind == "ref":
-                el = self.element_type(owner, detail)
-                ref = self.resolve(el) if el and not el.startswith("{") else None
-                sub = self.entry(ref) if ref and ref[0] in ("draft", "final", "builtin") else None
-            else:
-                sub = self.entry(detail) if kind == "static" else None
-            if sub is None:
-                return None
+            if cur is None or cur["quantity"] != "必填":
+                return None  # 不穿过列表，不经过可选字段（v9.10 S16）
+            sub = self.sub_entry(owner, cur)
+            if sub is UNKNOWN:
+                return UNKNOWN
+            if sub is None or self.field_value_type(owner, cur)[0] == "defdata":
+                return None  # 定义字段指它定义的类型，不能往下取
             cur, owner = next((g for g in sub["fields"] if g["identifier"] == seg), None), sub
-        return cur["type"] if cur and cur.get("type") in DEF_TYPES else None
+        if cur is None or cur["quantity"] != "必填":
+            return None
+        return cur["type"] if cur.get("type") in DEF_TYPES else None
 
 
 # =====================================================================
@@ -402,12 +467,12 @@ def _first_fields(t):
 def _s16(self, t):
     P = t["identifier"]
     fields = t["fields"]
-    live = firsts(fields)
+    live = live_ids(fields)
     for i, f in enumerate(fields):
         ty = f.get("type", "")
-        if f not in live or not ty.startswith("{"):
+        if id(f) not in live or not ty.startswith("{"):
             continue
-        if self.dynamic_def_type(t, i, ty) is None:
+        if self.dynamic_def_type(t, i, ty) is None:  # 路径经过类型无法确定的字段时不报
             self.report("S16", f"{P}#{f['identifier']}")
 
 
@@ -427,20 +492,29 @@ def _describe(self, owner, cur, prefix):
         dt = self.dynamic_def_type(owner, i, detail)
         if dt == "def/core/composite_type_def":
             return {"cat": "comp", "kind": ("dyn", key)}
+        if dt is None or dt is UNKNOWN:
+            return {"cat": "unknown"}  # 来源不合 S16（已另行报告），或经过类型无法确定的字段
         return {"cat": "pending", "kind": key}
     if kind == "static":
         return {"cat": "comp", "kind": ("static", detail)}
     if kind == "ref":
-        el = self.element_type(owner, detail)
+        el = self.element_type(owner, cur)
         if el is None:
-            return {"cat": "pending", "kind": None}
+            return {"cat": "unknown"}  # 引用目标不合 S9，已另行报告
         if el.startswith("{"):
-            return {"cat": "comp", "kind": ("dyn", tuple(prefix + el[1:-1].split(".")))}
+            base = _base_list(owner, detail)
+            i = next((k for k, g in enumerate(owner["fields"]) if g is base), len(owner["fields"]))
+            dt = self.dynamic_def_type(owner, i, el)
+            if dt == "def/core/composite_type_def":
+                return {"cat": "comp", "kind": ("dyn", tuple(prefix + el[1:-1].split(".")))}
+            return {"cat": "pending", "kind": None} if dt and dt is not UNKNOWN else {"cat": "unknown"}
+        if el in DEF_TYPES:
+            return {"cat": "type"}
         if el in VALUE_BUILTINS:
             return {"cat": "value", "kind": el}
         r = self.resolve(el)
-        return {"cat": "comp", "kind": ("static", r)} if r else {"cat": "pending", "kind": None}
-    return {"cat": "pending", "kind": None}  # 类型名无法解析时已按 V3 报告
+        return {"cat": "comp", "kind": ("static", r)} if r else {"cat": "unknown"}
+    return {"cat": "unknown"}  # 类型名无法解析时已按 V3 报告
 
 
 def _resolve_name(self, t, segs, visible, self_id=None, per_item=False):
@@ -465,19 +539,11 @@ def _resolve_name(self, t, segs, visible, self_id=None, per_item=False):
     for seg in segs[1:]:
         if is_list:
             return None  # 不能穿过列表
-        kind, detail = self.field_value_type(owner, cur)
-        if kind == "ref":
-            el = self.element_type(owner, detail)
-            ref = self.resolve(el) if el and not el.startswith("{") else None
-            sub = self.entry(ref) if ref and ref[0] in ("draft", "final", "builtin") else None
-        elif kind == "static":
-            sub = self.entry(detail)
-        elif kind == "defdata":
-            sub = self.builtin.get(detail)
-        else:
-            return None  # 值类型没有子字段；不能深入动态复合类型
+        sub = self.sub_entry(owner, cur)
+        if sub is UNKNOWN:
+            return {"cat": "unknown", "list": False, "empty": True}  # 后面的段无从核对：不报 S11、S12
         if sub is None:
-            return None
+            return None  # 值类型没有子字段；不能深入动态复合类型
         nxt = next((g for g in sub["fields"] if g["identifier"] == seg), None)
         if nxt is None:
             return None
@@ -491,13 +557,26 @@ def _resolve_name(self, t, segs, visible, self_id=None, per_item=False):
     return d
 
 
+def _base_list(owner, target, depth=0):
+    """引用目标沿引用追到底，得到真正存值的那个列表字段（列表参数返回 None）。"""
+    g = next((g for g in owner["fields"] if g["identifier"] == target), None)
+    if g is not None and "ref_target" in g and depth < len(owner["fields"]):
+        return _base_list(owner, g["ref_target"], depth + 1)
+    return g
+
+
 def _single(d):
     return d["cat"] in ("value", "pending", "comp") and not d["list"]
 
 
+def _builtinish(d):
+    return d["cat"] in ("value", "pending")
+
+
 def _same(a, b):
+    """两个值（或列表元素）的类型是否相同。取值待定是某种内置值类型（v9.10 S12）。"""
     if a["cat"] == "pending" or b["cat"] == "pending":
-        return True
+        return _builtinish(a) and _builtinish(b)
     return a["cat"] == b["cat"] and a["kind"] == b["kind"]
 
 
@@ -520,13 +599,15 @@ def _operand(self, t, v, ctx):
 
 
 def _condition_ok(op, l, r):
+    if "unknown" in (l["cat"], r["cat"]):
+        return True  # 类型无法确定，已按 V3、S9 或 S16 报告
     if op in ("属于", "不属于"):
         if not _single(l):
             return False
         if r["cat"] == "set":
             return l["cat"] == "pending" or (l["cat"] == "value" and l["kind"] == r["kind"])
         if r["cat"] == "type":
-            return True
+            return not r["list"]
         if r["list"]:
             return _same(l, dict(r, list=False))
         if r["cat"] == "value" and r["kind"] == "def/core/time_span":
@@ -534,7 +615,7 @@ def _condition_ok(op, l, r):
         return False
     if op in ("等于", "不等于"):
         if l["cat"] == "type" and r["cat"] == "type":
-            return True
+            return not l["list"] and not r["list"]
         if "type" in (l["cat"], r["cat"]) or "set" in (l["cat"], r["cat"]):
             return False
         if l["list"] != r["list"]:
@@ -544,7 +625,7 @@ def _condition_ok(op, l, r):
     if not (_single(l) and _single(r)):
         return False
     if l["cat"] == "pending" or r["cat"] == "pending":
-        return True
+        return all(d["cat"] == "pending" or (d["cat"] == "value" and d["kind"] in ORDERED) for d in (l, r))
     return l["cat"] == r["cat"] == "value" and l["kind"] == r["kind"] and l["kind"] in ORDERED
 
 
@@ -560,7 +641,7 @@ def _walk_expr(self, t, e, ctx):
         return _walk_expr(self, t, e["group"], ctx)
     if "operand" in e:
         d = _operand(self, t, e["operand"], ctx)
-        if d is not None and not d["empty"]:
+        if d is not None and d["cat"] != "unknown" and not d["empty"]:
             self.report("S12", pos)
         return
     l = _operand(self, t, e["left"], ctx)
@@ -581,6 +662,9 @@ def _check_one(self, t, c, ctx):
         for name in NAME_IN_TEXT.findall(c["content"]):
             if not NAME_OK.fullmatch(name) or _resolve_name(self, t, name.split("."), *ctx[:3]) is None:
                 self.report("S11", pos)
+        rest = NAME_IN_TEXT.sub("", c["content"])
+        if "{" in rest or "}" in rest:
+            self.report("S11", pos)  # 花括号不成对或嵌套：这条校验报一条（v9.10 S11）
 
 
 def _checks(self, t):
@@ -589,9 +673,9 @@ def _checks(self, t):
     all_ids = {g["identifier"] for g in fields}
     for n, c in enumerate(t.get("type_checks", []), 1):
         _check_one(self, t, c, (all_ids, None, False, f"{P}#类型校验{n}"))
-    live = firsts(fields)
+    live = live_ids(fields)
     for i, f in enumerate(fields):
-        if f not in live:
+        if id(f) not in live:
             continue
         visible = {g["identifier"] for g in fields[:i + 1]}
         for n, c in enumerate(f.get("field_checks", []), 1):
@@ -611,8 +695,8 @@ def _member_types(self, entry):
     for f in firsts(entry["fields"]):
         texts += [c["content"] for c in f.get("field_checks", []) if c["form"] == "表达式"]
     for text in texts:
-        for lit in re.findall(r"(?<![\w/{.$])def/[a-z][a-z0-9_]*(?:/[a-z][a-z0-9_]*)+(?:@[0-9]+)?", text):
-            out.append((None, lit))
+        for ty in type_literals(text):
+            out.append((None, ty))
     return out
 
 
@@ -656,7 +740,7 @@ def _byref(self):
     while changed:
         changed = False
         for k, e in entries.items():
-            for f in e["fields"]:
+            for f in firsts(e["fields"]):
                 rt = f.get("ref_target", "")
                 if rt.startswith("$") and rt[1:] not in byref[k]:
                     byref[k].add(rt[1:])
@@ -677,7 +761,7 @@ def _byref(self):
                 if a["param"] not in byref[tgt] or passed.count(a["param"]) > 1:
                     continue
                 v = S.arg_value(a["value"])
-                if "ok" in v and "literal" in v["ok"]:
+                if "ok" in v and v["ok"].get("literal") == "set":  # 单个值的数量不对，由 S7 报告
                     self.report("S10", f"{t['identifier']}#{f['identifier']}/传参${a['param']}")
 
 

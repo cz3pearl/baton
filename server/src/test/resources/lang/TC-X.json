@@ -2,7 +2,7 @@
   "format": "baton-cases/1",
   "group": "TC-X",
   "title": "静态检查：跨类型规则",
-  "spec_version": "9.7",
+  "spec_version": "9.10",
   "matrix": [
     {
       "row": "S3",
@@ -16,7 +16,8 @@
         "错误.两个类型互相包含",
         "错误.三个类型的环",
         "错误.经过参数类型的环",
-        "错误.列表字段形成的环"
+        "错误.列表字段形成的环",
+        "错误.两条边都在环上"
       ]
     },
     {
@@ -29,7 +30,12 @@
         "正例.按引用转交的列表参数",
         "正例.集合传给按值的参数",
         "错误.集合传给按引用的参数",
-        "错误.集合传给间接按引用的参数"
+        "错误.集合传给间接按引用的参数",
+        "边界.单个字面量只按S7报告",
+        "正例.参数路径的列表字段",
+        "错误.集合传给已定稿类型的按引用参数",
+        "边界.重名的后一个字段不影响按引用",
+        "边界.按引用的参数传了两次集合"
       ]
     },
     {
@@ -42,7 +48,11 @@
         "错误.经过已定稿类型引入的另一个版本",
         "错误.草稿与已定稿版本同时出现",
         "错误.类型字面量引入另一个版本",
-        "多个.上层类型也报"
+        "多个.上层类型也报",
+        "多个.两个类型名都冲突",
+        "错误.参数类型引入另一个版本",
+        "错误.字段校验里的类型字面量引入另一个版本",
+        "正例.文本里的类型名不算"
       ]
     },
     {
@@ -2045,6 +2055,1130 @@
             {
               "rule": "S3",
               "at": "def/t/a#again"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-X-022",
+      "capability": "check.design",
+      "covers": [
+        "S3/错误.两条边都在环上"
+      ],
+      "title": "a 的两个字段都指向 b，b 指回 a：三条边各报一条",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{b1}，{b2}。",
+              "fields": [
+                {
+                  "identifier": "b1",
+                  "name": "b1名",
+                  "quantity": "必填",
+                  "type": "def/t/b",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "b2",
+                  "name": "b2名",
+                  "quantity": "必填",
+                  "type": "def/t/b",
+                  "description": "说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/b",
+              "name": "b",
+              "sentence": "[（{a}） | （无a）]。",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "a名",
+                  "quantity": "可选",
+                  "type": "def/t/a",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S3",
+              "at": "def/t/a#b1"
+            },
+            {
+              "rule": "S3",
+              "at": "def/t/a#b2"
+            },
+            {
+              "rule": "S3",
+              "at": "def/t/b#a"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-X-023",
+      "capability": "check.design",
+      "covers": [
+        "S10/边界.单个字面量只按S7报告"
+      ],
+      "title": "单个值传给列表参数，数量不对，只报 S7（v9.10 S10）",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/top",
+              "name": "top",
+              "sentence": "{owner}，[（{cap}） | （无cap）]，{child}。",
+              "fields": [
+                {
+                  "identifier": "owner",
+                  "name": "owner名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "cap",
+                  "name": "cap名",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "child",
+                  "name": "child名",
+                  "quantity": "必填",
+                  "type": "def/t/child",
+                  "arguments": [
+                    {
+                      "param": "tags",
+                      "value": "\"甲\""
+                    },
+                    {
+                      "param": "owner",
+                      "value": "{owner}"
+                    },
+                    {
+                      "param": "cap",
+                      "value": "{cap}"
+                    }
+                  ],
+                  "description": "说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/child",
+              "name": "child",
+              "params": [
+                {
+                  "identifier": "tags",
+                  "name": "tags参数",
+                  "quantity": "列表",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "owner",
+                  "name": "owner参数",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "cap",
+                  "name": "cap参数",
+                  "quantity": "可选",
+                  "type": "def/core/number"
+                }
+              ],
+              "sentence": "{label}，{name}，[（{cost}） | （无cost）]。",
+              "fields": [
+                {
+                  "identifier": "label",
+                  "name": "label名",
+                  "quantity": "必填",
+                  "ref_target": "$tags",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "name",
+                  "name": "name名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{name} 等于 {$owner}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "cost",
+                  "name": "cost名",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{$cap} 为空 或 {cost} 不高于 {$cap}"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S7",
+              "at": "def/t/top#child/传参$tags"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-X-024",
+      "capability": "check.design",
+      "covers": [
+        "S10/正例.参数路径的列表字段"
+      ],
+      "title": "路径的起点可以是参数（v9.10 S10）",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/top",
+              "name": "top",
+              "params": [
+                {
+                  "identifier": "team",
+                  "name": "team参数",
+                  "quantity": "必填",
+                  "type": "def/t/team"
+                }
+              ],
+              "sentence": "{owner}，[（{cap}） | （无cap）]，{child}。",
+              "fields": [
+                {
+                  "identifier": "owner",
+                  "name": "owner名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "cap",
+                  "name": "cap名",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "child",
+                  "name": "child名",
+                  "quantity": "必填",
+                  "type": "def/t/child",
+                  "arguments": [
+                    {
+                      "param": "tags",
+                      "value": "{$team.members}"
+                    },
+                    {
+                      "param": "owner",
+                      "value": "{owner}"
+                    },
+                    {
+                      "param": "cap",
+                      "value": "{cap}"
+                    }
+                  ],
+                  "description": "说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/child",
+              "name": "child",
+              "params": [
+                {
+                  "identifier": "tags",
+                  "name": "tags参数",
+                  "quantity": "列表",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "owner",
+                  "name": "owner参数",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "cap",
+                  "name": "cap参数",
+                  "quantity": "可选",
+                  "type": "def/core/number"
+                }
+              ],
+              "sentence": "{label}，{name}，[（{cost}） | （无cost）]。",
+              "fields": [
+                {
+                  "identifier": "label",
+                  "name": "label名",
+                  "quantity": "必填",
+                  "ref_target": "$tags",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "name",
+                  "name": "name名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{name} 等于 {$owner}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "cost",
+                  "name": "cost名",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{$cap} 为空 或 {cost} 不高于 {$cap}"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/team",
+              "name": "team",
+              "sentence": "{members}。",
+              "fields": [
+                {
+                  "identifier": "members",
+                  "name": "members名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-X-025",
+      "capability": "check.design",
+      "covers": [
+        "S10/错误.集合传给已定稿类型的按引用参数"
+      ],
+      "title": "已定稿类型的参数被用作引用目标，也按引用传递",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/top",
+              "name": "top",
+              "sentence": "{k}。",
+              "fields": [
+                {
+                  "identifier": "k",
+                  "name": "k名",
+                  "quantity": "必填",
+                  "type": "def/x/kid@1",
+                  "arguments": [
+                    {
+                      "param": "tags",
+                      "value": "{\"甲\"}"
+                    }
+                  ],
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        },
+        "finalized": [
+          {
+            "identifier": "def/x/kid",
+            "version": 1,
+            "name": "孩子",
+            "params": [
+              {
+                "identifier": "tags",
+                "name": "tags参数",
+                "quantity": "列表",
+                "type": "def/core/text"
+              }
+            ],
+            "sentence": "{label}",
+            "fields": [
+              {
+                "identifier": "label",
+                "name": "label名",
+                "quantity": "必填",
+                "ref_target": "$tags",
+                "description": "说明"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S10",
+              "at": "def/t/top#k/传参$tags"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-X-026",
+      "capability": "check.design",
+      "covers": [
+        "S10/边界.重名的后一个字段不影响按引用"
+      ],
+      "title": "low 里重名的后一个 x 引用 $other，但它不参与检查，other 仍按值传递",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/top",
+              "name": "top",
+              "sentence": "{l}。",
+              "fields": [
+                {
+                  "identifier": "l",
+                  "name": "l名",
+                  "quantity": "必填",
+                  "type": "def/t/low",
+                  "arguments": [
+                    {
+                      "param": "other",
+                      "value": "{\"甲\"}"
+                    }
+                  ],
+                  "description": "说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/low",
+              "name": "low",
+              "params": [
+                {
+                  "identifier": "other",
+                  "name": "other参数",
+                  "quantity": "列表",
+                  "type": "def/core/text"
+                }
+              ],
+              "sentence": "{n}{x}",
+              "fields": [
+                {
+                  "identifier": "n",
+                  "name": "n名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "自然语言",
+                      "content": "与 {$other} 有关"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "x",
+                  "name": "甲",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "x",
+                  "name": "乙",
+                  "quantity": "必填",
+                  "ref_target": "$other",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S20",
+              "at": "def/t/low#x"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-X-027",
+      "capability": "check.design",
+      "covers": [
+        "V6/多个.两个类型名都冲突"
+      ],
+      "title": "e、f 都有两个版本：每个类型名报一条",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{e1}，{e2}，{f1}，{f2}。",
+              "fields": [
+                {
+                  "identifier": "e1",
+                  "name": "e1名",
+                  "quantity": "必填",
+                  "type": "def/x/e@1",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "e2",
+                  "name": "e2名",
+                  "quantity": "必填",
+                  "type": "def/x/e@2",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "f1",
+                  "name": "f1名",
+                  "quantity": "必填",
+                  "type": "def/x/f@1",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "f2",
+                  "name": "f2名",
+                  "quantity": "必填",
+                  "type": "def/x/f@2",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        },
+        "finalized": [
+          {
+            "identifier": "def/x/e",
+            "version": 1,
+            "name": "e",
+            "sentence": "{v}",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "v名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/x/e",
+            "version": 2,
+            "name": "e",
+            "sentence": "{v}",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "v名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/x/w",
+            "version": 1,
+            "name": "w",
+            "sentence": "{e}",
+            "fields": [
+              {
+                "identifier": "e",
+                "name": "e名",
+                "quantity": "必填",
+                "type": "def/x/e@2",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/x/f",
+            "version": 1,
+            "name": "f",
+            "sentence": "{v}",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "v名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/x/f",
+            "version": 2,
+            "name": "f",
+            "sentence": "{v}",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "v名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "V6",
+              "at": "def/t/a"
+            },
+            {
+              "rule": "V6",
+              "at": "def/t/a"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-X-028",
+      "capability": "check.design",
+      "covers": [
+        "V6/错误.参数类型引入另一个版本"
+      ],
+      "title": "参数的类型也算依赖",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "params": [
+                {
+                  "identifier": "pe",
+                  "name": "pe参数",
+                  "quantity": "必填",
+                  "type": "def/x/e@2"
+                }
+              ],
+              "sentence": "{e1}。",
+              "fields": [
+                {
+                  "identifier": "e1",
+                  "name": "e1名",
+                  "quantity": "必填",
+                  "type": "def/x/e@1",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "自然语言",
+                      "content": "与 {$pe} 有关"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "finalized": [
+          {
+            "identifier": "def/x/e",
+            "version": 1,
+            "name": "e",
+            "sentence": "{v}",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "v名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/x/e",
+            "version": 2,
+            "name": "e",
+            "sentence": "{v}",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "v名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/x/w",
+            "version": 1,
+            "name": "w",
+            "sentence": "{e}",
+            "fields": [
+              {
+                "identifier": "e",
+                "name": "e名",
+                "quantity": "必填",
+                "type": "def/x/e@2",
+                "description": "说明"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "V6",
+              "at": "def/t/a"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-X-029",
+      "capability": "check.design",
+      "covers": [
+        "V6/错误.字段校验里的类型字面量引入另一个版本"
+      ],
+      "title": "字段校验里的类型字面量也算依赖",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{e1}，{n}。",
+              "fields": [
+                {
+                  "identifier": "e1",
+                  "name": "e1名",
+                  "quantity": "必填",
+                  "type": "def/x/e@1",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "n",
+                  "name": "n名",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{n} 属于 def/x/e@2"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "finalized": [
+          {
+            "identifier": "def/x/e",
+            "version": 1,
+            "name": "e",
+            "sentence": "{v}",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "v名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/x/e",
+            "version": 2,
+            "name": "e",
+            "sentence": "{v}",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "v名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/x/w",
+            "version": 1,
+            "name": "w",
+            "sentence": "{e}",
+            "fields": [
+              {
+                "identifier": "e",
+                "name": "e名",
+                "quantity": "必填",
+                "type": "def/x/e@2",
+                "description": "说明"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "V6",
+              "at": "def/t/a"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-X-030",
+      "capability": "check.design",
+      "covers": [
+        "V6/正例.文本里的类型名不算"
+      ],
+      "title": "引号里的 def/x/e@2 只是文字",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{e1}，{note}。",
+              "fields": [
+                {
+                  "identifier": "e1",
+                  "name": "e1名",
+                  "quantity": "必填",
+                  "type": "def/x/e@1",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "note",
+                  "name": "note名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{note} 不等于 \"def/x/e@2\""
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "finalized": [
+          {
+            "identifier": "def/x/e",
+            "version": 1,
+            "name": "e",
+            "sentence": "{v}",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "v名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/x/e",
+            "version": 2,
+            "name": "e",
+            "sentence": "{v}",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "v名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/x/w",
+            "version": 1,
+            "name": "w",
+            "sentence": "{e}",
+            "fields": [
+              {
+                "identifier": "e",
+                "name": "e名",
+                "quantity": "必填",
+                "type": "def/x/e@2",
+                "description": "说明"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-X-031",
+      "capability": "check.design",
+      "covers": [
+        "S10/边界.按引用的参数传了两次集合"
+      ],
+      "title": "同一参数传了两次：只报一条 S7，不报 S10",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/top",
+              "name": "top",
+              "sentence": "{owner}，[（{cap}） | （无cap）]，{child}。",
+              "fields": [
+                {
+                  "identifier": "owner",
+                  "name": "owner名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "cap",
+                  "name": "cap名",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "child",
+                  "name": "child名",
+                  "quantity": "必填",
+                  "type": "def/t/child",
+                  "arguments": [
+                    {
+                      "param": "tags",
+                      "value": "{\"甲\"}"
+                    },
+                    {
+                      "param": "tags",
+                      "value": "{\"乙\"}"
+                    },
+                    {
+                      "param": "owner",
+                      "value": "{owner}"
+                    },
+                    {
+                      "param": "cap",
+                      "value": "{cap}"
+                    }
+                  ],
+                  "description": "说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/child",
+              "name": "child",
+              "params": [
+                {
+                  "identifier": "tags",
+                  "name": "tags参数",
+                  "quantity": "列表",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "owner",
+                  "name": "owner参数",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "cap",
+                  "name": "cap参数",
+                  "quantity": "可选",
+                  "type": "def/core/number"
+                }
+              ],
+              "sentence": "{label}，{name}，[（{cost}） | （无cost）]。",
+              "fields": [
+                {
+                  "identifier": "label",
+                  "name": "label名",
+                  "quantity": "必填",
+                  "ref_target": "$tags",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "name",
+                  "name": "name名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{name} 等于 {$owner}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "cost",
+                  "name": "cost名",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{$cap} 为空 或 {cost} 不高于 {$cap}"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S7",
+              "at": "def/t/top#child/传参$tags"
             }
           ]
         }

@@ -104,6 +104,7 @@ CREATE TABLE type_param (
     PRIMARY KEY (id),
     CONSTRAINT uk_type_param_seq UNIQUE (version_id, seq),
     CONSTRAINT uk_type_param_identifier UNIQUE (version_id, identifier),
+    CONSTRAINT uk_type_param_name UNIQUE (version_id, name),
     CONSTRAINT fk_type_param_version FOREIGN KEY (version_id) REFERENCES type_version (id),
     CONSTRAINT fk_type_param_type_version FOREIGN KEY (type_version_ref_id) REFERENCES type_version (id),
     CONSTRAINT fk_type_param_type_def FOREIGN KEY (type_def_ref_id) REFERENCES type_def (id),
@@ -144,7 +145,7 @@ CREATE TABLE type_field (
     CONSTRAINT chk_type_field_seq CHECK (seq >= 1),
     CONSTRAINT chk_type_field_quantity CHECK (
         (quantity = 'LIST' AND min_items IS NOT NULL AND min_items >= 0
-            AND (max_items IS NULL OR max_items >= min_items))
+            AND (max_items IS NULL OR (max_items >= min_items AND max_items >= 1)))
         OR (quantity IN ('REQUIRED', 'OPTIONAL') AND min_items IS NULL AND max_items IS NULL)
     ),
     CONSTRAINT chk_type_field_value_mode CHECK (

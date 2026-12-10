@@ -107,7 +107,7 @@
 
 | 部分 | 内容 |
 |---|---|
-| `value_types` | 7 个基础值类型：文本、时点、时间段、相对时间、数值、布尔、类型（`def/core/type_ref`）。只写 `identifier`、`name`、`description`；是否有序、字面量怎么写，这些语义由引擎按全名实现，不做成数据 |
+| `value_types` | 7 个基础值类型：文本、时点、时间段、相对时间、数值、布尔、类型（`def/core/type_ref`）。只写 `identifier`、`name`、`description`（`description` 可选，同类型条目的描述）；是否有序、字面量怎么写，这些语义由引擎按全名实现，不做成数据 |
 | `types` | 附录 A 的 7 个定义格式：`value_type_def`、`composite_type_def`、`field`、`list_spec`、`param`、`argument`、`check`，写法与设计包的类型条目相同 |
 
 内置包中有三样设计包不允许的写法：
@@ -124,7 +124,7 @@
 | 设计包 | 1. 外层和每个条目只有本格式规定的键，取值在规定范围内<br>2. 每个类型条目都满足附录 A 中复合类型定义及其组成部分的校验（可读名取全名的最后一段）<br>3. 每个类型条目都通过静态语义规则（S 组）；类型名都能解析：内置类型、本设计内的草稿、或类型库中已定稿的版本 |
 | 内置包 | 语言自带，随实现一起发布，不按附录 A 检查（它含有附录 A 不允许出现在定义数据里的“内置”写法）。由测试保证它与附录 A 一致 |
 
-导入时，任何一处不合格，整个包在预览阶段被拒绝，并列出全部问题（规则编号、定义位置）。格式层面的错误码，以及检查的顺序（先结构，再键，最后值），见 `docs/tests/README.md` 第三节第 3 小节。
+导入时，任何一处不合格，整个包在预览阶段被拒绝，并列出全部问题（规则编号、定义位置）。格式层面的错误码，以及检查的顺序（每个对象分四步：结构，无条件键，决定条件键的取值与条件键，其余的值），见 `docs/tests/README.md` 第三节第 3 小节。
 
 ## 八、规范写法
 
@@ -152,7 +152,7 @@
 | `types/goal.json` | 设计包“语言样例集·目标拆解”：样例集第三部分的 6 个类型 |
 | `types/tools/convert.py` | 从规范附录 A 和样例集 md 机械地生成以上三个文件，不手抄 |
 | `types/tools/selfcheck.py` | 自检：格式、规范写法、可机械检查的静态规则、与 md 原文的数量一致 |
-| `types/tools/mutate.py` | 检验自检本身：注入 36 种错误，确认每种都被查出 |
+| `types/tools/mutate.py` | 检验自检本身：注入 38 种错误，确认每种都被查出 |
 
 三个脚本是设计阶段的核对工具，不是产品代码；正式实现以规范为准。
 
@@ -163,7 +163,7 @@
 运行方法（在仓库根目录）：
 
 ```
-python3 docs/design/types/tools/convert.py docs/meta-logic-v9.9.md docs/design/language-samples-v3.md /tmp/out
+python3 docs/design/types/tools/convert.py docs/meta-logic-v9.10.md docs/design/language-samples-v3.md /tmp/out
 diff -r /tmp/out docs/design/types --exclude=tools
 python3 docs/design/types/tools/selfcheck.py docs/design/types/builtin.json docs/design/types/samples.json docs/design/types/goal.json --md docs/design/language-samples-v3.md
 python3 docs/design/types/tools/mutate.py docs/design/types docs/design/language-samples-v3.md
