@@ -9592,11 +9592,11 @@
       "covers": [
         "ENVELOPE/错误.高于当前版本"
       ],
-      "title": "比当前版本 9.6 高",
+      "title": "比当前版本高",
       "input": {
         "package": {
           "format": "baton-types/2",
-          "language_version": "9.7",
+          "language_version": "9.99",
           "package": "设计",
           "design": {
             "name": "模型样例",
