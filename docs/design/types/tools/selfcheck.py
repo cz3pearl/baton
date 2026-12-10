@@ -20,6 +20,8 @@ VALUE_BUILTINS = {"def/core/" + n for n in
 DEF_TYPES = {"def/core/value_type_def", "def/core/composite_type_def"}
 QUANTITIES = {"必填", "可选", "列表"}
 SCOPES = {"本身", "每项", "整体"}
+BUILTIN_ONLY = {"def/core/type_ref", "def/core/field", "def/core/list_spec", "def/core/param", "def/core/argument",
+                "def/core/check"}  # 只用在内置定义格式里（v9.9 S19）
 
 problems = []
 
@@ -82,8 +84,9 @@ def check_format(path, raw, pkg):
             if ls is not None:
                 if not isinstance(ls.get("min_items"), int):
                     report("S6", fw, "必须写至少几项（整数）")
-                elif "max_items" in ls and (not isinstance(ls["max_items"], int) or ls["max_items"] < ls["min_items"]):
-                    report("S6", fw, "最多几项不能小于至少几项")
+                elif "max_items" in ls and (not isinstance(ls["max_items"], int) or ls["max_items"] < ls["min_items"]
+                                            or ls["max_items"] < 1):
+                    report("S6", fw, "最多几项不能小于至少几项，并且至少为 1")
             if ("type" in f) == ("ref_target" in f):
                 report("格式", fw, "type 和 ref_target 必须恰好写一个")
             for c in f.get("field_checks", []):
@@ -298,6 +301,10 @@ def check_type(lib, t, kind, byref, where):
     dup = {i for i in ids if ids.count(i) > 1}
     if dup:
         report("S20", where, f"标识符重复：{dup}")
+    for group, what in ((t["fields"], "字段"), (t.get("params", []), "参数")):
+        nm = [m["name"] for m in group]
+        if len(nm) != len(set(nm)):
+            report("S20", where, f"{what}的名称重复")
     # S1 定义句
     slots = sentence_slots(t["sentence"])
     slot_ids = [s for s, _ in slots]
@@ -307,7 +314,7 @@ def check_type(lib, t, kind, byref, where):
     for s in slot_ids:
         if s not in flds:
             report("S1", where, f"定义句里有不存在的标识符 {{{s}}}")
-    frag_optional = {}
+    frag_optional = {frag: [] for _, frag in slots if frag is not None}
     for s, frag in slots:
         f = flds.get(s)
         if f is None:
@@ -317,17 +324,17 @@ def check_type(lib, t, kind, byref, where):
             if frag is None:
                 report("S1", where, f"可以为空的字段 {s} 要放在带“为空时写法”的片段里")
             else:
-                frag_optional.setdefault(frag, []).append(s)
+                frag_optional[frag].append(s)
     for frag, ss in frag_optional.items():
-        if len(ss) > 1:
-            report("S1", where, f"一个片段里有多个可以为空的槽位：{ss}")
+        if len(ss) != 1:
+            report("S1", where, f"每个片段恰好一个可以为空的槽位：{ss}")
     if t["sentence"].count("[") != t["sentence"].count(" | "):
         report("S1", where, "片段要写“为空时的写法”")
     # 参数类型
     for p in t.get("params", []):
         pw = f"{where}#${p['identifier']}"
-        if p["type"] == "def/core/type_ref" and not is_builtin:
-            report("S19", pw, "自定义类型不能声明类型为 type_ref 的参数")
+        if p["type"] in BUILTIN_ONLY | {"def/core/value_type_def", "def/core/composite_type_def"} and not is_builtin:
+            report("S19", pw, f"自定义类型的参数不能是 {p['type']}")
         if p["type"] not in lib.values and lib.composite(p["type"]) is None:
             report("类型引用", pw, f"找不到类型 {p['type']}")
     used_params = set()
@@ -362,8 +369,8 @@ def check_type(lib, t, kind, byref, where):
                 if rt not in before or tf is None or tf["quantity"] != "列表":
                     report("S9", fw, f"引用目标 {rt} 必须是排在前面的列表字段")
         else:
-            if ty == "def/core/type_ref" and not is_builtin:
-                report("S19", fw, "自定义类型不能声明类型为 type_ref 的字段")
+            if ty in BUILTIN_ONLY and not is_builtin:
+                report("S19", fw, f"自定义类型的字段不能是 {ty}")
             if ty not in lib.values and lib.composite(ty) is None:
                 report("类型引用", fw, f"找不到类型 {ty}")
         # S5

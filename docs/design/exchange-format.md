@@ -2,7 +2,7 @@
 
 > 日期：2026-12-10
 > 依据：《元逻辑》附录 A（版本见 AGENTS.md 第 5 节）
-> 对应计划：第 0.3 步；第 0.5.2 步补充读入规则（第五、七节）；第 0.5.3 步放宽语言版本（第三节）；0.5.1、0.5.2 审查后补充文本的规则、条件键、全名不重复、读入原文的要求（第五、七节）
+> 对应计划：第 0.3 步；第 0.5.2 步补充读入规则（第五、七节）；第 0.5.3 步放宽语言版本（第三节）；0.5.1、0.5.2 审查后补充文本的规则、条件键、全名不重复、读入原文的要求（第五、七节）；0.5.3 审查后写明版本号的写法、旧版本的包按当前规范检查（第三节）
 >
 > 结构：一、用途与范围 → 二、原则 → 三、文件外层 → 四、类型条目 → 五、写法细则 → 六、内置包 → 七、怎么判断文件合格 → 八、规范写法 → 九、不在本格式内的内容 → 十、本步的文件与自检
 
@@ -33,7 +33,7 @@
 | 键 | 内容 |
 |---|---|
 | `format` | 固定为 `baton-types/2` |
-| `language_version` | 写这个包时依据的规范版本，写成“主版本.次版本”，如 `9.5`。读入时接受主版本相同、不高于当前版本的包；写出时沿用包里的版本，规范升级不必改动已有的包 |
+| `language_version` | 写这个包时依据的规范版本，写成“主版本.次版本”，两个数都是不写前导零的非负整数，如 `9.5`。读入时接受主版本相同、不高于当前版本的包；写出时沿用包里的版本，规范升级不必改动已有的包。读入的包一律按当前版本的规范检查 |
 | `package` | `设计` 或 `内置` |
 | `design` | 设计包必须写，内置包不写：`name` 设计名称；`description` 说明，可选 |
 | `value_types` | 内置包必须写，设计包不写：基础值类型，见第六节 |
@@ -152,7 +152,7 @@
 | `types/goal.json` | 设计包“语言样例集·目标拆解”：样例集第三部分的 6 个类型 |
 | `types/tools/convert.py` | 从规范附录 A 和样例集 md 机械地生成以上三个文件，不手抄 |
 | `types/tools/selfcheck.py` | 自检：格式、规范写法、可机械检查的静态规则、与 md 原文的数量一致 |
-| `types/tools/mutate.py` | 检验自检本身：注入 31 种错误，确认每种都被查出 |
+| `types/tools/mutate.py` | 检验自检本身：注入 36 种错误，确认每种都被查出 |
 
 三个脚本是设计阶段的核对工具，不是产品代码；正式实现以规范为准。
 
@@ -163,7 +163,7 @@
 运行方法（在仓库根目录）：
 
 ```
-python3 docs/design/types/tools/convert.py docs/meta-logic-v9.8.md docs/design/language-samples-v3.md /tmp/out
+python3 docs/design/types/tools/convert.py docs/meta-logic-v9.9.md docs/design/language-samples-v3.md /tmp/out
 diff -r /tmp/out docs/design/types --exclude=tools
 python3 docs/design/types/tools/selfcheck.py docs/design/types/builtin.json docs/design/types/samples.json docs/design/types/goal.json --md docs/design/language-samples-v3.md
 python3 docs/design/types/tools/mutate.py docs/design/types docs/design/language-samples-v3.md

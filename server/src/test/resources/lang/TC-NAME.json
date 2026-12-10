@@ -2,7 +2,7 @@
   "format": "baton-cases/1",
   "group": "TC-NAME",
   "title": "名字与位置",
-  "spec_version": "9.8",
+  "spec_version": "9.9",
   "matrix": [
     {
       "row": "IDENT",
@@ -163,7 +163,7 @@
         "错误.#后为空",
         "错误.多个#",
         "错误.字段不合规则",
-        "错误.字段后接非校验段",
+        "错误.字段后接路径",
         "错误.未知关键字",
         "错误.类型部分不合法"
       ]
@@ -258,7 +258,9 @@
       "cells": [
         "正例.静态",
         "正例.草稿",
-        "错误.带序号"
+        "错误.带序号",
+        "正例.动态类型",
+        "错误.后接路径"
       ]
     },
     {
@@ -271,7 +273,11 @@
         "错误.$后为空",
         "错误.缺字段",
         "错误.参数标识符不合规则",
-        "错误.写成路径"
+        "错误.写成路径",
+        "正例.草稿",
+        "正例.动态类型",
+        "错误.字段不合规则",
+        "错误.两个$"
       ]
     }
   ],
@@ -1210,7 +1216,7 @@
       "id": "TC-NAME-069",
       "capability": "lex.def_position",
       "covers": [
-        "DEF.MEMBER/错误.字段后接非校验段"
+        "DEF.MEMBER/错误.字段后接路径"
       ],
       "title": "成员不能写路径",
       "input": "def/goal/effect@3#indicator/value_form",
@@ -2382,6 +2388,116 @@
       "input": "src/d1/1~5/x",
       "expect": {
         "error": "MATERIAL_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-150",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.SENTENCE/正例.动态类型"
+      ],
+      "title": "动态类型的定义句",
+      "input": "dyn/goal[r01]/scene_structure#定义句",
+      "expect": {
+        "ok": {
+          "type": {
+            "kind": "dynamic",
+            "stage": "goal",
+            "root": "r01",
+            "path": [
+              {
+                "field": "scene_structure"
+              }
+            ]
+          },
+          "member": {
+            "sentence": true
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-NAME-151",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.SENTENCE/错误.后接路径"
+      ],
+      "title": "定义句之后不能再有段",
+      "input": "def/goal/effect@3#定义句/x",
+      "expect": {
+        "error": "DEF_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-152",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.ARGUMENT/正例.草稿"
+      ],
+      "title": "草稿的传参（静态检查报错的位置）",
+      "input": "def/sample/param/milestone#tasks/传参$candidates",
+      "expect": {
+        "ok": {
+          "type": {
+            "kind": "static",
+            "name": "def/sample/param/milestone"
+          },
+          "member": {
+            "field": "tasks",
+            "argument": "candidates"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-NAME-153",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.ARGUMENT/正例.动态类型"
+      ],
+      "title": "动态类型的传参",
+      "input": "dyn/goal[r01]/scene_structure#detail/传参$x",
+      "expect": {
+        "ok": {
+          "type": {
+            "kind": "dynamic",
+            "stage": "goal",
+            "root": "r01",
+            "path": [
+              {
+                "field": "scene_structure"
+              }
+            ]
+          },
+          "member": {
+            "field": "detail",
+            "argument": "x"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-NAME-154",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.ARGUMENT/错误.字段不合规则"
+      ],
+      "title": "字段标识符含大写",
+      "input": "def/goal/effect@3#Indicator/传参$observables",
+      "expect": {
+        "error": "DEF_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-155",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.ARGUMENT/错误.两个$"
+      ],
+      "title": "参数前只有一个 $",
+      "input": "def/goal/effect@3#indicator/传参$$obs",
+      "expect": {
+        "error": "DEF_POSITION_INVALID"
       }
     }
   ]
