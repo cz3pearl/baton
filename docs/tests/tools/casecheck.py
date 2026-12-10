@@ -2,13 +2,15 @@
 """核对用例文件，并生成覆盖矩阵（设计阶段的核对工具，不是产品代码）。
 
 用法：
-  python3 casecheck.py <用例目录> --coverage <coverage.md> [--write] [--reference]
+  python3 casecheck.py <用例目录> --coverage <coverage.md> [--write] [--reference --samples <docs/design/types>]
 
 检查：
   1. 格式：外层的键、编号连续不重复、能力已登记、期望只有 ok 或 error 之一、错误码属于该能力；
   2. 覆盖矩阵：每个用例覆盖的格子都在矩阵里；矩阵的每个格子至少有一个用例（没有空格）；
   3. coverage.md 与用例文件一致（加 --write 时重新生成）；
-  4. 加 --reference 时，用参考实现运行全部用例，结果必须与期望完全一致。
+  4. 加 --reference 时，用参考实现运行全部用例，结果必须与期望完全一致；
+     句法能力的正例还要往返：由结果重新生成的文本与输入逐字相同；
+     另外，交换格式样例中的全部表达式、定义句、传参的值，都必须能被参考实现解析。
 """
 import glob
 import json
@@ -29,6 +31,14 @@ CAPABILITIES = {
     "lex.material_position": {"MATERIAL_POSITION_INVALID"},
     "lex.literal": {"TIME_POINT_INVALID", "TIME_SPAN_INVALID", "RELATIVE_TIME_INVALID", "NUMBER_INVALID",
                     "BOOLEAN_INVALID", "TEXT_INVALID", "SET_INVALID"},
+    "syntax.expression": {"EXPRESSION_INVALID"},
+    "syntax.template": {"TEMPLATE_INVALID"},
+    "syntax.template_display": {"TEMPLATE_INVALID", "SLOT_UNKNOWN"},
+    "syntax.arg_value": {"ARG_VALUE_INVALID"},
+    "syntax.expand_shorthand": {"SHORTHAND_INVALID"},
+    "model.roundtrip": {"FORMAT_UNSUPPORTED", "FORMAT_KEY_MISSING", "FORMAT_KEY_UNKNOWN", "FORMAT_VALUE_INVALID",
+                        "FORMAT_STRUCTURE_INVALID"},
+    "model.catalog_lookup": {"TYPE_INVALID", "TYPE_NOT_FOUND"},
 }
 TOP_KEYS = ["format", "group", "title", "spec_version", "matrix", "cases"]
 CASE_KEYS = ["id", "capability", "covers", "title", "input", "expect"]
@@ -115,19 +125,58 @@ def render_coverage(groups, all_cells):
     return "\n".join(lines)
 
 
-def run_reference(groups):
+def run_reference(groups, samples_dir):
     import reference_lex
+    import reference_syntax
+    import reference_model
+    reference_model.SAMPLES_DIR = samples_dir
+    impls = {"lex": reference_lex, "syntax": reference_syntax, "model": reference_model}
+    by_id = {c["id"]: c for g in groups for c in g["cases"]}
     failed = 0
     for g in groups:
         for case in g["cases"]:
-            if not case["capability"].startswith("lex."):
-                continue
-            got = reference_lex.run(case["capability"], case["input"])
-            if got != case["expect"]:
+            cap = case["capability"]
+            got = impls[cap.split(".")[0]].run(cap, case["input"])
+            exp = case["expect"]
+            if cap == "model.roundtrip" and "ok" in exp and "ok" in got:
+                src = case if exp["ok"]["text_of"] == "input" else by_id[exp["ok"]["text_of"]]
+                same = got["ok"]["text"] == reference_model.input_text(src["input"])
+            else:
+                same = got == exp
+            if same and "ok" in exp and cap in reference_syntax.GENERATORS:
+                same = reference_syntax.GENERATORS[cap](got["ok"]) == case["input"]
+                if not same:
+                    report(case["id"], "往返不成立：由结果重新生成的文本与输入不同")
+                    failed += 1
+                    continue
+            if not same:
                 failed += 1
-                report(case["id"], f"参考实现结果与期望不一致：期望 {json.dumps(case['expect'], ensure_ascii=False)}，"
-                                   f"参考实现 {json.dumps(got, ensure_ascii=False)}")
+                shown = got if cap != "model.roundtrip" or "error" in got else {"ok": "（写出的文本与期望不同）"}
+                report(case["id"], f"参考实现结果与期望不一致：期望 {json.dumps(exp, ensure_ascii=False)}，"
+                                   f"参考实现 {json.dumps(shown, ensure_ascii=False)}")
     return failed
+
+
+def check_samples(samples_dir):
+    """交换格式样例中的全部表达式、定义句、传参的值，都必须能解析，并且往返不变。"""
+    import reference_syntax as S
+    n = 0
+    for name in ("builtin.json", "samples.json", "goal.json"):
+        with open(os.path.join(samples_dir, name), encoding="utf-8") as fh:
+            pkg = json.load(fh)
+        for t in pkg["types"]:
+            items = [("syntax.template", t["sentence"])]
+            items += [("syntax.expression", c["content"]) for c in t.get("type_checks", []) if c["form"] == "表达式"]
+            for f in t["fields"]:
+                items += [("syntax.expression", c["content"]) for c in f.get("field_checks", [])
+                          if c["form"] == "表达式"]
+                items += [("syntax.arg_value", a["value"]) for a in f.get("arguments", [])]
+            for cap, text in items:
+                n += 1
+                r = S.run(cap, text)
+                if "error" in r or S.GENERATORS[cap](r["ok"]) != text:
+                    report(f"{name}:{t['identifier']}", f"{cap} 解析或往返失败：{text}")
+    return n
 
 
 def main():
@@ -146,8 +195,10 @@ def main():
     n_cells = sum(len(c) for c in all_cells.values())
     print(f"用例组 {len(groups)} 个，用例 {n_cases} 个，矩阵格子 {n_cells} 个")
     if "--reference" in args:
-        failed = run_reference(groups)
+        samples_dir = args[args.index("--samples") + 1]
+        failed = run_reference(groups, samples_dir)
         print(f"参考实现：{n_cases - failed} 个与期望一致，{failed} 个不一致")
+        print(f"交换格式样例：{check_samples(samples_dir)} 处表达式、定义句、传参的值全部核对")
     if problems:
         print("\n".join(problems))
         sys.exit(1)

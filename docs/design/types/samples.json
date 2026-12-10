@@ -1,6 +1,6 @@
 {
   "format": "baton-types/2",
-  "language_version": "9.4",
+  "language_version": "9.5",
   "package": "设计",
   "design": {
     "name": "语言样例集·构件样例",

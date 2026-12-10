@@ -1,0 +1,918 @@
+{
+  "format": "baton-cases/1",
+  "group": "TC-TMPL",
+  "title": "定义句",
+  "spec_version": "9.5",
+  "matrix": [
+    {
+      "row": "BASIC",
+      "spec": "三、1 定义句",
+      "title": "文字与槽位",
+      "cells": [
+        "正例.只有槽位",
+        "正例.文字和槽位",
+        "正例.文字开头和结尾",
+        "边界.相邻槽位",
+        "边界.文字含空格",
+        "错误.空定义句"
+      ]
+    },
+    {
+      "row": "SLOT",
+      "spec": "三、1 定义句：{字段标识符}；三、1 写法",
+      "title": "槽位",
+      "cells": [
+        "错误.空槽位",
+        "错误.参数",
+        "错误.路径",
+        "错误.大写",
+        "错误.缺右括号",
+        "错误.花括号内有空格"
+      ]
+    },
+    {
+      "row": "FRAGMENT",
+      "spec": "三、1 [片段 | 为空时的写法]；三、1 写法",
+      "title": "片段",
+      "cells": [
+        "正例.片段",
+        "正例.片段含多个槽位",
+        "正例.片段在开头",
+        "正例.相邻两个片段",
+        "正例.片段只有槽位",
+        "边界.为空时的写法含空格",
+        "错误.缺为空时的写法",
+        "错误.为空时的写法为空",
+        "错误.竖线两边缺空格",
+        "错误.竖线左边缺空格",
+        "错误.片段没有槽位",
+        "错误.为空时的写法含槽位",
+        "错误.片段嵌套",
+        "错误.缺右方括号",
+        "错误.多个竖线"
+      ]
+    },
+    {
+      "row": "CHARS",
+      "spec": "三、1 写法：文字中不能出现的符号",
+      "title": "文字中的符号",
+      "cells": [
+        "边界.中文括号",
+        "错误.文字含右花括号",
+        "错误.文字含方括号",
+        "错误.片段外的竖线",
+        "错误.多余右方括号"
+      ]
+    },
+    {
+      "row": "REAL",
+      "spec": "样例集与附录 A 中的定义句",
+      "title": "真实的定义句",
+      "cells": [
+        "正例.人",
+        "正例.复合类型定义"
+      ]
+    },
+    {
+      "row": "DISPLAY",
+      "spec": "计划 1.9 定义句按字段名显示",
+      "title": "按字段名显示",
+      "cells": [
+        "正例.槽位换成名称",
+        "正例.片段",
+        "正例.相邻槽位",
+        "错误.槽位没有对应字段",
+        "错误.定义句不合法"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "TC-TMPL-001",
+      "capability": "syntax.template",
+      "covers": [
+        "BASIC/正例.只有槽位"
+      ],
+      "title": "只有一个槽位",
+      "input": "{subject}",
+      "expect": {
+        "ok": {
+          "parts": [
+            {
+              "slot": "subject"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-TMPL-002",
+      "capability": "syntax.template",
+      "covers": [
+        "BASIC/正例.文字和槽位"
+      ],
+      "title": "槽位与文字交替",
+      "input": "{subject}以{value_form}衡量",
+      "expect": {
+        "ok": {
+          "parts": [
+            {
+              "slot": "subject"
+            },
+            {
+              "text": "以"
+            },
+            {
+              "slot": "value_form"
+            },
+            {
+              "text": "衡量"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-TMPL-003",
+      "capability": "syntax.template",
+      "covers": [
+        "BASIC/正例.文字开头和结尾"
+      ],
+      "title": "以文字开头、以文字结尾",
+      "input": "复核{metric}，复核值为{recheck}。",
+      "expect": {
+        "ok": {
+          "parts": [
+            {
+              "text": "复核"
+            },
+            {
+              "slot": "metric"
+            },
+            {
+              "text": "，复核值为"
+            },
+            {
+              "slot": "recheck"
+            },
+            {
+              "text": "。"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-TMPL-004",
+      "capability": "syntax.template",
+      "covers": [
+        "BASIC/边界.相邻槽位"
+      ],
+      "title": "两个槽位相连",
+      "input": "{a}{b}",
+      "expect": {
+        "ok": {
+          "parts": [
+            {
+              "slot": "a"
+            },
+            {
+              "slot": "b"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-TMPL-005",
+      "capability": "syntax.template",
+      "covers": [
+        "BASIC/边界.文字含空格"
+      ],
+      "title": "文字里的空格原样保留",
+      "input": "{a} 和 {b}",
+      "expect": {
+        "ok": {
+          "parts": [
+            {
+              "slot": "a"
+            },
+            {
+              "text": " 和 "
+            },
+            {
+              "slot": "b"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-TMPL-006",
+      "capability": "syntax.template",
+      "covers": [
+        "BASIC/错误.空定义句"
+      ],
+      "title": "空串",
+      "input": "",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-007",
+      "capability": "syntax.template",
+      "covers": [
+        "SLOT/错误.空槽位"
+      ],
+      "title": "花括号里为空",
+      "input": "{}",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-008",
+      "capability": "syntax.template",
+      "covers": [
+        "SLOT/错误.参数"
+      ],
+      "title": "槽位只写字段",
+      "input": "{$people}",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-009",
+      "capability": "syntax.template",
+      "covers": [
+        "SLOT/错误.路径"
+      ],
+      "title": "槽位不写路径",
+      "input": "{team.members}",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-010",
+      "capability": "syntax.template",
+      "covers": [
+        "SLOT/错误.大写"
+      ],
+      "title": "标识符含大写",
+      "input": "{Name}",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-011",
+      "capability": "syntax.template",
+      "covers": [
+        "SLOT/错误.缺右括号"
+      ],
+      "title": "缺右花括号",
+      "input": "{name",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-012",
+      "capability": "syntax.template",
+      "covers": [
+        "SLOT/错误.花括号内有空格"
+      ],
+      "title": "花括号内不留空格",
+      "input": "{ name }",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-013",
+      "capability": "syntax.template",
+      "covers": [
+        "FRAGMENT/正例.片段"
+      ],
+      "title": "可选字段放在片段里",
+      "input": "{name}[，{age}岁 | ，年龄不详]",
+      "expect": {
+        "ok": {
+          "parts": [
+            {
+              "slot": "name"
+            },
+            {
+              "fragment": [
+                {
+                  "text": "，"
+                },
+                {
+                  "slot": "age"
+                },
+                {
+                  "text": "岁"
+                }
+              ],
+              "empty": "，年龄不详"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-TMPL-014",
+      "capability": "syntax.template",
+      "covers": [
+        "FRAGMENT/正例.片段含多个槽位"
+      ],
+      "title": "片段里有两个槽位（是否允许由 S1 判断）",
+      "input": "[{a}和{b} | 都没有]",
+      "expect": {
+        "ok": {
+          "parts": [
+            {
+              "fragment": [
+                {
+                  "slot": "a"
+                },
+                {
+                  "text": "和"
+                },
+                {
+                  "slot": "b"
+                }
+              ],
+              "empty": "都没有"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-TMPL-015",
+      "capability": "syntax.template",
+      "covers": [
+        "FRAGMENT/正例.片段在开头"
+      ],
+      "title": "定义句以片段开头",
+      "input": "[备注：{note}， | 无备注，]{title}",
+      "expect": {
+        "ok": {
+          "parts": [
+            {
+              "fragment": [
+                {
+                  "text": "备注："
+                },
+                {
+                  "slot": "note"
+                },
+                {
+                  "text": "，"
+                }
+              ],
+              "empty": "无备注，"
+            },
+            {
+              "slot": "title"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-TMPL-016",
+      "capability": "syntax.template",
+      "covers": [
+        "FRAGMENT/正例.相邻两个片段"
+      ],
+      "title": "两个片段相连",
+      "input": "{a}[，{b} | ，无b][，{c} | ，无c]",
+      "expect": {
+        "ok": {
+          "parts": [
+            {
+              "slot": "a"
+            },
+            {
+              "fragment": [
+                {
+                  "text": "，"
+                },
+                {
+                  "slot": "b"
+                }
+              ],
+              "empty": "，无b"
+            },
+            {
+              "fragment": [
+                {
+                  "text": "，"
+                },
+                {
+                  "slot": "c"
+                }
+              ],
+              "empty": "，无c"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-TMPL-017",
+      "capability": "syntax.template",
+      "covers": [
+        "FRAGMENT/正例.片段只有槽位"
+      ],
+      "title": "片段里只有槽位",
+      "input": "[{a} | 无]",
+      "expect": {
+        "ok": {
+          "parts": [
+            {
+              "fragment": [
+                {
+                  "slot": "a"
+                }
+              ],
+              "empty": "无"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-TMPL-018",
+      "capability": "syntax.template",
+      "covers": [
+        "FRAGMENT/边界.为空时的写法含空格"
+      ],
+      "title": "为空时的写法里的空格是内容",
+      "input": "[{a} | 暂 无]",
+      "expect": {
+        "ok": {
+          "parts": [
+            {
+              "fragment": [
+                {
+                  "slot": "a"
+                }
+              ],
+              "empty": "暂 无"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-TMPL-019",
+      "capability": "syntax.template",
+      "covers": [
+        "FRAGMENT/错误.缺为空时的写法"
+      ],
+      "title": "片段要有为空时的写法",
+      "input": "[{a}]",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-020",
+      "capability": "syntax.template",
+      "covers": [
+        "FRAGMENT/错误.为空时的写法为空"
+      ],
+      "title": "为空时的写法不能为空",
+      "input": "[{a} | ]",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-021",
+      "capability": "syntax.template",
+      "covers": [
+        "FRAGMENT/错误.竖线两边缺空格"
+      ],
+      "title": "竖线两边各一个空格",
+      "input": "[{a}|无]",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-022",
+      "capability": "syntax.template",
+      "covers": [
+        "FRAGMENT/错误.竖线左边缺空格"
+      ],
+      "title": "竖线左边缺空格",
+      "input": "[{a}| 无]",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-023",
+      "capability": "syntax.template",
+      "covers": [
+        "FRAGMENT/错误.片段没有槽位"
+      ],
+      "title": "片段至少一个槽位",
+      "input": "[备注 | 无]",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-024",
+      "capability": "syntax.template",
+      "covers": [
+        "FRAGMENT/错误.为空时的写法含槽位"
+      ],
+      "title": "为空时的写法只有文字",
+      "input": "[{a} | {b}]",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-025",
+      "capability": "syntax.template",
+      "covers": [
+        "FRAGMENT/错误.片段嵌套"
+      ],
+      "title": "片段不能嵌套",
+      "input": "[{a}[{b} | x] | y]",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-026",
+      "capability": "syntax.template",
+      "covers": [
+        "FRAGMENT/错误.缺右方括号"
+      ],
+      "title": "缺右方括号",
+      "input": "[{a} | 无",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-027",
+      "capability": "syntax.template",
+      "covers": [
+        "FRAGMENT/错误.多个竖线"
+      ],
+      "title": "片段里只有一个竖线",
+      "input": "[{a} | 无 | 有]",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-028",
+      "capability": "syntax.template",
+      "covers": [
+        "CHARS/边界.中文括号"
+      ],
+      "title": "中文括号是普通文字",
+      "input": "{a}【注】",
+      "expect": {
+        "ok": {
+          "parts": [
+            {
+              "slot": "a"
+            },
+            {
+              "text": "【注】"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-TMPL-029",
+      "capability": "syntax.template",
+      "covers": [
+        "CHARS/错误.文字含右花括号"
+      ],
+      "title": "文字中不能有 }",
+      "input": "{a}}",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-030",
+      "capability": "syntax.template",
+      "covers": [
+        "CHARS/错误.文字含方括号"
+      ],
+      "title": "文字中的方括号会被当成片段",
+      "input": "{a}[注]",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-031",
+      "capability": "syntax.template",
+      "covers": [
+        "CHARS/错误.片段外的竖线"
+      ],
+      "title": "文字中不能有竖线",
+      "input": "{a} | {b}",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-032",
+      "capability": "syntax.template",
+      "covers": [
+        "CHARS/错误.多余右方括号"
+      ],
+      "title": "多一个右方括号",
+      "input": "{a}]",
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-TMPL-033",
+      "capability": "syntax.template",
+      "covers": [
+        "REAL/正例.人"
+      ],
+      "title": "样例 1“人”的定义句",
+      "input": "{name}[，{age}岁 | ，年龄不详][，身高{height}米 | ，身高不详][，生于{birthday} | ，生日不详]，是否会员：{is_member}[，账户余额{balance}元 | ，无账户][，昵称{nicknames} | ，没有昵称]。",
+      "expect": {
+        "ok": {
+          "parts": [
+            {
+              "slot": "name"
+            },
+            {
+              "fragment": [
+                {
+                  "text": "，"
+                },
+                {
+                  "slot": "age"
+                },
+                {
+                  "text": "岁"
+                }
+              ],
+              "empty": "，年龄不详"
+            },
+            {
+              "fragment": [
+                {
+                  "text": "，身高"
+                },
+                {
+                  "slot": "height"
+                },
+                {
+                  "text": "米"
+                }
+              ],
+              "empty": "，身高不详"
+            },
+            {
+              "fragment": [
+                {
+                  "text": "，生于"
+                },
+                {
+                  "slot": "birthday"
+                }
+              ],
+              "empty": "，生日不详"
+            },
+            {
+              "text": "，是否会员："
+            },
+            {
+              "slot": "is_member"
+            },
+            {
+              "fragment": [
+                {
+                  "text": "，账户余额"
+                },
+                {
+                  "slot": "balance"
+                },
+                {
+                  "text": "元"
+                }
+              ],
+              "empty": "，无账户"
+            },
+            {
+              "fragment": [
+                {
+                  "text": "，昵称"
+                },
+                {
+                  "slot": "nicknames"
+                }
+              ],
+              "empty": "，没有昵称"
+            },
+            {
+              "text": "。"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-TMPL-034",
+      "capability": "syntax.template",
+      "covers": [
+        "REAL/正例.复合类型定义"
+      ],
+      "title": "附录 A 复合类型定义的定义句",
+      "input": "{name}（{readable_name}），[说明：{description} | 无说明]，[参数为{params} | 无参数]，字段为{fields}，[类型校验为{type_checks} | 无类型校验]；定义句为“{sentence}”。",
+      "expect": {
+        "ok": {
+          "parts": [
+            {
+              "slot": "name"
+            },
+            {
+              "text": "（"
+            },
+            {
+              "slot": "readable_name"
+            },
+            {
+              "text": "），"
+            },
+            {
+              "fragment": [
+                {
+                  "text": "说明："
+                },
+                {
+                  "slot": "description"
+                }
+              ],
+              "empty": "无说明"
+            },
+            {
+              "text": "，"
+            },
+            {
+              "fragment": [
+                {
+                  "text": "参数为"
+                },
+                {
+                  "slot": "params"
+                }
+              ],
+              "empty": "无参数"
+            },
+            {
+              "text": "，字段为"
+            },
+            {
+              "slot": "fields"
+            },
+            {
+              "text": "，"
+            },
+            {
+              "fragment": [
+                {
+                  "text": "类型校验为"
+                },
+                {
+                  "slot": "type_checks"
+                }
+              ],
+              "empty": "无类型校验"
+            },
+            {
+              "text": "；定义句为“"
+            },
+            {
+              "slot": "sentence"
+            },
+            {
+              "text": "”。"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-TMPL-035",
+      "capability": "syntax.template_display",
+      "covers": [
+        "DISPLAY/正例.槽位换成名称"
+      ],
+      "title": "槽位显示为字段名称",
+      "input": {
+        "sentence": "{subject}以{value_form}衡量",
+        "names": {
+          "subject": "观察对象",
+          "value_form": "取值形式"
+        }
+      },
+      "expect": {
+        "ok": {
+          "text": "{观察对象}以{取值形式}衡量"
+        }
+      }
+    },
+    {
+      "id": "TC-TMPL-036",
+      "capability": "syntax.template_display",
+      "covers": [
+        "DISPLAY/正例.片段"
+      ],
+      "title": "片段里的槽位也换成名称",
+      "input": {
+        "sentence": "里程碑{milestone_name}，于{due}到期[，成本{cost}万元 | ，成本未定]",
+        "names": {
+          "milestone_name": "名称",
+          "due": "到期日",
+          "cost": "成本"
+        }
+      },
+      "expect": {
+        "ok": {
+          "text": "里程碑{名称}，于{到期日}到期[，成本{成本}万元 | ，成本未定]"
+        }
+      }
+    },
+    {
+      "id": "TC-TMPL-037",
+      "capability": "syntax.template_display",
+      "covers": [
+        "DISPLAY/正例.相邻槽位"
+      ],
+      "title": "相邻的槽位",
+      "input": {
+        "sentence": "{a}{b}",
+        "names": {
+          "a": "甲",
+          "b": "乙"
+        }
+      },
+      "expect": {
+        "ok": {
+          "text": "{甲}{乙}"
+        }
+      }
+    },
+    {
+      "id": "TC-TMPL-038",
+      "capability": "syntax.template_display",
+      "covers": [
+        "DISPLAY/错误.槽位没有对应字段"
+      ],
+      "title": "槽位找不到字段",
+      "input": {
+        "sentence": "{a}{b}",
+        "names": {
+          "a": "甲"
+        }
+      },
+      "expect": {
+        "error": "SLOT_UNKNOWN"
+      }
+    },
+    {
+      "id": "TC-TMPL-039",
+      "capability": "syntax.template_display",
+      "covers": [
+        "DISPLAY/错误.定义句不合法"
+      ],
+      "title": "定义句本身不合法",
+      "input": {
+        "sentence": "{a}}",
+        "names": {
+          "a": "甲"
+        }
+      },
+      "expect": {
+        "error": "TEMPLATE_INVALID"
+      }
+    }
+  ]
+}

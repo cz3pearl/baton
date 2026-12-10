@@ -1,0 +1,2625 @@
+{
+  "format": "baton-cases/1",
+  "group": "TC-EXPR",
+  "title": "表达式",
+  "spec_version": "9.5",
+  "matrix": [
+    {
+      "row": "BINARY",
+      "spec": "三、1 条件 = 值 运算 值",
+      "title": "条件：值 运算 值",
+      "cells": [
+        "正例.属于",
+        "正例.不属于",
+        "正例.等于",
+        "正例.不等于",
+        "正例.不低于",
+        "正例.不高于",
+        "错误.缺左值",
+        "错误.缺右值",
+        "错误.缺运算",
+        "错误.两个运算",
+        "错误.未知运算",
+        "错误.运算拆开",
+        "错误.连续两个值"
+      ]
+    },
+    {
+      "row": "EMPTY",
+      "spec": "三、1 条件 = {名字} 为空 | 不为空",
+      "title": "条件：为空、不为空",
+      "cells": [
+        "正例.为空",
+        "正例.不为空",
+        "正例.路径",
+        "正例.参数",
+        "错误.字面量为空",
+        "错误.缺名字",
+        "错误.为空写在前面",
+        "错误.为空后多余成分",
+        "错误.类型字面量为空"
+      ]
+    },
+    {
+      "row": "LITERAL",
+      "spec": "三、1 值 = 字面量；一、5",
+      "title": "值：字面量",
+      "cells": [
+        "正例.时点",
+        "正例.时点带时间",
+        "正例.时间段",
+        "正例.相对时间",
+        "正例.数值",
+        "正例.负数",
+        "正例.布尔",
+        "正例.文本",
+        "正例.文本含空格和括号",
+        "错误.字面量不是规范写法",
+        "错误.文本缺引号",
+        "错误.时间段缺空格"
+      ]
+    },
+    {
+      "row": "SET",
+      "spec": "三、1 集合；一、5",
+      "title": "值：集合",
+      "cells": [
+        "正例.文本集合",
+        "正例.数值集合",
+        "正例.单个元素",
+        "错误.空集合",
+        "错误.元素类型不同",
+        "错误.集合里有名字",
+        "错误.集合里有类型字面量",
+        "错误.逗号后缺空格"
+      ]
+    },
+    {
+      "row": "TYPE",
+      "spec": "三、1 值 = 类型字面量；一、5",
+      "title": "值：类型字面量",
+      "cells": [
+        "正例.内置",
+        "正例.静态带版本",
+        "正例.草稿不带版本",
+        "正例.在左边",
+        "正例.属于类型",
+        "错误.类型名不合法",
+        "错误.动态类型的身份",
+        "错误.内置带版本"
+      ]
+    },
+    {
+      "row": "NAME",
+      "spec": "三、1 值 = {名字(.下层字段)…}；三、1 写法",
+      "title": "值：名字",
+      "cells": [
+        "正例.字段",
+        "正例.参数",
+        "正例.字段路径",
+        "正例.参数路径",
+        "正例.多级路径",
+        "错误.空名字",
+        "错误.$后为空",
+        "错误.路径末尾点",
+        "错误.大写",
+        "错误.花括号内有空格",
+        "错误.花括号不配对",
+        "错误.$在路径中间",
+        "错误.用名称不用标识符"
+      ]
+    },
+    {
+      "row": "NOT",
+      "spec": "三、1 非 表达式",
+      "title": "非",
+      "cells": [
+        "正例.非条件",
+        "正例.非括号",
+        "正例.双重非",
+        "错误.非后缺表达式",
+        "错误.非后缺空格",
+        "错误.非在条件中间",
+        "错误.非在末尾"
+      ]
+    },
+    {
+      "row": "AND_OR",
+      "spec": "三、1 且、或",
+      "title": "且、或",
+      "cells": [
+        "正例.且",
+        "正例.或",
+        "正例.三项且",
+        "正例.三项或",
+        "错误.且缺右边",
+        "错误.且缺左边",
+        "错误.连写两个且",
+        "错误.或缺右边"
+      ]
+    },
+    {
+      "row": "PRECEDENCE",
+      "spec": "三、2 表达式：先非、再且、后或",
+      "title": "优先级",
+      "cells": [
+        "正例.且先于或_右",
+        "正例.且先于或_左",
+        "正例.非先于且",
+        "正例.非先于或",
+        "正例.括号改变优先级",
+        "正例.长链"
+      ]
+    },
+    {
+      "row": "GROUP",
+      "spec": "三、1 (表达式)；三、1 写法：括号按写法保留",
+      "title": "括号",
+      "cells": [
+        "正例.单个条件加括号",
+        "正例.多重括号",
+        "正例.嵌套括号",
+        "正例.同级括号保留",
+        "错误.缺右括号",
+        "错误.缺左括号",
+        "错误.空括号",
+        "错误.括号包住值",
+        "错误.多余右括号"
+      ]
+    },
+    {
+      "row": "SPACE",
+      "spec": "三、1 写法",
+      "title": "写法唯一：空格",
+      "cells": [
+        "错误.两个空格",
+        "错误.开头空格",
+        "错误.末尾空格",
+        "错误.左括号后有空格",
+        "错误.右括号前有空格",
+        "错误.运算两边缺空格",
+        "错误.非与括号之间缺空格",
+        "错误.制表符",
+        "错误.全角空格",
+        "错误.空表达式"
+      ]
+    },
+    {
+      "row": "REAL",
+      "spec": "样例集与附录 A 中的表达式",
+      "title": "真实的表达式",
+      "cells": [
+        "正例.日程类型校验4",
+        "正例.日程类型校验5",
+        "正例.字段定义的类型校验",
+        "正例.复核的类型校验"
+      ]
+    },
+    {
+      "row": "SHORTHAND",
+      "spec": "三、2 字段校验的简写；三、1 写法",
+      "title": "字段校验简写的展开",
+      "cells": [
+        "正例.名字",
+        "正例.集合",
+        "正例.否定的运算",
+        "错误.为空没有简写",
+        "错误.已是完整表达式",
+        "错误.缺值",
+        "错误.多个条件",
+        "错误.字段标识符不合法"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "TC-EXPR-001",
+      "capability": "syntax.expression",
+      "covers": [
+        "BINARY/正例.属于"
+      ],
+      "title": "属于集合",
+      "input": "{phase} 属于 {\"立项\", \"执行\"}",
+      "expect": {
+        "ok": {
+          "op": "属于",
+          "left": {
+            "name": [
+              "phase"
+            ]
+          },
+          "right": {
+            "literal": "set",
+            "value": {
+              "element_kind": "text",
+              "elements": [
+                {
+                  "value": "立项"
+                },
+                {
+                  "value": "执行"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-002",
+      "capability": "syntax.expression",
+      "covers": [
+        "BINARY/正例.不属于"
+      ],
+      "title": "不属于动态类型",
+      "input": "{current} 不属于 {target}",
+      "expect": {
+        "ok": {
+          "op": "不属于",
+          "left": {
+            "name": [
+              "current"
+            ]
+          },
+          "right": {
+            "name": [
+              "target"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-003",
+      "capability": "syntax.expression",
+      "covers": [
+        "BINARY/正例.等于"
+      ],
+      "title": "等于参数",
+      "input": "{sponsor} 等于 {$org}",
+      "expect": {
+        "ok": {
+          "op": "等于",
+          "left": {
+            "name": [
+              "sponsor"
+            ]
+          },
+          "right": {
+            "name": [
+              "$org"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-004",
+      "capability": "syntax.expression",
+      "covers": [
+        "BINARY/正例.不等于"
+      ],
+      "title": "不等于另一字段",
+      "input": "{deputies} 不等于 {leader}",
+      "expect": {
+        "ok": {
+          "op": "不等于",
+          "left": {
+            "name": [
+              "deputies"
+            ]
+          },
+          "right": {
+            "name": [
+              "leader"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-005",
+      "capability": "syntax.expression",
+      "covers": [
+        "BINARY/正例.不低于"
+      ],
+      "title": "不低于数值",
+      "input": "{budget} 不低于 0",
+      "expect": {
+        "ok": {
+          "op": "不低于",
+          "left": {
+            "name": [
+              "budget"
+            ]
+          },
+          "right": {
+            "literal": "number",
+            "value": {
+              "value": "0"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-006",
+      "capability": "syntax.expression",
+      "covers": [
+        "BINARY/正例.不高于"
+      ],
+      "title": "不高于参数",
+      "input": "{due} 不高于 {$deadline}",
+      "expect": {
+        "ok": {
+          "op": "不高于",
+          "left": {
+            "name": [
+              "due"
+            ]
+          },
+          "right": {
+            "name": [
+              "$deadline"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-007",
+      "capability": "syntax.expression",
+      "covers": [
+        "BINARY/错误.缺左值"
+      ],
+      "title": "运算前没有值",
+      "input": "等于 1",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-008",
+      "capability": "syntax.expression",
+      "covers": [
+        "BINARY/错误.缺右值"
+      ],
+      "title": "运算后没有值",
+      "input": "{a} 等于",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-009",
+      "capability": "syntax.expression",
+      "covers": [
+        "BINARY/错误.缺运算"
+      ],
+      "title": "只有一个值",
+      "input": "{a}",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-010",
+      "capability": "syntax.expression",
+      "covers": [
+        "BINARY/错误.两个运算"
+      ],
+      "title": "运算连写",
+      "input": "{a} 等于 不等于 1",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-011",
+      "capability": "syntax.expression",
+      "covers": [
+        "BINARY/错误.未知运算"
+      ],
+      "title": "没有“大于”这种运算",
+      "input": "{a} 大于 1",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-012",
+      "capability": "syntax.expression",
+      "covers": [
+        "BINARY/错误.运算拆开"
+      ],
+      "title": "“不等于”中间加了空格",
+      "input": "{a} 不 等于 1",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-013",
+      "capability": "syntax.expression",
+      "covers": [
+        "BINARY/错误.连续两个值"
+      ],
+      "title": "两个值之间没有运算",
+      "input": "{a} {b} 等于 1",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-014",
+      "capability": "syntax.expression",
+      "covers": [
+        "EMPTY/正例.为空"
+      ],
+      "title": "为空",
+      "input": "{budget} 为空",
+      "expect": {
+        "ok": {
+          "op": "为空",
+          "operand": {
+            "name": [
+              "budget"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-015",
+      "capability": "syntax.expression",
+      "covers": [
+        "EMPTY/正例.不为空"
+      ],
+      "title": "不为空",
+      "input": "{focus_tag} 不为空",
+      "expect": {
+        "ok": {
+          "op": "不为空",
+          "operand": {
+            "name": [
+              "focus_tag"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-016",
+      "capability": "syntax.expression",
+      "covers": [
+        "EMPTY/正例.路径"
+      ],
+      "title": "带路径",
+      "input": "{target.min_value} 为空",
+      "expect": {
+        "ok": {
+          "op": "为空",
+          "operand": {
+            "name": [
+              "target",
+              "min_value"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-017",
+      "capability": "syntax.expression",
+      "covers": [
+        "EMPTY/正例.参数"
+      ],
+      "title": "可选参数为空",
+      "input": "{$budget_cap} 为空",
+      "expect": {
+        "ok": {
+          "op": "为空",
+          "operand": {
+            "name": [
+              "$budget_cap"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-018",
+      "capability": "syntax.expression",
+      "covers": [
+        "EMPTY/错误.字面量为空"
+      ],
+      "title": "为空只用于名字",
+      "input": "\"a\" 为空",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-019",
+      "capability": "syntax.expression",
+      "covers": [
+        "EMPTY/错误.缺名字"
+      ],
+      "title": "只有“为空”",
+      "input": "为空",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-020",
+      "capability": "syntax.expression",
+      "covers": [
+        "EMPTY/错误.为空写在前面"
+      ],
+      "title": "“为空”写在名字前",
+      "input": "为空 {a}",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-021",
+      "capability": "syntax.expression",
+      "covers": [
+        "EMPTY/错误.为空后多余成分"
+      ],
+      "title": "“为空”后面还有值",
+      "input": "{a} 为空 {b}",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-022",
+      "capability": "syntax.expression",
+      "covers": [
+        "EMPTY/错误.类型字面量为空"
+      ],
+      "title": "类型字面量不能为空",
+      "input": "def/core/text 为空",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-023",
+      "capability": "syntax.expression",
+      "covers": [
+        "LITERAL/正例.时点"
+      ],
+      "title": "时点",
+      "input": "{start_at} 不低于 2026-01-01",
+      "expect": {
+        "ok": {
+          "op": "不低于",
+          "left": {
+            "name": [
+              "start_at"
+            ]
+          },
+          "right": {
+            "literal": "time_point",
+            "value": {
+              "date": "2026-01-01"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-024",
+      "capability": "syntax.expression",
+      "covers": [
+        "LITERAL/正例.时点带时间"
+      ],
+      "title": "带时间的时点",
+      "input": "{start_at} 不高于 2026-12-31 18:00",
+      "expect": {
+        "ok": {
+          "op": "不高于",
+          "left": {
+            "name": [
+              "start_at"
+            ]
+          },
+          "right": {
+            "literal": "time_point",
+            "value": {
+              "date": "2026-12-31",
+              "time": "18:00"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-025",
+      "capability": "syntax.expression",
+      "covers": [
+        "LITERAL/正例.时间段"
+      ],
+      "title": "时间段内部的空格不是词的分隔",
+      "input": "{end_at} 属于 2026-01-01 ~ 2027-12-31",
+      "expect": {
+        "ok": {
+          "op": "属于",
+          "left": {
+            "name": [
+              "end_at"
+            ]
+          },
+          "right": {
+            "literal": "time_span",
+            "value": {
+              "start": {
+                "date": "2026-01-01"
+              },
+              "end": {
+                "date": "2027-12-31"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-026",
+      "capability": "syntax.expression",
+      "covers": [
+        "LITERAL/正例.相对时间"
+      ],
+      "title": "相对时间",
+      "input": "{remind} 不高于 \"开始\" 后 7 天",
+      "expect": {
+        "ok": {
+          "op": "不高于",
+          "left": {
+            "name": [
+              "remind"
+            ]
+          },
+          "right": {
+            "literal": "relative_time",
+            "value": {
+              "event": "开始",
+              "direction": "后",
+              "amount": 7,
+              "unit": "天"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-027",
+      "capability": "syntax.expression",
+      "covers": [
+        "LITERAL/正例.数值"
+      ],
+      "title": "数值",
+      "input": "{age} 不高于 150",
+      "expect": {
+        "ok": {
+          "op": "不高于",
+          "left": {
+            "name": [
+              "age"
+            ]
+          },
+          "right": {
+            "literal": "number",
+            "value": {
+              "value": "150"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-028",
+      "capability": "syntax.expression",
+      "covers": [
+        "LITERAL/正例.负数"
+      ],
+      "title": "负数",
+      "input": "{balance} 不低于 -1000",
+      "expect": {
+        "ok": {
+          "op": "不低于",
+          "left": {
+            "name": [
+              "balance"
+            ]
+          },
+          "right": {
+            "literal": "number",
+            "value": {
+              "value": "-1000"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-029",
+      "capability": "syntax.expression",
+      "covers": [
+        "LITERAL/正例.布尔"
+      ],
+      "title": "布尔",
+      "input": "{all_day} 等于 否",
+      "expect": {
+        "ok": {
+          "op": "等于",
+          "left": {
+            "name": [
+              "all_day"
+            ]
+          },
+          "right": {
+            "literal": "boolean",
+            "value": {
+              "value": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-030",
+      "capability": "syntax.expression",
+      "covers": [
+        "LITERAL/正例.文本"
+      ],
+      "title": "文本",
+      "input": "{phase} 等于 \"立项\"",
+      "expect": {
+        "ok": {
+          "op": "等于",
+          "left": {
+            "name": [
+              "phase"
+            ]
+          },
+          "right": {
+            "literal": "text",
+            "value": {
+              "value": "立项"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-031",
+      "capability": "syntax.expression",
+      "covers": [
+        "LITERAL/正例.文本含空格和括号"
+      ],
+      "title": "引号内的空格和括号是文字",
+      "input": "{note} 等于 \"见 (附件) 第 2 页\"",
+      "expect": {
+        "ok": {
+          "op": "等于",
+          "left": {
+            "name": [
+              "note"
+            ]
+          },
+          "right": {
+            "literal": "text",
+            "value": {
+              "value": "见 (附件) 第 2 页"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-032",
+      "capability": "syntax.expression",
+      "covers": [
+        "LITERAL/错误.字面量不是规范写法"
+      ],
+      "title": "数值末尾多了 0",
+      "input": "{budget} 不低于 0.50",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-033",
+      "capability": "syntax.expression",
+      "covers": [
+        "LITERAL/错误.文本缺引号"
+      ],
+      "title": "文本没加引号",
+      "input": "{phase} 等于 立项",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-034",
+      "capability": "syntax.expression",
+      "covers": [
+        "LITERAL/错误.时间段缺空格"
+      ],
+      "title": "时间段的 ~ 两边缺空格",
+      "input": "{end_at} 属于 2026-01-01~2027-12-31",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-035",
+      "capability": "syntax.expression",
+      "covers": [
+        "SET/正例.文本集合"
+      ],
+      "title": "文本集合",
+      "input": "{tags} 属于 {\"研发\", \"产品\"}",
+      "expect": {
+        "ok": {
+          "op": "属于",
+          "left": {
+            "name": [
+              "tags"
+            ]
+          },
+          "right": {
+            "literal": "set",
+            "value": {
+              "element_kind": "text",
+              "elements": [
+                {
+                  "value": "研发"
+                },
+                {
+                  "value": "产品"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-036",
+      "capability": "syntax.expression",
+      "covers": [
+        "SET/正例.数值集合"
+      ],
+      "title": "数值集合",
+      "input": "{level} 属于 {1, 2, 3}",
+      "expect": {
+        "ok": {
+          "op": "属于",
+          "left": {
+            "name": [
+              "level"
+            ]
+          },
+          "right": {
+            "literal": "set",
+            "value": {
+              "element_kind": "number",
+              "elements": [
+                {
+                  "value": "1"
+                },
+                {
+                  "value": "2"
+                },
+                {
+                  "value": "3"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-037",
+      "capability": "syntax.expression",
+      "covers": [
+        "SET/正例.单个元素"
+      ],
+      "title": "只有一个元素",
+      "input": "{phase} 属于 {\"立项\"}",
+      "expect": {
+        "ok": {
+          "op": "属于",
+          "left": {
+            "name": [
+              "phase"
+            ]
+          },
+          "right": {
+            "literal": "set",
+            "value": {
+              "element_kind": "text",
+              "elements": [
+                {
+                  "value": "立项"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-038",
+      "capability": "syntax.expression",
+      "covers": [
+        "SET/错误.空集合"
+      ],
+      "title": "空集合",
+      "input": "{phase} 属于 {}",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-039",
+      "capability": "syntax.expression",
+      "covers": [
+        "SET/错误.元素类型不同"
+      ],
+      "title": "文本和数值混在一起",
+      "input": "{x} 属于 {\"a\", 1}",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-040",
+      "capability": "syntax.expression",
+      "covers": [
+        "SET/错误.集合里有名字"
+      ],
+      "title": "集合里只放字面量",
+      "input": "{x} 属于 {{a}, {b}}",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-041",
+      "capability": "syntax.expression",
+      "covers": [
+        "SET/错误.集合里有类型字面量"
+      ],
+      "title": "类型字面量不能放进集合",
+      "input": "{x} 属于 {def/core/text}",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-042",
+      "capability": "syntax.expression",
+      "covers": [
+        "SET/错误.逗号后缺空格"
+      ],
+      "title": "元素之间用逗号加一个空格",
+      "input": "{x} 属于 {\"a\",\"b\"}",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-043",
+      "capability": "syntax.expression",
+      "covers": [
+        "TYPE/正例.内置"
+      ],
+      "title": "内置类型",
+      "input": "{value_form.base} 不等于 def/core/boolean",
+      "expect": {
+        "ok": {
+          "op": "不等于",
+          "left": {
+            "name": [
+              "value_form",
+              "base"
+            ]
+          },
+          "right": {
+            "type": {
+              "kind": "builtin",
+              "name": "def/core/boolean"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-044",
+      "capability": "syntax.expression",
+      "covers": [
+        "TYPE/正例.静态带版本"
+      ],
+      "title": "已定稿的版本",
+      "input": "{x} 等于 def/goal/effect@3",
+      "expect": {
+        "ok": {
+          "op": "等于",
+          "left": {
+            "name": [
+              "x"
+            ]
+          },
+          "right": {
+            "type": {
+              "kind": "static",
+              "name": "def/goal/effect",
+              "version": 3
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-045",
+      "capability": "syntax.expression",
+      "covers": [
+        "TYPE/正例.草稿不带版本"
+      ],
+      "title": "同一设计内的草稿",
+      "input": "{x} 等于 def/sample/basic/person",
+      "expect": {
+        "ok": {
+          "op": "等于",
+          "left": {
+            "name": [
+              "x"
+            ]
+          },
+          "right": {
+            "type": {
+              "kind": "static",
+              "name": "def/sample/basic/person"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-046",
+      "capability": "syntax.expression",
+      "covers": [
+        "TYPE/正例.在左边"
+      ],
+      "title": "类型字面量写在左边（句法允许，是否合理由 S12 判断）",
+      "input": "def/core/number 等于 {value_form.base}",
+      "expect": {
+        "ok": {
+          "op": "等于",
+          "left": {
+            "type": {
+              "kind": "builtin",
+              "name": "def/core/number"
+            }
+          },
+          "right": {
+            "name": [
+              "value_form",
+              "base"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-047",
+      "capability": "syntax.expression",
+      "covers": [
+        "TYPE/正例.属于类型"
+      ],
+      "title": "属于一个类型",
+      "input": "{amount} 属于 def/core/number",
+      "expect": {
+        "ok": {
+          "op": "属于",
+          "left": {
+            "name": [
+              "amount"
+            ]
+          },
+          "right": {
+            "type": {
+              "kind": "builtin",
+              "name": "def/core/number"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-048",
+      "capability": "syntax.expression",
+      "covers": [
+        "TYPE/错误.类型名不合法"
+      ],
+      "title": "缺少命名空间",
+      "input": "{x} 等于 def/effect",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-049",
+      "capability": "syntax.expression",
+      "covers": [
+        "TYPE/错误.动态类型的身份"
+      ],
+      "title": "表达式里不写 dyn/ 身份",
+      "input": "{x} 等于 dyn/goal[r01]/scene_structure",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-050",
+      "capability": "syntax.expression",
+      "covers": [
+        "TYPE/错误.内置带版本"
+      ],
+      "title": "内置类型没有版本",
+      "input": "{x} 等于 def/core/text@1",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-051",
+      "capability": "syntax.expression",
+      "covers": [
+        "NAME/正例.字段"
+      ],
+      "title": "字段",
+      "input": "{owner_org} 等于 \"总部\"",
+      "expect": {
+        "ok": {
+          "op": "等于",
+          "left": {
+            "name": [
+              "owner_org"
+            ]
+          },
+          "right": {
+            "literal": "text",
+            "value": {
+              "value": "总部"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-052",
+      "capability": "syntax.expression",
+      "covers": [
+        "NAME/正例.参数"
+      ],
+      "title": "参数",
+      "input": "{$deadline} 不低于 2026-01-01",
+      "expect": {
+        "ok": {
+          "op": "不低于",
+          "left": {
+            "name": [
+              "$deadline"
+            ]
+          },
+          "right": {
+            "literal": "time_point",
+            "value": {
+              "date": "2026-01-01"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-053",
+      "capability": "syntax.expression",
+      "covers": [
+        "NAME/正例.字段路径"
+      ],
+      "title": "字段的子字段",
+      "input": "{team.members} 不为空",
+      "expect": {
+        "ok": {
+          "op": "不为空",
+          "operand": {
+            "name": [
+              "team",
+              "members"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-054",
+      "capability": "syntax.expression",
+      "covers": [
+        "NAME/正例.参数路径"
+      ],
+      "title": "参数的子字段",
+      "input": "{$project.budget} 不低于 0",
+      "expect": {
+        "ok": {
+          "op": "不低于",
+          "left": {
+            "name": [
+              "$project",
+              "budget"
+            ]
+          },
+          "right": {
+            "literal": "number",
+            "value": {
+              "value": "0"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-055",
+      "capability": "syntax.expression",
+      "covers": [
+        "NAME/正例.多级路径"
+      ],
+      "title": "三段路径",
+      "input": "{indicator.value_form.base} 等于 def/core/number",
+      "expect": {
+        "ok": {
+          "op": "等于",
+          "left": {
+            "name": [
+              "indicator",
+              "value_form",
+              "base"
+            ]
+          },
+          "right": {
+            "type": {
+              "kind": "builtin",
+              "name": "def/core/number"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-056",
+      "capability": "syntax.expression",
+      "covers": [
+        "NAME/错误.空名字"
+      ],
+      "title": "花括号里为空",
+      "input": "{} 为空",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-057",
+      "capability": "syntax.expression",
+      "covers": [
+        "NAME/错误.$后为空"
+      ],
+      "title": "$ 后没有标识符",
+      "input": "{$} 为空",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-058",
+      "capability": "syntax.expression",
+      "covers": [
+        "NAME/错误.路径末尾点"
+      ],
+      "title": "末尾多一个点",
+      "input": "{team.} 为空",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-059",
+      "capability": "syntax.expression",
+      "covers": [
+        "NAME/错误.大写"
+      ],
+      "title": "标识符含大写",
+      "input": "{Team} 为空",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-060",
+      "capability": "syntax.expression",
+      "covers": [
+        "NAME/错误.花括号内有空格"
+      ],
+      "title": "花括号内不留空格",
+      "input": "{ team } 为空",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-061",
+      "capability": "syntax.expression",
+      "covers": [
+        "NAME/错误.花括号不配对"
+      ],
+      "title": "缺右花括号",
+      "input": "{team 为空",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-062",
+      "capability": "syntax.expression",
+      "covers": [
+        "NAME/错误.$在路径中间"
+      ],
+      "title": "$ 只能在名字开头",
+      "input": "{team.$x} 为空",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-063",
+      "capability": "syntax.expression",
+      "covers": [
+        "NAME/错误.用名称不用标识符"
+      ],
+      "title": "机器指代一律用标识符",
+      "input": "{团队} 为空",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-064",
+      "capability": "syntax.expression",
+      "covers": [
+        "NOT/正例.非条件"
+      ],
+      "title": "非一个条件",
+      "input": "非 {a} 为空",
+      "expect": {
+        "ok": {
+          "not": {
+            "op": "为空",
+            "operand": {
+              "name": [
+                "a"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-065",
+      "capability": "syntax.expression",
+      "covers": [
+        "NOT/正例.非括号"
+      ],
+      "title": "非一个括号",
+      "input": "非 ({phase} 等于 \"收尾\" 且 {focus_tag} 不为空)",
+      "expect": {
+        "ok": {
+          "not": {
+            "group": {
+              "and": [
+                {
+                  "op": "等于",
+                  "left": {
+                    "name": [
+                      "phase"
+                    ]
+                  },
+                  "right": {
+                    "literal": "text",
+                    "value": {
+                      "value": "收尾"
+                    }
+                  }
+                },
+                {
+                  "op": "不为空",
+                  "operand": {
+                    "name": [
+                      "focus_tag"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-066",
+      "capability": "syntax.expression",
+      "covers": [
+        "NOT/正例.双重非"
+      ],
+      "title": "非 非",
+      "input": "非 非 {a} 为空",
+      "expect": {
+        "ok": {
+          "not": {
+            "not": {
+              "op": "为空",
+              "operand": {
+                "name": [
+                  "a"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-067",
+      "capability": "syntax.expression",
+      "covers": [
+        "NOT/错误.非后缺表达式"
+      ],
+      "title": "只有“非”",
+      "input": "非",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-068",
+      "capability": "syntax.expression",
+      "covers": [
+        "NOT/错误.非后缺空格"
+      ],
+      "title": "“非”后面缺空格",
+      "input": "非{a} 为空",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-069",
+      "capability": "syntax.expression",
+      "covers": [
+        "NOT/错误.非在条件中间"
+      ],
+      "title": "“非”不能放在运算前",
+      "input": "{a} 非 为空",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-070",
+      "capability": "syntax.expression",
+      "covers": [
+        "NOT/错误.非在末尾"
+      ],
+      "title": "“非”放在最后",
+      "input": "{a} 为空 非",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-071",
+      "capability": "syntax.expression",
+      "covers": [
+        "AND_OR/正例.且"
+      ],
+      "title": "两个条件且",
+      "input": "{a} 为空 且 {b} 为空",
+      "expect": {
+        "ok": {
+          "and": [
+            {
+              "op": "为空",
+              "operand": {
+                "name": [
+                  "a"
+                ]
+              }
+            },
+            {
+              "op": "为空",
+              "operand": {
+                "name": [
+                  "b"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-072",
+      "capability": "syntax.expression",
+      "covers": [
+        "AND_OR/正例.或"
+      ],
+      "title": "两个条件或",
+      "input": "{a} 为空 或 {b} 为空",
+      "expect": {
+        "ok": {
+          "or": [
+            {
+              "op": "为空",
+              "operand": {
+                "name": [
+                  "a"
+                ]
+              }
+            },
+            {
+              "op": "为空",
+              "operand": {
+                "name": [
+                  "b"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-073",
+      "capability": "syntax.expression",
+      "covers": [
+        "AND_OR/正例.三项且"
+      ],
+      "title": "连写的且合成一个结点",
+      "input": "{a} 为空 且 {b} 为空 且 {c} 为空",
+      "expect": {
+        "ok": {
+          "and": [
+            {
+              "op": "为空",
+              "operand": {
+                "name": [
+                  "a"
+                ]
+              }
+            },
+            {
+              "op": "为空",
+              "operand": {
+                "name": [
+                  "b"
+                ]
+              }
+            },
+            {
+              "op": "为空",
+              "operand": {
+                "name": [
+                  "c"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-074",
+      "capability": "syntax.expression",
+      "covers": [
+        "AND_OR/正例.三项或"
+      ],
+      "title": "连写的或合成一个结点",
+      "input": "{a} 为空 或 {b} 为空 或 {c} 为空",
+      "expect": {
+        "ok": {
+          "or": [
+            {
+              "op": "为空",
+              "operand": {
+                "name": [
+                  "a"
+                ]
+              }
+            },
+            {
+              "op": "为空",
+              "operand": {
+                "name": [
+                  "b"
+                ]
+              }
+            },
+            {
+              "op": "为空",
+              "operand": {
+                "name": [
+                  "c"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-075",
+      "capability": "syntax.expression",
+      "covers": [
+        "AND_OR/错误.且缺右边"
+      ],
+      "title": "“且”后面没有条件",
+      "input": "{a} 为空 且",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-076",
+      "capability": "syntax.expression",
+      "covers": [
+        "AND_OR/错误.且缺左边"
+      ],
+      "title": "“且”前面没有条件",
+      "input": "且 {a} 为空",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-077",
+      "capability": "syntax.expression",
+      "covers": [
+        "AND_OR/错误.连写两个且"
+      ],
+      "title": "两个“且”相连",
+      "input": "{a} 为空 且 且 {b} 为空",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-078",
+      "capability": "syntax.expression",
+      "covers": [
+        "AND_OR/错误.或缺右边"
+      ],
+      "title": "“或”后面没有条件",
+      "input": "{a} 为空 或",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-079",
+      "capability": "syntax.expression",
+      "covers": [
+        "PRECEDENCE/正例.且先于或_右"
+      ],
+      "title": "a 或 (b 且 c)",
+      "input": "{a} 为空 或 {b} 为空 且 {c} 为空",
+      "expect": {
+        "ok": {
+          "or": [
+            {
+              "op": "为空",
+              "operand": {
+                "name": [
+                  "a"
+                ]
+              }
+            },
+            {
+              "and": [
+                {
+                  "op": "为空",
+                  "operand": {
+                    "name": [
+                      "b"
+                    ]
+                  }
+                },
+                {
+                  "op": "为空",
+                  "operand": {
+                    "name": [
+                      "c"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-080",
+      "capability": "syntax.expression",
+      "covers": [
+        "PRECEDENCE/正例.且先于或_左"
+      ],
+      "title": "(a 且 b) 或 c",
+      "input": "{a} 为空 且 {b} 为空 或 {c} 为空",
+      "expect": {
+        "ok": {
+          "or": [
+            {
+              "and": [
+                {
+                  "op": "为空",
+                  "operand": {
+                    "name": [
+                      "a"
+                    ]
+                  }
+                },
+                {
+                  "op": "为空",
+                  "operand": {
+                    "name": [
+                      "b"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "op": "为空",
+              "operand": {
+                "name": [
+                  "c"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-081",
+      "capability": "syntax.expression",
+      "covers": [
+        "PRECEDENCE/正例.非先于且"
+      ],
+      "title": "(非 a) 且 b",
+      "input": "非 {a} 为空 且 {b} 为空",
+      "expect": {
+        "ok": {
+          "and": [
+            {
+              "not": {
+                "op": "为空",
+                "operand": {
+                  "name": [
+                    "a"
+                  ]
+                }
+              }
+            },
+            {
+              "op": "为空",
+              "operand": {
+                "name": [
+                  "b"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-082",
+      "capability": "syntax.expression",
+      "covers": [
+        "PRECEDENCE/正例.非先于或"
+      ],
+      "title": "(非 a) 或 b",
+      "input": "非 {a} 为空 或 {b} 为空",
+      "expect": {
+        "ok": {
+          "or": [
+            {
+              "not": {
+                "op": "为空",
+                "operand": {
+                  "name": [
+                    "a"
+                  ]
+                }
+              }
+            },
+            {
+              "op": "为空",
+              "operand": {
+                "name": [
+                  "b"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-083",
+      "capability": "syntax.expression",
+      "covers": [
+        "PRECEDENCE/正例.括号改变优先级"
+      ],
+      "title": "括号里的或先算",
+      "input": "({a} 为空 或 {b} 为空) 且 {c} 为空",
+      "expect": {
+        "ok": {
+          "and": [
+            {
+              "group": {
+                "or": [
+                  {
+                    "op": "为空",
+                    "operand": {
+                      "name": [
+                        "a"
+                      ]
+                    }
+                  },
+                  {
+                    "op": "为空",
+                    "operand": {
+                      "name": [
+                        "b"
+                      ]
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "op": "为空",
+              "operand": {
+                "name": [
+                  "c"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-084",
+      "capability": "syntax.expression",
+      "covers": [
+        "PRECEDENCE/正例.长链"
+      ],
+      "title": "(a 且 b) 或 (c 且 d)",
+      "input": "{a} 为空 且 {b} 为空 或 {c} 为空 且 {d} 为空",
+      "expect": {
+        "ok": {
+          "or": [
+            {
+              "and": [
+                {
+                  "op": "为空",
+                  "operand": {
+                    "name": [
+                      "a"
+                    ]
+                  }
+                },
+                {
+                  "op": "为空",
+                  "operand": {
+                    "name": [
+                      "b"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "and": [
+                {
+                  "op": "为空",
+                  "operand": {
+                    "name": [
+                      "c"
+                    ]
+                  }
+                },
+                {
+                  "op": "为空",
+                  "operand": {
+                    "name": [
+                      "d"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-085",
+      "capability": "syntax.expression",
+      "covers": [
+        "GROUP/正例.单个条件加括号"
+      ],
+      "title": "多写的括号原样保留",
+      "input": "({start_at} 等于 {end_at})",
+      "expect": {
+        "ok": {
+          "group": {
+            "op": "等于",
+            "left": {
+              "name": [
+                "start_at"
+              ]
+            },
+            "right": {
+              "name": [
+                "end_at"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-086",
+      "capability": "syntax.expression",
+      "covers": [
+        "GROUP/正例.多重括号"
+      ],
+      "title": "两层括号",
+      "input": "(({a} 为空))",
+      "expect": {
+        "ok": {
+          "group": {
+            "group": {
+              "op": "为空",
+              "operand": {
+                "name": [
+                  "a"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-087",
+      "capability": "syntax.expression",
+      "covers": [
+        "GROUP/正例.嵌套括号"
+      ],
+      "title": "括号里再有括号",
+      "input": "({a} 为空 且 ({b} 为空 或 {c} 为空))",
+      "expect": {
+        "ok": {
+          "group": {
+            "and": [
+              {
+                "op": "为空",
+                "operand": {
+                  "name": [
+                    "a"
+                  ]
+                }
+              },
+              {
+                "group": {
+                  "or": [
+                    {
+                      "op": "为空",
+                      "operand": {
+                        "name": [
+                          "b"
+                        ]
+                      }
+                    },
+                    {
+                      "op": "为空",
+                      "operand": {
+                        "name": [
+                          "c"
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-088",
+      "capability": "syntax.expression",
+      "covers": [
+        "GROUP/正例.同级括号保留"
+      ],
+      "title": "括号里的且不与外面的且合并",
+      "input": "({a} 为空 且 {b} 为空) 且 {c} 为空",
+      "expect": {
+        "ok": {
+          "and": [
+            {
+              "group": {
+                "and": [
+                  {
+                    "op": "为空",
+                    "operand": {
+                      "name": [
+                        "a"
+                      ]
+                    }
+                  },
+                  {
+                    "op": "为空",
+                    "operand": {
+                      "name": [
+                        "b"
+                      ]
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "op": "为空",
+              "operand": {
+                "name": [
+                  "c"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-089",
+      "capability": "syntax.expression",
+      "covers": [
+        "GROUP/错误.缺右括号"
+      ],
+      "title": "缺右括号",
+      "input": "({a} 为空",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-090",
+      "capability": "syntax.expression",
+      "covers": [
+        "GROUP/错误.缺左括号"
+      ],
+      "title": "缺左括号",
+      "input": "{a} 为空)",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-091",
+      "capability": "syntax.expression",
+      "covers": [
+        "GROUP/错误.空括号"
+      ],
+      "title": "括号里为空",
+      "input": "()",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-092",
+      "capability": "syntax.expression",
+      "covers": [
+        "GROUP/错误.括号包住值"
+      ],
+      "title": "括号只能包住表达式",
+      "input": "({a}) 为空",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-093",
+      "capability": "syntax.expression",
+      "covers": [
+        "GROUP/错误.多余右括号"
+      ],
+      "title": "多一个右括号",
+      "input": "({a} 为空))",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-094",
+      "capability": "syntax.expression",
+      "covers": [
+        "SPACE/错误.两个空格"
+      ],
+      "title": "词之间两个空格",
+      "input": "{a}  为空",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-095",
+      "capability": "syntax.expression",
+      "covers": [
+        "SPACE/错误.开头空格"
+      ],
+      "title": "开头有空格",
+      "input": " {a} 为空",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-096",
+      "capability": "syntax.expression",
+      "covers": [
+        "SPACE/错误.末尾空格"
+      ],
+      "title": "末尾有空格",
+      "input": "{a} 为空 ",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-097",
+      "capability": "syntax.expression",
+      "covers": [
+        "SPACE/错误.左括号后有空格"
+      ],
+      "title": "左括号之后不留空格",
+      "input": "( {a} 为空)",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-098",
+      "capability": "syntax.expression",
+      "covers": [
+        "SPACE/错误.右括号前有空格"
+      ],
+      "title": "右括号之前不留空格",
+      "input": "({a} 为空 )",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-099",
+      "capability": "syntax.expression",
+      "covers": [
+        "SPACE/错误.运算两边缺空格"
+      ],
+      "title": "运算两边没有空格",
+      "input": "{a}等于1",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-100",
+      "capability": "syntax.expression",
+      "covers": [
+        "SPACE/错误.非与括号之间缺空格"
+      ],
+      "title": "“非”与括号之间要一个空格",
+      "input": "非({a} 为空)",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-101",
+      "capability": "syntax.expression",
+      "covers": [
+        "SPACE/错误.制表符"
+      ],
+      "title": "用制表符分隔",
+      "input": "{a}\t为空",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-102",
+      "capability": "syntax.expression",
+      "covers": [
+        "SPACE/错误.全角空格"
+      ],
+      "title": "用全角空格分隔",
+      "input": "{a}　为空",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-103",
+      "capability": "syntax.expression",
+      "covers": [
+        "SPACE/错误.空表达式"
+      ],
+      "title": "空串",
+      "input": "",
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-104",
+      "capability": "syntax.expression",
+      "covers": [
+        "REAL/正例.日程类型校验4"
+      ],
+      "title": "日程的类型校验 4",
+      "input": "{start_at} 不低于 2026-01-01 且 {end_at} 属于 2026-01-01 ~ 2027-12-31",
+      "expect": {
+        "ok": {
+          "and": [
+            {
+              "op": "不低于",
+              "left": {
+                "name": [
+                  "start_at"
+                ]
+              },
+              "right": {
+                "literal": "time_point",
+                "value": {
+                  "date": "2026-01-01"
+                }
+              }
+            },
+            {
+              "op": "属于",
+              "left": {
+                "name": [
+                  "end_at"
+                ]
+              },
+              "right": {
+                "literal": "time_span",
+                "value": {
+                  "start": {
+                    "date": "2026-01-01"
+                  },
+                  "end": {
+                    "date": "2027-12-31"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-105",
+      "capability": "syntax.expression",
+      "covers": [
+        "REAL/正例.日程类型校验5"
+      ],
+      "title": "日程的类型校验 5",
+      "input": "{remind} 为空 或 {remind} 不高于 \"开始\" 后 7 天",
+      "expect": {
+        "ok": {
+          "or": [
+            {
+              "op": "为空",
+              "operand": {
+                "name": [
+                  "remind"
+                ]
+              }
+            },
+            {
+              "op": "不高于",
+              "left": {
+                "name": [
+                  "remind"
+                ]
+              },
+              "right": {
+                "literal": "relative_time",
+                "value": {
+                  "event": "开始",
+                  "direction": "后",
+                  "amount": 7,
+                  "unit": "天"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-106",
+      "capability": "syntax.expression",
+      "covers": [
+        "REAL/正例.字段定义的类型校验"
+      ],
+      "title": "附录 A 字段定义的类型校验",
+      "input": "({quantity} 等于 \"列表\" 且 {list_spec} 不为空) 或 ({quantity} 不等于 \"列表\" 且 {list_spec} 为空)",
+      "expect": {
+        "ok": {
+          "or": [
+            {
+              "group": {
+                "and": [
+                  {
+                    "op": "等于",
+                    "left": {
+                      "name": [
+                        "quantity"
+                      ]
+                    },
+                    "right": {
+                      "literal": "text",
+                      "value": {
+                        "value": "列表"
+                      }
+                    }
+                  },
+                  {
+                    "op": "不为空",
+                    "operand": {
+                      "name": [
+                        "list_spec"
+                      ]
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "group": {
+                "and": [
+                  {
+                    "op": "不等于",
+                    "left": {
+                      "name": [
+                        "quantity"
+                      ]
+                    },
+                    "right": {
+                      "literal": "text",
+                      "value": {
+                        "value": "列表"
+                      }
+                    }
+                  },
+                  {
+                    "op": "为空",
+                    "operand": {
+                      "name": [
+                        "list_spec"
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-107",
+      "capability": "syntax.expression",
+      "covers": [
+        "REAL/正例.复核的类型校验"
+      ],
+      "title": "复核的类型校验：带路径的名字",
+      "input": "{consistent} 等于 否 或 {recheck} 等于 {metric.current}",
+      "expect": {
+        "ok": {
+          "or": [
+            {
+              "op": "等于",
+              "left": {
+                "name": [
+                  "consistent"
+                ]
+              },
+              "right": {
+                "literal": "boolean",
+                "value": {
+                  "value": false
+                }
+              }
+            },
+            {
+              "op": "等于",
+              "left": {
+                "name": [
+                  "recheck"
+                ]
+              },
+              "right": {
+                "name": [
+                  "metric",
+                  "current"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-108",
+      "capability": "syntax.expand_shorthand",
+      "covers": [
+        "SHORTHAND/正例.名字"
+      ],
+      "title": "简写的左边是本字段",
+      "input": {
+        "field": "due",
+        "text": "不高于 {$deadline}"
+      },
+      "expect": {
+        "ok": {
+          "text": "{due} 不高于 {$deadline}"
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-109",
+      "capability": "syntax.expand_shorthand",
+      "covers": [
+        "SHORTHAND/正例.集合"
+      ],
+      "title": "列表字段每项的简写",
+      "input": {
+        "field": "tags",
+        "text": "属于 {\"研发\", \"产品\"}"
+      },
+      "expect": {
+        "ok": {
+          "text": "{tags} 属于 {\"研发\", \"产品\"}"
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-110",
+      "capability": "syntax.expand_shorthand",
+      "covers": [
+        "SHORTHAND/正例.否定的运算"
+      ],
+      "title": "“不属于”",
+      "input": {
+        "field": "phase",
+        "text": "不属于 {\"收尾\"}"
+      },
+      "expect": {
+        "ok": {
+          "text": "{phase} 不属于 {\"收尾\"}"
+        }
+      }
+    },
+    {
+      "id": "TC-EXPR-111",
+      "capability": "syntax.expand_shorthand",
+      "covers": [
+        "SHORTHAND/错误.为空没有简写"
+      ],
+      "title": "“为空”没有简写",
+      "input": {
+        "field": "note",
+        "text": "为空"
+      },
+      "expect": {
+        "error": "SHORTHAND_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-112",
+      "capability": "syntax.expand_shorthand",
+      "covers": [
+        "SHORTHAND/错误.已是完整表达式"
+      ],
+      "title": "完整表达式不是简写",
+      "input": {
+        "field": "due",
+        "text": "{due} 不高于 {$deadline}"
+      },
+      "expect": {
+        "error": "SHORTHAND_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-113",
+      "capability": "syntax.expand_shorthand",
+      "covers": [
+        "SHORTHAND/错误.缺值"
+      ],
+      "title": "运算后没有值",
+      "input": {
+        "field": "due",
+        "text": "不高于"
+      },
+      "expect": {
+        "error": "SHORTHAND_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-114",
+      "capability": "syntax.expand_shorthand",
+      "covers": [
+        "SHORTHAND/错误.多个条件"
+      ],
+      "title": "简写只有一个条件",
+      "input": {
+        "field": "due",
+        "text": "不高于 {$deadline} 且 {x} 为空"
+      },
+      "expect": {
+        "error": "SHORTHAND_INVALID"
+      }
+    },
+    {
+      "id": "TC-EXPR-115",
+      "capability": "syntax.expand_shorthand",
+      "covers": [
+        "SHORTHAND/错误.字段标识符不合法"
+      ],
+      "title": "字段标识符含大写",
+      "input": {
+        "field": "Due",
+        "text": "不高于 {$deadline}"
+      },
+      "expect": {
+        "error": "SHORTHAND_INVALID"
+      }
+    }
+  ]
+}

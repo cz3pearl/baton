@@ -1,0 +1,320 @@
+{
+  "format": "baton-cases/1",
+  "group": "TC-ARG",
+  "title": "传参的值",
+  "spec_version": "9.5",
+  "matrix": [
+    {
+      "row": "VALUE",
+      "spec": "三、1 传参 = 参数标识符 = 值；S8",
+      "title": "传参的值",
+      "cells": [
+        "正例.字段",
+        "正例.字段路径",
+        "正例.参数",
+        "正例.文本",
+        "正例.数值",
+        "正例.集合",
+        "正例.时点",
+        "正例.布尔",
+        "正例.相对时间",
+        "正例.类型字面量"
+      ]
+    },
+    {
+      "row": "ERROR",
+      "spec": "三、1 值；三、1 写法",
+      "title": "传参的值：错误",
+      "cells": [
+        "错误.空",
+        "错误.表达式",
+        "错误.两个值",
+        "错误.首尾空格",
+        "错误.名字不合法",
+        "错误.字面量不合法",
+        "错误.括号",
+        "错误.带运算"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "TC-ARG-001",
+      "capability": "syntax.arg_value",
+      "covers": [
+        "VALUE/正例.字段"
+      ],
+      "title": "排在前面的字段",
+      "input": "{due}",
+      "expect": {
+        "ok": {
+          "name": [
+            "due"
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-ARG-002",
+      "capability": "syntax.arg_value",
+      "covers": [
+        "VALUE/正例.字段路径"
+      ],
+      "title": "带路径的子字段",
+      "input": "{team.members}",
+      "expect": {
+        "ok": {
+          "name": [
+            "team",
+            "members"
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-ARG-003",
+      "capability": "syntax.arg_value",
+      "covers": [
+        "VALUE/正例.参数"
+      ],
+      "title": "本类型的依据参数",
+      "input": "{$people}",
+      "expect": {
+        "ok": {
+          "name": [
+            "$people"
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-ARG-004",
+      "capability": "syntax.arg_value",
+      "covers": [
+        "VALUE/正例.文本"
+      ],
+      "title": "单个文本",
+      "input": "\"人民币\"",
+      "expect": {
+        "ok": {
+          "literal": "text",
+          "value": {
+            "value": "人民币"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-ARG-005",
+      "capability": "syntax.arg_value",
+      "covers": [
+        "VALUE/正例.数值"
+      ],
+      "title": "单个数值",
+      "input": "100",
+      "expect": {
+        "ok": {
+          "literal": "number",
+          "value": {
+            "value": "100"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-ARG-006",
+      "capability": "syntax.arg_value",
+      "covers": [
+        "VALUE/正例.集合"
+      ],
+      "title": "集合",
+      "input": "{\"研发\", \"产品\", \"运营\"}",
+      "expect": {
+        "ok": {
+          "literal": "set",
+          "value": {
+            "element_kind": "text",
+            "elements": [
+              {
+                "value": "研发"
+              },
+              {
+                "value": "产品"
+              },
+              {
+                "value": "运营"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-ARG-007",
+      "capability": "syntax.arg_value",
+      "covers": [
+        "VALUE/正例.时点"
+      ],
+      "title": "时点",
+      "input": "2026-12-31",
+      "expect": {
+        "ok": {
+          "literal": "time_point",
+          "value": {
+            "date": "2026-12-31"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-ARG-008",
+      "capability": "syntax.arg_value",
+      "covers": [
+        "VALUE/正例.布尔"
+      ],
+      "title": "布尔",
+      "input": "是",
+      "expect": {
+        "ok": {
+          "literal": "boolean",
+          "value": {
+            "value": true
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-ARG-009",
+      "capability": "syntax.arg_value",
+      "covers": [
+        "VALUE/正例.相对时间"
+      ],
+      "title": "相对时间",
+      "input": "\"开始\" 后 7 天",
+      "expect": {
+        "ok": {
+          "literal": "relative_time",
+          "value": {
+            "event": "开始",
+            "direction": "后",
+            "amount": 7,
+            "unit": "天"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-ARG-010",
+      "capability": "syntax.arg_value",
+      "covers": [
+        "VALUE/正例.类型字面量"
+      ],
+      "title": "类型字面量（句法允许，S8 不允许传类型）",
+      "input": "def/core/text",
+      "expect": {
+        "ok": {
+          "type": {
+            "kind": "builtin",
+            "name": "def/core/text"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-ARG-011",
+      "capability": "syntax.arg_value",
+      "covers": [
+        "ERROR/错误.空"
+      ],
+      "title": "空串",
+      "input": "",
+      "expect": {
+        "error": "ARG_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-ARG-012",
+      "capability": "syntax.arg_value",
+      "covers": [
+        "ERROR/错误.表达式"
+      ],
+      "title": "传参的值不是表达式",
+      "input": "{a} 等于 1",
+      "expect": {
+        "error": "ARG_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-ARG-013",
+      "capability": "syntax.arg_value",
+      "covers": [
+        "ERROR/错误.两个值"
+      ],
+      "title": "只能有一个值",
+      "input": "{a} {b}",
+      "expect": {
+        "error": "ARG_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-ARG-014",
+      "capability": "syntax.arg_value",
+      "covers": [
+        "ERROR/错误.首尾空格"
+      ],
+      "title": "首尾不留空格",
+      "input": " {a}",
+      "expect": {
+        "error": "ARG_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-ARG-015",
+      "capability": "syntax.arg_value",
+      "covers": [
+        "ERROR/错误.名字不合法"
+      ],
+      "title": "标识符含大写",
+      "input": "{A}",
+      "expect": {
+        "error": "ARG_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-ARG-016",
+      "capability": "syntax.arg_value",
+      "covers": [
+        "ERROR/错误.字面量不合法"
+      ],
+      "title": "数值末尾多了 0",
+      "input": "0.50",
+      "expect": {
+        "error": "ARG_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-ARG-017",
+      "capability": "syntax.arg_value",
+      "covers": [
+        "ERROR/错误.括号"
+      ],
+      "title": "值不加括号",
+      "input": "({a})",
+      "expect": {
+        "error": "ARG_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-ARG-018",
+      "capability": "syntax.arg_value",
+      "covers": [
+        "ERROR/错误.带运算"
+      ],
+      "title": "简写不是值",
+      "input": "等于 {a}",
+      "expect": {
+        "error": "ARG_VALUE_INVALID"
+      }
+    }
+  ]
+}

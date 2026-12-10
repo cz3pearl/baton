@@ -1,7 +1,7 @@
 # 测试用例体系
 
 > 日期：2026-12-10
-> 依据：《元逻辑 v9.4》；计划第五节“测试设计”、第六节“验证台设计”
+> 依据：《元逻辑》（版本见 AGENTS.md 第 5 节）；计划第五节“测试设计”、第六节“验证台设计”
 > 对应计划：第 0.5 步（本文件随 0.5.1–0.5.4 逐步补充）
 >
 > 结构：一、文件放在哪里 → 二、用例文件格式 → 三、能力与结果结构 → 四、覆盖矩阵 → 五、怎么审查 → 六、0.5 的分步 → 七、核对工具
@@ -14,7 +14,7 @@
 |---|---|
 | 本说明、覆盖矩阵 `coverage.md` | `docs/tests/` |
 | 用例文件，每个用例组一个，如 `TC-NAME.json` | `server/src/test/resources/lang/` |
-| 设计阶段的核对工具：`casecheck.py`、参考实现 `reference_lex.py` | `docs/tests/tools/`（不是产品代码） |
+| 设计阶段的核对工具：`casecheck.py`，参考实现 `reference_lex.py`、`reference_syntax.py`、`reference_model.py` | `docs/tests/tools/`（不是产品代码） |
 
 `mvn test` 和验证台读的是同一份用例文件（计划五、1 原则 4）。
 
@@ -45,12 +45,13 @@
 比较规则：
 
 - `ok` 的结果按 JSON 精确比较：键、取值、数组顺序都一致；结果里没有的键表示没有这一项（如只写日期的时点没有 `time`）。
-- `error` 精确比较错误码。词法、句法层的用例，每个只含一处毛病，所以错误码只区分“哪种写法不合法”，不区分具体原因。静态语义层（0.5.3）的报错要精确到规则编号和定义位置，格式届时在本文件补充。
+- `error` 精确比较错误码。词法、句法、模型层的用例，每个只含一处毛病，所以错误码只区分“哪种写法不合法”，不区分具体原因。静态语义层（0.5.3）的报错要精确到规则编号和定义位置，格式届时在本文件补充。
+- 个别能力的 `ok` 不是直接给出结果，而是给出比较的方法，见第三节中该能力的说明（目前只有 `model.roundtrip`）。
 - 文件写法与交换格式相同：2 个空格缩进、UTF-8、中文不转义、LF、结尾一个换行。
 
 ## 三、能力与结果结构
 
-能力的名字由“层.能力”组成。层与验证台的层级对应：`lex` 是第 1 层“词法”（计划 1.1）。后续用例组新增的能力，在本节补充。
+能力的名字由“层.能力”组成。层与验证台的层级对应：`lex` 是第 1 层“词法”（计划 1.1），`syntax` 是第 2 层“句法”（计划 1.4、1.9），`model` 属于第 3 层“定义与检查”中的定义读写（计划 1.3）。后续用例组新增的能力，在本节补充。
 
 ### 1. 词法能力（计划 1.1）
 
@@ -91,7 +92,63 @@
 
 **往返**：词法只接受规范写法（v9.4 一、5），所以每个 `ok` 用例同时要求往返：由结果重新生成的字符串，与输入逐字相同。实现的测试代码对全部正例自动检查这一点，用例文件里不另写。
 
-“种类由谁决定”：`lex.literal` 的输入里写明种类；在表达式里如何从写法认出种类，属于句法层（TC-EXPR，0.5.2）。
+“种类由谁决定”：`lex.literal` 的输入里写明种类；在表达式里从写法认出种类，属于句法层，见下一小节。
+
+### 2. 句法能力（计划 1.4、1.9）
+
+| 能力 | 输入 | `ok` 的结果 | 错误码 |
+|---|---|---|---|
+| `syntax.expression` | 表达式原文 | 表达式结点，见下 | `EXPRESSION_INVALID` |
+| `syntax.arg_value` | 传参的值的原文 | 值结点，见下 | `ARG_VALUE_INVALID` |
+| `syntax.expand_shorthand` | `{"field": 字段标识符, "text": 简写}` | `{"text": 展开后的表达式}` | `SHORTHAND_INVALID` |
+| `syntax.template` | 定义句原文 | `{"parts": [部分…]}` | `TEMPLATE_INVALID` |
+| `syntax.template_display` | `{"sentence": 定义句, "names": {字段标识符: 名称}}` | `{"text": 槽位换成 {名称} 后的定义句}` | `TEMPLATE_INVALID`、`SLOT_UNKNOWN`（槽位找不到名称） |
+
+**值结点**：
+
+| 值 | 结点 | 例 |
+|---|---|---|
+| 名字 | `{"name": [段…]}`，第一段是字段标识符或 `$参数标识符`，其后是下层字段 | `{team.members}` → `{"name": ["team", "members"]}`；`{$people}` → `{"name": ["$people"]}` |
+| 字面量 | `{"literal": 种类, "value": 与 lex.literal 相同的结果}` | `0` → `{"literal": "number", "value": {"value": "0"}}` |
+| 类型字面量 | `{"type": 与 lex.type 相同的结果}`（只有内置、静态两种） | `def/core/text` → `{"type": {"kind": "builtin", "name": "def/core/text"}}` |
+
+**表达式结点**：
+
+| 写法 | 结点 |
+|---|---|
+| `值 运算 值` | `{"op": 运算, "left": 值结点, "right": 值结点}`，运算用原文，如 `"不高于"` |
+| `{名字} 为空`、`{名字} 不为空` | `{"op": "为空"或"不为空", "operand": 名字结点}` |
+| `非 X` | `{"not": X}` |
+| `X 且 Y 且 …` | `{"and": [X, Y, …]}`：不加括号连写的同一种运算合成一个结点 |
+| `X 或 Y 或 …` | `{"or": [X, Y, …]}` |
+| `(X)` | `{"group": X}`：括号按写法保留，所以括号里的“且”不与外面的“且”合并 |
+
+**定义句的部分**：`{"text": 文字}`（相邻文字合成一段）、`{"slot": 字段标识符}`、`{"fragment": [部分…], "empty": 为空时的写法}`。
+
+**往返**：`syntax.expression`、`syntax.arg_value`、`syntax.template` 的每个 `ok` 用例，同样要求由结果重新生成的文本与输入逐字相同。句法也只接受唯一的写法（v9.5 三、1“写法”），所以往返总能成立。
+
+### 3. 定义模型（计划 1.3）
+
+| 能力 | 输入 | `ok` 的结果 | 错误码 |
+|---|---|---|---|
+| `model.roundtrip` | `{"sample": 文件名}` 或 `{"package": 一个包}` | 读入再写出的文本，比较方法见下 | 见下 |
+| `model.catalog_lookup` | `{"load": [文件名…], "name": 类型全名}` | `{"status": "内置"或"草稿"}` | `TYPE_INVALID`（不是合法的类型全名）、`TYPE_NOT_FOUND` |
+
+- `sample` 指交换格式的样例文件，位于 `docs/design/types/`。测试代码从工作目录向上找到含有 `docs/design/types/` 的目录，即仓库根目录。
+- `package` 是写在用例里的一个包。它对应的原文，是把它按交换格式第八节的写法打印出来（键按用例文件中的顺序）。
+- `model.roundtrip` 的 `ok` 写成 `{"text_of": "input"}` 或 `{"text_of": 用例编号}`：写出的文本必须与本用例输入的原文、或指定用例输入的原文逐字相同。前者检查往返不变；后者用于“键的顺序不同也能读入，写出时按规范顺序”。
+- 模型只做格式层面的检查（交换格式第七节第 1 条），不解析表达式、定义句、传参的值，也不做静态语义检查。
+- 内存目录里只有读入的内置类型和草稿，没有已定稿的版本，所以带版本的全名一律找不到。
+
+`model.roundtrip` 的错误码：
+
+| 错误码 | 什么时候 |
+|---|---|
+| `FORMAT_UNSUPPORTED` | `format` 不是 `baton-types/2`，或 `language_version` 不是当前的语言版本 |
+| `FORMAT_KEY_MISSING` | 缺少必须写的键 |
+| `FORMAT_KEY_UNKNOWN` | 出现了格式没有规定的键 |
+| `FORMAT_STRUCTURE_INVALID` | 结构不对：值为 null、空数组或空对象；只有列表字段才写、也必须写 `list_spec`；`type` 与 `ref_target` 不是恰好写一个；该是对象或数组的地方不是 |
+| `FORMAT_VALUE_INVALID` | 值不对：`package`、数量、作用对象、写法不在规定范围；标识符、类型名、引用目标的写法不合法；该写非空文字的地方为空；项数不是非负整数；条目的全名不合要求（设计包中是不带版本的静态类型，内置包中是 `def/core/` 下的类型）；设计包中出现内置校验；类型校验的作用对象不是“本身”；参数的类型是动态类型 |
 
 ## 四、覆盖矩阵
 
@@ -120,7 +177,7 @@
 | 小步 | 用例组 | 对应实现步骤 |
 |---|---|---|
 | 0.5.1 测试体系与词法 | 本说明、覆盖矩阵、核对工具；TC-NAME、TC-LIT | 1.1 |
-| 0.5.2 句法与定义模型 | TC-EXPR、TC-TMPL、TC-ARG、TC-MODEL | 1.3、1.4、1.9 |
+| 0.5.2 句法与定义模型 | TC-EXPR、TC-TMPL、TC-ARG、TC-MODEL；句法和模型的参考实现 | 1.3、1.4、1.9 |
 | 0.5.3 静态语义 | TC-S1 … TC-S20、TC-X（报错格式在此定） | 1.5–1.8 |
 | 0.5.4 存储与版本 | TC-DB、TC-VER | 2.2–2.5 |
 
@@ -129,7 +186,7 @@
 在仓库根目录运行：
 
 ```
-python3 docs/tests/tools/casecheck.py server/src/test/resources/lang --coverage docs/tests/coverage.md --reference
+python3 docs/tests/tools/casecheck.py server/src/test/resources/lang --coverage docs/tests/coverage.md --reference --samples docs/design/types
 ```
 
-最后一行应输出“全部通过”。改了用例之后，加 `--write` 重新生成 `coverage.md`。
+最后一行应输出“全部通过”。加 `--reference` 时还会核对：交换格式样例中的每一个表达式、定义句、传参的值都能解析，并且往返不变。改了用例之后，加 `--write` 重新生成 `coverage.md`。

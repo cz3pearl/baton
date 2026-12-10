@@ -9,7 +9,7 @@ import re
 import sys
 from collections import OrderedDict
 
-LANG_VERSION = "9.4"
+LANG_VERSION = "9.5"
 OPS = ("不属于", "不等于", "不低于", "不高于", "属于", "等于")
 
 # ---------- 规范序列化 ----------
