@@ -1,0 +1,2460 @@
+{
+  "format": "baton-cases/1",
+  "group": "TC-DB",
+  "title": "存储往返与查找",
+  "spec_version": "9.12",
+  "matrix": [
+    {
+      "row": "SAMPLE",
+      "title": "样例包存储往返",
+      "spec": "db-schema.md 二；交换格式；0.3 的样例文件",
+      "cells": [
+        "内置包",
+        "构件样例",
+        "目标拆解"
+      ]
+    },
+    {
+      "row": "CONSTRUCT",
+      "title": "每种定义构件存储往返",
+      "spec": "附录 A；计划五、3“存储”；db-schema.md 二、4",
+      "cells": [
+        "最小设计包",
+        "设计有说明",
+        "设计无说明",
+        "类型有描述",
+        "类型无描述",
+        "包内多个类型保持顺序",
+        "参数.无",
+        "参数.必填",
+        "参数.可选",
+        "参数.列表",
+        "参数类型.内置",
+        "参数类型.同设计草稿",
+        "参数类型.外部已定稿版本",
+        "字段.必填",
+        "字段.可选",
+        "字段.列表有最多项",
+        "字段.列表无最多项",
+        "字段描述.有",
+        "字段描述.无",
+        "取值.引用字段",
+        "取值.引用参数",
+        "类型.内置",
+        "类型.同设计草稿",
+        "类型.外部已定稿版本",
+        "类型.动态单段",
+        "类型.动态多段路径",
+        "传参.无",
+        "传参.字面量",
+        "传参.集合",
+        "传参.名字与路径",
+        "传参.多个保持顺序",
+        "字段校验.无",
+        "字段校验.本身",
+        "字段校验.每项",
+        "字段校验.整体",
+        "类型校验.无",
+        "类型校验.有",
+        "校验写法.自然语言",
+        "校验写法.表达式",
+        "校验.含类型字面量",
+        "定义句.含为空写法片段"
+      ]
+    },
+    {
+      "row": "FINALIZED",
+      "title": "已定稿版本存储往返",
+      "spec": "二、5；V2、V7、V9；db-schema.md 二、2、二、5",
+      "cells": [
+        "正例.自身修改的首版",
+        "正例.锁定后的表达式类型字面量",
+        "正例.同一类型多个历史版本",
+        "正例.级联升级单个原因",
+        "正例.级联升级多个原因",
+        "正例.标为不再推荐的版本"
+      ]
+    },
+    {
+      "row": "STORE_ERR",
+      "title": "存储引用与约束",
+      "spec": "二、5；db-schema.md 二、3；README 三、5",
+      "cells": [
+        "边界.不带版本引用包外的类型照样存入还原",
+        "错误.引用不存在的已定稿版本",
+        "错误.引用不存在的内置类型",
+        "错误.引用目标在本类型内不存在",
+        "错误.表达式中带版本的类型字面量不存在",
+        "错误.级联原因版本不存在",
+        "错误.已定稿版本往返缺少upgrade_reason",
+        "错误.同一类型重复存入相同版本号"
+      ]
+    },
+    {
+      "row": "LOOKUP",
+      "title": "按全名与版本查找",
+      "spec": "二、5；V9、V10；计划 2.2",
+      "cells": [
+        "正例.内置基础值类型",
+        "正例.内置定义格式类型",
+        "正例.本设计内的草稿",
+        "正例.已定稿的指定版本",
+        "正例.同一类型不同历史版本分别查找",
+        "正例.不再推荐的已定稿版本仍可查到",
+        "正例.既有定稿版本又有草稿时按带不带版本区分",
+        "错误.设计外查不到草稿",
+        "错误.别的设计内查不到草稿",
+        "错误.已定稿类型不带版本且无本设计草稿查不到",
+        "错误.不存在的版本号",
+        "错误.不存在的类型名",
+        "错误.不存在的内置类型",
+        "错误.内置类型带版本号",
+        "错误.动态类型写法",
+        "错误.非法类型名"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "TC-DB-001",
+      "capability": "db.roundtrip",
+      "covers": [
+        "SAMPLE/内置包"
+      ],
+      "title": "builtin.json 存入库表再还原，逐字一致",
+      "input": {
+        "sample": "builtin.json"
+      },
+      "expect": {
+        "ok": {
+          "text_of": "input"
+        }
+      }
+    },
+    {
+      "id": "TC-DB-002",
+      "capability": "db.roundtrip",
+      "covers": [
+        "SAMPLE/构件样例"
+      ],
+      "title": "samples.json 存入库表再还原，逐字一致",
+      "input": {
+        "sample": "samples.json"
+      },
+      "expect": {
+        "ok": {
+          "text_of": "input"
+        }
+      }
+    },
+    {
+      "id": "TC-DB-003",
+      "capability": "db.roundtrip",
+      "covers": [
+        "SAMPLE/目标拆解"
+      ],
+      "title": "goal.json 存入库表再还原，逐字一致",
+      "input": {
+        "sample": "goal.json"
+      },
+      "expect": {
+        "ok": {
+          "text_of": "input"
+        }
+      }
+    },
+    {
+      "id": "TC-DB-004",
+      "capability": "db.roundtrip",
+      "covers": [
+        "CONSTRUCT/最小设计包",
+        "CONSTRUCT/设计无说明",
+        "CONSTRUCT/类型无描述",
+        "CONSTRUCT/参数.无",
+        "CONSTRUCT/字段.必填",
+        "CONSTRUCT/字段描述.有",
+        "CONSTRUCT/类型.内置",
+        "CONSTRUCT/传参.无",
+        "CONSTRUCT/字段校验.无",
+        "CONSTRUCT/类型校验.无"
+      ],
+      "title": "最小设计包存入再读出",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.12",
+          "package": "设计",
+          "design": {
+            "name": "最小存储样例"
+          },
+          "types": [
+            {
+              "identifier": "def/db/minimal",
+              "name": "最小类型",
+              "sentence": "{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "text_of": "input"
+        }
+      }
+    },
+    {
+      "id": "TC-DB-005",
+      "capability": "db.roundtrip",
+      "covers": [
+        "CONSTRUCT/设计有说明",
+        "CONSTRUCT/类型有描述",
+        "CONSTRUCT/包内多个类型保持顺序"
+      ],
+      "title": "设计说明、类型描述以及包内多个类型按 package_seq 保持原有顺序",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.12",
+          "package": "设计",
+          "design": {
+            "name": "顺序与描述样例",
+            "description": "验证设计说明与类型顺序"
+          },
+          "types": [
+            {
+              "identifier": "def/db/z_first",
+              "name": "排第一",
+              "description": "排在前面的类型",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "数值"
+                }
+              ]
+            },
+            {
+              "identifier": "def/db/a_second",
+              "name": "排第二",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/boolean",
+                  "description": "布尔"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "text_of": "input"
+        }
+      }
+    },
+    {
+      "id": "TC-DB-006",
+      "capability": "db.roundtrip",
+      "covers": [
+        "CONSTRUCT/参数.必填",
+        "CONSTRUCT/参数.可选",
+        "CONSTRUCT/参数.列表",
+        "CONSTRUCT/参数类型.内置",
+        "CONSTRUCT/参数类型.同设计草稿",
+        "CONSTRUCT/参数类型.外部已定稿版本",
+        "CONSTRUCT/字段.可选",
+        "CONSTRUCT/字段.列表有最多项",
+        "CONSTRUCT/字段.列表无最多项",
+        "CONSTRUCT/字段描述.无",
+        "CONSTRUCT/取值.引用字段",
+        "CONSTRUCT/取值.引用参数",
+        "CONSTRUCT/类型.同设计草稿",
+        "CONSTRUCT/类型.外部已定稿版本",
+        "CONSTRUCT/定义句.含为空写法片段"
+      ],
+      "title": "三种参数数量与类型引用、列表规格有无上限、引用字段与引用参数、片段为空写法",
+      "input": {
+        "finalized": [
+          {
+            "identifier": "def/x/external",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "外部依赖初版",
+            "sentence": "{code}。",
+            "fields": [
+              {
+                "identifier": "code",
+                "name": "编码",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "初版外部编码"
+              }
+            ]
+          },
+          {
+            "identifier": "def/x/external",
+            "version": 2,
+            "upgrade_reason": "自身修改",
+            "name": "外部依赖",
+            "sentence": "{code}。",
+            "fields": [
+              {
+                "identifier": "code",
+                "name": "编码",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "外部编码"
+              }
+            ]
+          }
+        ],
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.12",
+          "package": "设计",
+          "design": {
+            "name": "参数与引用存储"
+          },
+          "types": [
+            {
+              "identifier": "def/db/member",
+              "name": "成员",
+              "sentence": "{member_name}",
+              "fields": [
+                {
+                  "identifier": "member_name",
+                  "name": "姓名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "成员姓名"
+                }
+              ]
+            },
+            {
+              "identifier": "def/db/work",
+              "name": "工作",
+              "params": [
+                {
+                  "identifier": "owner_limit",
+                  "name": "上限",
+                  "quantity": "必填",
+                  "type": "def/core/number"
+                },
+                {
+                  "identifier": "ext_cfg",
+                  "name": "外部配置",
+                  "quantity": "可选",
+                  "type": "def/x/external@2"
+                },
+                {
+                  "identifier": "candidates",
+                  "name": "候选人",
+                  "quantity": "列表",
+                  "type": "def/db/member"
+                }
+              ],
+              "sentence": "{members}[，主责{lead} | ，无主责][，外部{ext_item} | ，无外部][，备注{tags} | ，无备注]。",
+              "fields": [
+                {
+                  "identifier": "members",
+                  "name": "参与成员",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1,
+                    "max_items": 5
+                  },
+                  "type": "def/db/member"
+                },
+                {
+                  "identifier": "lead",
+                  "name": "主责人",
+                  "quantity": "可选",
+                  "ref_target": "$candidates",
+                  "description": "从候选参数中选一人"
+                },
+                {
+                  "identifier": "ext_item",
+                  "name": "外部项",
+                  "quantity": "可选",
+                  "type": "def/x/external@2"
+                },
+                {
+                  "identifier": "tags",
+                  "name": "标签",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0
+                  },
+                  "type": "def/core/text",
+                  "description": "可选标签"
+                }
+              ]
+            },
+            {
+              "identifier": "def/db/pick_holder",
+              "name": "引用字段样例",
+              "sentence": "{pool}，选中{chosen}。",
+              "fields": [
+                {
+                  "identifier": "pool",
+                  "name": "池",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/db/member"
+                },
+                {
+                  "identifier": "chosen",
+                  "name": "选中",
+                  "quantity": "必填",
+                  "ref_target": "pool",
+                  "description": "从前面列表字段中选一项"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "text_of": "input"
+        }
+      }
+    },
+    {
+      "id": "TC-DB-007",
+      "capability": "db.roundtrip",
+      "covers": [
+        "CONSTRUCT/类型.动态单段",
+        "CONSTRUCT/类型.动态多段路径",
+        "CONSTRUCT/传参.字面量",
+        "CONSTRUCT/传参.集合",
+        "CONSTRUCT/传参.名字与路径",
+        "CONSTRUCT/传参.多个保持顺序",
+        "CONSTRUCT/字段校验.本身",
+        "CONSTRUCT/字段校验.每项",
+        "CONSTRUCT/字段校验.整体",
+        "CONSTRUCT/类型校验.有",
+        "CONSTRUCT/校验写法.自然语言",
+        "CONSTRUCT/校验写法.表达式",
+        "CONSTRUCT/校验.含类型字面量"
+      ],
+      "title": "动态类型单段与多段路径、多种传参保序、三种作用对象的字段校验、类型校验及类型字面量",
+      "input": {
+        "finalized": [
+          {
+            "identifier": "def/x/external",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "外部依赖初版",
+            "sentence": "{code}。",
+            "fields": [
+              {
+                "identifier": "code",
+                "name": "编码",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "初版外部编码"
+              }
+            ]
+          }
+        ],
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.12",
+          "package": "设计",
+          "design": {
+            "name": "动态与校验存储"
+          },
+          "types": [
+            {
+              "identifier": "def/db/holder",
+              "name": "计量载体",
+              "sentence": "{unit_def}，列表{codes}。",
+              "fields": [
+                {
+                  "identifier": "unit_def",
+                  "name": "计量定义",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "动态值类型定义"
+                },
+                {
+                  "identifier": "codes",
+                  "name": "代码表",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "代码列表"
+                }
+              ]
+            },
+            {
+              "identifier": "def/db/worker",
+              "name": "执行项",
+              "params": [
+                {
+                  "identifier": "z_tags",
+                  "name": "标签集",
+                  "quantity": "列表",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "a_codes",
+                  "name": "代码集",
+                  "quantity": "列表",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "limit",
+                  "name": "阈值",
+                  "quantity": "必填",
+                  "type": "def/core/number"
+                }
+              ],
+              "sentence": "{w_name}",
+              "fields": [
+                {
+                  "identifier": "w_name",
+                  "name": "名称",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "执行项名称"
+                }
+              ]
+            },
+            {
+              "identifier": "def/db/full_item",
+              "name": "完整构件",
+              "sentence": "{kind}，{val}，{holder}，{via_path}，{worker}，{items}。",
+              "fields": [
+                {
+                  "identifier": "kind",
+                  "name": "本地类型",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "本地值类型定义",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{kind.base} 等于 def/core/number"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "val",
+                  "name": "本地值",
+                  "quantity": "必填",
+                  "type": "{kind}",
+                  "description": "单段动态类型"
+                },
+                {
+                  "identifier": "holder",
+                  "name": "载体",
+                  "quantity": "必填",
+                  "type": "def/db/holder"
+                },
+                {
+                  "identifier": "via_path",
+                  "name": "路径值",
+                  "quantity": "必填",
+                  "type": "{holder.unit_def}",
+                  "description": "多段路径动态类型"
+                },
+                {
+                  "identifier": "worker",
+                  "name": "子项",
+                  "quantity": "必填",
+                  "type": "def/db/worker",
+                  "arguments": [
+                    {
+                      "param": "z_tags",
+                      "value": "{\"甲\", \"乙\"}"
+                    },
+                    {
+                      "param": "a_codes",
+                      "value": "{holder.codes}"
+                    },
+                    {
+                      "param": "limit",
+                      "value": "100"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "items",
+                  "name": "条目",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "条目说明",
+                  "field_checks": [
+                    {
+                      "scope": "每项",
+                      "form": "自然语言",
+                      "content": "表述清楚"
+                    },
+                    {
+                      "scope": "整体",
+                      "form": "表达式",
+                      "content": "{items} 不为空"
+                    }
+                  ]
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{holder} 属于 def/db/holder 且 {val} 不等于 \"def/x/external@1\""
+                },
+                {
+                  "scope": "本身",
+                  "form": "自然语言",
+                  "content": "{worker} 与 {items} 匹配"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "text_of": "input"
+        }
+      }
+    },
+    {
+      "id": "TC-DB-008",
+      "capability": "db.roundtrip",
+      "covers": [
+        "FINALIZED/正例.自身修改的首版",
+        "FINALIZED/正例.锁定后的表达式类型字面量"
+      ],
+      "title": "已定稿版本（自身修改、带版本的字段参数引用与表达式类型字面量）存入再读出",
+      "input": {
+        "finalized": [
+          {
+            "identifier": "def/x/external",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "外部依赖初版",
+            "sentence": "{code}。",
+            "fields": [
+              {
+                "identifier": "code",
+                "name": "编码",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "初版外部编码"
+              }
+            ]
+          },
+          {
+            "identifier": "def/db/locked",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "已锁定类型",
+            "params": [
+              {
+                "identifier": "p",
+                "name": "外部参数",
+                "quantity": "必填",
+                "type": "def/x/external@1"
+              }
+            ],
+            "sentence": "{ext}，{kind}。",
+            "fields": [
+              {
+                "identifier": "ext",
+                "name": "外部字段",
+                "quantity": "必填",
+                "type": "def/x/external@1",
+                "field_checks": [
+                  {
+                    "scope": "本身",
+                    "form": "表达式",
+                    "content": "{ext} 属于 def/x/external@1"
+                  }
+                ]
+              },
+              {
+                "identifier": "kind",
+                "name": "定义",
+                "quantity": "必填",
+                "type": "def/core/value_type_def",
+                "description": "说明"
+              }
+            ],
+            "type_checks": [
+              {
+                "scope": "本身",
+                "form": "表达式",
+                "content": "{$p} 属于 def/x/external@1 且 {ext.code} 不等于 \"def/x/raw\""
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "text_of": "input"
+        }
+      }
+    },
+    {
+      "id": "TC-DB-009",
+      "capability": "db.roundtrip",
+      "covers": [
+        "FINALIZED/正例.同一类型多个历史版本",
+        "FINALIZED/正例.标为不再推荐的版本"
+      ],
+      "title": "同一类型的版本 1（已标为不再推荐）与版本 2 同时存入并按版本准确还原",
+      "input": {
+        "finalized": [
+          {
+            "identifier": "def/db/hist",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "deprecated": true,
+            "name": "旧版",
+            "sentence": "{a}。",
+            "fields": [
+              {
+                "identifier": "a",
+                "name": "旧字段",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "旧说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/db/hist",
+            "version": 2,
+            "upgrade_reason": "自身修改",
+            "name": "新版",
+            "sentence": "{a}，{b}。",
+            "fields": [
+              {
+                "identifier": "a",
+                "name": "旧字段",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "旧说明"
+              },
+              {
+                "identifier": "b",
+                "name": "新字段",
+                "quantity": "必填",
+                "type": "def/core/number",
+                "description": "新说明"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "text_of": "input"
+        }
+      }
+    },
+    {
+      "id": "TC-DB-010",
+      "capability": "db.roundtrip",
+      "covers": [
+        "FINALIZED/正例.级联升级单个原因",
+        "FINALIZED/正例.级联升级多个原因"
+      ],
+      "title": "级联升级版本（单个原因版本与多个原因版本）经 type_version_cause 存入再按顺序还原",
+      "input": {
+        "finalized": [
+          {
+            "identifier": "def/db/low_a",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "底层甲",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/db/low_a",
+            "version": 2,
+            "upgrade_reason": "自身修改",
+            "name": "底层甲",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "改后说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/db/low_b",
+            "version": 2,
+            "upgrade_reason": "自身修改",
+            "name": "底层乙",
+            "sentence": "{y}。",
+            "fields": [
+              {
+                "identifier": "y",
+                "name": "y名",
+                "quantity": "必填",
+                "type": "def/core/number",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/db/mid_one",
+            "version": 2,
+            "upgrade_reason": "级联",
+            "causes": [
+              "def/db/low_a@2"
+            ],
+            "name": "单原因上层",
+            "sentence": "{a}。",
+            "fields": [
+              {
+                "identifier": "a",
+                "name": "甲",
+                "quantity": "必填",
+                "type": "def/db/low_a@2"
+              }
+            ]
+          },
+          {
+            "identifier": "def/db/top_two",
+            "version": 2,
+            "upgrade_reason": "级联",
+            "causes": [
+              "def/db/low_a@2",
+              "def/db/low_b@2"
+            ],
+            "name": "多原因上层",
+            "sentence": "{a}，{b}。",
+            "fields": [
+              {
+                "identifier": "a",
+                "name": "甲",
+                "quantity": "必填",
+                "type": "def/db/low_a@2"
+              },
+              {
+                "identifier": "b",
+                "name": "乙",
+                "quantity": "必填",
+                "type": "def/db/low_b@2"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "text_of": "input"
+        }
+      }
+    },
+    {
+      "id": "TC-DB-011",
+      "capability": "db.roundtrip",
+      "covers": [
+        "STORE_ERR/边界.不带版本引用包外的类型照样存入还原"
+      ],
+      "title": "不带版本引用包外尚未建草稿的静态类型：登记 type_def 后照样存入并原样还原",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.12",
+          "package": "设计",
+          "design": {
+            "name": "自上而下草稿"
+          },
+          "types": [
+            {
+              "identifier": "def/db/top_down",
+              "name": "先写上层",
+              "params": [
+                {
+                  "identifier": "p",
+                  "name": "参数",
+                  "quantity": "必填",
+                  "type": "def/other/not_created_yet"
+                }
+              ],
+              "sentence": "{sub}。",
+              "fields": [
+                {
+                  "identifier": "sub",
+                  "name": "下层",
+                  "quantity": "必填",
+                  "type": "def/other/also_outside"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{sub} 属于 def/other/literal_outside"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "text_of": "input"
+        }
+      }
+    },
+    {
+      "id": "TC-DB-012",
+      "capability": "db.roundtrip",
+      "covers": [
+        "STORE_ERR/错误.引用不存在的已定稿版本"
+      ],
+      "title": "字段引用库中不存在的已定稿版本：外键无法建立，报 REFERENCE_UNRESOLVED",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.12",
+          "package": "设计",
+          "design": {
+            "name": "坏引用"
+          },
+          "types": [
+            {
+              "identifier": "def/db/bad1",
+              "name": "坏",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/x/missing@3"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "REFERENCE_UNRESOLVED"
+      }
+    },
+    {
+      "id": "TC-DB-013",
+      "capability": "db.roundtrip",
+      "covers": [
+        "STORE_ERR/错误.引用不存在的内置类型"
+      ],
+      "title": "字段引用不存在的内置类型 def/core/money：报 REFERENCE_UNRESOLVED",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.12",
+          "package": "设计",
+          "design": {
+            "name": "坏内置"
+          },
+          "types": [
+            {
+              "identifier": "def/db/bad2",
+              "name": "坏",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/money",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "REFERENCE_UNRESOLVED"
+      }
+    },
+    {
+      "id": "TC-DB-014",
+      "capability": "db.roundtrip",
+      "covers": [
+        "STORE_ERR/错误.引用目标在本类型内不存在"
+      ],
+      "title": "ref_target 在本类型排在前面的字段中不存在：外键无法建立，报 REFERENCE_UNRESOLVED",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.12",
+          "package": "设计",
+          "design": {
+            "name": "坏引用目标"
+          },
+          "types": [
+            {
+              "identifier": "def/db/bad3",
+              "name": "坏",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "ref_target": "no_such_list",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "REFERENCE_UNRESOLVED"
+      }
+    },
+    {
+      "id": "TC-DB-015",
+      "capability": "db.roundtrip",
+      "covers": [
+        "STORE_ERR/错误.表达式中带版本的类型字面量不存在"
+      ],
+      "title": "表达式句法树中带版本的类型字面量在库中不存在：type_literal_ref 无法建外键，报 REFERENCE_UNRESOLVED",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.12",
+          "package": "设计",
+          "design": {
+            "name": "坏字面量"
+          },
+          "types": [
+            {
+              "identifier": "def/db/bad4",
+              "name": "坏",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{x} 属于 def/x/missing@2"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "REFERENCE_UNRESOLVED"
+      }
+    },
+    {
+      "id": "TC-DB-016",
+      "capability": "db.roundtrip",
+      "covers": [
+        "STORE_ERR/错误.级联原因版本不存在"
+      ],
+      "title": "已定稿版本的级联原因版本在库中不存在：报 REFERENCE_UNRESOLVED",
+      "input": {
+        "finalized": [
+          {
+            "identifier": "def/db/bad_cause",
+            "version": 2,
+            "upgrade_reason": "级联",
+            "causes": [
+              "def/x/missing@1"
+            ],
+            "name": "坏原因",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "error": "REFERENCE_UNRESOLVED"
+      }
+    },
+    {
+      "id": "TC-DB-017",
+      "capability": "db.roundtrip",
+      "covers": [
+        "STORE_ERR/错误.已定稿版本往返缺少upgrade_reason"
+      ],
+      "title": "已定稿版本往返输入必须写全 upgrade_reason：省略时报 FORMAT_KEY_MISSING",
+      "input": {
+        "finalized": [
+          {
+            "identifier": "def/db/no_reason",
+            "version": 1,
+            "name": "缺原因",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "error": "FORMAT_KEY_MISSING"
+      }
+    },
+    {
+      "id": "TC-DB-018",
+      "capability": "db.roundtrip",
+      "covers": [
+        "STORE_ERR/错误.同一类型重复存入相同版本号"
+      ],
+      "title": "finalized 中同一 (identifier, version) 重复：报 STORAGE_CONFLICT",
+      "input": {
+        "finalized": [
+          {
+            "identifier": "def/x/external",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "外部依赖初版",
+            "sentence": "{code}。",
+            "fields": [
+              {
+                "identifier": "code",
+                "name": "编码",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "初版外部编码"
+              }
+            ]
+          },
+          {
+            "identifier": "def/x/external",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "外部依赖初版",
+            "sentence": "{code}。",
+            "fields": [
+              {
+                "identifier": "code",
+                "name": "编码",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "初版外部编码"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "error": "STORAGE_CONFLICT"
+      }
+    },
+    {
+      "id": "TC-DB-019",
+      "capability": "db.lookup",
+      "covers": [
+        "LOOKUP/正例.内置基础值类型"
+      ],
+      "title": "查找内置基础值类型 def/core/number",
+      "input": {
+        "name": "def/core/number"
+      },
+      "expect": {
+        "ok": {
+          "status": "内置",
+          "name": "数值"
+        }
+      }
+    },
+    {
+      "id": "TC-DB-020",
+      "capability": "db.lookup",
+      "covers": [
+        "LOOKUP/正例.内置定义格式类型"
+      ],
+      "title": "查找内置定义格式类型 def/core/value_type_def",
+      "input": {
+        "name": "def/core/value_type_def"
+      },
+      "expect": {
+        "ok": {
+          "status": "内置",
+          "name": "值类型定义"
+        }
+      }
+    },
+    {
+      "id": "TC-DB-021",
+      "capability": "db.lookup",
+      "covers": [
+        "LOOKUP/正例.本设计内的草稿"
+      ],
+      "title": "在本设计内按不带版本全名查找草稿",
+      "input": {
+        "name": "def/a/draft_only",
+        "design": "设计甲",
+        "designs": [
+          {
+            "format": "baton-types/2",
+            "language_version": "9.12",
+            "package": "设计",
+            "design": {
+              "name": "设计甲"
+            },
+            "types": [
+              {
+                "identifier": "def/a/draft_only",
+                "name": "纯草稿",
+                "sentence": "{x}。",
+                "fields": [
+                  {
+                    "identifier": "x",
+                    "name": "x名",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "说明"
+                  }
+                ]
+              },
+              {
+                "identifier": "def/a/item",
+                "name": "条目三版草稿",
+                "sentence": "{x}。",
+                "fields": [
+                  {
+                    "identifier": "x",
+                    "name": "x名",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "说明"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "format": "baton-types/2",
+            "language_version": "9.12",
+            "package": "设计",
+            "design": {
+              "name": "设计乙"
+            },
+            "types": [
+              {
+                "identifier": "def/b/other_draft",
+                "name": "乙的草稿",
+                "sentence": "{x}。",
+                "fields": [
+                  {
+                    "identifier": "x",
+                    "name": "x名",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "说明"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "finalized": [
+          {
+            "identifier": "def/a/item",
+            "version": 1,
+            "deprecated": true,
+            "name": "条目初版",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/a/item",
+            "version": 2,
+            "name": "条目二版",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/a/only_final",
+            "version": 1,
+            "name": "仅定稿类型",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "status": "草稿",
+          "design": "设计甲",
+          "name": "纯草稿"
+        }
+      }
+    },
+    {
+      "id": "TC-DB-022",
+      "capability": "db.lookup",
+      "covers": [
+        "LOOKUP/正例.已定稿的指定版本"
+      ],
+      "title": "按带版本全名查找已定稿版本",
+      "input": {
+        "name": "def/a/item@2",
+        "designs": [
+          {
+            "format": "baton-types/2",
+            "language_version": "9.12",
+            "package": "设计",
+            "design": {
+              "name": "设计甲"
+            },
+            "types": [
+              {
+                "identifier": "def/a/draft_only",
+                "name": "纯草稿",
+                "sentence": "{x}。",
+                "fields": [
+                  {
+                    "identifier": "x",
+                    "name": "x名",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "说明"
+                  }
+                ]
+              },
+              {
+                "identifier": "def/a/item",
+                "name": "条目三版草稿",
+                "sentence": "{x}。",
+                "fields": [
+                  {
+                    "identifier": "x",
+                    "name": "x名",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "说明"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "format": "baton-types/2",
+            "language_version": "9.12",
+            "package": "设计",
+            "design": {
+              "name": "设计乙"
+            },
+            "types": [
+              {
+                "identifier": "def/b/other_draft",
+                "name": "乙的草稿",
+                "sentence": "{x}。",
+                "fields": [
+                  {
+                    "identifier": "x",
+                    "name": "x名",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "说明"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "finalized": [
+          {
+            "identifier": "def/a/item",
+            "version": 1,
+            "deprecated": true,
+            "name": "条目初版",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/a/item",
+            "version": 2,
+            "name": "条目二版",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/a/only_final",
+            "version": 1,
+            "name": "仅定稿类型",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "status": "已定稿",
+          "version": 2,
+          "name": "条目二版",
+          "deprecated": false
+        }
+      }
+    },
+    {
+      "id": "TC-DB-023",
+      "capability": "db.lookup",
+      "covers": [
+        "LOOKUP/正例.同一类型不同历史版本分别查找",
+        "LOOKUP/正例.不再推荐的已定稿版本仍可查到"
+      ],
+      "title": "同一类型的旧版本 @1 已标为不再推荐，照样可按 @1 查到并区分于 @2",
+      "input": {
+        "name": "def/a/item@1",
+        "designs": [
+          {
+            "format": "baton-types/2",
+            "language_version": "9.12",
+            "package": "设计",
+            "design": {
+              "name": "设计甲"
+            },
+            "types": [
+              {
+                "identifier": "def/a/draft_only",
+                "name": "纯草稿",
+                "sentence": "{x}。",
+                "fields": [
+                  {
+                    "identifier": "x",
+                    "name": "x名",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "说明"
+                  }
+                ]
+              },
+              {
+                "identifier": "def/a/item",
+                "name": "条目三版草稿",
+                "sentence": "{x}。",
+                "fields": [
+                  {
+                    "identifier": "x",
+                    "name": "x名",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "说明"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "format": "baton-types/2",
+            "language_version": "9.12",
+            "package": "设计",
+            "design": {
+              "name": "设计乙"
+            },
+            "types": [
+              {
+                "identifier": "def/b/other_draft",
+                "name": "乙的草稿",
+                "sentence": "{x}。",
+                "fields": [
+                  {
+                    "identifier": "x",
+                    "name": "x名",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "说明"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "finalized": [
+          {
+            "identifier": "def/a/item",
+            "version": 1,
+            "deprecated": true,
+            "name": "条目初版",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/a/item",
+            "version": 2,
+            "name": "条目二版",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/a/only_final",
+            "version": 1,
+            "name": "仅定稿类型",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "status": "已定稿",
+          "version": 1,
+          "name": "条目初版",
+          "deprecated": true
+        }
+      }
+    },
+    {
+      "id": "TC-DB-024",
+      "capability": "db.lookup",
+      "covers": [
+        "LOOKUP/正例.既有定稿版本又有草稿时按带不带版本区分"
+      ],
+      "title": "同一类型既有 @1/@2 又有设计甲内的草稿：在设计甲内不带版本查到草稿，带版本查到定稿版本",
+      "input": {
+        "name": "def/a/item",
+        "design": "设计甲",
+        "designs": [
+          {
+            "format": "baton-types/2",
+            "language_version": "9.12",
+            "package": "设计",
+            "design": {
+              "name": "设计甲"
+            },
+            "types": [
+              {
+                "identifier": "def/a/draft_only",
+                "name": "纯草稿",
+                "sentence": "{x}。",
+                "fields": [
+                  {
+                    "identifier": "x",
+                    "name": "x名",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "说明"
+                  }
+                ]
+              },
+              {
+                "identifier": "def/a/item",
+                "name": "条目三版草稿",
+                "sentence": "{x}。",
+                "fields": [
+                  {
+                    "identifier": "x",
+                    "name": "x名",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "说明"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "format": "baton-types/2",
+            "language_version": "9.12",
+            "package": "设计",
+            "design": {
+              "name": "设计乙"
+            },
+            "types": [
+              {
+                "identifier": "def/b/other_draft",
+                "name": "乙的草稿",
+                "sentence": "{x}。",
+                "fields": [
+                  {
+                    "identifier": "x",
+                    "name": "x名",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "说明"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "finalized": [
+          {
+            "identifier": "def/a/item",
+            "version": 1,
+            "deprecated": true,
+            "name": "条目初版",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/a/item",
+            "version": 2,
+            "name": "条目二版",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/a/only_final",
+            "version": 1,
+            "name": "仅定稿类型",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "status": "草稿",
+          "design": "设计甲",
+          "name": "条目三版草稿"
+        }
+      }
+    },
+    {
+      "id": "TC-DB-025",
+      "capability": "db.lookup",
+      "covers": [
+        "LOOKUP/错误.设计外查不到草稿"
+      ],
+      "title": "不传所在设计（设计外）查找草稿：不可见，报 TYPE_NOT_FOUND",
+      "input": {
+        "name": "def/a/draft_only",
+        "designs": [
+          {
+            "format": "baton-types/2",
+            "language_version": "9.12",
+            "package": "设计",
+            "design": {
+              "name": "设计甲"
+            },
+            "types": [
+              {
+                "identifier": "def/a/draft_only",
+                "name": "纯草稿",
+                "sentence": "{x}。",
+                "fields": [
+                  {
+                    "identifier": "x",
+                    "name": "x名",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "说明"
+                  }
+                ]
+              },
+              {
+                "identifier": "def/a/item",
+                "name": "条目三版草稿",
+                "sentence": "{x}。",
+                "fields": [
+                  {
+                    "identifier": "x",
+                    "name": "x名",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "说明"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "format": "baton-types/2",
+            "language_version": "9.12",
+            "package": "设计",
+            "design": {
+              "name": "设计乙"
+            },
+            "types": [
+              {
+                "identifier": "def/b/other_draft",
+                "name": "乙的草稿",
+                "sentence": "{x}。",
+                "fields": [
+                  {
+                    "identifier": "x",
+                    "name": "x名",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "说明"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "finalized": [
+          {
+            "identifier": "def/a/item",
+            "version": 1,
+            "deprecated": true,
+            "name": "条目初版",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/a/item",
+            "version": 2,
+            "name": "条目二版",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/a/only_final",
+            "version": 1,
+            "name": "仅定稿类型",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "error": "TYPE_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-DB-026",
+      "capability": "db.lookup",
+      "covers": [
+        "LOOKUP/错误.别的设计内查不到草稿"
+      ],
+      "title": "在设计乙中查找设计甲的草稿：不可见，报 TYPE_NOT_FOUND",
+      "input": {
+        "name": "def/a/draft_only",
+        "design": "设计乙",
+        "designs": [
+          {
+            "format": "baton-types/2",
+            "language_version": "9.12",
+            "package": "设计",
+            "design": {
+              "name": "设计甲"
+            },
+            "types": [
+              {
+                "identifier": "def/a/draft_only",
+                "name": "纯草稿",
+                "sentence": "{x}。",
+                "fields": [
+                  {
+                    "identifier": "x",
+                    "name": "x名",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "说明"
+                  }
+                ]
+              },
+              {
+                "identifier": "def/a/item",
+                "name": "条目三版草稿",
+                "sentence": "{x}。",
+                "fields": [
+                  {
+                    "identifier": "x",
+                    "name": "x名",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "说明"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "format": "baton-types/2",
+            "language_version": "9.12",
+            "package": "设计",
+            "design": {
+              "name": "设计乙"
+            },
+            "types": [
+              {
+                "identifier": "def/b/other_draft",
+                "name": "乙的草稿",
+                "sentence": "{x}。",
+                "fields": [
+                  {
+                    "identifier": "x",
+                    "name": "x名",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "说明"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "finalized": [
+          {
+            "identifier": "def/a/item",
+            "version": 1,
+            "deprecated": true,
+            "name": "条目初版",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/a/item",
+            "version": 2,
+            "name": "条目二版",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/a/only_final",
+            "version": 1,
+            "name": "仅定稿类型",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "error": "TYPE_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-DB-027",
+      "capability": "db.lookup",
+      "covers": [
+        "LOOKUP/错误.已定稿类型不带版本且无本设计草稿查不到"
+      ],
+      "title": "已定稿类型在设计乙内无草稿，不带版本号查找：报 TYPE_NOT_FOUND",
+      "input": {
+        "name": "def/a/only_final",
+        "design": "设计乙",
+        "designs": [
+          {
+            "format": "baton-types/2",
+            "language_version": "9.12",
+            "package": "设计",
+            "design": {
+              "name": "设计甲"
+            },
+            "types": [
+              {
+                "identifier": "def/a/draft_only",
+                "name": "纯草稿",
+                "sentence": "{x}。",
+                "fields": [
+                  {
+                    "identifier": "x",
+                    "name": "x名",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "说明"
+                  }
+                ]
+              },
+              {
+                "identifier": "def/a/item",
+                "name": "条目三版草稿",
+                "sentence": "{x}。",
+                "fields": [
+                  {
+                    "identifier": "x",
+                    "name": "x名",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "说明"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "format": "baton-types/2",
+            "language_version": "9.12",
+            "package": "设计",
+            "design": {
+              "name": "设计乙"
+            },
+            "types": [
+              {
+                "identifier": "def/b/other_draft",
+                "name": "乙的草稿",
+                "sentence": "{x}。",
+                "fields": [
+                  {
+                    "identifier": "x",
+                    "name": "x名",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "说明"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "finalized": [
+          {
+            "identifier": "def/a/item",
+            "version": 1,
+            "deprecated": true,
+            "name": "条目初版",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/a/item",
+            "version": 2,
+            "name": "条目二版",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/a/only_final",
+            "version": 1,
+            "name": "仅定稿类型",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "error": "TYPE_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-DB-028",
+      "capability": "db.lookup",
+      "covers": [
+        "LOOKUP/错误.不存在的版本号"
+      ],
+      "title": "类型存在但请求的版本号不存在：报 TYPE_NOT_FOUND",
+      "input": {
+        "name": "def/a/item@9",
+        "designs": [
+          {
+            "format": "baton-types/2",
+            "language_version": "9.12",
+            "package": "设计",
+            "design": {
+              "name": "设计甲"
+            },
+            "types": [
+              {
+                "identifier": "def/a/draft_only",
+                "name": "纯草稿",
+                "sentence": "{x}。",
+                "fields": [
+                  {
+                    "identifier": "x",
+                    "name": "x名",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "说明"
+                  }
+                ]
+              },
+              {
+                "identifier": "def/a/item",
+                "name": "条目三版草稿",
+                "sentence": "{x}。",
+                "fields": [
+                  {
+                    "identifier": "x",
+                    "name": "x名",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "说明"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "format": "baton-types/2",
+            "language_version": "9.12",
+            "package": "设计",
+            "design": {
+              "name": "设计乙"
+            },
+            "types": [
+              {
+                "identifier": "def/b/other_draft",
+                "name": "乙的草稿",
+                "sentence": "{x}。",
+                "fields": [
+                  {
+                    "identifier": "x",
+                    "name": "x名",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "说明"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "finalized": [
+          {
+            "identifier": "def/a/item",
+            "version": 1,
+            "deprecated": true,
+            "name": "条目初版",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/a/item",
+            "version": 2,
+            "name": "条目二版",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/a/only_final",
+            "version": 1,
+            "name": "仅定稿类型",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "error": "TYPE_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-DB-029",
+      "capability": "db.lookup",
+      "covers": [
+        "LOOKUP/错误.不存在的类型名"
+      ],
+      "title": "完全不存在的静态类型：报 TYPE_NOT_FOUND",
+      "input": {
+        "name": "def/a/unknown@1",
+        "designs": [
+          {
+            "format": "baton-types/2",
+            "language_version": "9.12",
+            "package": "设计",
+            "design": {
+              "name": "设计甲"
+            },
+            "types": [
+              {
+                "identifier": "def/a/draft_only",
+                "name": "纯草稿",
+                "sentence": "{x}。",
+                "fields": [
+                  {
+                    "identifier": "x",
+                    "name": "x名",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "说明"
+                  }
+                ]
+              },
+              {
+                "identifier": "def/a/item",
+                "name": "条目三版草稿",
+                "sentence": "{x}。",
+                "fields": [
+                  {
+                    "identifier": "x",
+                    "name": "x名",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "说明"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "format": "baton-types/2",
+            "language_version": "9.12",
+            "package": "设计",
+            "design": {
+              "name": "设计乙"
+            },
+            "types": [
+              {
+                "identifier": "def/b/other_draft",
+                "name": "乙的草稿",
+                "sentence": "{x}。",
+                "fields": [
+                  {
+                    "identifier": "x",
+                    "name": "x名",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "说明"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "finalized": [
+          {
+            "identifier": "def/a/item",
+            "version": 1,
+            "deprecated": true,
+            "name": "条目初版",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/a/item",
+            "version": 2,
+            "name": "条目二版",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/a/only_final",
+            "version": 1,
+            "name": "仅定稿类型",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "error": "TYPE_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-DB-030",
+      "capability": "db.lookup",
+      "covers": [
+        "LOOKUP/错误.不存在的内置类型"
+      ],
+      "title": "不存在的内置类型 def/core/money：报 TYPE_NOT_FOUND",
+      "input": {
+        "name": "def/core/money"
+      },
+      "expect": {
+        "error": "TYPE_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-DB-031",
+      "capability": "db.lookup",
+      "covers": [
+        "LOOKUP/错误.内置类型带版本号"
+      ],
+      "title": "内置类型没有版本号，写 def/core/text@1 报 TYPE_INVALID",
+      "input": {
+        "name": "def/core/text@1"
+      },
+      "expect": {
+        "error": "TYPE_INVALID"
+      }
+    },
+    {
+      "id": "TC-DB-032",
+      "capability": "db.lookup",
+      "covers": [
+        "LOOKUP/错误.动态类型写法"
+      ],
+      "title": "动态类型写法 {kind} 不是类型目录名：报 TYPE_INVALID",
+      "input": {
+        "name": "{kind}"
+      },
+      "expect": {
+        "error": "TYPE_INVALID"
+      }
+    },
+    {
+      "id": "TC-DB-033",
+      "capability": "db.lookup",
+      "covers": [
+        "LOOKUP/错误.非法类型名"
+      ],
+      "title": "不合词法的类型名：报 TYPE_INVALID",
+      "input": {
+        "name": "person"
+      },
+      "expect": {
+        "error": "TYPE_INVALID"
+      }
+    }
+  ]
+}

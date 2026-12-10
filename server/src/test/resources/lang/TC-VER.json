@@ -1,0 +1,6691 @@
+{
+  "format": "baton-cases/1",
+  "group": "TC-VER",
+  "title": "设计、草稿、定稿与级联升级",
+  "spec_version": "9.12",
+  "matrix": [
+    {
+      "row": "DESIGN",
+      "title": "设计生命周期",
+      "spec": "二、5“设计”；计划 2.3",
+      "cells": [
+        "正例.新建设计有说明",
+        "正例.新建设计无说明",
+        "正例.放弃空设计",
+        "正例.放弃含草稿的设计一并删除草稿",
+        "正例.放弃设计后同一类型可重新新建草稿",
+        "错误.新建设计名称不合文本规则",
+        "错误.新建设计说明不合文本规则",
+        "错误.新建设计与已有设计重名",
+        "错误.新建设计使用级联保留前缀",
+        "错误.放弃不存在的设计",
+        "错误.放弃已定稿的设计",
+        "错误.重复放弃已放弃的设计"
+      ]
+    },
+    {
+      "row": "DRAFT",
+      "title": "草稿与 V1 保证",
+      "spec": "二、5“设计”“草稿的引用”；V1；计划 2.3",
+      "cells": [
+        "正例.新类型新建草稿",
+        "正例.已有类型新建草稿以最新定稿版本为底稿",
+        "正例.保存修改草稿",
+        "正例.删除草稿",
+        "正例.同一设计内草稿单向引用",
+        "正例.同一设计内草稿自上而下先建上层引用未建下层",
+        "正例.同一设计内草稿互相引用",
+        "正例.保存时引用别的设计里的草稿照样保存",
+        "正例.草稿引用已定稿版本（含不再推荐版本）",
+        "错误.同一设计内同一类型重复新建草稿（V1）",
+        "错误.跨设计同一类型重复新建草稿（V1）",
+        "错误.已有定稿版本的类型新建草稿时直接给内容而不取底稿",
+        "错误.未定稿的新类型按已有类型方式新建草稿",
+        "错误.引用不存在的已定稿版本",
+        "错误.修改已定稿类型但未新建草稿（V1）",
+        "错误.在已定稿的设计上新建草稿（V1）",
+        "错误.在已定稿的设计上保存草稿（V1）",
+        "错误.在已定稿的设计上删除草稿（V1）",
+        "错误.在已放弃的设计上操作草稿",
+        "错误.在不存在的设计上操作草稿",
+        "错误.删除不存在的草稿"
+      ]
+    },
+    {
+      "row": "FINALIZE",
+      "title": "以设计为单位定稿",
+      "spec": "二、5“以设计为单位定稿”；V1–V3、V6、V7；计划 2.4",
+      "cells": [
+        "正例.新类型定稿为版本1",
+        "正例.已有类型定稿为最新版本号加1",
+        "正例.多份草稿按依赖顺序自下而上定稿",
+        "正例.V2锁定字段类型与参数类型",
+        "正例.V2锁定类型校验与字段校验中的类型字面量",
+        "边界.V2锁定不改动文本字面量引号内与自然语言校验中的类型名",
+        "正例.引用已标为不再推荐的版本正常定稿",
+        "正例.普通设计定稿升级原因为自身修改且不沿用底稿不再推荐标记（V7）",
+        "错误.空设计不能定稿",
+        "错误.已定稿的设计不能再次定稿",
+        "错误.已放弃的设计不能定稿",
+        "错误.不存在的设计不能定稿",
+        "不通过.V3设计内引用的草稿未补齐",
+        "不通过.V3表达式中的类型字面量未补齐",
+        "不通过.V3字段类型引用了别的设计里的草稿",
+        "不通过.V3参数类型引用了别的设计里的草稿",
+        "不通过.V3表达式类型字面量引用了别的设计里的草稿",
+        "不通过.V6依赖树中同一类型出现草稿与旧定稿版本",
+        "不通过.V6依赖树中同一类型出现两个不同的已定稿版本",
+        "不通过.S组静态规则不通过（含跨草稿S3环与S10）",
+        "不通过.全有或全无：一份通过另一份不通过时整个设计不定稿"
+      ]
+    },
+    {
+      "row": "RETENTION",
+      "title": "版本保留与不再推荐",
+      "spec": "V9；计划 2.4",
+      "cells": [
+        "正例.已定稿版本标为不再推荐",
+        "边界.已标为不再推荐的版本再次标记保持幂等",
+        "错误.草稿不能标为不再推荐",
+        "错误.不存在的版本不能标为不再推荐",
+        "错误.删除已定稿版本被拒绝（V9）",
+        "错误.删除已标为不再推荐的版本仍被拒绝（V9）",
+        "错误.删除不存在的版本",
+        "错误.删除草稿名（不带版本号）被拒绝"
+      ]
+    },
+    {
+      "row": "CASCADE",
+      "title": "一律级联升级",
+      "spec": "V4、V5、V7；计划 2.5",
+      "cells": [
+        "正例.无上层依赖时不触发级联且不建级联设计",
+        "正例.单层上层自动升版本（含字段类型、参数类型、表达式类型字面量替换）",
+        "正例.多层上层按自下而上顺序逐层传递升版本",
+        "正例.菱形依赖：同一上层被两条路径影响只升一次",
+        "正例.换掉全部过时版本：连同此前落后的其他下层版本一并升到最新",
+        "正例.多个升级原因：一次级联替换多个下层时全部记入causes（V7）",
+        "边界.只按最新定稿版本判断范围：旧版曾用但最新版已不用的类型不参与级联",
+        "边界.其他设计中的草稿（含从未定稿的新类型草稿）不参与级联",
+        "边界.本设计内一起定稿的上层草稿不在级联范围内",
+        "结果.已有草稿：上层在任一设计中已有草稿时记已有草稿且不动原草稿（3a）",
+        "结果.已有草稿优先于等待：上层自身有草稿且下层也未升时记已有草稿（3a先于3b）",
+        "结果.检查不通过：替换版本后静态检查不通过，生成草稿放入级联设计并附报错清单（3c、4）",
+        "结果.等待（因下层已有草稿）：直接下层为已有草稿时记等待且不建级联设计（3b）",
+        "结果.等待（因下层检查不通过）：直接下层检查不通过时记等待且不放入级联设计（3b）",
+        "结果.等待（多层传递）：下层记等待时更上层也记等待（3b）",
+        "正例.级联设计定稿：改好级联草稿后定稿，升级原因记级联与创建草稿时的原因版本，并继续触发上层级联（4）",
+        "结果.级联设计中人工新增的草稿定稿记自身修改",
+        "边界.上层的最新版本已标为不再推荐时照样级联，新版本沿用不再推荐的标记"
+      ]
+    },
+    {
+      "row": "PREVIEW",
+      "title": "级联预演",
+      "spec": "第七部分“预演”；计划 2.5",
+      "cells": [
+        "正例.预演定稿与多层自动级联：结果与正式定稿一致且不写入",
+        "正例.预演含检查不通过、已有草稿与等待：返回预期级联设计名与报错清单但不写入",
+        "正例.预演本设计自身检查不通过：返回报错清单且不写入",
+        "错误.预演空设计、非进行中设计或不存在的设计"
+      ]
+    },
+    {
+      "row": "V10",
+      "title": "内置类型与动态类型无版本操作",
+      "spec": "V10；计划五、3",
+      "cells": [
+        "错误.对内置类型新建草稿被拒绝",
+        "错误.对内置类型标为不再推荐被拒绝",
+        "错误.对内置类型删除版本被拒绝",
+        "错误.对动态类型写法执行版本或草稿操作被拒绝"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "TC-VER-001",
+      "capability": "library.create_design",
+      "covers": [
+        "DESIGN/正例.新建设计有说明"
+      ],
+      "title": "新建带说明的设计，初始状态为进行中",
+      "input": {
+        "name": "订单设计",
+        "description": "初版草稿"
+      },
+      "expect": {
+        "ok": {
+          "design": {
+            "name": "订单设计",
+            "description": "初版草稿",
+            "status": "进行中"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-VER-002",
+      "capability": "library.create_design",
+      "covers": [
+        "DESIGN/正例.新建设计无说明"
+      ],
+      "title": "新建不带说明的设计",
+      "input": {
+        "name": "极简设计"
+      },
+      "expect": {
+        "ok": {
+          "design": {
+            "name": "极简设计",
+            "status": "进行中"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-VER-003",
+      "capability": "library.abandon_design",
+      "covers": [
+        "DESIGN/正例.放弃空设计"
+      ],
+      "title": "放弃没有草稿的进行中设计",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "空设计"
+            }
+          ]
+        },
+        "design": "空设计"
+      },
+      "expect": {
+        "ok": {
+          "design": "空设计",
+          "status": "已放弃",
+          "deleted_drafts": []
+        }
+      }
+    },
+    {
+      "id": "TC-VER-004",
+      "capability": "library.abandon_design",
+      "covers": [
+        "DESIGN/正例.放弃含草稿的设计一并删除草稿"
+      ],
+      "title": "放弃含多份草稿的设计时，其中的草稿一并删除",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "待弃设计",
+              "types": [
+                {
+                  "identifier": "def/a/two",
+                  "name": "二",
+                  "sentence": "{x}。",
+                  "fields": [
+                    {
+                      "identifier": "x",
+                      "name": "x名",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "说明"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "def/a/one",
+                  "name": "一",
+                  "sentence": "{x}。",
+                  "fields": [
+                    {
+                      "identifier": "x",
+                      "name": "x名",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "说明"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "待弃设计"
+      },
+      "expect": {
+        "ok": {
+          "design": "待弃设计",
+          "status": "已放弃",
+          "deleted_drafts": [
+            "def/a/one",
+            "def/a/two"
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-VER-005",
+      "capability": "library.create_draft",
+      "covers": [
+        "DESIGN/正例.放弃设计后同一类型可重新新建草稿"
+      ],
+      "title": "原设计已放弃，同一类型不再有活动草稿，可在新设计中新建草稿",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "旧设计",
+              "status": "已放弃"
+            },
+            {
+              "name": "新设计"
+            }
+          ]
+        },
+        "design": "新设计",
+        "entry": {
+          "identifier": "def/a/item",
+          "name": "条目",
+          "sentence": "{x}。",
+          "fields": [
+            {
+              "identifier": "x",
+              "name": "x名",
+              "quantity": "必填",
+              "type": "def/core/text",
+              "description": "说明"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "design": "新设计",
+          "entry": {
+            "identifier": "def/a/item",
+            "name": "条目",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-VER-006",
+      "capability": "library.create_design",
+      "covers": [
+        "DESIGN/错误.新建设计名称不合文本规则"
+      ],
+      "title": "设计名称只有空白：报 FORMAT_VALUE_INVALID",
+      "input": {
+        "name": "   "
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-VER-007",
+      "capability": "library.create_design",
+      "covers": [
+        "DESIGN/错误.新建设计说明不合文本规则"
+      ],
+      "title": "设计说明含英文双引号：报 FORMAT_VALUE_INVALID",
+      "input": {
+        "name": "合法名称",
+        "description": "含\"引号"
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-VER-008",
+      "capability": "library.create_design",
+      "covers": [
+        "DESIGN/错误.新建设计与已有设计重名"
+      ],
+      "title": "与进行中的设计重名：报 DESIGN_NAME_EXISTS",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "重名设计"
+            }
+          ]
+        },
+        "name": "重名设计"
+      },
+      "expect": {
+        "error": "DESIGN_NAME_EXISTS"
+      }
+    },
+    {
+      "id": "TC-VER-009",
+      "capability": "library.create_design",
+      "covers": [
+        "DESIGN/错误.新建设计与已有设计重名"
+      ],
+      "title": "与已定稿的设计重名也拒绝（同一类型库内设计名称全局唯一）：报 DESIGN_NAME_EXISTS",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "历史设计",
+              "status": "已定稿"
+            }
+          ]
+        },
+        "name": "历史设计"
+      },
+      "expect": {
+        "error": "DESIGN_NAME_EXISTS"
+      }
+    },
+    {
+      "id": "TC-VER-010",
+      "capability": "library.create_design",
+      "covers": [
+        "DESIGN/错误.新建设计与已有设计重名"
+      ],
+      "title": "与已放弃的设计重名也拒绝：报 DESIGN_NAME_EXISTS",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "废弃设计",
+              "status": "已放弃"
+            }
+          ]
+        },
+        "name": "废弃设计"
+      },
+      "expect": {
+        "error": "DESIGN_NAME_EXISTS"
+      }
+    },
+    {
+      "id": "TC-VER-011",
+      "capability": "library.create_design",
+      "covers": [
+        "DESIGN/错误.新建设计使用级联保留前缀"
+      ],
+      "title": "以“级联：”开头的名称留给级联设计，人工新建不能使用：报 DESIGN_NAME_RESERVED",
+      "input": {
+        "name": "级联：手工设计"
+      },
+      "expect": {
+        "error": "DESIGN_NAME_RESERVED"
+      }
+    },
+    {
+      "id": "TC-VER-012",
+      "capability": "library.abandon_design",
+      "covers": [
+        "DESIGN/错误.放弃不存在的设计"
+      ],
+      "title": "放弃不存在的设计：报 DESIGN_NOT_FOUND",
+      "input": {
+        "design": "未知设计"
+      },
+      "expect": {
+        "error": "DESIGN_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-VER-013",
+      "capability": "library.abandon_design",
+      "covers": [
+        "DESIGN/错误.放弃已定稿的设计"
+      ],
+      "title": "已定稿的设计不能放弃：报 DESIGN_NOT_OPEN",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "已定稿设计",
+              "status": "已定稿"
+            }
+          ]
+        },
+        "design": "已定稿设计"
+      },
+      "expect": {
+        "error": "DESIGN_NOT_OPEN"
+      }
+    },
+    {
+      "id": "TC-VER-014",
+      "capability": "library.abandon_design",
+      "covers": [
+        "DESIGN/错误.重复放弃已放弃的设计"
+      ],
+      "title": "已放弃的设计不能再次放弃：报 DESIGN_NOT_OPEN",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "已弃设计",
+              "status": "已放弃"
+            }
+          ]
+        },
+        "design": "已弃设计"
+      },
+      "expect": {
+        "error": "DESIGN_NOT_OPEN"
+      }
+    },
+    {
+      "id": "TC-VER-015",
+      "capability": "library.create_draft",
+      "covers": [
+        "DRAFT/正例.新类型新建草稿"
+      ],
+      "title": "从未定稿的新类型在设计内新建草稿",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "设计一"
+            }
+          ]
+        },
+        "design": "设计一",
+        "entry": {
+          "identifier": "def/a/item",
+          "name": "条目",
+          "sentence": "{x}。",
+          "fields": [
+            {
+              "identifier": "x",
+              "name": "x名",
+              "quantity": "必填",
+              "type": "def/core/text",
+              "description": "说明"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "design": "设计一",
+          "entry": {
+            "identifier": "def/a/item",
+            "name": "条目",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-VER-016",
+      "capability": "library.create_draft",
+      "covers": [
+        "DRAFT/正例.已有类型新建草稿以最新定稿版本为底稿"
+      ],
+      "title": "库中有 @1 和 @2 时，已有类型新建草稿自动取最新定稿版本 @2 为底稿",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目初版",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "初版说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/item",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "条目二版",
+              "sentence": "{x}，{y}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "初版说明"
+                },
+                {
+                  "identifier": "y",
+                  "name": "y名",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "二版新增"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "设计一"
+            }
+          ]
+        },
+        "design": "设计一",
+        "identifier": "def/a/item"
+      },
+      "expect": {
+        "ok": {
+          "design": "设计一",
+          "entry": {
+            "identifier": "def/a/item",
+            "name": "条目二版",
+            "sentence": "{x}，{y}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "初版说明"
+              },
+              {
+                "identifier": "y",
+                "name": "y名",
+                "quantity": "必填",
+                "type": "def/core/number",
+                "description": "二版新增"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-VER-017",
+      "capability": "library.save_draft",
+      "covers": [
+        "DRAFT/正例.保存修改草稿"
+      ],
+      "title": "修改进行中设计内已有的草稿",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "设计一",
+              "types": [
+                {
+                  "identifier": "def/a/item",
+                  "name": "条目",
+                  "sentence": "{x}。",
+                  "fields": [
+                    {
+                      "identifier": "x",
+                      "name": "x名",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "说明"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "设计一",
+        "entry": {
+          "identifier": "def/a/item",
+          "name": "改后条目",
+          "sentence": "{x}。",
+          "fields": [
+            {
+              "identifier": "x",
+              "name": "x名",
+              "quantity": "必填",
+              "type": "def/core/text",
+              "description": "改后说明"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "design": "设计一",
+          "entry": {
+            "identifier": "def/a/item",
+            "name": "改后条目",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "改后说明"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-VER-018",
+      "capability": "library.delete_draft",
+      "covers": [
+        "DRAFT/正例.删除草稿"
+      ],
+      "title": "删除进行中设计内已有的草稿",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "设计一",
+              "types": [
+                {
+                  "identifier": "def/a/item",
+                  "name": "条目",
+                  "sentence": "{x}。",
+                  "fields": [
+                    {
+                      "identifier": "x",
+                      "name": "x名",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "说明"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "设计一",
+        "identifier": "def/a/item"
+      },
+      "expect": {
+        "ok": {
+          "design": "设计一",
+          "deleted": "def/a/item"
+        }
+      }
+    },
+    {
+      "id": "TC-VER-019",
+      "capability": "library.create_draft",
+      "covers": [
+        "DRAFT/正例.同一设计内草稿单向引用"
+      ],
+      "title": "同一设计内新建上层草稿，写不带版本的全名引用已有的下层草稿",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "设计一",
+              "types": [
+                {
+                  "identifier": "def/a/item",
+                  "name": "条目",
+                  "sentence": "{x}。",
+                  "fields": [
+                    {
+                      "identifier": "x",
+                      "name": "x名",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "说明"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "设计一",
+        "entry": {
+          "identifier": "def/a/high",
+          "name": "上层",
+          "sentence": "{sub}。",
+          "fields": [
+            {
+              "identifier": "sub",
+              "name": "下层",
+              "quantity": "必填",
+              "type": "def/a/item"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "design": "设计一",
+          "entry": {
+            "identifier": "def/a/high",
+            "name": "上层",
+            "sentence": "{sub}。",
+            "fields": [
+              {
+                "identifier": "sub",
+                "name": "下层",
+                "quantity": "必填",
+                "type": "def/a/item"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-VER-020",
+      "capability": "library.create_draft",
+      "covers": [
+        "DRAFT/正例.同一设计内草稿自上而下先建上层引用未建下层"
+      ],
+      "title": "自上而下设计：先保存上层草稿，不带版本引用尚未创建的下层类型",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "设计一"
+            }
+          ]
+        },
+        "design": "设计一",
+        "entry": {
+          "identifier": "def/a/high",
+          "name": "上层",
+          "sentence": "{sub}。",
+          "fields": [
+            {
+              "identifier": "sub",
+              "name": "下层",
+              "quantity": "必填",
+              "type": "def/a/item"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "design": "设计一",
+          "entry": {
+            "identifier": "def/a/high",
+            "name": "上层",
+            "sentence": "{sub}。",
+            "fields": [
+              {
+                "identifier": "sub",
+                "name": "下层",
+                "quantity": "必填",
+                "type": "def/a/item"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-VER-021",
+      "capability": "library.save_draft",
+      "covers": [
+        "DRAFT/正例.同一设计内草稿互相引用"
+      ],
+      "title": "同一设计内两份草稿互相引用，草稿保存阶段放行（成环由定稿时 S3 检查）",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "设计一",
+              "types": [
+                {
+                  "identifier": "def/a/a",
+                  "name": "甲",
+                  "sentence": "{b}。",
+                  "fields": [
+                    {
+                      "identifier": "b",
+                      "name": "乙",
+                      "quantity": "必填",
+                      "type": "def/a/b"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "def/a/b",
+                  "name": "乙",
+                  "sentence": "{x}。",
+                  "fields": [
+                    {
+                      "identifier": "x",
+                      "name": "x名",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "说明"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "设计一",
+        "entry": {
+          "identifier": "def/a/b",
+          "name": "乙",
+          "sentence": "{a}。",
+          "fields": [
+            {
+              "identifier": "a",
+              "name": "甲",
+              "quantity": "必填",
+              "type": "def/a/a"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "design": "设计一",
+          "entry": {
+            "identifier": "def/a/b",
+            "name": "乙",
+            "sentence": "{a}。",
+            "fields": [
+              {
+                "identifier": "a",
+                "name": "甲",
+                "quantity": "必填",
+                "type": "def/a/a"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-VER-022",
+      "capability": "library.save_draft",
+      "covers": [
+        "DRAFT/正例.保存时引用别的设计里的草稿照样保存"
+      ],
+      "title": "不带版本引用其他设计里的草稿：草稿保存时放行，留到定稿时由 V3 检查",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "设计甲",
+              "types": [
+                {
+                  "identifier": "def/a/caller",
+                  "name": "调用方",
+                  "sentence": "{x}。",
+                  "fields": [
+                    {
+                      "identifier": "x",
+                      "name": "x名",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "说明"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "设计乙",
+              "types": [
+                {
+                  "identifier": "def/b/secret",
+                  "name": "乙草稿",
+                  "sentence": "{x}。",
+                  "fields": [
+                    {
+                      "identifier": "x",
+                      "name": "x名",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "说明"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "设计甲",
+        "entry": {
+          "identifier": "def/a/caller",
+          "name": "调用方",
+          "sentence": "{other}。",
+          "fields": [
+            {
+              "identifier": "other",
+              "name": "外草稿",
+              "quantity": "必填",
+              "type": "def/b/secret"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "design": "设计甲",
+          "entry": {
+            "identifier": "def/a/caller",
+            "name": "调用方",
+            "sentence": "{other}。",
+            "fields": [
+              {
+                "identifier": "other",
+                "name": "外草稿",
+                "quantity": "必填",
+                "type": "def/b/secret"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-VER-023",
+      "capability": "library.create_draft",
+      "covers": [
+        "DRAFT/正例.草稿引用已定稿版本（含不再推荐版本）"
+      ],
+      "title": "草稿按带版本全名引用已标为不再推荐的定稿版本，正常创建",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/x/old",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "deprecated": true,
+              "name": "旧类型",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "设计一"
+            }
+          ]
+        },
+        "design": "设计一",
+        "entry": {
+          "identifier": "def/a/use_old",
+          "name": "用旧版",
+          "sentence": "{old}。",
+          "fields": [
+            {
+              "identifier": "old",
+              "name": "旧项",
+              "quantity": "必填",
+              "type": "def/x/old@1"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "design": "设计一",
+          "entry": {
+            "identifier": "def/a/use_old",
+            "name": "用旧版",
+            "sentence": "{old}。",
+            "fields": [
+              {
+                "identifier": "old",
+                "name": "旧项",
+                "quantity": "必填",
+                "type": "def/x/old@1"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-VER-024",
+      "capability": "library.create_draft",
+      "covers": [
+        "DRAFT/错误.同一设计内同一类型重复新建草稿（V1）"
+      ],
+      "title": "同一设计内已有该类型的草稿，重复新建被拒绝（V1）",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "设计一",
+              "types": [
+                {
+                  "identifier": "def/a/item",
+                  "name": "条目",
+                  "sentence": "{x}。",
+                  "fields": [
+                    {
+                      "identifier": "x",
+                      "name": "x名",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "说明"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "设计一",
+        "entry": {
+          "identifier": "def/a/item",
+          "name": "条目",
+          "sentence": "{x}。",
+          "fields": [
+            {
+              "identifier": "x",
+              "name": "x名",
+              "quantity": "必填",
+              "type": "def/core/text",
+              "description": "说明"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "DRAFT_ALREADY_EXISTS"
+      }
+    },
+    {
+      "id": "TC-VER-025",
+      "capability": "library.create_draft",
+      "covers": [
+        "DRAFT/错误.跨设计同一类型重复新建草稿（V1）"
+      ],
+      "title": "另一个进行中设计已有该类型的草稿，跨设计重复新建新类型草稿被拒绝（V1）",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "设计甲",
+              "types": [
+                {
+                  "identifier": "def/a/item",
+                  "name": "条目",
+                  "sentence": "{x}。",
+                  "fields": [
+                    {
+                      "identifier": "x",
+                      "name": "x名",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "说明"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "设计乙"
+            }
+          ]
+        },
+        "design": "设计乙",
+        "entry": {
+          "identifier": "def/a/item",
+          "name": "条目",
+          "sentence": "{x}。",
+          "fields": [
+            {
+              "identifier": "x",
+              "name": "x名",
+              "quantity": "必填",
+              "type": "def/core/text",
+              "description": "说明"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "DRAFT_ALREADY_EXISTS"
+      }
+    },
+    {
+      "id": "TC-VER-026",
+      "capability": "library.create_draft",
+      "covers": [
+        "DRAFT/错误.跨设计同一类型重复新建草稿（V1）"
+      ],
+      "title": "已有定稿版本的类型在设计甲中已有草稿时，设计乙按 identifier 再次新建草稿被拒绝（V1）",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目初版",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "初版说明"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "设计甲",
+              "types": [
+                {
+                  "identifier": "def/a/item",
+                  "name": "改后条目",
+                  "sentence": "{x}。",
+                  "fields": [
+                    {
+                      "identifier": "x",
+                      "name": "x名",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "改后说明"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "设计乙"
+            }
+          ]
+        },
+        "design": "设计乙",
+        "identifier": "def/a/item"
+      },
+      "expect": {
+        "error": "DRAFT_ALREADY_EXISTS"
+      }
+    },
+    {
+      "id": "TC-VER-027",
+      "capability": "library.create_draft",
+      "covers": [
+        "DRAFT/错误.已有定稿版本的类型新建草稿时直接给内容而不取底稿"
+      ],
+      "title": "库中已有定稿版本的类型新建草稿必须取最新定稿版本为底稿，直接传 entry 报 TYPE_ALREADY_EXISTS",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目初版",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "初版说明"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "设计一"
+            }
+          ]
+        },
+        "design": "设计一",
+        "entry": {
+          "identifier": "def/a/item",
+          "name": "条目",
+          "sentence": "{x}。",
+          "fields": [
+            {
+              "identifier": "x",
+              "name": "x名",
+              "quantity": "必填",
+              "type": "def/core/text",
+              "description": "说明"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "TYPE_ALREADY_EXISTS"
+      }
+    },
+    {
+      "id": "TC-VER-028",
+      "capability": "library.create_draft",
+      "covers": [
+        "DRAFT/错误.未定稿的新类型按已有类型方式新建草稿"
+      ],
+      "title": "库中从未定稿的类型不传 entry 只传 identifier 新建草稿：报 TYPE_NOT_FOUND",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "设计一"
+            }
+          ]
+        },
+        "design": "设计一",
+        "identifier": "def/a/never_existed"
+      },
+      "expect": {
+        "error": "TYPE_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-VER-029",
+      "capability": "library.create_draft",
+      "covers": [
+        "DRAFT/错误.引用不存在的已定稿版本"
+      ],
+      "title": "草稿字段引用库中不存在的已定稿版本：库表无法建外键，报 REFERENCE_UNRESOLVED",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "设计一"
+            }
+          ]
+        },
+        "design": "设计一",
+        "entry": {
+          "identifier": "def/a/bad",
+          "name": "坏引用",
+          "sentence": "{x}。",
+          "fields": [
+            {
+              "identifier": "x",
+              "name": "x名",
+              "quantity": "必填",
+              "type": "def/x/missing@2"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "REFERENCE_UNRESOLVED"
+      }
+    },
+    {
+      "id": "TC-VER-030",
+      "capability": "library.save_draft",
+      "covers": [
+        "DRAFT/错误.引用不存在的已定稿版本"
+      ],
+      "title": "保存草稿时表达式句法树中带版本的类型字面量不存在：报 REFERENCE_UNRESOLVED",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "设计一",
+              "types": [
+                {
+                  "identifier": "def/a/item",
+                  "name": "条目",
+                  "sentence": "{x}。",
+                  "fields": [
+                    {
+                      "identifier": "x",
+                      "name": "x名",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "说明"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "设计一",
+        "entry": {
+          "identifier": "def/a/item",
+          "name": "条目",
+          "sentence": "{x}。",
+          "fields": [
+            {
+              "identifier": "x",
+              "name": "x名",
+              "quantity": "必填",
+              "type": "def/core/text",
+              "description": "说明"
+            }
+          ],
+          "type_checks": [
+            {
+              "scope": "本身",
+              "form": "表达式",
+              "content": "{x} 属于 def/x/missing@1"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "REFERENCE_UNRESOLVED"
+      }
+    },
+    {
+      "id": "TC-VER-031",
+      "capability": "library.save_draft",
+      "covers": [
+        "DRAFT/错误.修改已定稿类型但未新建草稿（V1）"
+      ],
+      "title": "类型已定稿但未在设计内新建草稿，直接调 save_draft 修改被拒绝（V1）：报 DRAFT_NOT_FOUND",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目初版",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "初版说明"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "设计一"
+            }
+          ]
+        },
+        "design": "设计一",
+        "entry": {
+          "identifier": "def/a/item",
+          "name": "改后条目",
+          "sentence": "{x}。",
+          "fields": [
+            {
+              "identifier": "x",
+              "name": "x名",
+              "quantity": "必填",
+              "type": "def/core/text",
+              "description": "改后说明"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "DRAFT_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-VER-032",
+      "capability": "library.create_draft",
+      "covers": [
+        "DRAFT/错误.在已定稿的设计上新建草稿（V1）"
+      ],
+      "title": "在已定稿的设计上新建草稿：报 DESIGN_NOT_OPEN",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "已定稿设计",
+              "status": "已定稿"
+            }
+          ]
+        },
+        "design": "已定稿设计",
+        "entry": {
+          "identifier": "def/a/item",
+          "name": "条目",
+          "sentence": "{x}。",
+          "fields": [
+            {
+              "identifier": "x",
+              "name": "x名",
+              "quantity": "必填",
+              "type": "def/core/text",
+              "description": "说明"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "DESIGN_NOT_OPEN"
+      }
+    },
+    {
+      "id": "TC-VER-033",
+      "capability": "library.save_draft",
+      "covers": [
+        "DRAFT/错误.在已定稿的设计上保存草稿（V1）"
+      ],
+      "title": "在已定稿的设计上保存草稿（试图改写已定稿设计）：报 DESIGN_NOT_OPEN",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目初版",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "初版说明"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "已定稿设计",
+              "status": "已定稿"
+            }
+          ]
+        },
+        "design": "已定稿设计",
+        "entry": {
+          "identifier": "def/a/item",
+          "name": "改后条目",
+          "sentence": "{x}。",
+          "fields": [
+            {
+              "identifier": "x",
+              "name": "x名",
+              "quantity": "必填",
+              "type": "def/core/text",
+              "description": "改后说明"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "DESIGN_NOT_OPEN"
+      }
+    },
+    {
+      "id": "TC-VER-034",
+      "capability": "library.delete_draft",
+      "covers": [
+        "DRAFT/错误.在已定稿的设计上删除草稿（V1）"
+      ],
+      "title": "在已定稿的设计上删除草稿：报 DESIGN_NOT_OPEN",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目初版",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "初版说明"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "已定稿设计",
+              "status": "已定稿"
+            }
+          ]
+        },
+        "design": "已定稿设计",
+        "identifier": "def/a/item"
+      },
+      "expect": {
+        "error": "DESIGN_NOT_OPEN"
+      }
+    },
+    {
+      "id": "TC-VER-035",
+      "capability": "library.create_draft",
+      "covers": [
+        "DRAFT/错误.在已放弃的设计上操作草稿"
+      ],
+      "title": "在已放弃的设计上新建草稿：报 DESIGN_NOT_OPEN",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "已弃设计",
+              "status": "已放弃"
+            }
+          ]
+        },
+        "design": "已弃设计",
+        "entry": {
+          "identifier": "def/a/item",
+          "name": "条目",
+          "sentence": "{x}。",
+          "fields": [
+            {
+              "identifier": "x",
+              "name": "x名",
+              "quantity": "必填",
+              "type": "def/core/text",
+              "description": "说明"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "DESIGN_NOT_OPEN"
+      }
+    },
+    {
+      "id": "TC-VER-036",
+      "capability": "library.save_draft",
+      "covers": [
+        "DRAFT/错误.在不存在的设计上操作草稿"
+      ],
+      "title": "在不存在的设计上保存草稿：报 DESIGN_NOT_FOUND",
+      "input": {
+        "design": "未知设计",
+        "entry": {
+          "identifier": "def/a/item",
+          "name": "条目",
+          "sentence": "{x}。",
+          "fields": [
+            {
+              "identifier": "x",
+              "name": "x名",
+              "quantity": "必填",
+              "type": "def/core/text",
+              "description": "说明"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "DESIGN_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-VER-037",
+      "capability": "library.delete_draft",
+      "covers": [
+        "DRAFT/错误.删除不存在的草稿"
+      ],
+      "title": "删除设计内不存在的草稿：报 DRAFT_NOT_FOUND",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "设计一"
+            }
+          ]
+        },
+        "design": "设计一",
+        "identifier": "def/a/item"
+      },
+      "expect": {
+        "error": "DRAFT_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-VER-038",
+      "capability": "library.finalize",
+      "covers": [
+        "FINALIZE/正例.新类型定稿为版本1"
+      ],
+      "title": "首次定稿的新类型版本号为 1",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "设计一",
+              "types": [
+                {
+                  "identifier": "def/a/item",
+                  "name": "条目",
+                  "sentence": "{x}。",
+                  "fields": [
+                    {
+                      "identifier": "x",
+                      "name": "x名",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "说明"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "设计一"
+      },
+      "expect": {
+        "ok": {
+          "finalized": true,
+          "versions": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ],
+          "cascade": []
+        }
+      }
+    },
+    {
+      "id": "TC-VER-039",
+      "capability": "library.finalize",
+      "covers": [
+        "FINALIZE/正例.已有类型定稿为最新版本号加1"
+      ],
+      "title": "已有版本 1 和版本 2 时，新草稿定稿为版本 3",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目初版",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "初版说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/item",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "条目二版",
+              "sentence": "{x}，{y}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "初版说明"
+                },
+                {
+                  "identifier": "y",
+                  "name": "y名",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "二版新增"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "设计三",
+              "types": [
+                {
+                  "identifier": "def/a/item",
+                  "name": "改后条目",
+                  "sentence": "{x}。",
+                  "fields": [
+                    {
+                      "identifier": "x",
+                      "name": "x名",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "改后说明"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "设计三"
+      },
+      "expect": {
+        "ok": {
+          "finalized": true,
+          "versions": [
+            {
+              "identifier": "def/a/item",
+              "version": 3,
+              "upgrade_reason": "自身修改",
+              "name": "改后条目",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "改后说明"
+                }
+              ]
+            }
+          ],
+          "cascade": []
+        }
+      }
+    },
+    {
+      "id": "TC-VER-040",
+      "capability": "library.finalize",
+      "covers": [
+        "FINALIZE/正例.普通设计定稿升级原因为自身修改且不沿用底稿不再推荐标记（V7）"
+      ],
+      "title": "底稿 @1 已标为不再推荐，人工新建草稿定稿为 @2 时升级原因为自身修改且不沿用不再推荐标记",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "deprecated": true,
+              "name": "条目初版",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "初版"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "人工改版",
+              "types": [
+                {
+                  "identifier": "def/a/item",
+                  "name": "改后条目",
+                  "sentence": "{x}。",
+                  "fields": [
+                    {
+                      "identifier": "x",
+                      "name": "x名",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "改后说明"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "人工改版"
+      },
+      "expect": {
+        "ok": {
+          "finalized": true,
+          "versions": [
+            {
+              "identifier": "def/a/item",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "改后条目",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "改后说明"
+                }
+              ]
+            }
+          ],
+          "cascade": []
+        }
+      }
+    },
+    {
+      "id": "TC-VER-041",
+      "capability": "library.finalize",
+      "covers": [
+        "FINALIZE/正例.多份草稿按依赖顺序自下而上定稿"
+      ],
+      "title": "设计中上层 alpha 排在底层 zeta 前面：定稿按自下而上依赖顺序先出 zeta@1 再出 alpha@1",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "顺序设计",
+              "types": [
+                {
+                  "identifier": "def/a/alpha",
+                  "name": "上层",
+                  "sentence": "{sub}。",
+                  "fields": [
+                    {
+                      "identifier": "sub",
+                      "name": "子项",
+                      "quantity": "必填",
+                      "type": "def/a/zeta"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "def/a/zeta",
+                  "name": "底层",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "说明"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "顺序设计"
+      },
+      "expect": {
+        "ok": {
+          "finalized": true,
+          "versions": [
+            {
+              "identifier": "def/a/zeta",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/alpha",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "上层",
+              "sentence": "{sub}。",
+              "fields": [
+                {
+                  "identifier": "sub",
+                  "name": "子项",
+                  "quantity": "必填",
+                  "type": "def/a/zeta@1"
+                }
+              ]
+            }
+          ],
+          "cascade": []
+        }
+      }
+    },
+    {
+      "id": "TC-VER-042",
+      "capability": "library.finalize",
+      "covers": [
+        "FINALIZE/正例.V2锁定字段类型与参数类型"
+      ],
+      "title": "设计内底层定稿为 @2 时，上层的字段类型与参数类型均自动锁定为 @2",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/low",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底层旧版",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "旧"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "锁定字段与参数",
+              "types": [
+                {
+                  "identifier": "def/a/low",
+                  "name": "底层",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "新"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "def/a/high",
+                  "name": "上层",
+                  "params": [
+                    {
+                      "identifier": "p",
+                      "name": "参数",
+                      "quantity": "必填",
+                      "type": "def/a/low"
+                    }
+                  ],
+                  "sentence": "{sub}。",
+                  "fields": [
+                    {
+                      "identifier": "sub",
+                      "name": "子项",
+                      "quantity": "必填",
+                      "type": "def/a/low"
+                    }
+                  ],
+                  "type_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{$p} 等于 {sub}"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "锁定字段与参数"
+      },
+      "expect": {
+        "ok": {
+          "finalized": true,
+          "versions": [
+            {
+              "identifier": "def/a/low",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "新"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/high",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "上层",
+              "params": [
+                {
+                  "identifier": "p",
+                  "name": "参数",
+                  "quantity": "必填",
+                  "type": "def/a/low@2"
+                }
+              ],
+              "sentence": "{sub}。",
+              "fields": [
+                {
+                  "identifier": "sub",
+                  "name": "子项",
+                  "quantity": "必填",
+                  "type": "def/a/low@2"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{$p} 等于 {sub}"
+                }
+              ]
+            }
+          ],
+          "cascade": []
+        }
+      }
+    },
+    {
+      "id": "TC-VER-043",
+      "capability": "library.finalize",
+      "covers": [
+        "FINALIZE/正例.V2锁定类型校验与字段校验中的类型字面量"
+      ],
+      "title": "类型校验与字段校验表达式中的不带版本类型字面量在定稿时锁定为刚定稿的版本",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "锁定字面量",
+              "types": [
+                {
+                  "identifier": "def/a/low",
+                  "name": "底层",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "说明"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "def/a/high",
+                  "name": "上层",
+                  "sentence": "{note}，{kind}。",
+                  "fields": [
+                    {
+                      "identifier": "note",
+                      "name": "备注",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "说明",
+                      "field_checks": [
+                        {
+                          "scope": "本身",
+                          "form": "表达式",
+                          "content": "{note} 属于 def/a/low"
+                        }
+                      ]
+                    },
+                    {
+                      "identifier": "kind",
+                      "name": "定义",
+                      "quantity": "必填",
+                      "type": "def/core/value_type_def",
+                      "description": "说明"
+                    }
+                  ],
+                  "type_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{kind.base} 不等于 def/a/low"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "锁定字面量"
+      },
+      "expect": {
+        "ok": {
+          "finalized": true,
+          "versions": [
+            {
+              "identifier": "def/a/low",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/high",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "上层",
+              "sentence": "{note}，{kind}。",
+              "fields": [
+                {
+                  "identifier": "note",
+                  "name": "备注",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{note} 属于 def/a/low@1"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "kind",
+                  "name": "定义",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{kind.base} 不等于 def/a/low@1"
+                }
+              ]
+            }
+          ],
+          "cascade": []
+        }
+      }
+    },
+    {
+      "id": "TC-VER-044",
+      "capability": "library.finalize",
+      "covers": [
+        "FINALIZE/边界.V2锁定不改动文本字面量引号内与自然语言校验中的类型名"
+      ],
+      "title": "文本字面量引号内的 \"def/a/low\" 与自然语言校验文字中的 def/a/low 不是类型字面量，定稿时不加版本号",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "文字不改",
+              "types": [
+                {
+                  "identifier": "def/a/low",
+                  "name": "底层",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "说明"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "def/a/high",
+                  "name": "上层",
+                  "sentence": "{note}。",
+                  "fields": [
+                    {
+                      "identifier": "note",
+                      "name": "备注",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "说明"
+                    }
+                  ],
+                  "type_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{note} 不等于 \"def/a/low\""
+                    },
+                    {
+                      "scope": "本身",
+                      "form": "自然语言",
+                      "content": "{note} 的口径参照 def/a/low 的写法"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "文字不改"
+      },
+      "expect": {
+        "ok": {
+          "finalized": true,
+          "versions": [
+            {
+              "identifier": "def/a/high",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "上层",
+              "sentence": "{note}。",
+              "fields": [
+                {
+                  "identifier": "note",
+                  "name": "备注",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{note} 不等于 \"def/a/low\""
+                },
+                {
+                  "scope": "本身",
+                  "form": "自然语言",
+                  "content": "{note} 的口径参照 def/a/low 的写法"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/low",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ],
+          "cascade": []
+        }
+      }
+    },
+    {
+      "id": "TC-VER-045",
+      "capability": "library.finalize",
+      "covers": [
+        "FINALIZE/正例.引用已标为不再推荐的版本正常定稿"
+      ],
+      "title": "草稿引用已标为不再推荐的定稿版本，定稿不报错",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/x/old",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "deprecated": true,
+              "name": "旧类型",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "设计一",
+              "types": [
+                {
+                  "identifier": "def/a/use_old",
+                  "name": "用旧版",
+                  "sentence": "{old}。",
+                  "fields": [
+                    {
+                      "identifier": "old",
+                      "name": "旧项",
+                      "quantity": "必填",
+                      "type": "def/x/old@1"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "设计一"
+      },
+      "expect": {
+        "ok": {
+          "finalized": true,
+          "versions": [
+            {
+              "identifier": "def/a/use_old",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "用旧版",
+              "sentence": "{old}。",
+              "fields": [
+                {
+                  "identifier": "old",
+                  "name": "旧项",
+                  "quantity": "必填",
+                  "type": "def/x/old@1"
+                }
+              ]
+            }
+          ],
+          "cascade": []
+        }
+      }
+    },
+    {
+      "id": "TC-VER-046",
+      "capability": "library.finalize",
+      "covers": [
+        "FINALIZE/错误.空设计不能定稿"
+      ],
+      "title": "没有任何草稿的空设计不能定稿：报 DESIGN_EMPTY",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "空设计"
+            }
+          ]
+        },
+        "design": "空设计"
+      },
+      "expect": {
+        "error": "DESIGN_EMPTY"
+      }
+    },
+    {
+      "id": "TC-VER-047",
+      "capability": "library.finalize",
+      "covers": [
+        "FINALIZE/错误.已定稿的设计不能再次定稿"
+      ],
+      "title": "已定稿的设计再次定稿：报 DESIGN_NOT_OPEN",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "已定稿设计",
+              "status": "已定稿"
+            }
+          ]
+        },
+        "design": "已定稿设计"
+      },
+      "expect": {
+        "error": "DESIGN_NOT_OPEN"
+      }
+    },
+    {
+      "id": "TC-VER-048",
+      "capability": "library.finalize",
+      "covers": [
+        "FINALIZE/错误.已放弃的设计不能定稿"
+      ],
+      "title": "已放弃的设计不能定稿：报 DESIGN_NOT_OPEN",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "已弃设计",
+              "status": "已放弃"
+            }
+          ]
+        },
+        "design": "已弃设计"
+      },
+      "expect": {
+        "error": "DESIGN_NOT_OPEN"
+      }
+    },
+    {
+      "id": "TC-VER-049",
+      "capability": "library.finalize",
+      "covers": [
+        "FINALIZE/错误.不存在的设计不能定稿"
+      ],
+      "title": "不存在的设计定稿：报 DESIGN_NOT_FOUND",
+      "input": {
+        "design": "未知设计"
+      },
+      "expect": {
+        "error": "DESIGN_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-VER-050",
+      "capability": "library.finalize",
+      "covers": [
+        "FINALIZE/不通过.V3设计内引用的草稿未补齐"
+      ],
+      "title": "自上而下只写了上层草稿，引用的不带版本下层未在本设计补齐：定稿不通过，报 V3",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "半截设计",
+              "types": [
+                {
+                  "identifier": "def/a/high",
+                  "name": "上层",
+                  "sentence": "{sub}。",
+                  "fields": [
+                    {
+                      "identifier": "sub",
+                      "name": "下层",
+                      "quantity": "必填",
+                      "type": "def/a/item"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "半截设计"
+      },
+      "expect": {
+        "ok": {
+          "finalized": false,
+          "errors": [
+            {
+              "rule": "V3",
+              "at": "def/a/high#sub"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-VER-051",
+      "capability": "library.finalize",
+      "covers": [
+        "FINALIZE/不通过.V3表达式中的类型字面量未补齐"
+      ],
+      "title": "表达式中的不带版本类型字面量不是本设计的草稿：定稿不通过，报 V3",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "字面量缺失设计",
+              "types": [
+                {
+                  "identifier": "def/a/t",
+                  "name": "甲",
+                  "sentence": "{x}。",
+                  "fields": [
+                    {
+                      "identifier": "x",
+                      "name": "x名",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "说明"
+                    }
+                  ],
+                  "type_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{x} 属于 def/a/missing"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "字面量缺失设计"
+      },
+      "expect": {
+        "ok": {
+          "finalized": false,
+          "errors": [
+            {
+              "rule": "V3",
+              "at": "def/a/t#类型校验1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-VER-052",
+      "capability": "library.finalize",
+      "covers": [
+        "FINALIZE/不通过.V3字段类型引用了别的设计里的草稿"
+      ],
+      "title": "字段类型不带版本引用了其他进行中设计里的草稿：定稿时按 V3 拒绝",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "设计甲",
+              "types": [
+                {
+                  "identifier": "def/a/caller",
+                  "name": "调用方",
+                  "sentence": "{other}。",
+                  "fields": [
+                    {
+                      "identifier": "other",
+                      "name": "外草稿",
+                      "quantity": "必填",
+                      "type": "def/b/secret"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "设计乙",
+              "types": [
+                {
+                  "identifier": "def/b/secret",
+                  "name": "乙草稿",
+                  "sentence": "{x}。",
+                  "fields": [
+                    {
+                      "identifier": "x",
+                      "name": "x名",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "说明"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "设计甲"
+      },
+      "expect": {
+        "ok": {
+          "finalized": false,
+          "errors": [
+            {
+              "rule": "V3",
+              "at": "def/a/caller#other"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-VER-053",
+      "capability": "library.finalize",
+      "covers": [
+        "FINALIZE/不通过.V3参数类型引用了别的设计里的草稿"
+      ],
+      "title": "参数类型不带版本引用了其他进行中设计里的草稿：定稿时按 V3 拒绝",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "设计甲",
+              "types": [
+                {
+                  "identifier": "def/a/caller",
+                  "name": "调用方",
+                  "params": [
+                    {
+                      "identifier": "p",
+                      "name": "参数",
+                      "quantity": "必填",
+                      "type": "def/b/secret"
+                    }
+                  ],
+                  "sentence": "{x}。",
+                  "fields": [
+                    {
+                      "identifier": "x",
+                      "name": "x名",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "说明"
+                    }
+                  ],
+                  "type_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "自然语言",
+                      "content": "{$p} 与 {x} 一致"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "设计乙",
+              "types": [
+                {
+                  "identifier": "def/b/secret",
+                  "name": "乙草稿",
+                  "sentence": "{x}。",
+                  "fields": [
+                    {
+                      "identifier": "x",
+                      "name": "x名",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "说明"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "设计甲"
+      },
+      "expect": {
+        "ok": {
+          "finalized": false,
+          "errors": [
+            {
+              "rule": "V3",
+              "at": "def/a/caller#$p"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-VER-054",
+      "capability": "library.finalize",
+      "covers": [
+        "FINALIZE/不通过.V3表达式类型字面量引用了别的设计里的草稿"
+      ],
+      "title": "校验表达式中的类型字面量不带版本引用了其他设计里的草稿：定稿时按 V3 拒绝",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "设计甲",
+              "types": [
+                {
+                  "identifier": "def/a/caller",
+                  "name": "调用方",
+                  "sentence": "{x}。",
+                  "fields": [
+                    {
+                      "identifier": "x",
+                      "name": "x名",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "说明"
+                    }
+                  ],
+                  "type_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{x} 属于 def/b/secret"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "设计乙",
+              "types": [
+                {
+                  "identifier": "def/b/secret",
+                  "name": "乙草稿",
+                  "sentence": "{x}。",
+                  "fields": [
+                    {
+                      "identifier": "x",
+                      "name": "x名",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "说明"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "设计甲"
+      },
+      "expect": {
+        "ok": {
+          "finalized": false,
+          "errors": [
+            {
+              "rule": "V3",
+              "at": "def/a/caller#类型校验1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-VER-055",
+      "capability": "library.finalize",
+      "covers": [
+        "FINALIZE/不通过.V6依赖树中同一类型出现草稿与旧定稿版本"
+      ],
+      "title": "设计内有 e 的新草稿，同时 top 又经 mid@1 间接用到 e@1：定稿不通过，报 V6",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/x/e",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底层一",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/x/mid",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "中层",
+              "sentence": "{e}。",
+              "fields": [
+                {
+                  "identifier": "e",
+                  "name": "底层",
+                  "quantity": "必填",
+                  "type": "def/x/e@1"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "版本冲突设计",
+              "types": [
+                {
+                  "identifier": "def/x/e",
+                  "name": "底层新草稿",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "新"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "def/a/top",
+                  "name": "顶层",
+                  "sentence": "{e}，{m}。",
+                  "fields": [
+                    {
+                      "identifier": "e",
+                      "name": "直连",
+                      "quantity": "必填",
+                      "type": "def/x/e"
+                    },
+                    {
+                      "identifier": "m",
+                      "name": "中层",
+                      "quantity": "必填",
+                      "type": "def/x/mid@1"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "版本冲突设计"
+      },
+      "expect": {
+        "ok": {
+          "finalized": false,
+          "errors": [
+            {
+              "rule": "V6",
+              "at": "def/a/top"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-VER-056",
+      "capability": "library.finalize",
+      "covers": [
+        "FINALIZE/不通过.V6依赖树中同一类型出现两个不同的已定稿版本"
+      ],
+      "title": "依赖树中同时出现 e@1 和 e@2：定稿不通过，报 V6",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/x/e",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底层一",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/x/e",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "底层二",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "双版本冲突",
+              "types": [
+                {
+                  "identifier": "def/a/top",
+                  "name": "顶层",
+                  "sentence": "{e1}，{e2}。",
+                  "fields": [
+                    {
+                      "identifier": "e1",
+                      "name": "一",
+                      "quantity": "必填",
+                      "type": "def/x/e@1"
+                    },
+                    {
+                      "identifier": "e2",
+                      "name": "二",
+                      "quantity": "必填",
+                      "type": "def/x/e@2"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "双版本冲突"
+      },
+      "expect": {
+        "ok": {
+          "finalized": false,
+          "errors": [
+            {
+              "rule": "V6",
+              "at": "def/a/top"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-VER-057",
+      "capability": "library.finalize",
+      "covers": [
+        "FINALIZE/不通过.S组静态规则不通过（含跨草稿S3环与S10）"
+      ],
+      "title": "设计内两份草稿互相包含形成静态环（S3）：定稿不通过",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "环设计",
+              "types": [
+                {
+                  "identifier": "def/a/a",
+                  "name": "甲",
+                  "sentence": "{b}。",
+                  "fields": [
+                    {
+                      "identifier": "b",
+                      "name": "乙",
+                      "quantity": "必填",
+                      "type": "def/a/b"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "def/a/b",
+                  "name": "乙",
+                  "sentence": "{a}。",
+                  "fields": [
+                    {
+                      "identifier": "a",
+                      "name": "甲",
+                      "quantity": "必填",
+                      "type": "def/a/a"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "环设计"
+      },
+      "expect": {
+        "ok": {
+          "finalized": false,
+          "errors": [
+            {
+              "rule": "S3",
+              "at": "def/a/a#b"
+            },
+            {
+              "rule": "S3",
+              "at": "def/a/b#a"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-VER-058",
+      "capability": "library.finalize",
+      "covers": [
+        "FINALIZE/不通过.S组静态规则不通过（含跨草稿S3环与S10）"
+      ],
+      "title": "按引用传递的参数接收了集合（S10）：定稿不通过",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "传参违规设计",
+              "types": [
+                {
+                  "identifier": "def/a/leaf",
+                  "name": "下层",
+                  "params": [
+                    {
+                      "identifier": "tags",
+                      "name": "标签",
+                      "quantity": "列表",
+                      "type": "def/core/text"
+                    }
+                  ],
+                  "sentence": "{pick}。",
+                  "fields": [
+                    {
+                      "identifier": "pick",
+                      "name": "选",
+                      "quantity": "必填",
+                      "ref_target": "$tags",
+                      "description": "说明"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "def/a/top",
+                  "name": "上层",
+                  "sentence": "{c}。",
+                  "fields": [
+                    {
+                      "identifier": "c",
+                      "name": "下层项",
+                      "quantity": "必填",
+                      "type": "def/a/leaf",
+                      "arguments": [
+                        {
+                          "param": "tags",
+                          "value": "{\"甲\"}"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "传参违规设计"
+      },
+      "expect": {
+        "ok": {
+          "finalized": false,
+          "errors": [
+            {
+              "rule": "S10",
+              "at": "def/a/top#c/传参$tags"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-VER-059",
+      "capability": "library.finalize",
+      "covers": [
+        "FINALIZE/不通过.全有或全无：一份通过另一份不通过时整个设计不定稿"
+      ],
+      "title": "第一份草稿完全合法、第二份草稿缺描述违反 S5：整个设计都不定稿，第一份草稿也不入库",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "全有或全无设计",
+              "types": [
+                {
+                  "identifier": "def/a/item",
+                  "name": "条目",
+                  "sentence": "{x}。",
+                  "fields": [
+                    {
+                      "identifier": "x",
+                      "name": "x名",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "说明"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "def/a/bad_s5",
+                  "name": "缺描述",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "v名",
+                      "quantity": "必填",
+                      "type": "def/core/text"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "全有或全无设计"
+      },
+      "expect": {
+        "ok": {
+          "finalized": false,
+          "errors": [
+            {
+              "rule": "S5",
+              "at": "def/a/bad_s5#v"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-VER-060",
+      "capability": "library.deprecate",
+      "covers": [
+        "RETENTION/正例.已定稿版本标为不再推荐"
+      ],
+      "title": "将已定稿版本标为不再推荐",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目初版",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "初版说明"
+                }
+              ]
+            }
+          ]
+        },
+        "name": "def/a/item@1"
+      },
+      "expect": {
+        "ok": {
+          "name": "def/a/item@1",
+          "deprecated": true
+        }
+      }
+    },
+    {
+      "id": "TC-VER-061",
+      "capability": "library.deprecate",
+      "covers": [
+        "RETENTION/边界.已标为不再推荐的版本再次标记保持幂等"
+      ],
+      "title": "已标为不再推荐的版本再次标记，幂等成功",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/x/old",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "deprecated": true,
+              "name": "旧类型",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        },
+        "name": "def/x/old@1"
+      },
+      "expect": {
+        "ok": {
+          "name": "def/x/old@1",
+          "deprecated": true
+        }
+      }
+    },
+    {
+      "id": "TC-VER-062",
+      "capability": "library.deprecate",
+      "covers": [
+        "RETENTION/错误.草稿不能标为不再推荐"
+      ],
+      "title": "不带版本号的草稿名不能标为不再推荐：报 NOT_FINALIZED",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "设计一",
+              "types": [
+                {
+                  "identifier": "def/a/item",
+                  "name": "条目",
+                  "sentence": "{x}。",
+                  "fields": [
+                    {
+                      "identifier": "x",
+                      "name": "x名",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "说明"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "name": "def/a/item"
+      },
+      "expect": {
+        "error": "NOT_FINALIZED"
+      }
+    },
+    {
+      "id": "TC-VER-063",
+      "capability": "library.deprecate",
+      "covers": [
+        "RETENTION/错误.不存在的版本不能标为不再推荐"
+      ],
+      "title": "库中不存在的版本号不能标为不再推荐：报 VERSION_NOT_FOUND",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目初版",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "初版说明"
+                }
+              ]
+            }
+          ]
+        },
+        "name": "def/a/item@9"
+      },
+      "expect": {
+        "error": "VERSION_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-VER-064",
+      "capability": "library.delete_version",
+      "covers": [
+        "RETENTION/错误.删除已定稿版本被拒绝（V9）"
+      ],
+      "title": "已定稿的版本不能删除（V9）：报 VERSION_CANNOT_DELETE",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目初版",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "初版说明"
+                }
+              ]
+            }
+          ]
+        },
+        "name": "def/a/item@1"
+      },
+      "expect": {
+        "error": "VERSION_CANNOT_DELETE"
+      }
+    },
+    {
+      "id": "TC-VER-065",
+      "capability": "library.delete_version",
+      "covers": [
+        "RETENTION/错误.删除已标为不再推荐的版本仍被拒绝（V9）"
+      ],
+      "title": "已标为不再推荐的版本同样必须保留，不能删除（V9）：报 VERSION_CANNOT_DELETE",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/x/old",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "deprecated": true,
+              "name": "旧类型",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        },
+        "name": "def/x/old@1"
+      },
+      "expect": {
+        "error": "VERSION_CANNOT_DELETE"
+      }
+    },
+    {
+      "id": "TC-VER-066",
+      "capability": "library.delete_version",
+      "covers": [
+        "RETENTION/错误.删除不存在的版本"
+      ],
+      "title": "删除不存在的已定稿版本：报 VERSION_NOT_FOUND",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目初版",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "初版说明"
+                }
+              ]
+            }
+          ]
+        },
+        "name": "def/a/item@5"
+      },
+      "expect": {
+        "error": "VERSION_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-VER-067",
+      "capability": "library.delete_version",
+      "covers": [
+        "RETENTION/错误.删除草稿名（不带版本号）被拒绝"
+      ],
+      "title": "delete_version 传入不带版本号的静态类型名：报 NOT_FINALIZED",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "设计一",
+              "types": [
+                {
+                  "identifier": "def/a/item",
+                  "name": "条目",
+                  "sentence": "{x}。",
+                  "fields": [
+                    {
+                      "identifier": "x",
+                      "name": "x名",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "说明"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "name": "def/a/item"
+      },
+      "expect": {
+        "error": "NOT_FINALIZED"
+      }
+    },
+    {
+      "id": "TC-VER-068",
+      "capability": "library.finalize",
+      "covers": [
+        "CASCADE/正例.无上层依赖时不触发级联且不建级联设计"
+      ],
+      "title": "库中没有依赖它的其他已定稿类型：cascade 为空，不建级联设计",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/low",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "初版"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "改底层",
+              "types": [
+                {
+                  "identifier": "def/a/low",
+                  "name": "底层",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/number",
+                      "description": "只改描述"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "改底层"
+      },
+      "expect": {
+        "ok": {
+          "finalized": true,
+          "versions": [
+            {
+              "identifier": "def/a/low",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "只改描述"
+                }
+              ]
+            }
+          ],
+          "cascade": []
+        }
+      }
+    },
+    {
+      "id": "TC-VER-069",
+      "capability": "library.finalize",
+      "covers": [
+        "CASCADE/正例.单层上层自动升版本（含字段类型、参数类型、表达式类型字面量替换）"
+      ],
+      "title": "底层只改描述定稿为 @2：上层的字段类型、参数类型、表达式类型字面量自动升为 @2（引号内文字不变），原因记级联与 low@2",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/low",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "初版"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/upper",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "上层",
+              "params": [
+                {
+                  "identifier": "p",
+                  "name": "参数",
+                  "quantity": "必填",
+                  "type": "def/a/low@1"
+                }
+              ],
+              "sentence": "{sub}，{note}。",
+              "fields": [
+                {
+                  "identifier": "sub",
+                  "name": "子项",
+                  "quantity": "必填",
+                  "type": "def/a/low@1",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{sub} 属于 def/a/low@1"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "note",
+                  "name": "备注",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{$p} 属于 def/a/low@1 且 {note} 不等于 \"def/a/low@1\""
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "改底层",
+              "types": [
+                {
+                  "identifier": "def/a/low",
+                  "name": "底层",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/number",
+                      "description": "只改描述"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "改底层"
+      },
+      "expect": {
+        "ok": {
+          "finalized": true,
+          "versions": [
+            {
+              "identifier": "def/a/low",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "只改描述"
+                }
+              ]
+            }
+          ],
+          "cascade": [
+            {
+              "identifier": "def/a/upper",
+              "result": "已升级",
+              "version": 2,
+              "upgrade_reason": "级联",
+              "causes": [
+                "def/a/low@2"
+              ],
+              "entry": {
+                "identifier": "def/a/upper",
+                "name": "上层",
+                "params": [
+                  {
+                    "identifier": "p",
+                    "name": "参数",
+                    "quantity": "必填",
+                    "type": "def/a/low@2"
+                  }
+                ],
+                "sentence": "{sub}，{note}。",
+                "fields": [
+                  {
+                    "identifier": "sub",
+                    "name": "子项",
+                    "quantity": "必填",
+                    "type": "def/a/low@2",
+                    "field_checks": [
+                      {
+                        "scope": "本身",
+                        "form": "表达式",
+                        "content": "{sub} 属于 def/a/low@2"
+                      }
+                    ]
+                  },
+                  {
+                    "identifier": "note",
+                    "name": "备注",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "说明"
+                  }
+                ],
+                "type_checks": [
+                  {
+                    "scope": "本身",
+                    "form": "表达式",
+                    "content": "{$p} 属于 def/a/low@2 且 {note} 不等于 \"def/a/low@1\""
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-VER-070",
+      "capability": "library.finalize",
+      "covers": [
+        "CASCADE/正例.多层上层按自下而上顺序逐层传递升版本"
+      ],
+      "title": "三层依赖 z_low -> m_mid -> a_top：按自下而上依赖顺序先升 m_mid@2 再升 a_top@2",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/z_low",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "初版"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/m_mid",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "中",
+              "sentence": "{l}。",
+              "fields": [
+                {
+                  "identifier": "l",
+                  "name": "底",
+                  "quantity": "必填",
+                  "type": "def/a/z_low@1"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/a_top",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "顶",
+              "sentence": "{m}。",
+              "fields": [
+                {
+                  "identifier": "m",
+                  "name": "中",
+                  "quantity": "必填",
+                  "type": "def/a/m_mid@1"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "多层触发",
+              "types": [
+                {
+                  "identifier": "def/a/z_low",
+                  "name": "底",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "新版"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "多层触发"
+      },
+      "expect": {
+        "ok": {
+          "finalized": true,
+          "versions": [
+            {
+              "identifier": "def/a/z_low",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "底",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "新版"
+                }
+              ]
+            }
+          ],
+          "cascade": [
+            {
+              "identifier": "def/a/m_mid",
+              "result": "已升级",
+              "version": 2,
+              "upgrade_reason": "级联",
+              "causes": [
+                "def/a/z_low@2"
+              ],
+              "entry": {
+                "identifier": "def/a/m_mid",
+                "name": "中",
+                "sentence": "{l}。",
+                "fields": [
+                  {
+                    "identifier": "l",
+                    "name": "底",
+                    "quantity": "必填",
+                    "type": "def/a/z_low@2"
+                  }
+                ]
+              }
+            },
+            {
+              "identifier": "def/a/a_top",
+              "result": "已升级",
+              "version": 2,
+              "upgrade_reason": "级联",
+              "causes": [
+                "def/a/m_mid@2"
+              ],
+              "entry": {
+                "identifier": "def/a/a_top",
+                "name": "顶",
+                "sentence": "{m}。",
+                "fields": [
+                  {
+                    "identifier": "m",
+                    "name": "中",
+                    "quantity": "必填",
+                    "type": "def/a/m_mid@2"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-VER-071",
+      "capability": "library.finalize",
+      "covers": [
+        "CASCADE/正例.菱形依赖：同一上层被两条路径影响只升一次"
+      ],
+      "title": "菱形依赖 low -> (left, right) -> top：top 只处理一次升为 @2",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/low",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "初版"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/left",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "左",
+              "sentence": "{l}。",
+              "fields": [
+                {
+                  "identifier": "l",
+                  "name": "底",
+                  "quantity": "必填",
+                  "type": "def/a/low@1"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/right",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "右",
+              "sentence": "{l}。",
+              "fields": [
+                {
+                  "identifier": "l",
+                  "name": "底",
+                  "quantity": "必填",
+                  "type": "def/a/low@1"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/top",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "顶",
+              "sentence": "{a}，{b}。",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "左项",
+                  "quantity": "必填",
+                  "type": "def/a/left@1"
+                },
+                {
+                  "identifier": "b",
+                  "name": "右项",
+                  "quantity": "必填",
+                  "type": "def/a/right@1"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "菱形触发",
+              "types": [
+                {
+                  "identifier": "def/a/low",
+                  "name": "底层",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/number",
+                      "description": "只改描述"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "菱形触发"
+      },
+      "expect": {
+        "ok": {
+          "finalized": true,
+          "versions": [
+            {
+              "identifier": "def/a/low",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "只改描述"
+                }
+              ]
+            }
+          ],
+          "cascade": [
+            {
+              "identifier": "def/a/left",
+              "result": "已升级",
+              "version": 2,
+              "upgrade_reason": "级联",
+              "causes": [
+                "def/a/low@2"
+              ],
+              "entry": {
+                "identifier": "def/a/left",
+                "name": "左",
+                "sentence": "{l}。",
+                "fields": [
+                  {
+                    "identifier": "l",
+                    "name": "底",
+                    "quantity": "必填",
+                    "type": "def/a/low@2"
+                  }
+                ]
+              }
+            },
+            {
+              "identifier": "def/a/right",
+              "result": "已升级",
+              "version": 2,
+              "upgrade_reason": "级联",
+              "causes": [
+                "def/a/low@2"
+              ],
+              "entry": {
+                "identifier": "def/a/right",
+                "name": "右",
+                "sentence": "{l}。",
+                "fields": [
+                  {
+                    "identifier": "l",
+                    "name": "底",
+                    "quantity": "必填",
+                    "type": "def/a/low@2"
+                  }
+                ]
+              }
+            },
+            {
+              "identifier": "def/a/top",
+              "result": "已升级",
+              "version": 2,
+              "upgrade_reason": "级联",
+              "causes": [
+                "def/a/left@2",
+                "def/a/right@2"
+              ],
+              "entry": {
+                "identifier": "def/a/top",
+                "name": "顶",
+                "sentence": "{a}，{b}。",
+                "fields": [
+                  {
+                    "identifier": "a",
+                    "name": "左项",
+                    "quantity": "必填",
+                    "type": "def/a/left@2"
+                  },
+                  {
+                    "identifier": "b",
+                    "name": "右项",
+                    "quantity": "必填",
+                    "type": "def/a/right@2"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-VER-072",
+      "capability": "library.finalize",
+      "covers": [
+        "CASCADE/正例.多个升级原因：一次级联替换多个下层时全部记入causes（V7）"
+      ],
+      "title": "同一设计同时定稿 a@2 和 b@2：用这两者的 top@1 升为 @2 时 causes 同时记 a@2 和 b@2（同一下层多处引用去重）",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/a",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "甲",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "旧"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/b",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "乙",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "旧"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/top",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "顶",
+              "sentence": "{a1}，{a2}，{b}。",
+              "fields": [
+                {
+                  "identifier": "a1",
+                  "name": "甲一",
+                  "quantity": "必填",
+                  "type": "def/a/a@1"
+                },
+                {
+                  "identifier": "a2",
+                  "name": "甲二",
+                  "quantity": "必填",
+                  "type": "def/a/a@1"
+                },
+                {
+                  "identifier": "b",
+                  "name": "乙项",
+                  "quantity": "必填",
+                  "type": "def/a/b@1"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "双底层升级",
+              "types": [
+                {
+                  "identifier": "def/a/a",
+                  "name": "甲",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "新"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "def/a/b",
+                  "name": "乙",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/number",
+                      "description": "新"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "双底层升级"
+      },
+      "expect": {
+        "ok": {
+          "finalized": true,
+          "versions": [
+            {
+              "identifier": "def/a/a",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "甲",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "新"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/b",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "乙",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "新"
+                }
+              ]
+            }
+          ],
+          "cascade": [
+            {
+              "identifier": "def/a/top",
+              "result": "已升级",
+              "version": 2,
+              "upgrade_reason": "级联",
+              "causes": [
+                "def/a/a@2",
+                "def/a/b@2"
+              ],
+              "entry": {
+                "identifier": "def/a/top",
+                "name": "顶",
+                "sentence": "{a1}，{a2}，{b}。",
+                "fields": [
+                  {
+                    "identifier": "a1",
+                    "name": "甲一",
+                    "quantity": "必填",
+                    "type": "def/a/a@2"
+                  },
+                  {
+                    "identifier": "a2",
+                    "name": "甲二",
+                    "quantity": "必填",
+                    "type": "def/a/a@2"
+                  },
+                  {
+                    "identifier": "b",
+                    "name": "乙项",
+                    "quantity": "必填",
+                    "type": "def/a/b@2"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-VER-073",
+      "capability": "library.finalize",
+      "covers": [
+        "CASCADE/正例.换掉全部过时版本：连同此前落后的其他下层版本一并升到最新"
+      ],
+      "title": "top@1 中既有刚升级的 low@1 又有此前落后的 other@1：一次级联将所有低于最新定稿版本的引用全部换成最新并记入 causes",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/low",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "初版"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/other",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "旁支一",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "一"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/other",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "旁支二",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "二"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/top",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "顶",
+              "sentence": "{l}，{o}。",
+              "fields": [
+                {
+                  "identifier": "l",
+                  "name": "底",
+                  "quantity": "必填",
+                  "type": "def/a/low@1"
+                },
+                {
+                  "identifier": "o",
+                  "name": "旁支",
+                  "quantity": "必填",
+                  "type": "def/a/other@1"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "触发补齐",
+              "types": [
+                {
+                  "identifier": "def/a/low",
+                  "name": "底层",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/number",
+                      "description": "只改描述"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "触发补齐"
+      },
+      "expect": {
+        "ok": {
+          "finalized": true,
+          "versions": [
+            {
+              "identifier": "def/a/low",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "只改描述"
+                }
+              ]
+            }
+          ],
+          "cascade": [
+            {
+              "identifier": "def/a/top",
+              "result": "已升级",
+              "version": 2,
+              "upgrade_reason": "级联",
+              "causes": [
+                "def/a/low@2",
+                "def/a/other@2"
+              ],
+              "entry": {
+                "identifier": "def/a/top",
+                "name": "顶",
+                "sentence": "{l}，{o}。",
+                "fields": [
+                  {
+                    "identifier": "l",
+                    "name": "底",
+                    "quantity": "必填",
+                    "type": "def/a/low@2"
+                  },
+                  {
+                    "identifier": "o",
+                    "name": "旁支",
+                    "quantity": "必填",
+                    "type": "def/a/other@2"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-VER-074",
+      "capability": "library.finalize",
+      "covers": [
+        "CASCADE/边界.只按最新定稿版本判断范围：旧版曾用但最新版已不用的类型不参与级联"
+      ],
+      "title": "dropped@1 曾用 low@1，但最新定稿版本 dropped@2 已不用 low：不参与级联",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/low",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "初版"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/dropped",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "旧版曾用",
+              "sentence": "{l}。",
+              "fields": [
+                {
+                  "identifier": "l",
+                  "name": "底",
+                  "quantity": "必填",
+                  "type": "def/a/low@1"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/dropped",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "新版不用",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "改底层",
+              "types": [
+                {
+                  "identifier": "def/a/low",
+                  "name": "底层",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/number",
+                      "description": "只改描述"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "改底层"
+      },
+      "expect": {
+        "ok": {
+          "finalized": true,
+          "versions": [
+            {
+              "identifier": "def/a/low",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "只改描述"
+                }
+              ]
+            }
+          ],
+          "cascade": []
+        }
+      }
+    },
+    {
+      "id": "TC-VER-075",
+      "capability": "library.finalize",
+      "covers": [
+        "CASCADE/边界.其他设计中的草稿（含从未定稿的新类型草稿）不参与级联"
+      ],
+      "title": "其他进行中设计里的未定稿新类型草稿引用了 low@1：不参与级联，草稿保持原样",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/low",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "初版"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "改底层",
+              "types": [
+                {
+                  "identifier": "def/a/low",
+                  "name": "底层",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/number",
+                      "description": "只改描述"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "旁路设计",
+              "types": [
+                {
+                  "identifier": "def/b/new_draft",
+                  "name": "未定稿新草稿",
+                  "sentence": "{l}。",
+                  "fields": [
+                    {
+                      "identifier": "l",
+                      "name": "底",
+                      "quantity": "必填",
+                      "type": "def/a/low@1"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "改底层"
+      },
+      "expect": {
+        "ok": {
+          "finalized": true,
+          "versions": [
+            {
+              "identifier": "def/a/low",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "只改描述"
+                }
+              ]
+            }
+          ],
+          "cascade": []
+        }
+      }
+    },
+    {
+      "id": "TC-VER-076",
+      "capability": "library.finalize",
+      "covers": [
+        "CASCADE/边界.本设计内一起定稿的上层草稿不在级联范围内"
+      ],
+      "title": "本设计内的上层草稿已随本设计一起定稿为 @2，不会在级联中再升一次",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/low",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "初版"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/in_same",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "同设计上层",
+              "sentence": "{l}。",
+              "fields": [
+                {
+                  "identifier": "l",
+                  "name": "底",
+                  "quantity": "必填",
+                  "type": "def/a/low@1"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "联合定稿",
+              "types": [
+                {
+                  "identifier": "def/a/low",
+                  "name": "底层",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/number",
+                      "description": "只改描述"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "def/a/in_same",
+                  "name": "同设计上层",
+                  "sentence": "{l}。",
+                  "fields": [
+                    {
+                      "identifier": "l",
+                      "name": "底",
+                      "quantity": "必填",
+                      "type": "def/a/low"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "联合定稿"
+      },
+      "expect": {
+        "ok": {
+          "finalized": true,
+          "versions": [
+            {
+              "identifier": "def/a/low",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "只改描述"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/in_same",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "同设计上层",
+              "sentence": "{l}。",
+              "fields": [
+                {
+                  "identifier": "l",
+                  "name": "底",
+                  "quantity": "必填",
+                  "type": "def/a/low@2"
+                }
+              ]
+            }
+          ],
+          "cascade": []
+        }
+      }
+    },
+    {
+      "id": "TC-VER-077",
+      "capability": "library.finalize",
+      "covers": [
+        "CASCADE/结果.已有草稿：上层在任一设计中已有草稿时记已有草稿且不动原草稿（3a）"
+      ],
+      "title": "上层 mid 在别的设计里已有草稿：记已有草稿，不动原草稿，也不新建级联设计",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/low",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "初版"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/mid",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "中层",
+              "sentence": "{l}。",
+              "fields": [
+                {
+                  "identifier": "l",
+                  "name": "底",
+                  "quantity": "必填",
+                  "type": "def/a/low@1"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "触发设计",
+              "types": [
+                {
+                  "identifier": "def/a/low",
+                  "name": "底层",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/number",
+                      "description": "只改描述"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "编辑中",
+              "types": [
+                {
+                  "identifier": "def/a/mid",
+                  "name": "编辑中草稿",
+                  "sentence": "{l}。",
+                  "fields": [
+                    {
+                      "identifier": "l",
+                      "name": "底",
+                      "quantity": "必填",
+                      "type": "def/a/low@1"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "触发设计"
+      },
+      "expect": {
+        "ok": {
+          "finalized": true,
+          "versions": [
+            {
+              "identifier": "def/a/low",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "只改描述"
+                }
+              ]
+            }
+          ],
+          "cascade": [
+            {
+              "identifier": "def/a/mid",
+              "result": "已有草稿"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-VER-078",
+      "capability": "library.finalize",
+      "covers": [
+        "CASCADE/结果.已有草稿优先于等待：上层自身有草稿且下层也未升时记已有草稿（3a先于3b）"
+      ],
+      "title": "top 直接依赖已有草稿的 mid，且 top 自身也有草稿：按 3a 先于 3b 记为已有草稿而非等待",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/low",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "初版"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/mid",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "中层",
+              "sentence": "{l}。",
+              "fields": [
+                {
+                  "identifier": "l",
+                  "name": "底",
+                  "quantity": "必填",
+                  "type": "def/a/low@1"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/top",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "顶层",
+              "sentence": "{m}。",
+              "fields": [
+                {
+                  "identifier": "m",
+                  "name": "中",
+                  "quantity": "必填",
+                  "type": "def/a/mid@1"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "触发设计",
+              "types": [
+                {
+                  "identifier": "def/a/low",
+                  "name": "底层",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/number",
+                      "description": "只改描述"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "编辑中",
+              "types": [
+                {
+                  "identifier": "def/a/mid",
+                  "name": "中草稿",
+                  "sentence": "{l}。",
+                  "fields": [
+                    {
+                      "identifier": "l",
+                      "name": "底",
+                      "quantity": "必填",
+                      "type": "def/a/low@1"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "def/a/top",
+                  "name": "顶草稿",
+                  "sentence": "{m}。",
+                  "fields": [
+                    {
+                      "identifier": "m",
+                      "name": "中",
+                      "quantity": "必填",
+                      "type": "def/a/mid@1"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "触发设计"
+      },
+      "expect": {
+        "ok": {
+          "finalized": true,
+          "versions": [
+            {
+              "identifier": "def/a/low",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "只改描述"
+                }
+              ]
+            }
+          ],
+          "cascade": [
+            {
+              "identifier": "def/a/mid",
+              "result": "已有草稿"
+            },
+            {
+              "identifier": "def/a/top",
+              "result": "已有草稿"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-VER-079",
+      "capability": "library.finalize",
+      "covers": [
+        "CASCADE/结果.检查不通过：替换版本后静态检查不通过，生成草稿放入级联设计并附报错清单（3c、4）"
+      ],
+      "title": "替换版本号后上层违反 S12：成为草稿放进新建的“级联：底层改类型”，结果记检查不通过与报错清单",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/low",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "初版"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/mid",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "中层带数值校验",
+              "sentence": "{l}。",
+              "fields": [
+                {
+                  "identifier": "l",
+                  "name": "底",
+                  "quantity": "必填",
+                  "type": "def/a/low@1"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{l.v} 不高于 100"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "底层改类型",
+              "types": [
+                {
+                  "identifier": "def/a/low",
+                  "name": "底层改类型",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "改为文本"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "底层改类型"
+      },
+      "expect": {
+        "ok": {
+          "finalized": true,
+          "versions": [
+            {
+              "identifier": "def/a/low",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "底层改类型",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "改为文本"
+                }
+              ]
+            }
+          ],
+          "cascade": [
+            {
+              "identifier": "def/a/mid",
+              "result": "检查不通过",
+              "causes": [
+                "def/a/low@2"
+              ],
+              "errors": [
+                {
+                  "rule": "S12",
+                  "at": "def/a/mid#类型校验1"
+                }
+              ],
+              "entry": {
+                "identifier": "def/a/mid",
+                "name": "中层带数值校验",
+                "sentence": "{l}。",
+                "fields": [
+                  {
+                    "identifier": "l",
+                    "name": "底",
+                    "quantity": "必填",
+                    "type": "def/a/low@2"
+                  }
+                ],
+                "type_checks": [
+                  {
+                    "scope": "本身",
+                    "form": "表达式",
+                    "content": "{l.v} 不高于 100"
+                  }
+                ]
+              }
+            }
+          ],
+          "cascade_design": "级联：底层改类型"
+        }
+      }
+    },
+    {
+      "id": "TC-VER-080",
+      "capability": "library.finalize",
+      "covers": [
+        "CASCADE/结果.等待（因下层已有草稿）：直接下层为已有草稿时记等待且不建级联设计（3b）"
+      ],
+      "title": "直接下层 mid 记已有草稿时，上层 top 记等待；没有检查不通过的上层故不新建级联设计",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/low",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "初版"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/mid",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "中层",
+              "sentence": "{l}。",
+              "fields": [
+                {
+                  "identifier": "l",
+                  "name": "底",
+                  "quantity": "必填",
+                  "type": "def/a/low@1"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/top",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "顶层",
+              "sentence": "{m}。",
+              "fields": [
+                {
+                  "identifier": "m",
+                  "name": "中",
+                  "quantity": "必填",
+                  "type": "def/a/mid@1"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "触发设计",
+              "types": [
+                {
+                  "identifier": "def/a/low",
+                  "name": "底层",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/number",
+                      "description": "只改描述"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "编辑中",
+              "types": [
+                {
+                  "identifier": "def/a/mid",
+                  "name": "中草稿",
+                  "sentence": "{l}。",
+                  "fields": [
+                    {
+                      "identifier": "l",
+                      "name": "底",
+                      "quantity": "必填",
+                      "type": "def/a/low@1"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "触发设计"
+      },
+      "expect": {
+        "ok": {
+          "finalized": true,
+          "versions": [
+            {
+              "identifier": "def/a/low",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "只改描述"
+                }
+              ]
+            }
+          ],
+          "cascade": [
+            {
+              "identifier": "def/a/mid",
+              "result": "已有草稿"
+            },
+            {
+              "identifier": "def/a/top",
+              "result": "等待"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-VER-081",
+      "capability": "library.finalize",
+      "covers": [
+        "CASCADE/结果.等待（因下层检查不通过）：直接下层检查不通过时记等待且不放入级联设计（3b）"
+      ],
+      "title": "直接下层 mid 检查不通过进入级联设计时，上层 top 记等待且不放入级联设计",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/low",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "初版"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/mid",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "中层带数值校验",
+              "sentence": "{l}。",
+              "fields": [
+                {
+                  "identifier": "l",
+                  "name": "底",
+                  "quantity": "必填",
+                  "type": "def/a/low@1"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{l.v} 不高于 100"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/top",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "顶层",
+              "sentence": "{m}。",
+              "fields": [
+                {
+                  "identifier": "m",
+                  "name": "中层",
+                  "quantity": "必填",
+                  "type": "def/a/mid@1"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "底层改类型",
+              "types": [
+                {
+                  "identifier": "def/a/low",
+                  "name": "底层改类型",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "改为文本"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "底层改类型"
+      },
+      "expect": {
+        "ok": {
+          "finalized": true,
+          "versions": [
+            {
+              "identifier": "def/a/low",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "底层改类型",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "改为文本"
+                }
+              ]
+            }
+          ],
+          "cascade": [
+            {
+              "identifier": "def/a/mid",
+              "result": "检查不通过",
+              "causes": [
+                "def/a/low@2"
+              ],
+              "errors": [
+                {
+                  "rule": "S12",
+                  "at": "def/a/mid#类型校验1"
+                }
+              ],
+              "entry": {
+                "identifier": "def/a/mid",
+                "name": "中层带数值校验",
+                "sentence": "{l}。",
+                "fields": [
+                  {
+                    "identifier": "l",
+                    "name": "底",
+                    "quantity": "必填",
+                    "type": "def/a/low@2"
+                  }
+                ],
+                "type_checks": [
+                  {
+                    "scope": "本身",
+                    "form": "表达式",
+                    "content": "{l.v} 不高于 100"
+                  }
+                ]
+              }
+            },
+            {
+              "identifier": "def/a/top",
+              "result": "等待"
+            }
+          ],
+          "cascade_design": "级联：底层改类型"
+        }
+      }
+    },
+    {
+      "id": "TC-VER-082",
+      "capability": "library.finalize",
+      "covers": [
+        "CASCADE/结果.等待（多层传递）：下层记等待时更上层也记等待（3b）"
+      ],
+      "title": "mid1 已有草稿 -> mid2 记等待 -> 更上层的 top3 也记等待",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/low",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "初版"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/mid1",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "中一",
+              "sentence": "{l}。",
+              "fields": [
+                {
+                  "identifier": "l",
+                  "name": "底",
+                  "quantity": "必填",
+                  "type": "def/a/low@1"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/mid2",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "中二",
+              "sentence": "{m}。",
+              "fields": [
+                {
+                  "identifier": "m",
+                  "name": "中一",
+                  "quantity": "必填",
+                  "type": "def/a/mid1@1"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/top3",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "顶三",
+              "sentence": "{m}。",
+              "fields": [
+                {
+                  "identifier": "m",
+                  "name": "中二",
+                  "quantity": "必填",
+                  "type": "def/a/mid2@1"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "触发设计",
+              "types": [
+                {
+                  "identifier": "def/a/low",
+                  "name": "底层",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/number",
+                      "description": "只改描述"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "编辑中",
+              "types": [
+                {
+                  "identifier": "def/a/mid1",
+                  "name": "中一草稿",
+                  "sentence": "{l}。",
+                  "fields": [
+                    {
+                      "identifier": "l",
+                      "name": "底",
+                      "quantity": "必填",
+                      "type": "def/a/low@1"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "触发设计"
+      },
+      "expect": {
+        "ok": {
+          "finalized": true,
+          "versions": [
+            {
+              "identifier": "def/a/low",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "只改描述"
+                }
+              ]
+            }
+          ],
+          "cascade": [
+            {
+              "identifier": "def/a/mid1",
+              "result": "已有草稿"
+            },
+            {
+              "identifier": "def/a/mid2",
+              "result": "等待"
+            },
+            {
+              "identifier": "def/a/top3",
+              "result": "等待"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-VER-083",
+      "capability": "library.finalize",
+      "covers": [
+        "CASCADE/正例.级联设计定稿：改好级联草稿后定稿，升级原因记级联与创建草稿时的原因版本，并继续触发上层级联（4）"
+      ],
+      "title": "人改好级联设计中的 mid 草稿后定稿：mid@2 升级原因记级联与创建草稿时的 low@2，并自动触发等待中的 top 升为 @2",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/low",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "初版"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/low",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "底层改类型",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "改为文本"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/mid",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "中层带数值校验",
+              "sentence": "{l}。",
+              "fields": [
+                {
+                  "identifier": "l",
+                  "name": "底",
+                  "quantity": "必填",
+                  "type": "def/a/low@1"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{l.v} 不高于 100"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/top",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "顶层",
+              "sentence": "{m}。",
+              "fields": [
+                {
+                  "identifier": "m",
+                  "name": "中层",
+                  "quantity": "必填",
+                  "type": "def/a/mid@1"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "级联：底层改类型",
+              "types": [
+                {
+                  "identifier": "def/a/mid",
+                  "name": "中层已修复",
+                  "sentence": "{l}。",
+                  "fields": [
+                    {
+                      "identifier": "l",
+                      "name": "底",
+                      "quantity": "必填",
+                      "type": "def/a/low@2"
+                    }
+                  ],
+                  "type_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{l.v} 不等于 \"空\""
+                    }
+                  ]
+                }
+              ],
+              "cascade_causes": {
+                "def/a/mid": [
+                  "def/a/low@2"
+                ]
+              }
+            }
+          ]
+        },
+        "design": "级联：底层改类型"
+      },
+      "expect": {
+        "ok": {
+          "finalized": true,
+          "versions": [
+            {
+              "identifier": "def/a/mid",
+              "version": 2,
+              "upgrade_reason": "级联",
+              "causes": [
+                "def/a/low@2"
+              ],
+              "name": "中层已修复",
+              "sentence": "{l}。",
+              "fields": [
+                {
+                  "identifier": "l",
+                  "name": "底",
+                  "quantity": "必填",
+                  "type": "def/a/low@2"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{l.v} 不等于 \"空\""
+                }
+              ]
+            }
+          ],
+          "cascade": [
+            {
+              "identifier": "def/a/top",
+              "result": "已升级",
+              "version": 2,
+              "upgrade_reason": "级联",
+              "causes": [
+                "def/a/mid@2"
+              ],
+              "entry": {
+                "identifier": "def/a/top",
+                "name": "顶层",
+                "sentence": "{m}。",
+                "fields": [
+                  {
+                    "identifier": "m",
+                    "name": "中层",
+                    "quantity": "必填",
+                    "type": "def/a/mid@2"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-VER-084",
+      "capability": "library.finalize",
+      "covers": [
+        "CASCADE/结果.级联设计中人工新增的草稿定稿记自身修改"
+      ],
+      "title": "级联设计中为配合修复而人工新增的辅助类型草稿，一起定稿时记自身修改（级联草稿仍记级联）",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/low",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "初版"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/low",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "底层改类型",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "改为文本"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/mid",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "中层带数值校验",
+              "sentence": "{l}。",
+              "fields": [
+                {
+                  "identifier": "l",
+                  "name": "底",
+                  "quantity": "必填",
+                  "type": "def/a/low@1"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{l.v} 不高于 100"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "级联：底层改类型",
+              "types": [
+                {
+                  "identifier": "def/a/mid",
+                  "name": "中层已修复",
+                  "sentence": "{l}，{h}。",
+                  "fields": [
+                    {
+                      "identifier": "l",
+                      "name": "底",
+                      "quantity": "必填",
+                      "type": "def/a/low@2"
+                    },
+                    {
+                      "identifier": "h",
+                      "name": "辅助",
+                      "quantity": "必填",
+                      "type": "def/a/helper"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "def/a/helper",
+                  "name": "辅助类型",
+                  "sentence": "{tag}。",
+                  "fields": [
+                    {
+                      "identifier": "tag",
+                      "name": "标签",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "说明"
+                    }
+                  ]
+                }
+              ],
+              "cascade_causes": {
+                "def/a/mid": [
+                  "def/a/low@2"
+                ]
+              }
+            }
+          ]
+        },
+        "design": "级联：底层改类型"
+      },
+      "expect": {
+        "ok": {
+          "finalized": true,
+          "versions": [
+            {
+              "identifier": "def/a/helper",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "辅助类型",
+              "sentence": "{tag}。",
+              "fields": [
+                {
+                  "identifier": "tag",
+                  "name": "标签",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/mid",
+              "version": 2,
+              "upgrade_reason": "级联",
+              "causes": [
+                "def/a/low@2"
+              ],
+              "name": "中层已修复",
+              "sentence": "{l}，{h}。",
+              "fields": [
+                {
+                  "identifier": "l",
+                  "name": "底",
+                  "quantity": "必填",
+                  "type": "def/a/low@2"
+                },
+                {
+                  "identifier": "h",
+                  "name": "辅助",
+                  "quantity": "必填",
+                  "type": "def/a/helper@1"
+                }
+              ]
+            }
+          ],
+          "cascade": []
+        }
+      }
+    },
+    {
+      "id": "TC-VER-085",
+      "capability": "library.finalize",
+      "covers": [
+        "CASCADE/边界.上层的最新版本已标为不再推荐时照样级联，新版本沿用不再推荐的标记"
+      ],
+      "title": "上层最新定稿版本已标为不再推荐时照样自动级联升级，新版本沿用 deprecated: true",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/low",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "初版"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/dep_up",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "deprecated": true,
+              "name": "不再推荐的上层",
+              "sentence": "{l}。",
+              "fields": [
+                {
+                  "identifier": "l",
+                  "name": "底",
+                  "quantity": "必填",
+                  "type": "def/a/low@1"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "改底层",
+              "types": [
+                {
+                  "identifier": "def/a/low",
+                  "name": "底层",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/number",
+                      "description": "只改描述"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "改底层"
+      },
+      "expect": {
+        "ok": {
+          "finalized": true,
+          "versions": [
+            {
+              "identifier": "def/a/low",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "只改描述"
+                }
+              ]
+            }
+          ],
+          "cascade": [
+            {
+              "identifier": "def/a/dep_up",
+              "result": "已升级",
+              "version": 2,
+              "upgrade_reason": "级联",
+              "causes": [
+                "def/a/low@2"
+              ],
+              "deprecated": true,
+              "entry": {
+                "identifier": "def/a/dep_up",
+                "name": "不再推荐的上层",
+                "sentence": "{l}。",
+                "fields": [
+                  {
+                    "identifier": "l",
+                    "name": "底",
+                    "quantity": "必填",
+                    "type": "def/a/low@2"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-VER-086",
+      "capability": "library.finalize",
+      "covers": [
+        "CASCADE/边界.上层的最新版本已标为不再推荐时照样级联，新版本沿用不再推荐的标记"
+      ],
+      "title": "级联检查不通过生成的草稿改好后定稿，同样沿用底稿的不再推荐标记",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/low",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "初版"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/low",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "底层改类型",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "改为文本"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/mid",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "deprecated": true,
+              "name": "不再推荐的中层",
+              "sentence": "{l}。",
+              "fields": [
+                {
+                  "identifier": "l",
+                  "name": "底",
+                  "quantity": "必填",
+                  "type": "def/a/low@1"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{l.v} 不高于 100"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "级联：底层改类型",
+              "types": [
+                {
+                  "identifier": "def/a/mid",
+                  "name": "已修复中层",
+                  "sentence": "{l}。",
+                  "fields": [
+                    {
+                      "identifier": "l",
+                      "name": "底",
+                      "quantity": "必填",
+                      "type": "def/a/low@2"
+                    }
+                  ]
+                }
+              ],
+              "cascade_causes": {
+                "def/a/mid": [
+                  "def/a/low@2"
+                ]
+              }
+            }
+          ]
+        },
+        "design": "级联：底层改类型"
+      },
+      "expect": {
+        "ok": {
+          "finalized": true,
+          "versions": [
+            {
+              "identifier": "def/a/mid",
+              "version": 2,
+              "upgrade_reason": "级联",
+              "causes": [
+                "def/a/low@2"
+              ],
+              "deprecated": true,
+              "name": "已修复中层",
+              "sentence": "{l}。",
+              "fields": [
+                {
+                  "identifier": "l",
+                  "name": "底",
+                  "quantity": "必填",
+                  "type": "def/a/low@2"
+                }
+              ]
+            }
+          ],
+          "cascade": []
+        }
+      }
+    },
+    {
+      "id": "TC-VER-087",
+      "capability": "library.preview",
+      "covers": [
+        "PREVIEW/正例.预演定稿与多层自动级联：结果与正式定稿一致且不写入"
+      ],
+      "title": "预演多层自动级联：返回结果与正式定稿完全一致，执行后类型库状态不变",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/z_low",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "初版"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/m_mid",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "中",
+              "sentence": "{l}。",
+              "fields": [
+                {
+                  "identifier": "l",
+                  "name": "底",
+                  "quantity": "必填",
+                  "type": "def/a/z_low@1"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/a_top",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "顶",
+              "sentence": "{m}。",
+              "fields": [
+                {
+                  "identifier": "m",
+                  "name": "中",
+                  "quantity": "必填",
+                  "type": "def/a/m_mid@1"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "多层触发",
+              "types": [
+                {
+                  "identifier": "def/a/z_low",
+                  "name": "底",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "新版"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "多层触发"
+      },
+      "expect": {
+        "ok": {
+          "finalized": true,
+          "versions": [
+            {
+              "identifier": "def/a/z_low",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "底",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "新版"
+                }
+              ]
+            }
+          ],
+          "cascade": [
+            {
+              "identifier": "def/a/m_mid",
+              "result": "已升级",
+              "version": 2,
+              "upgrade_reason": "级联",
+              "causes": [
+                "def/a/z_low@2"
+              ],
+              "entry": {
+                "identifier": "def/a/m_mid",
+                "name": "中",
+                "sentence": "{l}。",
+                "fields": [
+                  {
+                    "identifier": "l",
+                    "name": "底",
+                    "quantity": "必填",
+                    "type": "def/a/z_low@2"
+                  }
+                ]
+              }
+            },
+            {
+              "identifier": "def/a/a_top",
+              "result": "已升级",
+              "version": 2,
+              "upgrade_reason": "级联",
+              "causes": [
+                "def/a/m_mid@2"
+              ],
+              "entry": {
+                "identifier": "def/a/a_top",
+                "name": "顶",
+                "sentence": "{m}。",
+                "fields": [
+                  {
+                    "identifier": "m",
+                    "name": "中",
+                    "quantity": "必填",
+                    "type": "def/a/m_mid@2"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-VER-088",
+      "capability": "library.preview",
+      "covers": [
+        "PREVIEW/正例.预演含检查不通过、已有草稿与等待：返回预期级联设计名与报错清单但不写入"
+      ],
+      "title": "预演同时包含已有草稿、检查不通过与等待：返回预期的级联设计名与报错清单，但实际不建级联设计、不写入版本",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/low",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "初版"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/mid",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "中层带数值校验",
+              "sentence": "{l}。",
+              "fields": [
+                {
+                  "identifier": "l",
+                  "name": "底",
+                  "quantity": "必填",
+                  "type": "def/a/low@1"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{l.v} 不高于 100"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/top",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "顶层",
+              "sentence": "{m}。",
+              "fields": [
+                {
+                  "identifier": "m",
+                  "name": "中层",
+                  "quantity": "必填",
+                  "type": "def/a/mid@1"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/editing",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "编辑中上层",
+              "sentence": "{l}。",
+              "fields": [
+                {
+                  "identifier": "l",
+                  "name": "底",
+                  "quantity": "必填",
+                  "type": "def/a/low@1"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "底层改类型",
+              "types": [
+                {
+                  "identifier": "def/a/low",
+                  "name": "底层改类型",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "改为文本"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "别的设计",
+              "types": [
+                {
+                  "identifier": "def/a/editing",
+                  "name": "草稿中",
+                  "sentence": "{l}。",
+                  "fields": [
+                    {
+                      "identifier": "l",
+                      "name": "底",
+                      "quantity": "必填",
+                      "type": "def/a/low@1"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "底层改类型"
+      },
+      "expect": {
+        "ok": {
+          "finalized": true,
+          "versions": [
+            {
+              "identifier": "def/a/low",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "底层改类型",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "改为文本"
+                }
+              ]
+            }
+          ],
+          "cascade": [
+            {
+              "identifier": "def/a/editing",
+              "result": "已有草稿"
+            },
+            {
+              "identifier": "def/a/mid",
+              "result": "检查不通过",
+              "causes": [
+                "def/a/low@2"
+              ],
+              "errors": [
+                {
+                  "rule": "S12",
+                  "at": "def/a/mid#类型校验1"
+                }
+              ],
+              "entry": {
+                "identifier": "def/a/mid",
+                "name": "中层带数值校验",
+                "sentence": "{l}。",
+                "fields": [
+                  {
+                    "identifier": "l",
+                    "name": "底",
+                    "quantity": "必填",
+                    "type": "def/a/low@2"
+                  }
+                ],
+                "type_checks": [
+                  {
+                    "scope": "本身",
+                    "form": "表达式",
+                    "content": "{l.v} 不高于 100"
+                  }
+                ]
+              }
+            },
+            {
+              "identifier": "def/a/top",
+              "result": "等待"
+            }
+          ],
+          "cascade_design": "级联：底层改类型"
+        }
+      }
+    },
+    {
+      "id": "TC-VER-089",
+      "capability": "library.preview",
+      "covers": [
+        "PREVIEW/正例.预演本设计自身检查不通过：返回报错清单且不写入"
+      ],
+      "title": "预演本设计自身静态检查不通过：返回 finalized: false 与报错清单，状态不变",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "半截设计",
+              "types": [
+                {
+                  "identifier": "def/a/high",
+                  "name": "上层",
+                  "sentence": "{sub}。",
+                  "fields": [
+                    {
+                      "identifier": "sub",
+                      "name": "下层",
+                      "quantity": "必填",
+                      "type": "def/a/item"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "半截设计"
+      },
+      "expect": {
+        "ok": {
+          "finalized": false,
+          "errors": [
+            {
+              "rule": "V3",
+              "at": "def/a/high#sub"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-VER-090",
+      "capability": "library.preview",
+      "covers": [
+        "PREVIEW/错误.预演空设计、非进行中设计或不存在的设计"
+      ],
+      "title": "预演空设计：与正式定稿一样报 DESIGN_EMPTY",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "空设计"
+            }
+          ]
+        },
+        "design": "空设计"
+      },
+      "expect": {
+        "error": "DESIGN_EMPTY"
+      }
+    },
+    {
+      "id": "TC-VER-091",
+      "capability": "library.preview",
+      "covers": [
+        "PREVIEW/错误.预演空设计、非进行中设计或不存在的设计"
+      ],
+      "title": "预演已定稿的设计：报 DESIGN_NOT_OPEN",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "已定稿设计",
+              "status": "已定稿"
+            }
+          ]
+        },
+        "design": "已定稿设计"
+      },
+      "expect": {
+        "error": "DESIGN_NOT_OPEN"
+      }
+    },
+    {
+      "id": "TC-VER-092",
+      "capability": "library.preview",
+      "covers": [
+        "PREVIEW/错误.预演空设计、非进行中设计或不存在的设计"
+      ],
+      "title": "预演不存在的设计：报 DESIGN_NOT_FOUND",
+      "input": {
+        "design": "未知设计"
+      },
+      "expect": {
+        "error": "DESIGN_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-VER-093",
+      "capability": "library.create_draft",
+      "covers": [
+        "V10/错误.对内置类型新建草稿被拒绝"
+      ],
+      "title": "内置类型跟随语言版本（V10），对 def/core/text 新建草稿报 TYPE_BUILTIN",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "设计一"
+            }
+          ]
+        },
+        "design": "设计一",
+        "identifier": "def/core/text"
+      },
+      "expect": {
+        "error": "TYPE_BUILTIN"
+      }
+    },
+    {
+      "id": "TC-VER-094",
+      "capability": "library.deprecate",
+      "covers": [
+        "V10/错误.对内置类型标为不再推荐被拒绝"
+      ],
+      "title": "内置类型不能标为不再推荐（V10）：报 TYPE_BUILTIN",
+      "input": {
+        "name": "def/core/number"
+      },
+      "expect": {
+        "error": "TYPE_BUILTIN"
+      }
+    },
+    {
+      "id": "TC-VER-095",
+      "capability": "library.delete_version",
+      "covers": [
+        "V10/错误.对内置类型删除版本被拒绝"
+      ],
+      "title": "内置类型不能删除（V10）：报 TYPE_BUILTIN",
+      "input": {
+        "name": "def/core/value_type_def"
+      },
+      "expect": {
+        "error": "TYPE_BUILTIN"
+      }
+    },
+    {
+      "id": "TC-VER-096",
+      "capability": "library.deprecate",
+      "covers": [
+        "V10/错误.对动态类型写法执行版本或草稿操作被拒绝"
+      ],
+      "title": "动态类型没有版本、只在执行链内有效（V10）：传 {kind} 报 TYPE_INVALID",
+      "input": {
+        "name": "{kind}"
+      },
+      "expect": {
+        "error": "TYPE_INVALID"
+      }
+    },
+    {
+      "id": "TC-VER-097",
+      "capability": "library.create_draft",
+      "covers": [
+        "V10/错误.对动态类型写法执行版本或草稿操作被拒绝"
+      ],
+      "title": "动态类型身份 dyn/goal[r01]/scene 不能新建草稿（V10）：报 TYPE_INVALID",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "设计一"
+            }
+          ]
+        },
+        "design": "设计一",
+        "identifier": "dyn/goal[r01]/scene"
+      },
+      "expect": {
+        "error": "TYPE_INVALID"
+      }
+    }
+  ]
+}

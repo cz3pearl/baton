@@ -1,5 +1,5 @@
 -- 类型库（定义）表结构
--- 依据：《元逻辑 v9.3》二、5，三，七，附录 A；交换格式 docs/design/exchange-format.md
+-- 依据：《元逻辑》（版本见 AGENTS.md 第 5 节）二、5，三，七，附录 A；交换格式 docs/design/exchange-format.md
 -- 设计说明：docs/design/db-schema.md
 -- 计划第 2.1 步把本文件作为新的 Flyway 迁移；旧的 concept_* 表不动。
 --
@@ -22,6 +22,7 @@ CREATE TABLE type_design (
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     finalized_at DATETIME NULL COMMENT '定稿时间，仅 FINALIZED',
     PRIMARY KEY (id),
+    CONSTRAINT uk_type_design_name UNIQUE (name),
     CONSTRAINT chk_type_design_status CHECK (
         (status = 'FINALIZED' AND finalized_at IS NOT NULL)
         OR (status IN ('OPEN', 'ABANDONED') AND finalized_at IS NULL)
@@ -55,8 +56,7 @@ CREATE TABLE type_version (
     sentence VARCHAR(2000) NULL COMMENT '定义句原文；复合类型必填',
     language_version VARCHAR(16) NOT NULL COMMENT '依据的规范版本，如 9.3',
     change_note VARCHAR(1000) NULL COMMENT '变更说明',
-    upgrade_reason VARCHAR(16) NULL COMMENT '升级原因(V7): SELF 自身修改 | CASCADE 下层升级；仅 FINAL',
-    upgrade_cause_version_id BIGINT NULL COMMENT '下层升级时，引起升级的那个版本(type_version.id)',
+    upgrade_reason VARCHAR(16) NULL COMMENT '升级原因(V7): SELF 自身修改 | CASCADE 级联；FINAL 必填，级联生成的 DRAFT 预记 CASCADE',
     deprecated TINYINT NOT NULL DEFAULT 0 COMMENT '是否标为不再推荐(V9)；仅 FINAL 可为1',
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间（只有草稿会变）',
@@ -67,21 +67,18 @@ CREATE TABLE type_version (
     CONSTRAINT uk_type_version_package_seq UNIQUE (design_id, package_seq),
     CONSTRAINT fk_type_version_type FOREIGN KEY (type_id) REFERENCES type_def (id),
     CONSTRAINT fk_type_version_design FOREIGN KEY (design_id) REFERENCES type_design (id),
-    CONSTRAINT fk_type_version_cause FOREIGN KEY (upgrade_cause_version_id) REFERENCES type_version (id),
     CONSTRAINT chk_type_version_status CHECK (
         (status = 'FINAL' AND version_no IS NOT NULL AND version_no >= 1 AND unversioned_marker IS NULL
             AND finalized_at IS NOT NULL AND upgrade_reason IS NOT NULL)
         OR (status = 'DRAFT' AND version_no IS NULL AND unversioned_marker = 1
-            AND finalized_at IS NULL AND upgrade_reason IS NULL AND deprecated = 0
+            AND finalized_at IS NULL AND (upgrade_reason IS NULL OR upgrade_reason = 'CASCADE') AND deprecated = 0
             AND design_id IS NOT NULL AND package_seq IS NOT NULL)
         OR (status = 'BUILTIN' AND version_no IS NULL AND unversioned_marker = 1
             AND finalized_at IS NULL AND upgrade_reason IS NULL AND deprecated = 0
             AND design_id IS NULL AND package_seq IS NOT NULL)
     ),
     CONSTRAINT chk_type_version_upgrade CHECK (
-        (upgrade_reason IS NULL AND upgrade_cause_version_id IS NULL)
-        OR (upgrade_reason = 'SELF' AND upgrade_cause_version_id IS NULL)
-        OR (upgrade_reason = 'CASCADE' AND upgrade_cause_version_id IS NOT NULL)
+        upgrade_reason IS NULL OR upgrade_reason IN ('SELF', 'CASCADE')
     ),
     CONSTRAINT chk_type_version_category CHECK (
         (category = 'VALUE' AND status = 'BUILTIN' AND sentence IS NULL)
@@ -90,6 +87,20 @@ CREATE TABLE type_version (
     CONSTRAINT chk_type_version_seq CHECK (package_seq IS NULL OR package_seq >= 1),
     CONSTRAINT chk_type_version_deprecated CHECK (deprecated IN (0, 1))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='类型的一个版本、一份草稿，或一个内置类型';
+
+CREATE TABLE type_version_cause (
+    id BIGINT NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+    version_id BIGINT NOT NULL COMMENT '升级产生的版本或级联草稿(type_version.id)',
+    seq INT NOT NULL COMMENT '原因顺序，从1开始',
+    cause_version_id BIGINT NOT NULL COMMENT '引起本次升级的下层版本(type_version.id)',
+    PRIMARY KEY (id),
+    CONSTRAINT uk_type_version_cause_seq UNIQUE (version_id, seq),
+    CONSTRAINT uk_type_version_cause_target UNIQUE (version_id, cause_version_id),
+    CONSTRAINT fk_type_version_cause_version FOREIGN KEY (version_id) REFERENCES type_version (id),
+    CONSTRAINT fk_type_version_cause_target FOREIGN KEY (cause_version_id) REFERENCES type_version (id),
+    CONSTRAINT chk_type_version_cause_seq CHECK (seq >= 1),
+    CONSTRAINT chk_type_version_cause_not_self CHECK (version_id <> cause_version_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='版本升级的原因版本(V7)：级联升级换上的全部下层新版本';
 
 CREATE TABLE type_param (
     id BIGINT NOT NULL AUTO_INCREMENT COMMENT '主键ID',

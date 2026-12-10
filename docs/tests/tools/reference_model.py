@@ -15,7 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "design", "types", "tools"))
 import convert  # noqa: E402  规范写法的键顺序
 
-CURRENT_VERSION = (9, 11)  # 当前的语言版本：读入接受同一主版本、不高于当前的版本；写出沿用包里的版本
+CURRENT_VERSION = (9, 12)  # 当前的语言版本：读入接受同一主版本、不高于当前的版本；写出沿用包里的版本
 QUANTITY = {"必填", "可选", "列表"}
 SCOPE = {"本身", "每项", "整体"}
 FORM = {"自然语言", "表达式"}

@@ -20,13 +20,63 @@ from collections import OrderedDict
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "types", "tools"))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "tests", "tools"))
 import convert  # noqa: E402  复用交换格式的规范序列化
+import reference_syntax as S  # noqa: E402  按句法树提取与锁定类型字面量（v9.12 V2）
 
 QUANTITY = {"必填": "REQUIRED", "可选": "OPTIONAL", "列表": "LIST"}
 SCOPE = {"本身": "SELF", "每项": "EACH", "整体": "WHOLE"}
 FORM = {"自然语言": "NATURAL", "表达式": "EXPRESSION", "内置": "BUILTIN"}
 BACK = {d: {v: k for k, v in m.items()} for d, m in (("q", QUANTITY), ("s", SCOPE), ("f", FORM))}
-TYPE_LITERAL = re.compile(r"(?<![\w/{.$])def/[a-z][a-z0-9_]*(?:/[a-z][a-z0-9_]*)+(?:@\d+)?")
+
+
+def extract_type_literals(text, is_expr):
+    """从表达式或传参的值中按句法树提取类型字面量原文列表（文本字面量引号内与自然语言校验不算）。"""
+    r = S.expression(text) if is_expr else S.arg_value(text)
+    if "error" in r:
+        return []
+    out = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            if "type" in node and isinstance(node["type"], dict) and "kind" in node["type"]:
+                t = node["type"]
+                out.append(t["name"] + (f"@{t['version']}" if "version" in t else ""))
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+
+    walk(r["ok"])
+    return out
+
+
+def rewrite_type_literals(text, is_expr, version_map):
+    """按句法树替换类型字面量的版本号（version_map: 原写法 -> 新版本号），返回重新生成的规范文本。"""
+    cap = "syntax.expression" if is_expr else "syntax.arg_value"
+    r = S.expression(text) if is_expr else S.arg_value(text)
+    if "error" in r:
+        return text
+    changed = False
+
+    def walk(node):
+        nonlocal changed
+        if isinstance(node, dict):
+            if "type" in node and isinstance(node["type"], dict) and "kind" in node["type"]:
+                t = node["type"]
+                raw = t["name"] + (f"@{t['version']}" if "version" in t else "")
+                if raw in version_map:
+                    t["version"] = version_map[raw]
+                    changed = True
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+
+    walk(r["ok"])
+    return S.GENERATORS[cap](r["ok"]) if changed else text
 
 
 # ---------- 建库 ----------
@@ -63,7 +113,7 @@ def one(conn, sql, *args):
 
 # ---------- 存入 ----------
 
-def resolve_type(conn, text, design_id):
+def resolve_type(conn, text, design_id=None):
     """类型名原文 → (type_ref_kind, type_version_ref_id, type_def_ref_id, type_path)"""
     if text.startswith("{"):
         assert text.endswith("}"), text
@@ -71,22 +121,23 @@ def resolve_type(conn, text, design_id):
     m = re.fullmatch(r"(def/[a-z0-9_/]+?)(?:@(\d+))?", text)
     assert m, ("类型名写法不对", text)
     name, ver = m.group(1), m.group(2)
-    tid, kind = one(conn, "SELECT id, kind FROM type_def WHERE full_name = ?", name)
-    if kind == "BUILTIN":
-        assert ver is None, text
-        (vid,) = one(conn, "SELECT id FROM type_version WHERE type_id = ? AND status = 'BUILTIN'", tid)
+    row = conn.execute("SELECT id, kind FROM type_def WHERE full_name = ?", (name,)).fetchone()
+    if name.startswith("def/core/"):
+        assert row is not None and row[1] == "BUILTIN" and ver is None, text
+        (vid,) = one(conn, "SELECT id FROM type_version WHERE type_id = ? AND status = 'BUILTIN'", row[0])
         return "VERSION", vid, None, None
     if ver is not None:
+        assert row is not None and row[1] == "STATIC", text
         (vid,) = one(conn, "SELECT id FROM type_version WHERE type_id = ? AND status = 'FINAL' AND version_no = ?",
-                     tid, int(ver))
+                     row[0], int(ver))
         return "VERSION", vid, None, None
-    # 不带版本：必须是同一设计内的草稿
-    one(conn, "SELECT id FROM type_version WHERE type_id = ? AND status = 'DRAFT' AND design_id = ?", tid, design_id)
+    # 不带版本的静态类型：还没有 type_def 就登记一个；它是不是本设计的草稿在定稿时由 V3 检查
+    tid = row[0] if row else ins(conn, "type_def", full_name=name, kind="STATIC")
     return "DRAFT", None, tid, None
 
 
-def store_literals(conn, text, design_id, **owner):
-    for lit in TYPE_LITERAL.findall(text):
+def store_literals(conn, text, is_expr, design_id, **owner):
+    for lit in extract_type_literals(text, is_expr):
         kind, vid, tid, _ = resolve_type(conn, lit, design_id)
         ins(conn, "type_literal_ref", literal_text=lit, ref_kind=kind,
             type_version_ref_id=vid, type_def_ref_id=tid, **owner)
@@ -122,17 +173,17 @@ def store_children(conn, vid, t, design_id):
         for j, a in enumerate(f.get("arguments", []), 1):
             aid = ins(conn, "type_field_arg", field_id=fid, seq=j, param_identifier=a["param"],
                       value_text=a["value"])
-            store_literals(conn, a["value"], design_id, arg_id=aid)
+            store_literals(conn, a["value"], False, design_id, arg_id=aid)
         for j, c in enumerate(f.get("field_checks", []), 1):
             cid = ins(conn, "type_field_check", field_id=fid, seq=j, scope=SCOPE[c["scope"]],
                       form=FORM[c["form"]], content=c["content"])
-            if c["form"] != "内置":
-                store_literals(conn, c["content"], design_id, field_check_id=cid)
+            if c["form"] == "表达式":
+                store_literals(conn, c["content"], True, design_id, field_check_id=cid)
     for j, c in enumerate(t.get("type_checks", []), 1):
         assert c["scope"] == "本身"
         cid = ins(conn, "type_check", version_id=vid, seq=j, form=FORM[c["form"]], content=c["content"])
-        if c["form"] != "内置":
-            store_literals(conn, c["content"], design_id, check_id=cid)
+        if c["form"] == "表达式":
+            store_literals(conn, c["content"], True, design_id, check_id=cid)
 
 
 def store_builtin(conn, pkg):
@@ -272,12 +323,20 @@ def finalize_design(conn, did):
                 continue  # 别的设计里的草稿引用
             conn.execute(f"UPDATE {table} SET {kind_col} = 'VERSION', type_version_ref_id = ?, type_def_ref_id = NULL "
                          f"WHERE id = ?", (new_version[td], rid))
-    # 原文中的类型字面量也锁定版本
-    for table, col in (("type_check", "content"), ("type_field_check", "content"), ("type_field_arg", "value_text")):
-        for rid, val in conn.execute(f"SELECT id, {col} FROM {table}").fetchall():
-            new = TYPE_LITERAL.sub(lambda m: m.group(0) + "@1" if m.group(0) in names.values() else m.group(0), val)
+    # 原文中的类型字面量也按句法树锁定版本（不改动文本字面量引号内与自然语言校验中的文字）
+    ver_map = {name: 1 for name in names.values()}
+    for rid, lit in conn.execute("SELECT id, literal_text FROM type_literal_ref").fetchall():
+        if lit in ver_map:
+            conn.execute("UPDATE type_literal_ref SET literal_text = ? WHERE id = ?", (f"{lit}@1", rid))
+    for table in ("type_check", "type_field_check"):
+        for rid, val in conn.execute(f"SELECT id, content FROM {table} WHERE form = 'EXPRESSION'").fetchall():
+            new = rewrite_type_literals(val, True, ver_map)
             if new != val:
-                conn.execute(f"UPDATE {table} SET {col} = ? WHERE id = ?", (new, rid))
+                conn.execute(f"UPDATE {table} SET content = ? WHERE id = ?", (new, rid))
+    for rid, val in conn.execute("SELECT id, value_text FROM type_field_arg").fetchall():
+        new = rewrite_type_literals(val, False, ver_map)
+        if new != val:
+            conn.execute("UPDATE type_field_arg SET value_text = ? WHERE id = ?", (new, rid))
     conn.execute("UPDATE type_design SET status = 'FINALIZED', finalized_at = CURRENT_TIMESTAMP WHERE id = ?", (did,))
     return names
 
@@ -300,9 +359,19 @@ def negative_cases(conn, ids):
         ("定稿版本重复版本号", "type_version", dict(type_id=ids["final_def"], status="FINAL", version_no=1,
             category="COMPOSITE", name="新", sentence="{x}", language_version="9.3", finalized_at="2026-12-10",
             upgrade_reason="SELF")),
-        ("级联升级没有记引起升级的版本", "type_version", dict(type_id=ids["final_def"], status="FINAL", version_no=7,
+        ("升级原因取值不对", "type_version", dict(type_id=ids["final_def"], status="FINAL", version_no=7,
             category="COMPOSITE", name="新", sentence="{x}", language_version="9.3", finalized_at="2026-12-10",
-            upgrade_reason="CASCADE")),
+            upgrade_reason="MANUAL")),
+        ("原因顺序小于 1", "type_version_cause", dict(version_id=ids["cascade_vid"], seq=0,
+            cause_version_id=ids["task_vid"])),
+        ("同一版本原因顺序重复", "type_version_cause", dict(version_id=ids["cascade_vid"], seq=1,
+            cause_version_id=ids["task_vid"])),
+        ("同一版本同一原因重复", "type_version_cause", dict(version_id=ids["cascade_vid"], seq=3,
+            cause_version_id=ids["cause1_vid"])),
+        ("原因版本指向自身", "type_version_cause", dict(version_id=ids["cascade_vid"], seq=3,
+            cause_version_id=ids["cascade_vid"])),
+        ("原因版本指向不存在的版本（外键）", "type_version_cause", dict(version_id=ids["cascade_vid"], seq=3,
+            cause_version_id=999999)),
         ("草稿标为不再推荐", "type_version", dict(type_id=ids["new_def"], status="DRAFT", unversioned_marker=1,
             category="COMPOSITE", design_id=design_id, package_seq=97, name="新", sentence="{x}",
             language_version="9.3", deprecated=1)),
@@ -315,6 +384,7 @@ def negative_cases(conn, ids):
         ("自定义类型放在 def/core/ 下（S17）", "type_def", dict(full_name="def/core/my_type", kind="STATIC")),
         ("内置类型不在 def/core/ 下", "type_def", dict(full_name="def/sample/x", kind="BUILTIN")),
         ("类型全名重复", "type_def", dict(full_name="def/sample/basic/person", kind="STATIC")),
+        ("设计名称重复", "type_design", dict(name="第二个设计", status="OPEN")),
         ("已定稿的设计没有定稿时间", "type_design", dict(name="x", status="FINALIZED")),
         ("设计状态取值不对", "type_design", dict(name="x", status="DONE")),
         ("列表字段没写至少几项（S6）", "type_field", dict(base_field, quantity="LIST")),
@@ -408,9 +478,18 @@ def main():
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     design2 = ins(conn, "type_design", name="第二个设计", status="OPEN")
     person_def = one(conn, "SELECT id FROM type_def WHERE full_name = 'def/sample/basic/person'")[0]
+    person_v1 = one(conn, "SELECT id FROM type_version WHERE type_id = ? AND version_no = 1", person_def)[0]
+    task_def = one(conn, "SELECT id FROM type_def WHERE full_name = 'def/sample/param/task'")[0]
+    task_v1 = one(conn, "SELECT id FROM type_version WHERE type_id = ? AND version_no = 1", task_def)[0]
+    ms_def = one(conn, "SELECT id FROM type_def WHERE full_name = 'def/sample/param/milestone'")[0]
+    cascade_vid = ins(conn, "type_version", type_id=ms_def, status="FINAL", version_no=2, category="COMPOSITE",
+                      name="里程碑", sentence="{milestone_name}", language_version="9.3", finalized_at="2026-12-10",
+                      upgrade_reason="CASCADE")
+    ins(conn, "type_version_cause", version_id=cascade_vid, seq=1, cause_version_id=person_v1)
+    ins(conn, "type_version_cause", version_id=cascade_vid, seq=2, cause_version_id=task_v1)
     draft2 = ins(conn, "type_version", type_id=person_def, status="DRAFT", unversioned_marker=1, category="COMPOSITE",
                  design_id=design2, package_seq=1, name="人", sentence="{name}", language_version="9.3")
-    print("定稿后为同一类型新开草稿：可以")
+    print("定稿后为同一类型新开草稿，以及级联版本记录多个原因：可以")
 
     # 3. 约束反例
     ids = {
@@ -419,6 +498,8 @@ def main():
         "design_id": design2,
         "new_def": ins(conn, "type_def", full_name="def/sample/new_type", kind="STATIC"),
         "final_def": person_def,
+        "cascade_vid": cascade_vid,
+        "cause1_vid": person_v1,
         "text_def": one(conn, "SELECT id FROM type_def WHERE full_name = 'def/core/text'")[0],
         "text_vid": one(conn, "SELECT v.id FROM type_version v JOIN type_def d ON d.id = v.type_id "
                               "WHERE d.full_name = 'def/core/text'")[0],

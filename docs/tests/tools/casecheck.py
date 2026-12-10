@@ -23,6 +23,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 # 能力及其错误码（docs/tests/README.md 第三节）
+FORMAT_ERRORS = {"FORMAT_UNSUPPORTED", "FORMAT_KEY_MISSING", "FORMAT_KEY_UNKNOWN", "FORMAT_VALUE_INVALID",
+                 "FORMAT_STRUCTURE_INVALID"}
 CAPABILITIES = {
     "lex.identifier": {"IDENTIFIER_INVALID"},
     "lex.type": {"TYPE_INVALID"},
@@ -36,11 +38,25 @@ CAPABILITIES = {
     "syntax.template_display": {"TEMPLATE_INVALID", "SLOT_UNKNOWN"},
     "syntax.arg_value": {"ARG_VALUE_INVALID"},
     "syntax.expand_shorthand": {"SHORTHAND_INVALID"},
-    "model.roundtrip": {"FORMAT_UNSUPPORTED", "FORMAT_KEY_MISSING", "FORMAT_KEY_UNKNOWN", "FORMAT_VALUE_INVALID",
-                        "FORMAT_STRUCTURE_INVALID"},
+    "model.roundtrip": FORMAT_ERRORS,
     "model.catalog_lookup": {"TYPE_INVALID", "TYPE_NOT_FOUND"},
-    "check.design": {"FORMAT_UNSUPPORTED", "FORMAT_KEY_MISSING", "FORMAT_KEY_UNKNOWN", "FORMAT_VALUE_INVALID",
-                     "FORMAT_STRUCTURE_INVALID"},
+    "check.design": FORMAT_ERRORS,
+    "db.roundtrip": FORMAT_ERRORS | {"REFERENCE_UNRESOLVED", "STORAGE_CONFLICT"},
+    "db.lookup": {"TYPE_INVALID", "TYPE_NOT_FOUND"},
+    "library.create_design": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                              "FORMAT_VALUE_INVALID", "DESIGN_NAME_RESERVED", "DESIGN_NAME_EXISTS"},
+    "library.abandon_design": {"DESIGN_NOT_FOUND", "DESIGN_NOT_OPEN"},
+    "library.create_draft": FORMAT_ERRORS | {"TYPE_INVALID", "TYPE_BUILTIN", "DESIGN_NOT_FOUND", "DESIGN_NOT_OPEN",
+                                             "DRAFT_ALREADY_EXISTS", "TYPE_NOT_FOUND", "TYPE_ALREADY_EXISTS",
+                                             "REFERENCE_UNRESOLVED"},
+    "library.save_draft": FORMAT_ERRORS | {"TYPE_BUILTIN", "DESIGN_NOT_FOUND", "DESIGN_NOT_OPEN", "DRAFT_NOT_FOUND",
+                                           "REFERENCE_UNRESOLVED"},
+    "library.delete_draft": {"TYPE_INVALID", "TYPE_BUILTIN", "DESIGN_NOT_FOUND", "DESIGN_NOT_OPEN", "DRAFT_NOT_FOUND"},
+    "library.finalize": {"DESIGN_NOT_FOUND", "DESIGN_NOT_OPEN", "DESIGN_EMPTY"},
+    "library.preview": {"DESIGN_NOT_FOUND", "DESIGN_NOT_OPEN", "DESIGN_EMPTY"},
+    "library.deprecate": {"TYPE_INVALID", "TYPE_BUILTIN", "NOT_FINALIZED", "VERSION_NOT_FOUND"},
+    "library.delete_version": {"TYPE_INVALID", "TYPE_BUILTIN", "NOT_FINALIZED", "VERSION_NOT_FOUND",
+                               "VERSION_CANNOT_DELETE"},
 }
 RULES = {"S1", "S3", "S5", "S6", "S7", "S8", "S9", "S10", "S11", "S12", "S15", "S16", "S19", "S20", "V3", "V6"}
 TOP_KEYS = ["format", "group", "title", "spec_version", "matrix", "cases"]
@@ -63,6 +79,19 @@ def load_groups(case_dir):
             report(os.path.basename(path), "不是规范写法（2 空格缩进、中文不转义、结尾换行）")
         groups.append(data)
     return groups
+
+
+def _check_error_list(cid, errs):
+    if not isinstance(errs, list):
+        report(cid, f"errors 必须是数组：{errs}")
+        return
+    for e in errs:
+        if list(e.keys()) != ["rule", "at"] or e["rule"] not in RULES:
+            report(cid, f"报错写法不对：{e}")
+        elif "error" in __import__("reference_lex").def_position(e["at"]):
+            report(cid, f"报错位置不是合法的定义位置：{e['at']}")
+    if errs != sorted(errs, key=lambda e: (e["rule"], e["at"])):
+        report(cid, "报错清单要按（规则，位置）排序")
 
 
 def check_group(g):
@@ -97,13 +126,15 @@ def check_group(g):
             if list(exp["ok"].keys()) != ["errors"] or not isinstance(errs, list):
                 report(cid, "静态检查的 ok 只有 errors 一项")
             else:
-                for e in errs:
-                    if list(e.keys()) != ["rule", "at"] or e["rule"] not in RULES:
-                        report(cid, f"报错写法不对：{e}")
-                    elif "error" in __import__("reference_lex").def_position(e["at"]):
-                        report(cid, f"报错位置不是合法的定义位置：{e['at']}")
-                if errs != sorted(errs, key=lambda e: (e["rule"], e["at"])):
-                    report(cid, "报错清单要按（规则，位置）排序")
+                _check_error_list(cid, errs)
+        elif cap in ("library.finalize", "library.preview") and "ok" in exp:
+            okv = exp["ok"]
+            if okv.get("finalized") is False:
+                _check_error_list(cid, okv.get("errors"))
+            elif okv.get("finalized") is True:
+                for item in okv.get("cascade", []):
+                    if item.get("result") == "检查不通过":
+                        _check_error_list(cid, item.get("errors"))
         if not case.get("covers"):
             report(cid, "没有写覆盖哪个格子")
         for cov in case.get("covers", []):
@@ -145,18 +176,38 @@ def run_reference(groups, samples_dir):
     import reference_syntax
     import reference_model
     import reference_check
+    import reference_db
+    import reference_library
     reference_model.SAMPLES_DIR = samples_dir
-    impls = {"lex": reference_lex, "syntax": reference_syntax, "model": reference_model, "check": reference_check}
+    impls = {
+        "lex": reference_lex,
+        "syntax": reference_syntax,
+        "model": reference_model,
+        "check": reference_check,
+        "db": reference_db,
+        "library": reference_library,
+    }
     by_id = {c["id"]: c for g in groups for c in g["cases"]}
     failed = 0
     for g in groups:
         for case in g["cases"]:
             cap = case["capability"]
-            got = impls[cap.split(".")[0]].run(cap, case["input"])
+            layer = cap.split(".")[0]
+            before = after = None
+            if layer == "library":
+                try:
+                    got, before, after = reference_library.execute_with_state(cap, case["input"])
+                except reference_library.CaseStateError as err:
+                    report(case["id"], f"用例写法错误：{err}")
+                    failed += 1
+                    continue
+            else:
+                got = impls[layer].run(cap, case["input"])
             exp = case["expect"]
-            if cap == "model.roundtrip" and "ok" in exp and "ok" in got:
+            if cap in ("model.roundtrip", "db.roundtrip") and "ok" in exp and "ok" in got:
                 src = case if exp["ok"]["text_of"] == "input" else by_id[exp["ok"]["text_of"]]
-                same = got["ok"]["text"] == reference_model.input_text(src["input"])
+                input_fn = reference_model.input_text if cap == "model.roundtrip" else reference_db.input_text
+                same = got["ok"]["text"] == input_fn(src["input"])
             else:
                 same = got == exp
             if same and "ok" in exp and cap in reference_syntax.GENERATORS:
@@ -165,9 +216,16 @@ def run_reference(groups, samples_dir):
                     report(case["id"], "往返不成立：由结果重新生成的文本与输入不同")
                     failed += 1
                     continue
+            if same and layer == "library":
+                msg = reference_library.verify_post_state(cap, case["input"], got, before, after)
+                if msg is not None:
+                    report(case["id"], f"执行后类型库状态与返回结果不一致：{msg}")
+                    failed += 1
+                    continue
             if not same:
                 failed += 1
-                shown = got if cap != "model.roundtrip" or "error" in got else {"ok": "（写出的文本与期望不同）"}
+                shown = (got if cap not in ("model.roundtrip", "db.roundtrip") or "error" in got
+                         else {"ok": "（写出的文本与期望不同）"})
                 report(case["id"], f"参考实现结果与期望不一致：期望 {json.dumps(exp, ensure_ascii=False)}，"
                                    f"参考实现 {json.dumps(shown, ensure_ascii=False)}")
     return failed
