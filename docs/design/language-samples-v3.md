@@ -1,9 +1,10 @@
-# 语言样例集（v2）
+# 语言样例集（v3）
 
 > 日期：2026-12-10
-> 依据：《元逻辑 v9.2》
+> 依据：《元逻辑 v9.3》
+> v3 相对 v2：按 v9.3 把表达式中定义数据的子字段改用标识符（如 `{value_form.base}`）；写明构件样例和目标拆解分属两个设计；对规范章节的引用不再写版本号
 > v2 相对 v1：按 v9.2 调整（参数数量、执行链写法、自然语言校验里的名字），并补充可选参数、单个字面量传参、带名字的自然语言校验等样例
-> 对应计划：第 0.2 步
+> 对应计划：第 0.2 步；第 0.3 步修订
 >
 > 结构：一、说明 → 二、构件样例（12 个类型和一条执行链） → 三、试验样例：目标拆解（6 个类型） → 四、覆盖表 → 五、写样例时发现的规范问题及处理
 
@@ -21,9 +22,10 @@
 | 约定 | 说明 |
 |---|---|
 | 标识符与名称 | 字段写成“名称（标识符）”；定义句的槽位、表达式、传参一律用标识符 |
-| 类型名 | 全部样例属于同一个设计，彼此引用时写不带版本的全名（v9.1 二、5） |
-| 参数 | 参数写成“`$标识符` 名称：数量，类型”（v9.2 三、1） |
+| 类型名 | 构件样例（第二部分）属于一个设计，目标拆解（第三部分）属于另一个设计；同一设计内彼此引用时写不带版本的全名（规范二、5） |
+| 参数 | 参数写成“`$标识符` 名称：数量，类型”（规范三、1） |
 | 描述 | 值类型、动态类型、引用的字段都写了描述（S5）；静态复合类型的字段省略描述 |
+| 定义数据的子字段 | 用附录 A 的标识符，如 `{value_form.base}`、`{target.min_value}` |
 
 样例只为覆盖语言构件，概念本身不求严谨。
 
@@ -159,9 +161,9 @@
 | 字段 | 数量 | 类型或引用 | 描述 | 校验 |
 |---|---|---|---|---|
 | 观察对象（subject） | 必填 | `def/core/text` | 被度量的对象 | — |
-| 取值形式（value_form） | 必填 | `def/core/value_type_def` | 观察对象取值的类型和范围；在定义数据的描述里写明口径 | 字段校验：`{value_form.基础} 不等于 def/core/boolean` |
+| 取值形式（value_form） | 必填 | `def/core/value_type_def` | 观察对象取值的类型和范围；在定义数据的描述里写明口径 | 字段校验：`{value_form.base} 不等于 def/core/boolean` |
 | 当前值（current） | 必填 | `{value_form}` | 观察对象现在的取值 | — |
-| 目标（target） | 必填 | `def/core/value_type_def` | 希望达到的取值范围 | 字段校验：<br>1. `{target.基础} 等于 {value_form.基础}`<br>2. `{target.最小值} 为空 或 {target.最小值} 属于 {value_form}`<br>3. `{target.最大值} 为空 或 {target.最大值} 属于 {value_form}` |
+| 目标（target） | 必填 | `def/core/value_type_def` | 希望达到的取值范围 | 字段校验：<br>1. `{target.base} 等于 {value_form.base}`<br>2. `{target.min_value} 为空 或 {target.min_value} 属于 {value_form}`<br>3. `{target.max_value} 为空 或 {target.max_value} 属于 {value_form}` |
 
 类型校验（表达式）：`{current} 不属于 {target}`，即当前还没有达到目标。
 
@@ -224,7 +226,7 @@ AI 如果在章节结构里用到“大纲”自身，就形成两种递归点�
   环节 appraise   入口 def/sample/chain/appraisal    $projects = {plan.projects}
 ```
 
-`{plan.projects}` 表示环节 plan 输出中的“项目”字段（v9.2 五、2）。
+`{plan.projects}` 表示环节 plan 输出中的“项目”字段（规范五、2）。
 
 ---
 
@@ -267,7 +269,7 @@ AI 如果在章节结构里用到“大纲”自身，就形成两种递归点�
 | 受益者（affected） | 列表（至少 1 项） | 引用 `{$beneficiaries}` | 这个作用落在谁身上 | — |
 | 指标（indicator） | 必填 | `def/goal/indicator` | — | 传参：`$observables = {$observables}` |
 | 现状（current） | 必填 | `{indicator.value_form}` | 观察对象现在的取值，只写事实 | — |
-| 期望（expected） | 必填 | `def/core/value_type_def` | 希望达到的取值范围 | 字段校验：<br>1. `{expected.基础} 等于 {indicator.value_form.基础}`<br>2. `{expected.最小值} 为空 或 {expected.最小值} 属于 {indicator.value_form}`<br>3. `{expected.最大值} 为空 或 {expected.最大值} 属于 {indicator.value_form}` |
+| 期望（expected） | 必填 | `def/core/value_type_def` | 希望达到的取值范围 | 字段校验：<br>1. `{expected.base} 等于 {indicator.value_form.base}`<br>2. `{expected.min_value} 为空 或 {expected.min_value} 属于 {indicator.value_form}`<br>3. `{expected.max_value} 为空 或 {expected.max_value} 属于 {indicator.value_form}` |
 | 观察时点（observe_at） | 可选 | `def/core/relative_time` | 作用要过一段时间才看得出时，写明何时观察 | — |
 | 方案建议（suggestions） | 列表（至少 0 项） | `def/core/text` | 实现这个作用的做法，标定阶段可以为空 | — |
 
@@ -445,3 +447,11 @@ AI 如果在章节结构里用到“大纲”自身，就形成两种递归点�
 | 5 | 自然语言校验能不能提到字段或参数 | 可以写 `{名字}`：按 S11 检查，计入 S15；AI 只拿到写到的名字的值 |
 
 v2 写样例时没有发现新的规范问题。
+
+第 0.3 步定交换格式时，又发现 3 个问题，已在规范 v9.3 中解决：
+
+| 编号 | 问题 | v9.3 的处理 |
+|---|---|---|
+| 6 | 附录 A 的字段只有名称，没有标识符；样例 8 和目标拆解的表达式只能写成 `{value_form.基础}`，不符合标识符规则 | 附录 A 补上标识符，定义句、表达式、类型位置改用标识符；样例改写为 `{value_form.base}` |
+| 7 | 附录 A 只检查字段标识符的写法，没有检查参数标识符的写法 | 参数的标识符也加上同样的内置校验 |
+| 8 | 引用目标是列表参数时怎么写，附录 A 没有说清 | 写成名字：列表参数写 `$参数标识符`，与表达式一致 |

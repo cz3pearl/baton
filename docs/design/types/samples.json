@@ -1,0 +1,861 @@
+{
+  "format": "baton-types/2",
+  "language_version": "9.3",
+  "package": "设计",
+  "design": {
+    "name": "语言样例集·构件样例",
+    "description": "覆盖全部语言构件的样例，对应《语言样例集》第二部分"
+  },
+  "types": [
+    {
+      "identifier": "def/sample/basic/person",
+      "name": "人",
+      "description": "一个人的基本信息。",
+      "sentence": "{name}[，{age}岁 | ，年龄不详][，身高{height}米 | ，身高不详][，生于{birthday} | ，生日不详]，是否会员：{is_member}[，账户余额{balance}元 | ，无账户][，昵称{nicknames} | ，没有昵称]。",
+      "fields": [
+        {
+          "identifier": "name",
+          "name": "姓名",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "description": "人的姓名"
+        },
+        {
+          "identifier": "age",
+          "name": "年龄",
+          "quantity": "可选",
+          "type": "def/core/number",
+          "description": "周岁",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "表达式",
+              "content": "{age} 不低于 0"
+            },
+            {
+              "scope": "本身",
+              "form": "表达式",
+              "content": "{age} 不高于 150"
+            }
+          ]
+        },
+        {
+          "identifier": "height",
+          "name": "身高",
+          "quantity": "可选",
+          "type": "def/core/number",
+          "description": "口径：米",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "表达式",
+              "content": "{height} 不低于 0.3"
+            },
+            {
+              "scope": "本身",
+              "form": "表达式",
+              "content": "{height} 不高于 2.6"
+            }
+          ]
+        },
+        {
+          "identifier": "birthday",
+          "name": "生日",
+          "quantity": "可选",
+          "type": "def/core/time_point",
+          "description": "出生日期"
+        },
+        {
+          "identifier": "is_member",
+          "name": "是否会员",
+          "quantity": "必填",
+          "type": "def/core/boolean",
+          "description": "是否为会员"
+        },
+        {
+          "identifier": "balance",
+          "name": "账户余额",
+          "quantity": "可选",
+          "type": "def/core/number",
+          "description": "口径：元，允许透支",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "表达式",
+              "content": "{balance} 不低于 -1000"
+            }
+          ]
+        },
+        {
+          "identifier": "nicknames",
+          "name": "昵称",
+          "quantity": "列表",
+          "list_spec": {
+            "min_items": 0,
+            "max_items": 3
+          },
+          "type": "def/core/text",
+          "description": "别人对他的称呼",
+          "field_checks": [
+            {
+              "scope": "每项",
+              "form": "自然语言",
+              "content": "不含敬称"
+            }
+          ]
+        }
+      ],
+      "type_checks": [
+        {
+          "scope": "本身",
+          "form": "自然语言",
+          "content": "年龄和生日都填写时，两者一致"
+        }
+      ]
+    },
+    {
+      "identifier": "def/sample/list/team",
+      "name": "团队",
+      "sentence": "{team_name}团队，成员有{members}，负责人是{leader}[，副手为{deputies} | ，没有副手][，标签：{tags} | ，无标签]。",
+      "fields": [
+        {
+          "identifier": "team_name",
+          "name": "团队名称",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "description": "团队的名字"
+        },
+        {
+          "identifier": "members",
+          "name": "成员",
+          "quantity": "列表",
+          "list_spec": {
+            "min_items": 1
+          },
+          "type": "def/sample/basic/person",
+          "field_checks": [
+            {
+              "scope": "整体",
+              "form": "自然语言",
+              "content": "都是同一个团队的成员"
+            }
+          ]
+        },
+        {
+          "identifier": "leader",
+          "name": "负责人",
+          "quantity": "必填",
+          "ref_target": "members",
+          "description": "团队负责人"
+        },
+        {
+          "identifier": "deputies",
+          "name": "副手",
+          "quantity": "列表",
+          "list_spec": {
+            "min_items": 0
+          },
+          "ref_target": "members",
+          "description": "协助负责人的成员",
+          "field_checks": [
+            {
+              "scope": "每项",
+              "form": "表达式",
+              "content": "{deputies} 不等于 {leader}"
+            }
+          ]
+        },
+        {
+          "identifier": "tags",
+          "name": "标签",
+          "quantity": "列表",
+          "list_spec": {
+            "min_items": 0,
+            "max_items": 5
+          },
+          "type": "def/core/text",
+          "description": "团队的职能标签",
+          "field_checks": [
+            {
+              "scope": "每项",
+              "form": "表达式",
+              "content": "{tags} 属于 {\"研发\", \"产品\", \"运营\", \"设计\"}"
+            }
+          ]
+        }
+      ],
+      "type_checks": [
+        {
+          "scope": "本身",
+          "form": "表达式",
+          "content": "{leader} 属于 {members}"
+        }
+      ]
+    },
+    {
+      "identifier": "def/sample/param/task",
+      "name": "任务",
+      "params": [
+        {
+          "identifier": "candidates",
+          "name": "候选人",
+          "quantity": "列表",
+          "type": "def/sample/basic/person"
+        },
+        {
+          "identifier": "deadline",
+          "name": "截止时间",
+          "quantity": "必填",
+          "type": "def/core/time_point"
+        }
+      ],
+      "sentence": "{title}，由{assignee}负责，计划于{planned_finish}完成[，{reminder}提醒 | ，不设提醒]。",
+      "fields": [
+        {
+          "identifier": "title",
+          "name": "标题",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "description": "任务做什么"
+        },
+        {
+          "identifier": "assignee",
+          "name": "执行人",
+          "quantity": "必填",
+          "ref_target": "$candidates",
+          "description": "负责这项任务的人"
+        },
+        {
+          "identifier": "planned_finish",
+          "name": "计划完成",
+          "quantity": "必填",
+          "type": "def/core/time_point",
+          "description": "计划完成的日期",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "表达式",
+              "content": "{planned_finish} 不高于 {$deadline}"
+            }
+          ]
+        },
+        {
+          "identifier": "reminder",
+          "name": "提醒",
+          "quantity": "可选",
+          "type": "def/core/relative_time",
+          "description": "相对于“开工”的提醒时间"
+        }
+      ]
+    },
+    {
+      "identifier": "def/sample/param/milestone",
+      "name": "里程碑",
+      "params": [
+        {
+          "identifier": "people",
+          "name": "可用人员",
+          "quantity": "列表",
+          "type": "def/sample/basic/person"
+        },
+        {
+          "identifier": "deadline",
+          "name": "截止时间",
+          "quantity": "必填",
+          "type": "def/core/time_point"
+        },
+        {
+          "identifier": "budget_cap",
+          "name": "预算上限",
+          "quantity": "可选",
+          "type": "def/core/number"
+        }
+      ],
+      "sentence": "里程碑{milestone_name}，于{due}到期[，成本{cost}万元 | ，成本未定]，包括任务{tasks}。",
+      "fields": [
+        {
+          "identifier": "milestone_name",
+          "name": "名称",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "description": "里程碑的名字"
+        },
+        {
+          "identifier": "due",
+          "name": "到期日",
+          "quantity": "必填",
+          "type": "def/core/time_point",
+          "description": "里程碑到期的日期",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "表达式",
+              "content": "{due} 不高于 {$deadline}"
+            }
+          ]
+        },
+        {
+          "identifier": "cost",
+          "name": "成本",
+          "quantity": "可选",
+          "type": "def/core/number",
+          "description": "口径：万元",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "表达式",
+              "content": "{$budget_cap} 为空 或 {cost} 不高于 {$budget_cap}"
+            }
+          ]
+        },
+        {
+          "identifier": "tasks",
+          "name": "任务",
+          "quantity": "列表",
+          "list_spec": {
+            "min_items": 1
+          },
+          "type": "def/sample/param/task",
+          "arguments": [
+            {
+              "param": "candidates",
+              "value": "{$people}"
+            },
+            {
+              "param": "deadline",
+              "value": "{due}"
+            }
+          ]
+        }
+      ],
+      "type_checks": [
+        {
+          "scope": "本身",
+          "form": "自然语言",
+          "content": "{milestone_name} 能概括 {tasks} 的共同目的"
+        }
+      ]
+    },
+    {
+      "identifier": "def/sample/param/project",
+      "name": "项目",
+      "params": [
+        {
+          "identifier": "allowed_tags",
+          "name": "允许的标签",
+          "quantity": "列表",
+          "type": "def/core/text"
+        },
+        {
+          "identifier": "org",
+          "name": "所属组织",
+          "quantity": "必填",
+          "type": "def/core/text"
+        },
+        {
+          "identifier": "currency",
+          "name": "记账货币",
+          "quantity": "必填",
+          "type": "def/core/text"
+        }
+      ],
+      "sentence": "{project_name}由{sponsor}发起，{team}负责，处于{phase}阶段，截止{deadline}[，预算{budget}万元 | ，预算未定][，重点关注{focus_tag} | ，无重点标签]，里程碑包括{milestones}。",
+      "fields": [
+        {
+          "identifier": "project_name",
+          "name": "项目名称",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "description": "项目的名字"
+        },
+        {
+          "identifier": "sponsor",
+          "name": "发起方",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "description": "发起项目的组织",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "表达式",
+              "content": "{sponsor} 等于 {$org}"
+            }
+          ]
+        },
+        {
+          "identifier": "team",
+          "name": "团队",
+          "quantity": "必填",
+          "type": "def/sample/list/team"
+        },
+        {
+          "identifier": "deadline",
+          "name": "截止时间",
+          "quantity": "必填",
+          "type": "def/core/time_point",
+          "description": "项目截止日期",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "自然语言",
+              "content": "是一个工作日"
+            }
+          ]
+        },
+        {
+          "identifier": "phase",
+          "name": "阶段",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "description": "项目当前所处阶段",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "表达式",
+              "content": "{phase} 属于 {\"立项\", \"执行\", \"收尾\"}"
+            }
+          ]
+        },
+        {
+          "identifier": "budget",
+          "name": "预算",
+          "quantity": "可选",
+          "type": "def/core/number",
+          "description": "口径：万元",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "表达式",
+              "content": "{budget} 不低于 0"
+            },
+            {
+              "scope": "本身",
+              "form": "自然语言",
+              "content": "金额以 {$currency} 计"
+            }
+          ]
+        },
+        {
+          "identifier": "focus_tag",
+          "name": "重点标签",
+          "quantity": "可选",
+          "type": "def/core/text",
+          "description": "本项目重点关注的职能",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "表达式",
+              "content": "{focus_tag} 属于 {$allowed_tags}"
+            }
+          ]
+        },
+        {
+          "identifier": "milestones",
+          "name": "里程碑",
+          "quantity": "列表",
+          "list_spec": {
+            "min_items": 1
+          },
+          "type": "def/sample/param/milestone",
+          "arguments": [
+            {
+              "param": "people",
+              "value": "{team.members}"
+            },
+            {
+              "param": "deadline",
+              "value": "{deadline}"
+            },
+            {
+              "param": "budget_cap",
+              "value": "{budget}"
+            }
+          ]
+        }
+      ],
+      "type_checks": [
+        {
+          "scope": "本身",
+          "form": "表达式",
+          "content": "{budget} 不为空 或 {phase} 等于 \"立项\""
+        },
+        {
+          "scope": "本身",
+          "form": "表达式",
+          "content": "非 ({phase} 等于 \"收尾\" 且 {focus_tag} 不为空)"
+        }
+      ]
+    },
+    {
+      "identifier": "def/sample/param/portfolio",
+      "name": "项目集",
+      "sentence": "{owner_org}的项目集，包括{projects}。",
+      "fields": [
+        {
+          "identifier": "owner_org",
+          "name": "所属组织",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "description": "项目集所属的组织"
+        },
+        {
+          "identifier": "projects",
+          "name": "项目",
+          "quantity": "列表",
+          "list_spec": {
+            "min_items": 1
+          },
+          "type": "def/sample/param/project",
+          "arguments": [
+            {
+              "param": "allowed_tags",
+              "value": "{\"研发\", \"产品\", \"运营\"}"
+            },
+            {
+              "param": "org",
+              "value": "{owner_org}"
+            },
+            {
+              "param": "currency",
+              "value": "\"人民币\""
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "identifier": "def/sample/time/schedule",
+      "name": "日程",
+      "sentence": "{event_name}，从{start_at}到{end_at}，全天：{all_day}[，须在{window}内 | ，不限时段][，{remind}提醒 | ，不提醒][，{follow_up}复盘 | ，不复盘]。",
+      "fields": [
+        {
+          "identifier": "event_name",
+          "name": "事件名称",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "description": "日程上的事件"
+        },
+        {
+          "identifier": "start_at",
+          "name": "开始",
+          "quantity": "必填",
+          "type": "def/core/time_point",
+          "description": "开始时间"
+        },
+        {
+          "identifier": "end_at",
+          "name": "结束",
+          "quantity": "必填",
+          "type": "def/core/time_point",
+          "description": "结束时间",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "表达式",
+              "content": "{end_at} 不低于 {start_at}"
+            }
+          ]
+        },
+        {
+          "identifier": "all_day",
+          "name": "全天",
+          "quantity": "必填",
+          "type": "def/core/boolean",
+          "description": "是否全天事件"
+        },
+        {
+          "identifier": "window",
+          "name": "时段",
+          "quantity": "可选",
+          "type": "def/core/time_span",
+          "description": "允许安排的时间范围"
+        },
+        {
+          "identifier": "remind",
+          "name": "提醒",
+          "quantity": "可选",
+          "type": "def/core/relative_time",
+          "description": "相对于“开始”的提醒时间",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "自然语言",
+              "content": "所指的事件与本日程有关"
+            }
+          ]
+        },
+        {
+          "identifier": "follow_up",
+          "name": "复盘",
+          "quantity": "可选",
+          "type": "def/core/relative_time",
+          "description": "相对于“开始”的复盘时间"
+        }
+      ],
+      "type_checks": [
+        {
+          "scope": "本身",
+          "form": "表达式",
+          "content": "{window} 为空 或 {start_at} 属于 {window}"
+        },
+        {
+          "scope": "本身",
+          "form": "表达式",
+          "content": "{remind} 为空 或 {follow_up} 为空 或 {remind} 不高于 {follow_up}"
+        },
+        {
+          "scope": "本身",
+          "form": "表达式",
+          "content": "{all_day} 等于 否 或 ({start_at} 等于 {end_at})"
+        },
+        {
+          "scope": "本身",
+          "form": "表达式",
+          "content": "{start_at} 不低于 2026-01-01 且 {end_at} 属于 2026-01-01 ~ 2027-12-31"
+        },
+        {
+          "scope": "本身",
+          "form": "表达式",
+          "content": "{remind} 为空 或 {remind} 不高于 \"开始\" 后 7 天"
+        }
+      ]
+    },
+    {
+      "identifier": "def/sample/dyn/metric",
+      "name": "度量",
+      "description": "对某个观察对象的一次度量。",
+      "sentence": "{subject}以{value_form}衡量，当前为{current}，目标是{target}。",
+      "fields": [
+        {
+          "identifier": "subject",
+          "name": "观察对象",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "description": "被度量的对象"
+        },
+        {
+          "identifier": "value_form",
+          "name": "取值形式",
+          "quantity": "必填",
+          "type": "def/core/value_type_def",
+          "description": "观察对象取值的类型和范围；在定义数据的描述里写明口径",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "表达式",
+              "content": "{value_form.base} 不等于 def/core/boolean"
+            }
+          ]
+        },
+        {
+          "identifier": "current",
+          "name": "当前值",
+          "quantity": "必填",
+          "type": "{value_form}",
+          "description": "观察对象现在的取值"
+        },
+        {
+          "identifier": "target",
+          "name": "目标",
+          "quantity": "必填",
+          "type": "def/core/value_type_def",
+          "description": "希望达到的取值范围",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "表达式",
+              "content": "{target.base} 等于 {value_form.base}"
+            },
+            {
+              "scope": "本身",
+              "form": "表达式",
+              "content": "{target.min_value} 为空 或 {target.min_value} 属于 {value_form}"
+            },
+            {
+              "scope": "本身",
+              "form": "表达式",
+              "content": "{target.max_value} 为空 或 {target.max_value} 属于 {value_form}"
+            }
+          ]
+        }
+      ],
+      "type_checks": [
+        {
+          "scope": "本身",
+          "form": "表达式",
+          "content": "{current} 不属于 {target}"
+        }
+      ]
+    },
+    {
+      "identifier": "def/sample/dyn/review",
+      "name": "复核",
+      "sentence": "复核{metric}，复核值为{recheck}，结果一致：{consistent}。",
+      "fields": [
+        {
+          "identifier": "metric",
+          "name": "度量",
+          "quantity": "必填",
+          "type": "def/sample/dyn/metric"
+        },
+        {
+          "identifier": "recheck",
+          "name": "复核值",
+          "quantity": "必填",
+          "type": "{metric.value_form}",
+          "description": "复核时重新测得的值"
+        },
+        {
+          "identifier": "consistent",
+          "name": "是否一致",
+          "quantity": "必填",
+          "type": "def/core/boolean",
+          "description": "复核值与当前值是否一致"
+        }
+      ],
+      "type_checks": [
+        {
+          "scope": "本身",
+          "form": "表达式",
+          "content": "{consistent} 等于 否 或 {recheck} 等于 {metric.current}"
+        }
+      ]
+    },
+    {
+      "identifier": "def/sample/dyn/event",
+      "name": "事件",
+      "sentence": "{category}事件，见证人{witnesses}，详情按{detail_structure}记录：{detail}[，相关记录{related} | ，无相关记录]。",
+      "fields": [
+        {
+          "identifier": "category",
+          "name": "类别",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "description": "事件的类别"
+        },
+        {
+          "identifier": "witnesses",
+          "name": "见证人",
+          "quantity": "列表",
+          "list_spec": {
+            "min_items": 1
+          },
+          "type": "def/sample/basic/person"
+        },
+        {
+          "identifier": "detail_structure",
+          "name": "详情的结构",
+          "quantity": "必填",
+          "type": "def/core/composite_type_def",
+          "description": "这一类事件需要说清哪些要素"
+        },
+        {
+          "identifier": "detail",
+          "name": "详情",
+          "quantity": "必填",
+          "type": "{detail_structure}",
+          "arguments": [
+            {
+              "param": "people",
+              "value": "{witnesses}"
+            }
+          ],
+          "description": "按结构提取的事件详情"
+        },
+        {
+          "identifier": "related",
+          "name": "相关记录",
+          "quantity": "列表",
+          "list_spec": {
+            "min_items": 0
+          },
+          "type": "{detail_structure}",
+          "arguments": [
+            {
+              "param": "people",
+              "value": "{witnesses}"
+            }
+          ],
+          "description": "同类的其他记录"
+        }
+      ]
+    },
+    {
+      "identifier": "def/sample/recursion/outline",
+      "name": "大纲",
+      "sentence": "{title}，按{section_structure}分为{sections}。",
+      "fields": [
+        {
+          "identifier": "title",
+          "name": "标题",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "description": "大纲的标题"
+        },
+        {
+          "identifier": "section_structure",
+          "name": "章节的结构",
+          "quantity": "必填",
+          "type": "def/core/composite_type_def",
+          "description": "本大纲的章节要说清哪些要素；章节可以再包含子大纲，类型为 def/sample/recursion/outline"
+        },
+        {
+          "identifier": "sections",
+          "name": "章节",
+          "quantity": "列表",
+          "list_spec": {
+            "min_items": 1
+          },
+          "type": "{section_structure}",
+          "description": "各个章节"
+        }
+      ]
+    },
+    {
+      "identifier": "def/sample/chain/appraisal",
+      "name": "评审",
+      "params": [
+        {
+          "identifier": "projects",
+          "name": "待评项目",
+          "quantity": "列表",
+          "type": "def/sample/param/project"
+        }
+      ],
+      "sentence": "评审结论为{verdict}[，最佳项目是{best_project} | ，未评出最佳项目][，评语：{comments} | ，无评语]。",
+      "fields": [
+        {
+          "identifier": "verdict",
+          "name": "结论",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "description": "评审结论",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "表达式",
+              "content": "{verdict} 属于 {\"通过\", \"不通过\", \"待定\"}"
+            }
+          ]
+        },
+        {
+          "identifier": "best_project",
+          "name": "最佳项目",
+          "quantity": "可选",
+          "ref_target": "$projects",
+          "description": "评出的最佳项目"
+        },
+        {
+          "identifier": "comments",
+          "name": "评语",
+          "quantity": "列表",
+          "list_spec": {
+            "min_items": 0
+          },
+          "type": "def/core/text",
+          "description": "评审意见"
+        }
+      ]
+    }
+  ]
+}

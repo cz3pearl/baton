@@ -1,0 +1,323 @@
+{
+  "format": "baton-types/2",
+  "language_version": "9.3",
+  "package": "设计",
+  "design": {
+    "name": "语言样例集·目标拆解",
+    "description": "以目标拆解检验语言能否表达真实需要，不求严谨，对应《语言样例集》第三部分"
+  },
+  "types": [
+    {
+      "identifier": "def/goal/goal",
+      "name": "目标",
+      "sentence": "{beneficiaries}在{scenario_effects}中获益[；须遵守{restrictions} | ；无限制][；可动用{resources} | ；无可用资源]。",
+      "fields": [
+        {
+          "identifier": "beneficiaries",
+          "name": "受益者",
+          "quantity": "列表",
+          "list_spec": {
+            "min_items": 1
+          },
+          "type": "def/core/text",
+          "description": "作用落在其身上的具体角色，每项一个"
+        },
+        {
+          "identifier": "scenario_effects",
+          "name": "场景作用",
+          "quantity": "列表",
+          "list_spec": {
+            "min_items": 1
+          },
+          "type": "def/goal/scenario_effect",
+          "arguments": [
+            {
+              "param": "beneficiaries",
+              "value": "{beneficiaries}"
+            }
+          ]
+        },
+        {
+          "identifier": "restrictions",
+          "name": "限制",
+          "quantity": "列表",
+          "list_spec": {
+            "min_items": 0
+          },
+          "type": "def/goal/restriction"
+        },
+        {
+          "identifier": "resources",
+          "name": "资源",
+          "quantity": "列表",
+          "list_spec": {
+            "min_items": 0
+          },
+          "type": "def/goal/resource"
+        }
+      ]
+    },
+    {
+      "identifier": "def/goal/scenario_effect",
+      "name": "场景作用",
+      "params": [
+        {
+          "identifier": "beneficiaries",
+          "name": "受益者",
+          "quantity": "列表",
+          "type": "def/core/text"
+        }
+      ],
+      "sentence": "在{scene_structure}“{scene}”中，观察{observables}，产生{effects}。",
+      "fields": [
+        {
+          "identifier": "scene_structure",
+          "name": "场景的结构",
+          "quantity": "必填",
+          "type": "def/core/composite_type_def",
+          "description": "这一类场景需要说清哪些要素"
+        },
+        {
+          "identifier": "scene",
+          "name": "场景",
+          "quantity": "必填",
+          "type": "{scene_structure}",
+          "description": "作用发生的情境"
+        },
+        {
+          "identifier": "observables",
+          "name": "观察项",
+          "quantity": "列表",
+          "list_spec": {
+            "min_items": 1
+          },
+          "type": "def/core/text",
+          "description": "在这个场景里要观察的对象"
+        },
+        {
+          "identifier": "effects",
+          "name": "作用",
+          "quantity": "列表",
+          "list_spec": {
+            "min_items": 1
+          },
+          "type": "def/goal/effect",
+          "arguments": [
+            {
+              "param": "beneficiaries",
+              "value": "{$beneficiaries}"
+            },
+            {
+              "param": "observables",
+              "value": "{observables}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "identifier": "def/goal/effect",
+      "name": "作用",
+      "params": [
+        {
+          "identifier": "beneficiaries",
+          "name": "受益者",
+          "quantity": "列表",
+          "type": "def/core/text"
+        },
+        {
+          "identifier": "observables",
+          "name": "观察项",
+          "quantity": "列表",
+          "type": "def/core/text"
+        }
+      ],
+      "sentence": "让{affected}的{indicator}从{current}变为{expected}[，于{observe_at}观察 | ，不限观察时点][，方案建议：{suggestions} | ，暂无方案建议]。",
+      "fields": [
+        {
+          "identifier": "affected",
+          "name": "受益者",
+          "quantity": "列表",
+          "list_spec": {
+            "min_items": 1
+          },
+          "ref_target": "$beneficiaries",
+          "description": "这个作用落在谁身上"
+        },
+        {
+          "identifier": "indicator",
+          "name": "指标",
+          "quantity": "必填",
+          "type": "def/goal/indicator",
+          "arguments": [
+            {
+              "param": "observables",
+              "value": "{$observables}"
+            }
+          ]
+        },
+        {
+          "identifier": "current",
+          "name": "现状",
+          "quantity": "必填",
+          "type": "{indicator.value_form}",
+          "description": "观察对象现在的取值，只写事实"
+        },
+        {
+          "identifier": "expected",
+          "name": "期望",
+          "quantity": "必填",
+          "type": "def/core/value_type_def",
+          "description": "希望达到的取值范围",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "表达式",
+              "content": "{expected.base} 等于 {indicator.value_form.base}"
+            },
+            {
+              "scope": "本身",
+              "form": "表达式",
+              "content": "{expected.min_value} 为空 或 {expected.min_value} 属于 {indicator.value_form}"
+            },
+            {
+              "scope": "本身",
+              "form": "表达式",
+              "content": "{expected.max_value} 为空 或 {expected.max_value} 属于 {indicator.value_form}"
+            }
+          ]
+        },
+        {
+          "identifier": "observe_at",
+          "name": "观察时点",
+          "quantity": "可选",
+          "type": "def/core/relative_time",
+          "description": "作用要过一段时间才看得出时，写明何时观察"
+        },
+        {
+          "identifier": "suggestions",
+          "name": "方案建议",
+          "quantity": "列表",
+          "list_spec": {
+            "min_items": 0
+          },
+          "type": "def/core/text",
+          "description": "实现这个作用的做法，标定阶段可以为空"
+        }
+      ],
+      "type_checks": [
+        {
+          "scope": "本身",
+          "form": "表达式",
+          "content": "{current} 不属于 {expected}"
+        }
+      ]
+    },
+    {
+      "identifier": "def/goal/indicator",
+      "name": "指标",
+      "params": [
+        {
+          "identifier": "observables",
+          "name": "观察项",
+          "quantity": "列表",
+          "type": "def/core/text"
+        }
+      ],
+      "sentence": "{subject}（取值形式：{value_form}）",
+      "fields": [
+        {
+          "identifier": "subject",
+          "name": "观察对象",
+          "quantity": "必填",
+          "ref_target": "$observables",
+          "description": "这个指标观察的是哪一项"
+        },
+        {
+          "identifier": "value_form",
+          "name": "取值形式",
+          "quantity": "必填",
+          "type": "def/core/value_type_def",
+          "description": "取值的类型和范围；在定义数据的描述里写明口径"
+        }
+      ]
+    },
+    {
+      "identifier": "def/goal/restriction",
+      "name": "限制",
+      "sentence": "{content}（{nature}）",
+      "fields": [
+        {
+          "identifier": "content",
+          "name": "内容",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "description": "达成过程中不能违反的条件",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "自然语言",
+              "content": "能判断是否被违反"
+            }
+          ]
+        },
+        {
+          "identifier": "nature",
+          "name": "性质",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "description": "这条限制能否商量",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "表达式",
+              "content": "{nature} 属于 {\"不可商量\", \"可商量\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "identifier": "def/goal/resource",
+      "name": "资源",
+      "sentence": "{content}（{status}[，来源：{source} | ，无需说明来源]）",
+      "fields": [
+        {
+          "identifier": "content",
+          "name": "内容",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "description": "可以动用的东西"
+        },
+        {
+          "identifier": "status",
+          "name": "状态",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "description": "已经有了，还是要去获取",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "表达式",
+              "content": "{status} 属于 {\"已有\", \"还要获取\"}"
+            }
+          ]
+        },
+        {
+          "identifier": "source",
+          "name": "来源",
+          "quantity": "可选",
+          "type": "def/core/text",
+          "description": "还要获取的，从哪里来"
+        }
+      ],
+      "type_checks": [
+        {
+          "scope": "本身",
+          "form": "表达式",
+          "content": "{status} 等于 \"已有\" 或 {source} 不为空"
+        }
+      ]
+    }
+  ]
+}

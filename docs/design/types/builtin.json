@@ -1,0 +1,464 @@
+{
+  "format": "baton-types/2",
+  "language_version": "9.3",
+  "package": "内置",
+  "value_types": [
+    {
+      "identifier": "def/core/text",
+      "name": "文本",
+      "description": "无序，不可枚举"
+    },
+    {
+      "identifier": "def/core/time_point",
+      "name": "时点",
+      "description": "有序（比较方式见第一部分第 5 节）"
+    },
+    {
+      "identifier": "def/core/time_span",
+      "name": "时间段",
+      "description": "没有先后，只用在“属于”的右边"
+    },
+    {
+      "identifier": "def/core/relative_time",
+      "name": "相对时间",
+      "description": "只有同一事件的相对时间之间有先后"
+    },
+    {
+      "identifier": "def/core/number",
+      "name": "数值",
+      "description": "有序"
+    },
+    {
+      "identifier": "def/core/boolean",
+      "name": "布尔",
+      "description": "是 / 否；可枚举"
+    },
+    {
+      "identifier": "def/core/type_ref",
+      "name": "类型",
+      "description": "值是一个类型：类型字面量，或者看得到的某个动态类型。只用在内置定义格式里，记录“某处用的是哪个类型”，如字段的类型、值类型的基础；自定义类型不能声明这种字段或参数（S19）。表达式里可以通过定义数据间接取到它的值，如 {期望.基础}，用于比较两个类型是否相同"
+    }
+  ],
+  "types": [
+    {
+      "identifier": "def/core/value_type_def",
+      "name": "值类型定义",
+      "sentence": "[名为“{readable_name}”的值类型 | 未命名的值类型]，[说明：{description} | 无说明]：以{base}为基础，[可选值为{options} | 不限定可选值]，可选值有序：{options_ordered}，[不低于{min_value} | 无下限]，[不高于{max_value} | 无上限]。",
+      "fields": [
+        {
+          "identifier": "readable_name",
+          "name": "可读名",
+          "quantity": "可选",
+          "type": "def/core/text",
+          "description": "用于显示，不要求唯一"
+        },
+        {
+          "identifier": "description",
+          "name": "描述",
+          "quantity": "可选",
+          "type": "def/core/text",
+          "description": "这个值类型的含义；基础是数值时，写明口径（单位、统计方式等）"
+        },
+        {
+          "identifier": "base",
+          "name": "基础",
+          "quantity": "必填",
+          "type": "def/core/type_ref",
+          "description": "以哪个值类型为基础",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "内置",
+              "content": "base_is_value_type"
+            }
+          ]
+        },
+        {
+          "identifier": "options",
+          "name": "可选值",
+          "quantity": "列表",
+          "list_spec": {
+            "min_items": 0
+          },
+          "type": "{base}",
+          "description": "允许取的值；为空表示不限定"
+        },
+        {
+          "identifier": "options_ordered",
+          "name": "可选值有序",
+          "quantity": "必填",
+          "type": "def/core/boolean",
+          "description": "可选值的先后是否表示高低"
+        },
+        {
+          "identifier": "min_value",
+          "name": "最小值",
+          "quantity": "可选",
+          "type": "{base}",
+          "description": "允许的最小值"
+        },
+        {
+          "identifier": "max_value",
+          "name": "最大值",
+          "quantity": "可选",
+          "type": "{base}",
+          "description": "允许的最大值"
+        }
+      ],
+      "type_checks": [
+        {
+          "scope": "本身",
+          "form": "表达式",
+          "content": "{min_value} 为空 或 {max_value} 为空 或 {min_value} 不高于 {max_value}"
+        },
+        {
+          "scope": "本身",
+          "form": "表达式",
+          "content": "{options_ordered} 等于 否 或 {options} 不为空"
+        },
+        {
+          "scope": "本身",
+          "form": "内置",
+          "content": "bounds_need_ordered_base"
+        },
+        {
+          "scope": "本身",
+          "form": "内置",
+          "content": "ordered_base_keeps_order"
+        }
+      ]
+    },
+    {
+      "identifier": "def/core/composite_type_def",
+      "name": "复合类型定义",
+      "sentence": "{name}（{readable_name}），[说明：{description} | 无说明]，[参数为{params} | 无参数]，字段为{fields}，[类型校验为{type_checks} | 无类型校验]；定义句为“{sentence}”。",
+      "fields": [
+        {
+          "identifier": "readable_name",
+          "name": "可读名",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "description": "由 AI 给出，用于显示和提升，不要求唯一"
+        },
+        {
+          "identifier": "name",
+          "name": "名称",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "description": "给人看的类型名"
+        },
+        {
+          "identifier": "description",
+          "name": "描述",
+          "quantity": "可选",
+          "type": "def/core/text",
+          "description": "这个类型覆盖什么"
+        },
+        {
+          "identifier": "params",
+          "name": "参数",
+          "quantity": "列表",
+          "list_spec": {
+            "min_items": 0
+          },
+          "type": "def/core/param"
+        },
+        {
+          "identifier": "sentence",
+          "name": "定义句",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "description": "把各字段串成一句话的模板"
+        },
+        {
+          "identifier": "fields",
+          "name": "字段",
+          "quantity": "列表",
+          "list_spec": {
+            "min_items": 1
+          },
+          "type": "def/core/field"
+        },
+        {
+          "identifier": "type_checks",
+          "name": "类型校验",
+          "quantity": "列表",
+          "list_spec": {
+            "min_items": 0
+          },
+          "type": "def/core/check"
+        }
+      ],
+      "type_checks": [
+        {
+          "scope": "本身",
+          "form": "内置",
+          "content": "static_rules"
+        },
+        {
+          "scope": "本身",
+          "form": "内置",
+          "content": "type_check_scope_self"
+        }
+      ]
+    },
+    {
+      "identifier": "def/core/field",
+      "name": "字段",
+      "sentence": "{name}（{identifier}）：{quantity}，[{list_spec} | 非列表]，[类型为{type} | 不单独写类型]，[引用{ref_target}中的一项 | 不是引用]，[传参{arguments} | 无传参]，[{description} | 无描述]，[字段校验为{field_checks} | 无字段校验]。",
+      "fields": [
+        {
+          "identifier": "identifier",
+          "name": "标识符",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "description": "字段的标识符，在所属类型内唯一",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "内置",
+              "content": "identifier_syntax"
+            }
+          ]
+        },
+        {
+          "identifier": "name",
+          "name": "名称",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "description": "给人看的字段名"
+        },
+        {
+          "identifier": "quantity",
+          "name": "数量",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "description": "必填、可选或列表",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "表达式",
+              "content": "{quantity} 属于 {\"必填\", \"可选\", \"列表\"}"
+            }
+          ]
+        },
+        {
+          "identifier": "list_spec",
+          "name": "列表规格",
+          "quantity": "可选",
+          "type": "def/core/list_spec"
+        },
+        {
+          "identifier": "type",
+          "name": "类型",
+          "quantity": "可选",
+          "type": "def/core/type_ref",
+          "description": "字段的类型（取值方式为自己存值时）"
+        },
+        {
+          "identifier": "ref_target",
+          "name": "引用目标",
+          "quantity": "可选",
+          "type": "def/core/text",
+          "description": "引用哪个列表的项（取值方式为引用时），写成名字：排在前面的列表字段写它的标识符，列表参数写 $参数标识符"
+        },
+        {
+          "identifier": "arguments",
+          "name": "传参",
+          "quantity": "列表",
+          "list_spec": {
+            "min_items": 0
+          },
+          "type": "def/core/argument"
+        },
+        {
+          "identifier": "description",
+          "name": "描述",
+          "quantity": "可选",
+          "type": "def/core/text",
+          "description": "说明这个字段要提取什么"
+        },
+        {
+          "identifier": "field_checks",
+          "name": "字段校验",
+          "quantity": "列表",
+          "list_spec": {
+            "min_items": 0
+          },
+          "type": "def/core/check"
+        }
+      ],
+      "type_checks": [
+        {
+          "scope": "本身",
+          "form": "表达式",
+          "content": "({quantity} 等于 \"列表\" 且 {list_spec} 不为空) 或 ({quantity} 不等于 \"列表\" 且 {list_spec} 为空)"
+        },
+        {
+          "scope": "本身",
+          "form": "表达式",
+          "content": "({type} 不为空 且 {ref_target} 为空) 或 ({type} 为空 且 {ref_target} 不为空)"
+        },
+        {
+          "scope": "本身",
+          "form": "内置",
+          "content": "description_required"
+        }
+      ]
+    },
+    {
+      "identifier": "def/core/list_spec",
+      "name": "列表规格",
+      "sentence": "至少{min_items}项，[最多{max_items}项 | 不限最多项数]。",
+      "fields": [
+        {
+          "identifier": "min_items",
+          "name": "至少几项",
+          "quantity": "必填",
+          "type": "def/core/number",
+          "description": "列表至少要有几项"
+        },
+        {
+          "identifier": "max_items",
+          "name": "最多几项",
+          "quantity": "可选",
+          "type": "def/core/number",
+          "description": "列表最多能有几项"
+        }
+      ],
+      "type_checks": [
+        {
+          "scope": "本身",
+          "form": "表达式",
+          "content": "{max_items} 为空 或 {min_items} 不高于 {max_items}"
+        }
+      ]
+    },
+    {
+      "identifier": "def/core/param",
+      "name": "参数",
+      "sentence": "参数{name}（{identifier}）：{quantity}，类型为{type}。",
+      "fields": [
+        {
+          "identifier": "identifier",
+          "name": "标识符",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "description": "参数的标识符，在所属类型内唯一",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "内置",
+              "content": "identifier_syntax"
+            }
+          ]
+        },
+        {
+          "identifier": "name",
+          "name": "名称",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "description": "给人看的参数名"
+        },
+        {
+          "identifier": "quantity",
+          "name": "数量",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "description": "必填、可选或列表",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "表达式",
+              "content": "{quantity} 属于 {\"必填\", \"可选\", \"列表\"}"
+            }
+          ]
+        },
+        {
+          "identifier": "type",
+          "name": "类型",
+          "quantity": "必填",
+          "type": "def/core/type_ref",
+          "description": "参数的类型；列表参数写元素的类型"
+        }
+      ]
+    },
+    {
+      "identifier": "def/core/argument",
+      "name": "传参",
+      "sentence": "{param} = {value}",
+      "fields": [
+        {
+          "identifier": "param",
+          "name": "参数标识符",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "description": "给哪个参数传值，写参数的标识符，不带 $"
+        },
+        {
+          "identifier": "value",
+          "name": "值",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "description": "传入的值，按“值”的句法书写",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "内置",
+              "content": "argument_value_syntax"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "identifier": "def/core/check",
+      "name": "校验",
+      "sentence": "（{scope}，{form}）{content}",
+      "fields": [
+        {
+          "identifier": "scope",
+          "name": "作用对象",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "description": "对本身、每一项还是整体做校验",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "表达式",
+              "content": "{scope} 属于 {\"本身\", \"每项\", \"整体\"}"
+            }
+          ]
+        },
+        {
+          "identifier": "form",
+          "name": "写法",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "description": "自然语言或表达式",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "表达式",
+              "content": "{form} 属于 {\"自然语言\", \"表达式\"}"
+            }
+          ]
+        },
+        {
+          "identifier": "content",
+          "name": "内容",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "description": "校验的原文",
+          "field_checks": [
+            {
+              "scope": "本身",
+              "form": "内置",
+              "content": "check_content_syntax"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
