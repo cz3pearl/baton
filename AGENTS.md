@@ -50,3 +50,4 @@
 - 阶段 0 的设计产物放在 `docs/design/` 下：语言样例集 `docs/design/language-samples-v3.md`；交换格式 `docs/design/exchange-format.md`，样例文件在 `docs/design/types/`；库表设计 `docs/design/db-schema.md`，类型库的 DDL 在 `docs/design/db/type-library.sql`。
 - 测试用例：格式、能力与结果结构、覆盖矩阵的做法见 `docs/tests/README.md`；用例文件在 `server/src/test/resources/lang/`。实现以用例为验收标准，发现用例有错，先改用例并重新评审，不能为了通过而改期望。
 - `docs/design/types/tools/`、`docs/design/db/tools/`、`docs/tests/tools/` 是设计阶段的核对脚本，不是产品代码。
+- `docs/draft/` 里是历史草稿和各步的交付包，只作记录，不作为实现依据；依据以本节列出的文件为准。
