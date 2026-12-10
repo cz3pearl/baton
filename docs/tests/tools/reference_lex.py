@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """词法层的参考实现（设计阶段的核对工具，不是产品代码）。
 
-按《元逻辑 v9.4》第一部分实现名字、位置、字面量的解析，用来交叉核对用例的期望：
+按《元逻辑》第一部分实现名字、位置、字面量的解析，用来交叉核对用例的期望：
 用例的期望是对照规范手写的，参考实现是另外写的；两者不一致，说明其中之一有错。
 
 每个能力返回 {"ok": 结果} 或 {"error": 错误码}，结果的结构见 docs/tests/README.md。
@@ -114,6 +114,11 @@ def def_position(s):
             out["member"] = {"param": member[1:]}
         elif re.fullmatch(rf"类型校验({POS_INT})", member):
             out["member"] = {"type_check": int(member[4:])}
+        elif member == "定义句":
+            out["member"] = {"sentence": True}
+        elif re.fullmatch(rf"{IDENT}/传参\${IDENT}", member):
+            f, _, p = member.partition("/传参$")
+            out["member"] = {"field": f, "argument": p}
         elif re.fullmatch(rf"{IDENT}/字段校验{POS_INT}", member):
             f, _, n = member.partition("/字段校验")
             out["member"] = {"field": f, "field_check": int(n)}

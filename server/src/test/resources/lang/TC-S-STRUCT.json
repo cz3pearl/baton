@@ -1,0 +1,2896 @@
+{
+  "format": "baton-cases/1",
+  "group": "TC-S-STRUCT",
+  "title": "静态检查：结构规则",
+  "spec_version": "9.6",
+  "matrix": [
+    {
+      "row": "PASS",
+      "spec": "四、1",
+      "title": "全部规则都通过",
+      "cells": [
+        "正例.构件样例",
+        "正例.目标拆解",
+        "正例.最小类型"
+      ]
+    },
+    {
+      "row": "S1",
+      "spec": "S1 定义句",
+      "title": "定义句",
+      "cells": [
+        "正例.可选字段在片段里",
+        "正例.必填字段在片段里",
+        "正例.至少1项的列表不在片段里",
+        "错误.字段没出现",
+        "错误.字段出现两次",
+        "错误.不存在的标识符",
+        "错误.可选字段不在片段里",
+        "错误.至少0项的列表不在片段里",
+        "错误.片段里两个可为空的槽位",
+        "错误.定义句不合句法",
+        "多个.同时缺两个字段"
+      ]
+    },
+    {
+      "row": "S5",
+      "spec": "S5 描述",
+      "title": "描述",
+      "cells": [
+        "正例.静态复合类型可省略",
+        "错误.值类型缺描述",
+        "错误.引用缺描述",
+        "错误.动态类型缺描述",
+        "错误.定义字段缺描述"
+      ]
+    },
+    {
+      "row": "S6",
+      "spec": "S6 列表",
+      "title": "列表规格",
+      "cells": [
+        "正例.最多等于至少",
+        "正例.只写至少",
+        "错误.最多小于至少"
+      ]
+    },
+    {
+      "row": "S9",
+      "spec": "S9 引用目标",
+      "title": "引用目标",
+      "cells": [
+        "正例.引用列表参数",
+        "正例.引用排在前面的列表字段",
+        "错误.引用必填字段",
+        "错误.引用排在后面的列表字段",
+        "错误.引用自己",
+        "错误.引用非列表参数",
+        "错误.引用不存在的字段",
+        "错误.引用不存在的参数"
+      ]
+    },
+    {
+      "row": "S15",
+      "spec": "S15 参数要用到",
+      "title": "参数要用到",
+      "cells": [
+        "正例.用在表达式校验",
+        "正例.用在自然语言校验",
+        "正例.用在传参",
+        "正例.用在引用目标",
+        "正例.带路径使用",
+        "错误.没用到",
+        "错误.只在描述里提到"
+      ]
+    },
+    {
+      "row": "S17",
+      "spec": "S17 命名空间",
+      "title": "命名空间",
+      "cells": [
+        "由格式保证.自定义类型放在def/core下"
+      ]
+    },
+    {
+      "row": "S18",
+      "spec": "S18 内置校验",
+      "title": "内置校验",
+      "cells": [
+        "由格式保证.设计包用内置校验"
+      ]
+    },
+    {
+      "row": "S19",
+      "spec": "S19 类型不作参数",
+      "title": "类型不作参数",
+      "cells": [
+        "正例.定义字段",
+        "错误.字段类型为type_ref",
+        "错误.参数类型为type_ref"
+      ]
+    },
+    {
+      "row": "S20",
+      "spec": "S20 标识符唯一",
+      "title": "标识符与名称唯一",
+      "cells": [
+        "错误.两个字段同标识符",
+        "错误.参数与字段同标识符",
+        "错误.两个参数同标识符",
+        "错误.两个字段同名称",
+        "正例.参数与字段同名称",
+        "多个.标识符和名称都重复"
+      ]
+    },
+    {
+      "row": "V3",
+      "spec": "V3 定稿前提；二、5 草稿的引用",
+      "title": "类型名解析",
+      "cells": [
+        "正例.引用已定稿的版本",
+        "错误.草稿不在本设计",
+        "错误.未知的内置类型",
+        "错误.带版本但类型库里没有",
+        "错误.已定稿的类型不带版本",
+        "错误.参数类型无法解析"
+      ]
+    },
+    {
+      "row": "MULTI",
+      "spec": "计划五、3：同时违反多条规则时都能报出",
+      "title": "多条规则",
+      "cells": [
+        "多个.一个类型违反三条规则"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "TC-S-STRUCT-001",
+      "capability": "check.design",
+      "covers": [
+        "PASS/正例.构件样例"
+      ],
+      "title": "构件样例的 12 个类型",
+      "input": {
+        "sample": "samples.json"
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-002",
+      "capability": "check.design",
+      "covers": [
+        "PASS/正例.目标拆解"
+      ],
+      "title": "目标拆解的 6 个类型",
+      "input": {
+        "sample": "goal.json"
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-003",
+      "capability": "check.design",
+      "covers": [
+        "PASS/正例.最小类型"
+      ],
+      "title": "只有一个字段",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{a}。",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "a名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-004",
+      "capability": "check.design",
+      "covers": [
+        "S1/正例.可选字段在片段里"
+      ],
+      "title": "可选字段放在带为空写法的片段里",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{a}[，{b} | ，无]",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "a名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "b",
+                  "name": "b名",
+                  "quantity": "可选",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-005",
+      "capability": "check.design",
+      "covers": [
+        "S1/正例.必填字段在片段里"
+      ],
+      "title": "片段里也可以有必填字段，只要可为空的槽位只有一个",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "[{a}，{b} | 无]",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "a名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "b",
+                  "name": "b名",
+                  "quantity": "可选",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-006",
+      "capability": "check.design",
+      "covers": [
+        "S1/正例.至少1项的列表不在片段里"
+      ],
+      "title": "至少 1 项的列表不会为空，不必放进片段",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{a}",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "a名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-007",
+      "capability": "check.design",
+      "covers": [
+        "S1/错误.字段没出现"
+      ],
+      "title": "字段 b 没写进定义句",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{a}",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "a名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "b",
+                  "name": "b名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S1",
+              "at": "def/t/a#b"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-008",
+      "capability": "check.design",
+      "covers": [
+        "S1/错误.字段出现两次"
+      ],
+      "title": "字段 a 出现两次",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{a}{b}{a}",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "a名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "b",
+                  "name": "b名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S1",
+              "at": "def/t/a#a"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-009",
+      "capability": "check.design",
+      "covers": [
+        "S1/错误.不存在的标识符"
+      ],
+      "title": "槽位 c 不是本类型的字段",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{a}{b}{c}",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "a名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "b",
+                  "name": "b名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S1",
+              "at": "def/t/a#定义句"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-010",
+      "capability": "check.design",
+      "covers": [
+        "S1/错误.可选字段不在片段里"
+      ],
+      "title": "可选字段 b 直接写在句中",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{a}{b}",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "a名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "b",
+                  "name": "b名",
+                  "quantity": "可选",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S1",
+              "at": "def/t/a#b"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-011",
+      "capability": "check.design",
+      "covers": [
+        "S1/错误.至少0项的列表不在片段里"
+      ],
+      "title": "至少 0 项的列表可以为空",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{a}{b}",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "a名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "b",
+                  "name": "b名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0
+                  },
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S1",
+              "at": "def/t/a#b"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-012",
+      "capability": "check.design",
+      "covers": [
+        "S1/错误.片段里两个可为空的槽位"
+      ],
+      "title": "一个片段只能有一个可为空的槽位",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{a}[，{b}和{c} | ，无]",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "a名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "b",
+                  "name": "b名",
+                  "quantity": "可选",
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "c",
+                  "name": "c名",
+                  "quantity": "可选",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S1",
+              "at": "def/t/a#定义句"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-013",
+      "capability": "check.design",
+      "covers": [
+        "S1/错误.定义句不合句法"
+      ],
+      "title": "片段缺为空时的写法",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{a}[{b}]",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "a名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "b",
+                  "name": "b名",
+                  "quantity": "可选",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S1",
+              "at": "def/t/a#定义句"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-014",
+      "capability": "check.design",
+      "covers": [
+        "S1/多个.同时缺两个字段"
+      ],
+      "title": "两个字段都没写进定义句",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{a}",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "a名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "b",
+                  "name": "b名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "c",
+                  "name": "c名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S1",
+              "at": "def/t/a#b"
+            },
+            {
+              "rule": "S1",
+              "at": "def/t/a#c"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-015",
+      "capability": "check.design",
+      "covers": [
+        "S5/正例.静态复合类型可省略"
+      ],
+      "title": "类型是静态复合类型的字段可以不写描述",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{who}。",
+              "fields": [
+                {
+                  "identifier": "who",
+                  "name": "who名",
+                  "quantity": "必填",
+                  "type": "def/t/person"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/person",
+              "name": "person",
+              "sentence": "{pname}。",
+              "fields": [
+                {
+                  "identifier": "pname",
+                  "name": "pname名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-016",
+      "capability": "check.design",
+      "covers": [
+        "S5/错误.值类型缺描述"
+      ],
+      "title": "内置值类型的字段要写描述",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{a}。",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "a名",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S5",
+              "at": "def/t/a#a"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-017",
+      "capability": "check.design",
+      "covers": [
+        "S5/错误.引用缺描述"
+      ],
+      "title": "引用字段要写描述",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{items}，{pick}。",
+              "fields": [
+                {
+                  "identifier": "items",
+                  "name": "items名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "pick",
+                  "name": "pick名",
+                  "quantity": "必填",
+                  "ref_target": "items"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S5",
+              "at": "def/t/a#pick"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-018",
+      "capability": "check.design",
+      "covers": [
+        "S5/错误.动态类型缺描述"
+      ],
+      "title": "动态类型的字段要写描述",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{kind}，{amount}。",
+              "fields": [
+                {
+                  "identifier": "kind",
+                  "name": "kind名",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "amount",
+                  "name": "amount名",
+                  "quantity": "必填",
+                  "type": "{kind}"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S5",
+              "at": "def/t/a#amount"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-019",
+      "capability": "check.design",
+      "covers": [
+        "S5/错误.定义字段缺描述"
+      ],
+      "title": "定义字段要写描述（v9.6）",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{kind}，{amount}。",
+              "fields": [
+                {
+                  "identifier": "kind",
+                  "name": "kind名",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def"
+                },
+                {
+                  "identifier": "amount",
+                  "name": "amount名",
+                  "quantity": "必填",
+                  "type": "{kind}",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S5",
+              "at": "def/t/a#kind"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-020",
+      "capability": "check.design",
+      "covers": [
+        "S6/正例.最多等于至少"
+      ],
+      "title": "最多几项等于至少几项",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{a}。",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "a名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 2,
+                    "max_items": 2
+                  },
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-021",
+      "capability": "check.design",
+      "covers": [
+        "S6/正例.只写至少"
+      ],
+      "title": "不写最多几项",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{a}。",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "a名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-022",
+      "capability": "check.design",
+      "covers": [
+        "S6/错误.最多小于至少"
+      ],
+      "title": "最多 2 项、至少 3 项",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{a}。",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "a名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 3,
+                    "max_items": 2
+                  },
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S6",
+              "at": "def/t/a#a"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-023",
+      "capability": "check.design",
+      "covers": [
+        "S9/正例.引用列表参数"
+      ],
+      "title": "引用列表参数中的一项",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "params": [
+                {
+                  "identifier": "ppl",
+                  "name": "ppl参数",
+                  "quantity": "列表",
+                  "type": "def/core/text"
+                }
+              ],
+              "sentence": "{pick}。",
+              "fields": [
+                {
+                  "identifier": "pick",
+                  "name": "pick名",
+                  "quantity": "必填",
+                  "ref_target": "$ppl",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-024",
+      "capability": "check.design",
+      "covers": [
+        "S9/正例.引用排在前面的列表字段"
+      ],
+      "title": "引用排在前面的列表字段",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{items}，{pick}。",
+              "fields": [
+                {
+                  "identifier": "items",
+                  "name": "items名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "pick",
+                  "name": "pick名",
+                  "quantity": "必填",
+                  "ref_target": "items",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-025",
+      "capability": "check.design",
+      "covers": [
+        "S9/错误.引用必填字段"
+      ],
+      "title": "引用目标不是列表",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{one}，{pick}。",
+              "fields": [
+                {
+                  "identifier": "one",
+                  "name": "one名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "pick",
+                  "name": "pick名",
+                  "quantity": "必填",
+                  "ref_target": "one",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S9",
+              "at": "def/t/a#pick"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-026",
+      "capability": "check.design",
+      "covers": [
+        "S9/错误.引用排在后面的列表字段"
+      ],
+      "title": "引用目标排在后面",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{pick}，{items}。",
+              "fields": [
+                {
+                  "identifier": "pick",
+                  "name": "pick名",
+                  "quantity": "必填",
+                  "ref_target": "items",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "items",
+                  "name": "items名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S9",
+              "at": "def/t/a#pick"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-027",
+      "capability": "check.design",
+      "covers": [
+        "S9/错误.引用自己"
+      ],
+      "title": "引用自己（不是排在前面的字段）",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{pick}。",
+              "fields": [
+                {
+                  "identifier": "pick",
+                  "name": "pick名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "ref_target": "pick",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S9",
+              "at": "def/t/a#pick"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-028",
+      "capability": "check.design",
+      "covers": [
+        "S9/错误.引用非列表参数"
+      ],
+      "title": "引用目标是必填参数",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "params": [
+                {
+                  "identifier": "owner",
+                  "name": "owner参数",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                }
+              ],
+              "sentence": "{pick}。",
+              "fields": [
+                {
+                  "identifier": "pick",
+                  "name": "pick名",
+                  "quantity": "必填",
+                  "ref_target": "$owner",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S9",
+              "at": "def/t/a#pick"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-029",
+      "capability": "check.design",
+      "covers": [
+        "S9/错误.引用不存在的字段"
+      ],
+      "title": "引用目标不存在",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{pick}。",
+              "fields": [
+                {
+                  "identifier": "pick",
+                  "name": "pick名",
+                  "quantity": "必填",
+                  "ref_target": "nothing",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S9",
+              "at": "def/t/a#pick"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-030",
+      "capability": "check.design",
+      "covers": [
+        "S9/错误.引用不存在的参数"
+      ],
+      "title": "引用的参数不存在",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{pick}。",
+              "fields": [
+                {
+                  "identifier": "pick",
+                  "name": "pick名",
+                  "quantity": "必填",
+                  "ref_target": "$nobody",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S9",
+              "at": "def/t/a#pick"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-031",
+      "capability": "check.design",
+      "covers": [
+        "S15/正例.用在表达式校验"
+      ],
+      "title": "参数用在字段校验的表达式里",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "params": [
+                {
+                  "identifier": "cap",
+                  "name": "cap参数",
+                  "quantity": "必填",
+                  "type": "def/core/number"
+                }
+              ],
+              "sentence": "{amount}。",
+              "fields": [
+                {
+                  "identifier": "amount",
+                  "name": "amount名",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{amount} 不高于 {$cap}"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-032",
+      "capability": "check.design",
+      "covers": [
+        "S15/正例.用在自然语言校验"
+      ],
+      "title": "参数写在自然语言校验的 {名字} 里",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "params": [
+                {
+                  "identifier": "cur",
+                  "name": "cur参数",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                }
+              ],
+              "sentence": "{amount}。",
+              "fields": [
+                {
+                  "identifier": "amount",
+                  "name": "amount名",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "自然语言",
+                      "content": "金额以 {$cur} 计"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-033",
+      "capability": "check.design",
+      "covers": [
+        "S15/正例.用在传参"
+      ],
+      "title": "参数传给下层",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/parent",
+              "name": "parent",
+              "params": [
+                {
+                  "identifier": "plist",
+                  "name": "plist参数",
+                  "quantity": "列表",
+                  "type": "def/core/text"
+                }
+              ],
+              "sentence": "{c}。",
+              "fields": [
+                {
+                  "identifier": "c",
+                  "name": "c名",
+                  "quantity": "必填",
+                  "type": "def/t/child2",
+                  "arguments": [
+                    {
+                      "param": "allowed",
+                      "value": "{$plist}"
+                    }
+                  ],
+                  "description": "说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/child2",
+              "name": "child2",
+              "params": [
+                {
+                  "identifier": "allowed",
+                  "name": "allowed参数",
+                  "quantity": "列表",
+                  "type": "def/core/text"
+                }
+              ],
+              "sentence": "{name}。",
+              "fields": [
+                {
+                  "identifier": "name",
+                  "name": "name名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{name} 属于 {$allowed}"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-034",
+      "capability": "check.design",
+      "covers": [
+        "S15/正例.用在引用目标"
+      ],
+      "title": "参数用作引用目标",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "params": [
+                {
+                  "identifier": "ppl",
+                  "name": "ppl参数",
+                  "quantity": "列表",
+                  "type": "def/core/text"
+                }
+              ],
+              "sentence": "{pick}。",
+              "fields": [
+                {
+                  "identifier": "pick",
+                  "name": "pick名",
+                  "quantity": "必填",
+                  "ref_target": "$ppl",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-035",
+      "capability": "check.design",
+      "covers": [
+        "S15/正例.带路径使用"
+      ],
+      "title": "参数带路径用在类型校验里",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "params": [
+                {
+                  "identifier": "proj",
+                  "name": "proj参数",
+                  "quantity": "必填",
+                  "type": "def/t/person"
+                }
+              ],
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{x} 等于 {$proj.pname}"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/person",
+              "name": "person",
+              "sentence": "{pname}。",
+              "fields": [
+                {
+                  "identifier": "pname",
+                  "name": "pname名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-036",
+      "capability": "check.design",
+      "covers": [
+        "S15/错误.没用到"
+      ],
+      "title": "参数没有被用到",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "params": [
+                {
+                  "identifier": "unused",
+                  "name": "unused参数",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                }
+              ],
+              "sentence": "{a}。",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "a名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S15",
+              "at": "def/t/a#$unused"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-037",
+      "capability": "check.design",
+      "covers": [
+        "S15/错误.只在描述里提到"
+      ],
+      "title": "描述不算用到",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "params": [
+                {
+                  "identifier": "unused",
+                  "name": "unused参数",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                }
+              ],
+              "sentence": "{a}。",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "a名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "与 {$unused} 有关"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S15",
+              "at": "def/t/a#$unused"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-038",
+      "capability": "check.design",
+      "covers": [
+        "S17/由格式保证.自定义类型放在def/core下"
+      ],
+      "title": "读入时即被拒绝（交换格式第七节）",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/core/mine",
+              "name": "mine",
+              "sentence": "{a}。",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "a名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-039",
+      "capability": "check.design",
+      "covers": [
+        "S18/由格式保证.设计包用内置校验"
+      ],
+      "title": "读入时即被拒绝（交换格式第七节）",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{a}。",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "a名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "内置",
+                  "content": "static_rules"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-040",
+      "capability": "check.design",
+      "covers": [
+        "S19/正例.定义字段"
+      ],
+      "title": "定义字段内部有 type_ref，但字段本身是值类型定义",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{kind}。",
+              "fields": [
+                {
+                  "identifier": "kind",
+                  "name": "kind名",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-041",
+      "capability": "check.design",
+      "covers": [
+        "S19/错误.字段类型为type_ref"
+      ],
+      "title": "自定义类型不能声明 type_ref 字段",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{a}。",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "a名",
+                  "quantity": "必填",
+                  "type": "def/core/type_ref",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S19",
+              "at": "def/t/a#a"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-042",
+      "capability": "check.design",
+      "covers": [
+        "S19/错误.参数类型为type_ref"
+      ],
+      "title": "自定义类型不能声明 type_ref 参数",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "params": [
+                {
+                  "identifier": "t",
+                  "name": "t参数",
+                  "quantity": "必填",
+                  "type": "def/core/type_ref"
+                }
+              ],
+              "sentence": "{a}。",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "a名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "自然语言",
+                      "content": "与 {$t} 有关"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S19",
+              "at": "def/t/a#$t"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-043",
+      "capability": "check.design",
+      "covers": [
+        "S20/错误.两个字段同标识符"
+      ],
+      "title": "第二个 x 重名",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{x}",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "甲",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "x",
+                  "name": "乙",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S20",
+              "at": "def/t/a#x"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-044",
+      "capability": "check.design",
+      "covers": [
+        "S20/错误.参数与字段同标识符"
+      ],
+      "title": "字段 x 与参数 x 重名（参数在前，报在字段上）",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "params": [
+                {
+                  "identifier": "x",
+                  "name": "x参数",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                }
+              ],
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "自然语言",
+                      "content": "与 {$x} 有关"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S20",
+              "at": "def/t/a#x"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-045",
+      "capability": "check.design",
+      "covers": [
+        "S20/错误.两个参数同标识符"
+      ],
+      "title": "第二个参数 p 重名",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "params": [
+                {
+                  "identifier": "p",
+                  "name": "甲",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "p",
+                  "name": "乙",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                }
+              ],
+              "sentence": "{a}。",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "a名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "自然语言",
+                      "content": "与 {$p} 有关"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S20",
+              "at": "def/t/a#$p"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-046",
+      "capability": "check.design",
+      "covers": [
+        "S20/错误.两个字段同名称"
+      ],
+      "title": "字段名称在类型内不重复（v9.6）",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{a}，{b}。",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "甲",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "b",
+                  "name": "甲",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S20",
+              "at": "def/t/a#b"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-047",
+      "capability": "check.design",
+      "covers": [
+        "S20/正例.参数与字段同名称"
+      ],
+      "title": "参数的名称可以与字段相同",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "params": [
+                {
+                  "identifier": "p",
+                  "name": "甲",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                }
+              ],
+              "sentence": "{a}。",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "甲",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "自然语言",
+                      "content": "与 {$p} 有关"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-048",
+      "capability": "check.design",
+      "covers": [
+        "S20/多个.标识符和名称都重复"
+      ],
+      "title": "标识符重复、名称也重复，各报一条",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{a}",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "甲",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "a",
+                  "name": "甲",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S20",
+              "at": "def/t/a#a"
+            },
+            {
+              "rule": "S20",
+              "at": "def/t/a#a"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-049",
+      "capability": "check.design",
+      "covers": [
+        "V3/正例.引用已定稿的版本"
+      ],
+      "title": "设计之外的类型写带版本的全名",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{e}。",
+              "fields": [
+                {
+                  "identifier": "e",
+                  "name": "e名",
+                  "quantity": "必填",
+                  "type": "def/x/ext@1",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        },
+        "finalized": [
+          {
+            "identifier": "def/x/ext",
+            "version": 1,
+            "name": "外部",
+            "sentence": "{v}",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "v名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-050",
+      "capability": "check.design",
+      "covers": [
+        "V3/错误.草稿不在本设计"
+      ],
+      "title": "不带版本的引用只能指向同一设计内的草稿",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{e}。",
+              "fields": [
+                {
+                  "identifier": "e",
+                  "name": "e名",
+                  "quantity": "必填",
+                  "type": "def/t/missing",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "V3",
+              "at": "def/t/a#e"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-051",
+      "capability": "check.design",
+      "covers": [
+        "V3/错误.未知的内置类型"
+      ],
+      "title": "没有这个内置类型",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{e}。",
+              "fields": [
+                {
+                  "identifier": "e",
+                  "name": "e名",
+                  "quantity": "必填",
+                  "type": "def/core/money",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "V3",
+              "at": "def/t/a#e"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-052",
+      "capability": "check.design",
+      "covers": [
+        "V3/错误.带版本但类型库里没有"
+      ],
+      "title": "类型库中没有这个版本",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{e}。",
+              "fields": [
+                {
+                  "identifier": "e",
+                  "name": "e名",
+                  "quantity": "必填",
+                  "type": "def/x/ext@2",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "V3",
+              "at": "def/t/a#e"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-053",
+      "capability": "check.design",
+      "covers": [
+        "V3/错误.已定稿的类型不带版本"
+      ],
+      "title": "设计之外的类型必须写版本",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{e}。",
+              "fields": [
+                {
+                  "identifier": "e",
+                  "name": "e名",
+                  "quantity": "必填",
+                  "type": "def/x/ext",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        },
+        "finalized": [
+          {
+            "identifier": "def/x/ext",
+            "version": 1,
+            "name": "外部",
+            "sentence": "{v}",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "v名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "V3",
+              "at": "def/t/a#e"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-054",
+      "capability": "check.design",
+      "covers": [
+        "V3/错误.参数类型无法解析"
+      ],
+      "title": "参数的类型不存在",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "params": [
+                {
+                  "identifier": "q",
+                  "name": "q参数",
+                  "quantity": "必填",
+                  "type": "def/t/missing"
+                }
+              ],
+              "sentence": "{a}。",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "a名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "自然语言",
+                      "content": "与 {$q} 有关"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "V3",
+              "at": "def/t/a#$q"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-STRUCT-055",
+      "capability": "check.design",
+      "covers": [
+        "MULTI/多个.一个类型违反三条规则"
+      ],
+      "title": "缺描述、列表规格不对、引用目标不对，三条都报",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.6",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "a",
+              "sentence": "{a}，{b}，{c}。",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "a名",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "b",
+                  "name": "b名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 3,
+                    "max_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "c",
+                  "name": "c名",
+                  "quantity": "必填",
+                  "ref_target": "a",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S5",
+              "at": "def/t/a#a"
+            },
+            {
+              "rule": "S6",
+              "at": "def/t/a#b"
+            },
+            {
+              "rule": "S9",
+              "at": "def/t/a#c"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

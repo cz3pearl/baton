@@ -39,7 +39,10 @@ CAPABILITIES = {
     "model.roundtrip": {"FORMAT_UNSUPPORTED", "FORMAT_KEY_MISSING", "FORMAT_KEY_UNKNOWN", "FORMAT_VALUE_INVALID",
                         "FORMAT_STRUCTURE_INVALID"},
     "model.catalog_lookup": {"TYPE_INVALID", "TYPE_NOT_FOUND"},
+    "check.design": {"FORMAT_UNSUPPORTED", "FORMAT_KEY_MISSING", "FORMAT_KEY_UNKNOWN", "FORMAT_VALUE_INVALID",
+                     "FORMAT_STRUCTURE_INVALID"},
 }
+RULES = {"S1", "S3", "S5", "S6", "S7", "S8", "S9", "S10", "S11", "S12", "S15", "S16", "S19", "S20", "V3", "V6"}
 TOP_KEYS = ["format", "group", "title", "spec_version", "matrix", "cases"]
 CASE_KEYS = ["id", "capability", "covers", "title", "input", "expect"]
 
@@ -89,6 +92,18 @@ def check_group(g):
             report(cid, "expect 只能有 ok 或 error 之一")
         elif "error" in exp and cap in CAPABILITIES and exp["error"] not in CAPABILITIES[cap]:
             report(cid, f"错误码 {exp['error']} 不属于能力 {cap}")
+        elif cap == "check.design" and "ok" in exp:
+            errs = exp["ok"].get("errors")
+            if list(exp["ok"].keys()) != ["errors"] or not isinstance(errs, list):
+                report(cid, "静态检查的 ok 只有 errors 一项")
+            else:
+                for e in errs:
+                    if list(e.keys()) != ["rule", "at"] or e["rule"] not in RULES:
+                        report(cid, f"报错写法不对：{e}")
+                    elif "error" in __import__("reference_lex").def_position(e["at"]):
+                        report(cid, f"报错位置不是合法的定义位置：{e['at']}")
+                if errs != sorted(errs, key=lambda e: (e["rule"], e["at"])):
+                    report(cid, "报错清单要按（规则，位置）排序")
         if not case.get("covers"):
             report(cid, "没有写覆盖哪个格子")
         for cov in case.get("covers", []):
@@ -129,8 +144,9 @@ def run_reference(groups, samples_dir):
     import reference_lex
     import reference_syntax
     import reference_model
+    import reference_check
     reference_model.SAMPLES_DIR = samples_dir
-    impls = {"lex": reference_lex, "syntax": reference_syntax, "model": reference_model}
+    impls = {"lex": reference_lex, "syntax": reference_syntax, "model": reference_model, "check": reference_check}
     by_id = {c["id"]: c for g in groups for c in g["cases"]}
     failed = 0
     for g in groups:

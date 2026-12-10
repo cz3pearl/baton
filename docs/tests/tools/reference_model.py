@@ -15,7 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "design", "types", "tools"))
 import convert  # noqa: E402  规范写法的键顺序
 
-LANG_VERSION = convert.LANG_VERSION
+CURRENT_VERSION = (9, 6)  # 当前的语言版本：读入接受同一主版本、不高于当前的版本；写出沿用包里的版本
 QUANTITY = {"必填", "可选", "列表"}
 SCOPE = {"本身", "每项", "整体"}
 FORM = {"自然语言", "表达式"}
@@ -119,7 +119,10 @@ def read(pkg):
     """校验一个包；不合格时抛出 Bad(错误码)。"""
     need(isinstance(pkg, dict), "FORMAT_STRUCTURE_INVALID")
     need(pkg.get("format") == "baton-types/2", "FORMAT_UNSUPPORTED")
-    need(pkg.get("language_version") == LANG_VERSION, "FORMAT_UNSUPPORTED")
+    lv = pkg.get("language_version")
+    need(isinstance(lv, str) and re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", lv), "FORMAT_VALUE_INVALID")
+    major, minor = (int(x) for x in lv.split("."))
+    need(major == CURRENT_VERSION[0] and minor <= CURRENT_VERSION[1], "FORMAT_UNSUPPORTED")
     need(pkg.get("package") in ("设计", "内置"), "FORMAT_VALUE_INVALID")
     builtin = pkg["package"] == "内置"
     if builtin:

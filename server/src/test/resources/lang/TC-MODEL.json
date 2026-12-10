@@ -72,7 +72,10 @@
         "错误.设计包有value_types",
         "错误.design缺name",
         "错误.design未知键",
-        "错误.值为null"
+        "错误.值为null",
+        "正例.较低的版本",
+        "错误.高于当前版本",
+        "错误.版本写法不对"
       ]
     },
     {
@@ -861,11 +864,11 @@
       "covers": [
         "ENVELOPE/错误.语言版本不对"
       ],
-      "title": "language_version 不是当前版本",
+      "title": "主版本不同",
       "input": {
         "package": {
           "format": "baton-types/2",
-          "language_version": "9.3",
+          "language_version": "10.0",
           "package": "设计",
           "design": {
             "name": "模型样例",
@@ -9387,6 +9390,584 @@
       },
       "expect": {
         "error": "TYPE_INVALID"
+      }
+    },
+    {
+      "id": "TC-MODEL-061",
+      "capability": "model.roundtrip",
+      "covers": [
+        "ENVELOPE/正例.较低的版本"
+      ],
+      "title": "较低的版本可以读入，写出时沿用 9.3",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.3",
+          "package": "设计",
+          "design": {
+            "name": "模型样例",
+            "description": "每一种定义构件都出现一次"
+          },
+          "types": [
+            {
+              "identifier": "def/m/main",
+              "name": "主体",
+              "description": "每一种构件都出现一次",
+              "sentence": "{title}[，部件{parts} | ，没有部件][，选中{chosen} | ，未选中]，按{kind_def}计为{amount}[，外部{ext} | ，无外部][，备注{notes} | ，无备注]。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "主体的标题",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{title} 不等于 \"无\""
+                    }
+                  ]
+                },
+                {
+                  "identifier": "parts",
+                  "name": "部件",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0,
+                    "max_items": 3
+                  },
+                  "type": "def/m/part",
+                  "arguments": [
+                    {
+                      "param": "labels",
+                      "value": "{\"甲\", \"乙\"}"
+                    },
+                    {
+                      "param": "owner",
+                      "value": "{title}"
+                    },
+                    {
+                      "param": "budget",
+                      "value": "100"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "chosen",
+                  "name": "选中",
+                  "quantity": "可选",
+                  "ref_target": "parts",
+                  "description": "选中的部件"
+                },
+                {
+                  "identifier": "kind_def",
+                  "name": "计量方式",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "数量的类型"
+                },
+                {
+                  "identifier": "amount",
+                  "name": "数量",
+                  "quantity": "必填",
+                  "type": "{kind_def}",
+                  "description": "按计量方式取值"
+                },
+                {
+                  "identifier": "ext",
+                  "name": "外部",
+                  "quantity": "可选",
+                  "type": "def/x/external@2"
+                },
+                {
+                  "identifier": "notes",
+                  "name": "备注",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0
+                  },
+                  "type": "def/core/text",
+                  "description": "附带的说明",
+                  "field_checks": [
+                    {
+                      "scope": "每项",
+                      "form": "自然语言",
+                      "content": "是一句完整的话"
+                    },
+                    {
+                      "scope": "整体",
+                      "form": "表达式",
+                      "content": "{notes} 不为空"
+                    }
+                  ]
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{chosen} 为空 或 {parts} 不为空"
+                },
+                {
+                  "scope": "本身",
+                  "form": "自然语言",
+                  "content": "{title} 能概括 {parts}"
+                }
+              ]
+            },
+            {
+              "identifier": "def/m/part",
+              "name": "部件",
+              "params": [
+                {
+                  "identifier": "labels",
+                  "name": "可用标签",
+                  "quantity": "列表",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "owner",
+                  "name": "负责人",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "budget",
+                  "name": "预算",
+                  "quantity": "可选",
+                  "type": "def/core/number"
+                }
+              ],
+              "sentence": "{part_name}[（{label}） | （无标签）]",
+              "fields": [
+                {
+                  "identifier": "part_name",
+                  "name": "名称",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "部件的名称"
+                },
+                {
+                  "identifier": "label",
+                  "name": "标签",
+                  "quantity": "可选",
+                  "ref_target": "$labels",
+                  "description": "部件的标签"
+                }
+              ]
+            },
+            {
+              "identifier": "def/m/viewer",
+              "name": "查看",
+              "sentence": "查看{main_ref}，数量为{amount_view}。",
+              "fields": [
+                {
+                  "identifier": "main_ref",
+                  "name": "主体",
+                  "quantity": "必填",
+                  "type": "def/m/main"
+                },
+                {
+                  "identifier": "amount_view",
+                  "name": "数量",
+                  "quantity": "必填",
+                  "type": "{main_ref.kind_def}",
+                  "description": "沿路径看到的计量方式"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "text_of": "input"
+        }
+      }
+    },
+    {
+      "id": "TC-MODEL-062",
+      "capability": "model.roundtrip",
+      "covers": [
+        "ENVELOPE/错误.高于当前版本"
+      ],
+      "title": "比当前版本 9.6 高",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "模型样例",
+            "description": "每一种定义构件都出现一次"
+          },
+          "types": [
+            {
+              "identifier": "def/m/main",
+              "name": "主体",
+              "description": "每一种构件都出现一次",
+              "sentence": "{title}[，部件{parts} | ，没有部件][，选中{chosen} | ，未选中]，按{kind_def}计为{amount}[，外部{ext} | ，无外部][，备注{notes} | ，无备注]。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "主体的标题",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{title} 不等于 \"无\""
+                    }
+                  ]
+                },
+                {
+                  "identifier": "parts",
+                  "name": "部件",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0,
+                    "max_items": 3
+                  },
+                  "type": "def/m/part",
+                  "arguments": [
+                    {
+                      "param": "labels",
+                      "value": "{\"甲\", \"乙\"}"
+                    },
+                    {
+                      "param": "owner",
+                      "value": "{title}"
+                    },
+                    {
+                      "param": "budget",
+                      "value": "100"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "chosen",
+                  "name": "选中",
+                  "quantity": "可选",
+                  "ref_target": "parts",
+                  "description": "选中的部件"
+                },
+                {
+                  "identifier": "kind_def",
+                  "name": "计量方式",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "数量的类型"
+                },
+                {
+                  "identifier": "amount",
+                  "name": "数量",
+                  "quantity": "必填",
+                  "type": "{kind_def}",
+                  "description": "按计量方式取值"
+                },
+                {
+                  "identifier": "ext",
+                  "name": "外部",
+                  "quantity": "可选",
+                  "type": "def/x/external@2"
+                },
+                {
+                  "identifier": "notes",
+                  "name": "备注",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0
+                  },
+                  "type": "def/core/text",
+                  "description": "附带的说明",
+                  "field_checks": [
+                    {
+                      "scope": "每项",
+                      "form": "自然语言",
+                      "content": "是一句完整的话"
+                    },
+                    {
+                      "scope": "整体",
+                      "form": "表达式",
+                      "content": "{notes} 不为空"
+                    }
+                  ]
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{chosen} 为空 或 {parts} 不为空"
+                },
+                {
+                  "scope": "本身",
+                  "form": "自然语言",
+                  "content": "{title} 能概括 {parts}"
+                }
+              ]
+            },
+            {
+              "identifier": "def/m/part",
+              "name": "部件",
+              "params": [
+                {
+                  "identifier": "labels",
+                  "name": "可用标签",
+                  "quantity": "列表",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "owner",
+                  "name": "负责人",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "budget",
+                  "name": "预算",
+                  "quantity": "可选",
+                  "type": "def/core/number"
+                }
+              ],
+              "sentence": "{part_name}[（{label}） | （无标签）]",
+              "fields": [
+                {
+                  "identifier": "part_name",
+                  "name": "名称",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "部件的名称"
+                },
+                {
+                  "identifier": "label",
+                  "name": "标签",
+                  "quantity": "可选",
+                  "ref_target": "$labels",
+                  "description": "部件的标签"
+                }
+              ]
+            },
+            {
+              "identifier": "def/m/viewer",
+              "name": "查看",
+              "sentence": "查看{main_ref}，数量为{amount_view}。",
+              "fields": [
+                {
+                  "identifier": "main_ref",
+                  "name": "主体",
+                  "quantity": "必填",
+                  "type": "def/m/main"
+                },
+                {
+                  "identifier": "amount_view",
+                  "name": "数量",
+                  "quantity": "必填",
+                  "type": "{main_ref.kind_def}",
+                  "description": "沿路径看到的计量方式"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "FORMAT_UNSUPPORTED"
+      }
+    },
+    {
+      "id": "TC-MODEL-063",
+      "capability": "model.roundtrip",
+      "covers": [
+        "ENVELOPE/错误.版本写法不对"
+      ],
+      "title": "版本写成“主版本.次版本”",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9",
+          "package": "设计",
+          "design": {
+            "name": "模型样例",
+            "description": "每一种定义构件都出现一次"
+          },
+          "types": [
+            {
+              "identifier": "def/m/main",
+              "name": "主体",
+              "description": "每一种构件都出现一次",
+              "sentence": "{title}[，部件{parts} | ，没有部件][，选中{chosen} | ，未选中]，按{kind_def}计为{amount}[，外部{ext} | ，无外部][，备注{notes} | ，无备注]。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "主体的标题",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{title} 不等于 \"无\""
+                    }
+                  ]
+                },
+                {
+                  "identifier": "parts",
+                  "name": "部件",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0,
+                    "max_items": 3
+                  },
+                  "type": "def/m/part",
+                  "arguments": [
+                    {
+                      "param": "labels",
+                      "value": "{\"甲\", \"乙\"}"
+                    },
+                    {
+                      "param": "owner",
+                      "value": "{title}"
+                    },
+                    {
+                      "param": "budget",
+                      "value": "100"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "chosen",
+                  "name": "选中",
+                  "quantity": "可选",
+                  "ref_target": "parts",
+                  "description": "选中的部件"
+                },
+                {
+                  "identifier": "kind_def",
+                  "name": "计量方式",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "数量的类型"
+                },
+                {
+                  "identifier": "amount",
+                  "name": "数量",
+                  "quantity": "必填",
+                  "type": "{kind_def}",
+                  "description": "按计量方式取值"
+                },
+                {
+                  "identifier": "ext",
+                  "name": "外部",
+                  "quantity": "可选",
+                  "type": "def/x/external@2"
+                },
+                {
+                  "identifier": "notes",
+                  "name": "备注",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0
+                  },
+                  "type": "def/core/text",
+                  "description": "附带的说明",
+                  "field_checks": [
+                    {
+                      "scope": "每项",
+                      "form": "自然语言",
+                      "content": "是一句完整的话"
+                    },
+                    {
+                      "scope": "整体",
+                      "form": "表达式",
+                      "content": "{notes} 不为空"
+                    }
+                  ]
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{chosen} 为空 或 {parts} 不为空"
+                },
+                {
+                  "scope": "本身",
+                  "form": "自然语言",
+                  "content": "{title} 能概括 {parts}"
+                }
+              ]
+            },
+            {
+              "identifier": "def/m/part",
+              "name": "部件",
+              "params": [
+                {
+                  "identifier": "labels",
+                  "name": "可用标签",
+                  "quantity": "列表",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "owner",
+                  "name": "负责人",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "budget",
+                  "name": "预算",
+                  "quantity": "可选",
+                  "type": "def/core/number"
+                }
+              ],
+              "sentence": "{part_name}[（{label}） | （无标签）]",
+              "fields": [
+                {
+                  "identifier": "part_name",
+                  "name": "名称",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "部件的名称"
+                },
+                {
+                  "identifier": "label",
+                  "name": "标签",
+                  "quantity": "可选",
+                  "ref_target": "$labels",
+                  "description": "部件的标签"
+                }
+              ]
+            },
+            {
+              "identifier": "def/m/viewer",
+              "name": "查看",
+              "sentence": "查看{main_ref}，数量为{amount_view}。",
+              "fields": [
+                {
+                  "identifier": "main_ref",
+                  "name": "主体",
+                  "quantity": "必填",
+                  "type": "def/m/main"
+                },
+                {
+                  "identifier": "amount_view",
+                  "name": "数量",
+                  "quantity": "必填",
+                  "type": "{main_ref.kind_def}",
+                  "description": "沿路径看到的计量方式"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
       }
     }
   ]

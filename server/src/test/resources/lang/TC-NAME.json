@@ -2,7 +2,7 @@
   "format": "baton-cases/1",
   "group": "TC-NAME",
   "title": "名字与位置",
-  "spec_version": "9.4",
+  "spec_version": "9.6",
   "matrix": [
     {
       "row": "IDENT",
@@ -218,6 +218,29 @@
         "错误.含空格",
         "错误.根不是src",
         "错误.末尾斜杠"
+      ]
+    },
+    {
+      "row": "DEF.SENTENCE",
+      "spec": "一、3 定义位置·定义句（v9.6）",
+      "title": "定义位置：定义句",
+      "cells": [
+        "正例.静态",
+        "正例.草稿",
+        "错误.带序号"
+      ]
+    },
+    {
+      "row": "DEF.ARGUMENT",
+      "spec": "一、3 定义位置·传参（v9.6）",
+      "title": "定义位置：传参",
+      "cells": [
+        "正例",
+        "错误.缺$",
+        "错误.$后为空",
+        "错误.缺字段",
+        "错误.参数标识符不合规则",
+        "错误.写成路径"
       ]
     }
   ],
@@ -1742,6 +1765,141 @@
       "input": "src/d1/",
       "expect": {
         "error": "MATERIAL_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-109",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.SENTENCE/正例.静态"
+      ],
+      "title": "已定稿版本的定义句",
+      "input": "def/goal/effect@3#定义句",
+      "expect": {
+        "ok": {
+          "type": {
+            "kind": "static",
+            "name": "def/goal/effect",
+            "version": 3
+          },
+          "member": {
+            "sentence": true
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-NAME-110",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.SENTENCE/正例.草稿"
+      ],
+      "title": "草稿的定义句",
+      "input": "def/sample/param/milestone#定义句",
+      "expect": {
+        "ok": {
+          "type": {
+            "kind": "static",
+            "name": "def/sample/param/milestone"
+          },
+          "member": {
+            "sentence": true
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-NAME-111",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.SENTENCE/错误.带序号"
+      ],
+      "title": "定义句只有一个，不带序号",
+      "input": "def/goal/effect@3#定义句1",
+      "expect": {
+        "error": "DEF_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-112",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.ARGUMENT/正例"
+      ],
+      "title": "字段 indicator 给参数 observables 的传参",
+      "input": "def/goal/effect@3#indicator/传参$observables",
+      "expect": {
+        "ok": {
+          "type": {
+            "kind": "static",
+            "name": "def/goal/effect",
+            "version": 3
+          },
+          "member": {
+            "field": "indicator",
+            "argument": "observables"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-NAME-113",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.ARGUMENT/错误.缺$"
+      ],
+      "title": "参数前要写 $",
+      "input": "def/goal/effect@3#indicator/传参observables",
+      "expect": {
+        "error": "DEF_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-114",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.ARGUMENT/错误.$后为空"
+      ],
+      "title": "$ 后没有标识符",
+      "input": "def/goal/effect@3#indicator/传参$",
+      "expect": {
+        "error": "DEF_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-115",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.ARGUMENT/错误.缺字段"
+      ],
+      "title": "没写是哪个字段的传参",
+      "input": "def/goal/effect@3#传参$observables",
+      "expect": {
+        "error": "DEF_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-116",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.ARGUMENT/错误.参数标识符不合规则"
+      ],
+      "title": "参数标识符含大写",
+      "input": "def/goal/effect@3#indicator/传参$Obs",
+      "expect": {
+        "error": "DEF_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-117",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.ARGUMENT/错误.写成路径"
+      ],
+      "title": "传参不是路径",
+      "input": "def/goal/effect@3#indicator/传参$observables/x",
+      "expect": {
+        "error": "DEF_POSITION_INVALID"
       }
     }
   ]
