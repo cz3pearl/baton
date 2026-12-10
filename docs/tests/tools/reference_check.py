@@ -10,6 +10,8 @@
 定义字段只能是必填（S19）；S10 只报集合；自然语言校验的花括号；类型字面量按句法树收集；重名成员按对象身份区分。
 0.5.3 修订的复核后：重复传参在任何情况下都报一条 S7；参数名称对全部参数判重；引用目标违反 S9、类型无法解析时，
 类型视为无法确定，路径经过它时后面的段不再核对（README 三、4“类型无法确定”）。
+v9.10 修订的复核后（v9.11）：表达式里的内置类型字面量也要能解析（V3）；S10 只追列表参数，不追重复传参；
+引用的项是类型的值时按类型处理；“属于”的右边是单个取值待定的值时，它只可能是时间段。
 0.5.3 审查后按 v9.9 修订：S1 片段恰好一个可为空的槽位、S6、S19、S20 的参数名称；引用沿引用追到底；S15 按句法找名字；
 重复传参、重名成员、类型无法解析时的报告约定（README 三、4）。
 """
@@ -281,7 +283,7 @@ class Checker:
         return ("static", ref) if ref else ("unresolved", ty)
 
     def ref_ok(self, owner, f):
-        """引用字段的目标合 S9：排在前面的列表字段或列表参数；目标本身是引用时，它也要合 S9。"""
+        """引用字段的目标合 S9：排在前面的列表字段或列表参数（目标本身是引用时，由 element_type 沿引用逐个查）。"""
         rt = f["ref_target"]
         if rt.startswith("$"):
             p = next((p for p in firsts(owner.get("params", [])) if p["identifier"] == rt[1:]), None)
@@ -291,7 +293,7 @@ class Checker:
         j = next((k for k, g in enumerate(fields) if g["identifier"] == rt), None)
         if i is None or j is None or j >= i or fields[j]["quantity"] != "列表":
             return False
-        return "ref_target" not in fields[j] or self.ref_ok(owner, fields[j])
+        return True
 
     def element_type(self, owner, f):
         """引用字段所指项的类型原文；目标不合 S9 时返回 None（类型无法确定）。"""
@@ -366,8 +368,8 @@ class Checker:
             return None  # 动态类型的值、定义字段（指它定义的类型）、类型的值，都不能传
         if kind == "ref":
             ty = self.element_type(owner, cur_field)  # 目标不合 S9 时为 None：类型无法确定，不比较
-            if ty and (ty.startswith("{") or ty in DEF_TYPES):
-                return None  # 引用的项是动态类型的值或定义字段，同样不能传
+            if ty and (ty.startswith("{") or ty in DEF_TYPES or ty == "def/core/type_ref"):
+                return None  # 引用的项是动态类型的值、定义字段或类型的值，同样不能传
         elif kind == "static":
             ty = cur_field["type"]
         else:
@@ -508,8 +510,8 @@ def _describe(self, owner, cur, prefix):
             if dt == "def/core/composite_type_def":
                 return {"cat": "comp", "kind": ("dyn", tuple(prefix + el[1:-1].split(".")))}
             return {"cat": "pending", "kind": None} if dt and dt is not UNKNOWN else {"cat": "unknown"}
-        if el in DEF_TYPES:
-            return {"cat": "type"}
+        if el in DEF_TYPES or el == "def/core/type_ref":
+            return {"cat": "type"}  # 引用的项是定义字段（指它定义的类型）或类型的值
         if el in VALUE_BUILTINS:
             return {"cat": "value", "kind": el}
         r = self.resolve(el)
@@ -590,7 +592,7 @@ def _operand(self, t, v, ctx):
     if "type" in v:
         ty = v["type"]
         text = ty["name"] + (f"@{ty['version']}" if "version" in ty else "")
-        if ty["kind"] == "static" and self.resolve(text) is None:
+        if self.resolve(text) is None:  # 静态、内置都要能解析（如不存在的 def/core/money）
             self.report("V3", pos)
         return {"cat": "type", "list": False, "empty": False}
     if v["literal"] == "set":
@@ -610,7 +612,8 @@ def _condition_ok(op, l, r):
             return not r["list"]
         if r["list"]:
             return _same(l, dict(r, list=False))
-        if r["cat"] == "value" and r["kind"] == "def/core/time_span":
+        if (r["cat"] == "value" and r["kind"] == "def/core/time_span") or r["cat"] == "pending":
+            # 右边是单个取值待定的值时，它只可能是时间段（v9.11 S12）
             return l["cat"] == "pending" or (l["cat"] == "value" and l["kind"] == "def/core/time_point")
         return False
     if op in ("等于", "不等于"):
@@ -740,15 +743,20 @@ def _byref(self):
     while changed:
         changed = False
         for k, e in entries.items():
+            list_params = {p["identifier"] for p in firsts(e.get("params", [])) if p["quantity"] == "列表"}
             for f in firsts(e["fields"]):
                 rt = f.get("ref_target", "")
-                if rt.startswith("$") and rt[1:] not in byref[k]:
-                    byref[k].add(rt[1:])
+                if rt.startswith("$") and rt[1:] in list_params and rt[1:] not in byref[k]:
+                    byref[k].add(rt[1:])  # 只有列表参数能被引用（S9）；引用非列表参数已按 S9 报告
                     changed = True
                 tgt = self.resolve(f["type"]) if "type" in f and not f["type"].startswith("{") else None
+                passed = [a["param"] for a in f.get("arguments", [])]
                 for a in f.get("arguments", []):
+                    if passed.count(a["param"]) > 1:
+                        continue  # 同一参数传了多次：只报 S7，不参与追溯
                     m = re.fullmatch(r"\{\$([a-z][a-z0-9_]*)\}", a["value"])
-                    if m and tgt in byref and a["param"] in byref[tgt] and m.group(1) not in byref[k]:
+                    if m and m.group(1) in list_params and tgt in byref and a["param"] in byref[tgt] \
+                            and m.group(1) not in byref[k]:
                         byref[k].add(m.group(1))
                         changed = True
     for t in self.pkg["types"]:

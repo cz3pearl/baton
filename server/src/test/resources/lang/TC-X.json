@@ -2,7 +2,7 @@
   "format": "baton-cases/1",
   "group": "TC-X",
   "title": "静态检查：跨类型规则",
-  "spec_version": "9.10",
+  "spec_version": "9.11",
   "matrix": [
     {
       "row": "S3",
@@ -35,7 +35,10 @@
         "正例.参数路径的列表字段",
         "错误.集合传给已定稿类型的按引用参数",
         "边界.重名的后一个字段不影响按引用",
-        "边界.按引用的参数传了两次集合"
+        "边界.按引用的参数传了两次集合",
+        "边界.引用非列表参数不算按引用",
+        "边界.重复传参不参与追溯",
+        "边界.转交的不是列表参数"
       ]
     },
     {
@@ -3179,6 +3182,300 @@
             {
               "rule": "S7",
               "at": "def/t/top#child/传参$tags"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-X-032",
+      "capability": "check.design",
+      "covers": [
+        "S10/边界.引用非列表参数不算按引用"
+      ],
+      "title": "lowp 引用非列表参数 p（S9）：p 不按引用传递，传集合只报数量不对（S7）",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/lowp",
+              "name": "lowp",
+              "params": [
+                {
+                  "identifier": "p",
+                  "name": "p参数",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                }
+              ],
+              "sentence": "{pick}。",
+              "fields": [
+                {
+                  "identifier": "pick",
+                  "name": "pick名",
+                  "quantity": "必填",
+                  "ref_target": "$p",
+                  "description": "说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/top",
+              "name": "top",
+              "sentence": "{c}。",
+              "fields": [
+                {
+                  "identifier": "c",
+                  "name": "c名",
+                  "quantity": "必填",
+                  "type": "def/t/lowp",
+                  "arguments": [
+                    {
+                      "param": "p",
+                      "value": "{\"甲\"}"
+                    }
+                  ],
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S7",
+              "at": "def/t/top#c/传参$p"
+            },
+            {
+              "rule": "S9",
+              "at": "def/t/lowp#pick"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-X-033",
+      "capability": "check.design",
+      "covers": [
+        "S10/边界.重复传参不参与追溯"
+      ],
+      "title": "midd 给 tags 传了两次：只报 S7，mt 不因此按引用传递",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/leaf",
+              "name": "leaf",
+              "params": [
+                {
+                  "identifier": "tags",
+                  "name": "tags参数",
+                  "quantity": "列表",
+                  "type": "def/core/text"
+                }
+              ],
+              "sentence": "{pick}。",
+              "fields": [
+                {
+                  "identifier": "pick",
+                  "name": "pick名",
+                  "quantity": "必填",
+                  "ref_target": "$tags",
+                  "description": "说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/midd",
+              "name": "midd",
+              "params": [
+                {
+                  "identifier": "mt",
+                  "name": "mt参数",
+                  "quantity": "列表",
+                  "type": "def/core/text"
+                }
+              ],
+              "sentence": "{local}，{sub}。",
+              "fields": [
+                {
+                  "identifier": "local",
+                  "name": "local名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "sub",
+                  "name": "sub名",
+                  "quantity": "必填",
+                  "type": "def/t/leaf",
+                  "arguments": [
+                    {
+                      "param": "tags",
+                      "value": "{$mt}"
+                    },
+                    {
+                      "param": "tags",
+                      "value": "{local}"
+                    }
+                  ],
+                  "description": "说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/top",
+              "name": "top",
+              "sentence": "{m}。",
+              "fields": [
+                {
+                  "identifier": "m",
+                  "name": "m名",
+                  "quantity": "必填",
+                  "type": "def/t/midd",
+                  "arguments": [
+                    {
+                      "param": "mt",
+                      "value": "{\"甲\"}"
+                    }
+                  ],
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S7",
+              "at": "def/t/midd#sub/传参$tags"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-X-034",
+      "capability": "check.design",
+      "covers": [
+        "S10/边界.转交的不是列表参数"
+      ],
+      "title": "midr 把必填参数 one 传给按引用的 tags（S7）：one 不按引用传递，top 给它传集合只报数量不对",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.7",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/leaf",
+              "name": "leaf",
+              "params": [
+                {
+                  "identifier": "tags",
+                  "name": "tags参数",
+                  "quantity": "列表",
+                  "type": "def/core/text"
+                }
+              ],
+              "sentence": "{pick}。",
+              "fields": [
+                {
+                  "identifier": "pick",
+                  "name": "pick名",
+                  "quantity": "必填",
+                  "ref_target": "$tags",
+                  "description": "说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/midr",
+              "name": "midr",
+              "params": [
+                {
+                  "identifier": "one",
+                  "name": "one参数",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                }
+              ],
+              "sentence": "{sub}。",
+              "fields": [
+                {
+                  "identifier": "sub",
+                  "name": "sub名",
+                  "quantity": "必填",
+                  "type": "def/t/leaf",
+                  "arguments": [
+                    {
+                      "param": "tags",
+                      "value": "{$one}"
+                    }
+                  ],
+                  "description": "说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/top",
+              "name": "top",
+              "sentence": "{m}。",
+              "fields": [
+                {
+                  "identifier": "m",
+                  "name": "m名",
+                  "quantity": "必填",
+                  "type": "def/t/midr",
+                  "arguments": [
+                    {
+                      "param": "one",
+                      "value": "{\"甲\"}"
+                    }
+                  ],
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S7",
+              "at": "def/t/midr#sub/传参$tags"
+            },
+            {
+              "rule": "S7",
+              "at": "def/t/top#m/传参$one"
             }
           ]
         }

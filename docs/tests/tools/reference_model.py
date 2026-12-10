@@ -15,7 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "design", "types", "tools"))
 import convert  # noqa: E402  规范写法的键顺序
 
-CURRENT_VERSION = (9, 10)  # 当前的语言版本：读入接受同一主版本、不高于当前的版本；写出沿用包里的版本
+CURRENT_VERSION = (9, 11)  # 当前的语言版本：读入接受同一主版本、不高于当前的版本；写出沿用包里的版本
 QUANTITY = {"必填", "可选", "列表"}
 SCOPE = {"本身", "每项", "整体"}
 FORM = {"自然语言", "表达式"}
@@ -26,7 +26,8 @@ SAMPLES_DIR = None  # 由调用方设置：docs/design/types
 #   2. 键   FORMAT_KEY_UNKNOWN，再 FORMAT_KEY_MISSING：不论别的键取什么值，都不该有、都必须有的键
 #   3. 决定条件键的键的取值（外层 format、language_version、package；字段 quantity），
 #      通过后查条件键该不该有（design、value_types；list_spec；type 与 ref_target 恰好一个）→ 结构
-#   4. 其余的值（FORMAT_VALUE_INVALID），再进入下层对象
+#   4. 本对象其余的值（FORMAT_VALUE_INVALID），再按规范写法的键序、数组的先后逐个进入下层对象
+#   同一个包里全名重复，在全部条目都检查完之后最后查。
 #   原文不是合法的 JSON、同一对象里键重复，在读入时就报结构错误。
 
 
@@ -118,25 +119,25 @@ def check_type_entry(t, builtin):
         one_of(f["quantity"], QUANTITY)
         need((f["quantity"] == "列表") == ("list_spec" in f), "FORMAT_STRUCTURE_INVALID")
         need(("type" in f) != ("ref_target" in f), "FORMAT_STRUCTURE_INVALID")
-        # 第 4 步
+        # 第 4 步：先查字段自身的值，再按规范写法的键序进入下层对象（list_spec、arguments、field_checks）
         ident_ok(f["identifier"])
         text_ok(f["name"])
-        if "list_spec" in f:
-            ls = f["list_spec"]
-            obj(ls, ["min_items"], ["max_items"])
-            for v in ls.values():
-                need(isinstance(v, int) and not isinstance(v, bool) and v >= 0, "FORMAT_VALUE_INVALID")
         if "type" in f:
             type_name(f["type"])
         else:
             rt = f["ref_target"]
             need(isinstance(rt, str) and re.fullmatch(rf"\$?{L.IDENT}", rt), "FORMAT_VALUE_INVALID")
+        if "description" in f:
+            text_ok(f["description"])
+        if "list_spec" in f:
+            ls = f["list_spec"]
+            obj(ls, ["min_items"], ["max_items"])
+            for v in ls.values():
+                need(isinstance(v, int) and not isinstance(v, bool) and v >= 0, "FORMAT_VALUE_INVALID")
         for a in arr(f.get("arguments", [])):
             obj(a, ["param", "value"], [])
             ident_ok(a["param"])
             text_ok(a["value"], quotes=True)
-        if "description" in f:
-            text_ok(f["description"])
         for c in arr(f.get("field_checks", [])):
             check_check(c, builtin, False, f["quantity"])
     for c in arr(t.get("type_checks", [])):
