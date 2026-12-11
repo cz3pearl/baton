@@ -15,9 +15,16 @@
   d2. 每次操作（任何操作，不只是定稿）之后，
       落后的类型集合 ⊆ 操作前落后的类型 ∪ 本次级联结果中“已有草稿”“检查不通过”“等待”的类型；
   e. 每个已定稿类型的最新版本满足 V6；
-  f. 预演的结果与定稿相同，预演前后状态不变，且每次操作的 verify_post_state 通过。
+  f. 预演的结果与定稿相同，预演前后状态不变，且每次操作的 verify_post_state 通过；
+  g1. 级联结果为“已升级”或“检查不通过”的项，causes 恰好等于底稿中被替换掉版本号的下层的新版本
+      （底稿 = 该类型处理前的最新定稿版本，本设计刚定稿的取 versions 中的那条）；
+  g2. 级联“检查不通过”的报错中没有 V3（3.4 已把版本号都换成最新，不可能违反 V3）；
+  g3. “已升级”的项沿用底稿的“不再推荐”标记；“自身修改”的版本不带该标记；级联设计中的草稿定稿时沿用底稿的标记；
+  g4. 级联设计中的级联草稿定稿时，upgrade_reason 为“级联”，causes 等于定稿前该设计记下的 cascade_causes；
+  g5. 本次新出的、且不在受阻之列的每个版本，用 check.design 对照定稿后的状态重新检查，结果没有报错。
 
-同时统计并强制要求全部 8 条关键路径均被走到（任一项为 0 则报错退出）。
+判断“落后”及提取类型依赖时不调用参考实现的依赖提取函数，由本脚本独立扫描字段类型、参数类型与校验表达式（跳过双引号内的文本）。
+同时统计并强制要求全部 8 条关键路径（含 V3 拒绝的两类细分）均被走到（任一项为 0 则报错退出）。
 """
 from collections import OrderedDict
 import argparse
@@ -66,6 +73,75 @@ C.CAPABILITIES["check.design"] = _cached_check
 BLOCKED_RESULTS = ("已有草稿", "检查不通过", "等待")
 
 
+def _parse_static_type_token(tok):
+    """若 tok 是静态类型名 def/ns/name 或 def/ns/name@ver（非 def/core/），返回 (name, ver_or_None)，否则返回 None。"""
+    if not tok.startswith("def/") or tok.startswith("def/core/"):
+        return None
+    if "@" in tok:
+        base, ver_s = tok.split("@", 1)
+        if not ver_s or not ver_s.isascii() or not ver_s.isdigit() or ver_s.startswith("0"):
+            return None
+        ver = int(ver_s)
+    else:
+        base, ver = tok, None
+    segs = base.split("/")
+    if len(segs) < 3 or segs[0] != "def":
+        return None
+    for seg in segs[1:]:
+        if not seg or not ("a" <= seg[0] <= "z"):
+            return None
+        if not all(("a" <= ch <= "z") or ("0" <= ch <= "9") or ch == "_" for ch in seg):
+            return None
+    return (base, ver)
+
+
+def scan_expr_static_refs(expr_text):
+    """独立扫描表达式中的静态类型字面量，跳过双引号内的文本字面量。"""
+    out = []
+    in_quote = False
+    i = 0
+    n = len(expr_text)
+    while i < n:
+        ch = expr_text[i]
+        if ch == '"':
+            in_quote = not in_quote
+            i += 1
+            continue
+        if not in_quote and expr_text.startswith("def/", i) and (i == 0 or expr_text[i - 1] in " ("):
+            j = i
+            while j < n and expr_text[j] not in ' )"':
+                j += 1
+            parsed = _parse_static_type_token(expr_text[i:j])
+            if parsed is not None:
+                out.append(parsed)
+            i = j
+            continue
+        i += 1
+    return out
+
+
+def extract_deps_independent(entry):
+    """独立从字段类型、参数类型与表达式校验中提取静态类型引用 [(name, ver_or_None)]，不调用参考实现。"""
+    deps = []
+    for p in entry.get("params", []):
+        parsed = _parse_static_type_token(p.get("type", ""))
+        if parsed is not None:
+            deps.append(parsed)
+    for f in entry.get("fields", []):
+        ty = f.get("type", "")
+        if ty and not ty.startswith("{"):
+            parsed = _parse_static_type_token(ty)
+            if parsed is not None:
+                deps.append(parsed)
+        for fc in f.get("field_checks", []):
+            if fc.get("form") == "表达式":
+                deps.extend(scan_expr_static_refs(fc.get("content", "")))
+    for tc in entry.get("type_checks", []):
+        if tc.get("form") == "表达式":
+            deps.extend(scan_expr_static_refs(tc.get("content", "")))
+    return deps
+
+
 def latest_finalized_map(state):
     latest = {}
     for e in state.get("finalized", []):
@@ -76,11 +152,11 @@ def latest_finalized_map(state):
 
 
 def lagging_types(state):
-    """落后的定义：某类型最新版本中 V2 记下的某个版本号，低于该下层类型的最新定稿版本。"""
+    """落后的定义：某类型最新版本中 V2 记下的某个版本号，低于该下层类型的最新定稿版本（独立扫描提取）。"""
     latest = latest_finalized_map(state)
     lag = set()
     for ident, e in latest.items():
-        for dep_name, dep_ver in LIB._static_deps_of_entry(e):
+        for dep_name, dep_ver in extract_deps_independent(e):
             if dep_name in latest and dep_ver is not None and dep_ver < latest[dep_name]["version"]:
                 lag.add(ident)
                 break
@@ -91,7 +167,7 @@ def check_invariant_b_acyclic(state):
     """不变式 b：已定稿类型的依赖关系图（各类型取最新定稿版本中 V2 记下的引用，不看版本号）无环（含自环）。"""
     latest = latest_finalized_map(state)
     adj = {
-        ident: {name for name, _ in LIB._static_deps_of_entry(e) if name in latest}
+        ident: {name for name, _ in extract_deps_independent(e) if name in latest}
         for ident, e in latest.items()
     }
     WHITE, GRAY, BLACK = 0, 1, 2
@@ -126,7 +202,7 @@ def check_invariant_c_cascade(state_after, cascade):
     if blocked:
         latest = latest_finalized_map(state_after)
         adj = {
-            ident: {name for name, _ in LIB._static_deps_of_entry(e) if name in latest}
+            ident: {name for name, _ in extract_deps_independent(e) if name in latest}
             for ident, e in latest.items()
         }
 
@@ -160,7 +236,7 @@ def check_invariant_e_v6(state):
             return
         seen.add((ident, ver))
         e = finals[(ident, ver)]
-        for dep_name, dep_ver in LIB._static_deps_of_entry(e):
+        for dep_name, dep_ver in extract_deps_independent(e):
             if dep_ver is None or (dep_name, dep_ver) not in finals:
                 raise AssertionError(f"已定稿版本含非法下层引用：{ident}@{ver} -> {dep_name}@{dep_ver}")
             walk(dep_name, dep_ver, seen)
@@ -178,33 +254,123 @@ def check_invariant_e_v6(state):
     return None
 
 
+def check_invariants_g(fin_before, design_snapshot, fin_res, fin_after, newly_ids, blocked_ids):
+    """核对新增不变式 g1–g5；违反时返回 (不变式编号, 说明)，全部满足返回 None。"""
+    latest_before = latest_finalized_map(fin_before)
+    latest_after = latest_finalized_map(fin_after)
+    fin_after_by_key = {(e["identifier"], e["version"]): e for e in fin_after.get("finalized", [])}
+    versions_out = fin_res["ok"]["versions"]
+    cascade = fin_res["ok"]["cascade"]
+    cc_before = design_snapshot.get("cascade_causes", {})
+
+    # g4 与 g3（本设计定稿版本部分）
+    for v in versions_out:
+        ident, ver = v["identifier"], v["version"]
+        fin_v = fin_after_by_key.get((ident, ver))
+        if fin_v is None:
+            return ("g4", f"新定稿版本未写入状态：{ident}@{ver}")
+        if ident in cc_before:
+            exp_cc = list(cc_before[ident])
+            if v.get("upgrade_reason") != "级联" or v.get("causes") != exp_cc:
+                return ("g4", f"级联草稿 {ident}@{ver} 定稿结果的 upgrade_reason 或 causes 与 cascade_causes 不一致")
+            if fin_v.get("upgrade_reason") != "级联" or fin_v.get("causes") != exp_cc:
+                return ("g4", f"级联草稿 {ident}@{ver} 写入状态的 upgrade_reason 或 causes 与 cascade_causes 不一致")
+            base_dep = bool(latest_before.get(ident, {}).get("deprecated"))
+            if bool(v.get("deprecated")) != base_dep or bool(fin_v.get("deprecated")) != base_dep:
+                return ("g3", f"级联设计中的草稿 {ident}@{ver} 定稿未沿用底稿不再推荐标记（底稿={base_dep}）")
+        else:
+            if v.get("upgrade_reason") != "自身修改" or "causes" in v:
+                return ("g4", f"非级联草稿 {ident}@{ver} 的 upgrade_reason 应为自身修改且不带 causes")
+            if v.get("deprecated") or fin_v.get("deprecated"):
+                return ("g3", f"自身修改的版本 {ident}@{ver} 不应带不再推荐标记")
+
+    # g1、g2、g3（级联部分）
+    running_latest = dict(latest_before)
+    for v in versions_out:
+        running_latest[v["identifier"]] = fin_after_by_key[(v["identifier"], v["version"])]
+
+    for item in cascade:
+        u = item["identifier"]
+        r_kind = item["result"]
+        if r_kind in ("已升级", "检查不通过"):
+            base = running_latest.get(u)
+            if base is None:
+                return ("g1", f"级联项 {u} 缺少处理前的最新定稿底稿")
+            exp_causes = sorted(
+                {
+                    f"{dep_name}@{running_latest[dep_name]['version']}"
+                    for dep_name, dep_ver in extract_deps_independent(base)
+                    if dep_ver is not None and dep_name in running_latest and dep_ver < running_latest[dep_name]["version"]
+                },
+                key=lambda s: s.split("@")[0],
+            )
+            if item.get("causes") != exp_causes:
+                return (
+                    "g1",
+                    f"级联项 {u}（{r_kind}）的 causes 与底稿实际替换的下层新版本不符："
+                    f"期望 {exp_causes}，实际 {item.get('causes')}",
+                )
+            if r_kind == "检查不通过":
+                if any(e.get("rule") == "V3" for e in item.get("errors", [])):
+                    return ("g2", f"级联检查不通过项 {u} 的报错中含有 V3：{item.get('errors')}")
+            else:
+                fin_u = fin_after_by_key.get((u, item["version"]))
+                if fin_u is None or fin_u.get("causes") != exp_causes:
+                    return ("g1", f"级联已升级项 {u}@{item['version']} 写入状态的 causes 不符")
+                base_dep = bool(base.get("deprecated"))
+                if bool(item.get("deprecated")) != base_dep or bool(fin_u.get("deprecated")) != base_dep:
+                    return ("g3", f"级联已升级项 {u}@{item['version']} 未沿用底稿不再推荐标记（底稿={base_dep}）")
+                running_latest[u] = fin_u
+
+    # g5：本次新出的、且不在受阻之列的每个版本，用 check.design 对照定稿后的状态重新检查，结果无报错
+    produced_ids = newly_ids | {c["identifier"] for c in cascade if c["result"] == "已升级"}
+    for ident in sorted(produced_ids - blocked_ids):
+        ver_entry = latest_after[ident]
+        pure_e = {k: copy.deepcopy(val) for k, val in ver_entry.items() if k not in DB.FINALIZED_META_KEYS}
+        chk_pkg = {
+            "format": "baton-types/2",
+            "language_version": "9.15",
+            "package": "设计",
+            "design": {"name": "推演复核"},
+            "types": [pure_e],
+        }
+        chk_res = C.check({"package": chk_pkg, "finalized": copy.deepcopy(fin_after["finalized"])})
+        if "ok" not in chk_res or chk_res["ok"]["errors"]:
+            return ("g5", f"新出未受阻版本 {ident}@{ver_entry['version']} 对照定稿后状态重新检查报错：{chk_res}")
+    return None
+
+
 def upgrade_entry_refs_to_latest(entry, latest):
     """把草稿条目中所有指向外部已定稿类型的过时版本号改为当前最新版本号。"""
     replace_map = {}
-    for dep_name, dep_ver in LIB._static_deps_of_entry(entry):
+    for dep_name, dep_ver in extract_deps_independent(entry):
         if dep_ver is not None and dep_name in latest and dep_ver < latest[dep_name]["version"]:
             replace_map[f"{dep_name}@{dep_ver}"] = latest[dep_name]["version"]
     return LIB._rewrite_entry_versions(entry, replace_map) if replace_map else copy.deepcopy(entry)
 
 
-def design_has_non_latest_external_ref(design_obj, state):
-    """判断设计草稿中是否含有“所引类型在本设计无草稿、在库中存在但版本号低于最新定稿版本”的引用。"""
+def classify_non_latest_external_refs(design_obj, state, draft_write_latest):
+    """检查设计草稿中是否含有非最新外部版本引用，并按各草稿写出那一刻是否已经过时区分来源。
+    返回 (had_non_latest, already_outdated_at_write)。
+    """
     latest = latest_finalized_map(state)
     fin_keys = {(e["identifier"], e["version"]) for e in state.get("finalized", [])}
     draft_ids = {t["identifier"] for t in design_obj.get("types", [])}
+    outdated_flags = []
     for t in design_obj.get("types", []):
-        for dep_name, dep_ver in LIB._static_deps_of_entry(t):
+        w_lat = draft_write_latest.get((design_obj["name"], t["identifier"]), {})
+        for dep_name, dep_ver in extract_deps_independent(t):
             if dep_ver is not None and dep_name not in draft_ids and (dep_name, dep_ver) in fin_keys:
                 if dep_ver < latest[dep_name]["version"]:
-                    return True
-    return False
+                    outdated_flags.append(dep_ver < w_lat.get(dep_name, 0))
+    return (bool(outdated_flags), any(outdated_flags))
 
 
 def count_self_skipped_in_cascade(newly_finalized_ids, state_after, cascade):
     """统计本设计刚定稿的类型中，进入级联范围（直接或间接用到本次新定稿类型）但在第 3 步因无过时引用被跳过的个数。"""
     latest = latest_finalized_map(state_after)
     direct_deps = {
-        ident: {name for name, _ in LIB._static_deps_of_entry(entry)}
+        ident: {name for name, _ in extract_deps_independent(entry)}
         for ident, entry in latest.items()
     }
 
@@ -307,6 +473,7 @@ def run_fuzz(seed=20261211, num_scenarios=3000):
     ])
     v3_sub_counts = {"直接写旧版本": 0, "写成后下层又出新版本": 0}
     violations = []
+    draft_write_latest = {}
 
     def exec_op(sc, rd, cap, inp):
         """执行任意库操作并立即核对不变式 a、f（verify_post_state）与 d2（不悄悄丢失升级）。"""
@@ -329,6 +496,26 @@ def run_fuzz(seed=20261211, num_scenarios=3000):
             leaked = sorted(lag_after - (lag_before | blocked))
             violations.append(("d2", sc, rd, f"{cap} 后出现未受阻的新增落后类型：{leaked}", inp, res))
             return None, None, None
+        if "ok" in res and cap != "library.preview":
+            lat_vers = {k: e["version"] for k, e in latest_finalized_map(after).items()}
+            if cap == "library.create_draft":
+                ident = inp["identifier"] if "identifier" in inp else inp["entry"]["identifier"]
+                draft_write_latest[(inp["design"], ident)] = lat_vers
+            elif cap == "library.save_draft":
+                draft_write_latest[(inp["design"], inp["entry"]["identifier"])] = lat_vers
+            elif cap == "library.delete_draft":
+                draft_write_latest.pop((inp["design"], inp["identifier"]), None)
+            elif cap == "library.abandon_design":
+                for k in [k for k in draft_write_latest if k[0] == inp["design"]]:
+                    draft_write_latest.pop(k, None)
+            elif cap == "library.finalize" and res["ok"]["finalized"]:
+                for k in [k for k in draft_write_latest if k[0] == inp["design"]]:
+                    draft_write_latest.pop(k, None)
+                cd_name = res["ok"].get("cascade_design")
+                if cd_name:
+                    cd_obj = next(d for d in after["designs"] if d["name"] == cd_name)
+                    for t in cd_obj.get("types", []):
+                        draft_write_latest[(cd_name, t["identifier"])] = lat_vers
         return res, before, after
 
     for sc in range(num_scenarios):
@@ -337,8 +524,7 @@ def run_fuzz(seed=20261211, num_scenarios=3000):
         n_types = rng.randint(3, 8)
         type_names = [f"def/fz/t{i}" for i in range(n_types)]
         state = {"finalized": [], "designs": []}
-        # 记录每个设计创建时是否“直接写了旧版本”，用于细分统计两类非最新草稿来源
-        design_wrote_old_directly = {}
+        draft_write_latest.clear()
 
         # 1. 初始化分层 DAG（含菱形依赖、参数类型、表达式类型字面量、数值上层校验）
         n_init = rng.randint(3, n_types)
@@ -415,7 +601,6 @@ def run_fuzz(seed=20261211, num_scenarios=3000):
                 else:
                     hold_t = rng.choice(free_fin)
                 hname = f"挂起_{sc}_{rd}"
-                design_wrote_old_directly[hname] = False
                 _, _, state = exec_op(sc, rd, "library.create_design", {"state": state, "name": hname})
                 if violations:
                     break
@@ -493,7 +678,6 @@ def run_fuzz(seed=20261211, num_scenarios=3000):
                 if not avail:
                     continue
                 target_design = f"演进_{sc}_{rd}"
-                wrote_old = False
                 _, _, state = exec_op(sc, rd, "library.create_design", {"state": state, "name": target_design})
                 if violations:
                     break
@@ -524,7 +708,7 @@ def run_fuzz(seed=20261211, num_scenarios=3000):
                         cur_entry = copy.deepcopy(next(x for x in cur_d["types"] if x["identifier"] == dt))
                         # 若引用了同设计的兄弟草稿，换成不带版本写法；其余外部引用偶发保留旧版或升到最新版
                         rep = {}
-                        for dep_name, dep_ver in LIB._static_deps_of_entry(cur_entry):
+                        for dep_name, dep_ver in extract_deps_independent(cur_entry):
                             if dep_name in draft_set and dep_ver is not None:
                                 # 大概率改成不带版本以定稿，小概率故意保留带版本测 V3
                                 if rng.random() < 0.9:
@@ -569,7 +753,6 @@ def run_fuzz(seed=20261211, num_scenarios=3000):
                             vs = vers_by_type[ot]
                             if len(vs) > 1 and rng.random() < 0.22:
                                 v_pick = rng.choice(vs[:-1])  # 故意直接写旧版本
-                                wrote_old = True
                             else:
                                 v_pick = max(vs)
                             ref_str = f"{ot}@{v_pick}"
@@ -580,14 +763,6 @@ def run_fuzz(seed=20261211, num_scenarios=3000):
                     f_picks = rng.sample(cand_field_refs, rng.randint(0, min(2, len(cand_field_refs))))
                     p_dep = rng.choice(cand_any_refs) if (cand_any_refs and rng.random() < 0.15) else None
                     e_lit = rng.choice(cand_any_refs) if (cand_any_refs and rng.random() < 0.25) else None
-                    # check if any picked ref actually used an older version
-                    actually_old = any(
-                        "@" in r_s and int(r_s.split("@")[1]) < max(vers_by_type[r_s.split("@")[0]])
-                        for r_s in (list(f_picks) + ([p_dep] if p_dep else []) + ([e_lit] if e_lit else []))
-                        if "@" in r_s and r_s.split("@")[0] in vers_by_type
-                    )
-                    if actually_old:
-                        wrote_old = True
                     entry = build_type_entry(dt, f"r{rd}", vk, f_picks, param_dep=p_dep, expr_lit=e_lit)
                     if dt in latest:
                         res_cd, _, state = exec_op(
@@ -611,12 +786,13 @@ def run_fuzz(seed=20261211, num_scenarios=3000):
                         break
                 if violations:
                     break
-                design_wrote_old_directly[target_design] = wrote_old
 
-            # (E) 对 target_design 执行 preview 与 finalize，核对不变式 a、b、c、d1、d2、e、f
+            # (E) 对 target_design 执行 preview 与 finalize，核对不变式 a、b、c、d1、d2、e、f、g1–g5
             fin_inp = {"state": copy.deepcopy(state), "design": target_design}
             design_snapshot = copy.deepcopy(next(d for d in state["designs"] if d["name"] == target_design))
-            had_non_latest = design_has_non_latest_external_ref(design_snapshot, state)
+            had_non_latest, outdated_at_write = classify_non_latest_external_refs(
+                design_snapshot, state, draft_write_latest
+            )
 
             stats["finalize_calls"] += 1
             prev_res, prev_before, prev_after = exec_op(sc, rd, "library.preview", fin_inp)
@@ -676,13 +852,20 @@ def run_fuzz(seed=20261211, num_scenarios=3000):
                     violations.append(("e", sc, rd, err_e, fin_inp, fin_res))
                     break
 
+                # 不变式 g1–g5：升级原因精确性、无 V3 级联报错、不再推荐标记沿用与不沿用、级联草稿原因恢复、新版本静态重检
+                err_g = check_invariants_g(fin_before, design_snapshot, fin_res, fin_after, newly_ids, blocked_ids)
+                if err_g:
+                    g_code, g_msg = err_g
+                    violations.append((g_code, sc, rd, g_msg, fin_inp, fin_res))
+                    break
+
                 state = fin_after
             else:
                 stats["finalized_false"] += 1
                 errs = fin_res.get("ok", {}).get("errors", [])
                 if had_non_latest and any(e["rule"] == "V3" for e in errs):
                     path_counts["因写了非最新版本被V3拒绝"] += 1
-                    if design_wrote_old_directly.get(target_design, False):
+                    if outdated_at_write:
                         v3_sub_counts["直接写旧版本"] += 1
                     else:
                         v3_sub_counts["写成后下层又出新版本"] += 1
@@ -701,8 +884,16 @@ def main():
         f"随机推演：种子 {args.seed}，场景 {stats['scenarios']} 个，操作 {stats['ops']} 次，"
         f"定稿与预演 {stats['finalize_calls']} 组（定稿通过 {stats['finalized_true']}，未通过 {stats['finalized_false']}）"
     )
-    parts = [f"{k} {v}" for k, v in path_counts.items()]
-    print("路径覆盖：" + "，".join(parts) + f"（其中直接写旧版本 {v3_sub_counts['直接写旧版本']}，写成后下层又出新版本 {v3_sub_counts['写成后下层又出新版本']}）")
+    parts = []
+    for k, v in path_counts.items():
+        if k == "因写了非最新版本被V3拒绝":
+            parts.append(
+                f"{k} {v}（其中直接写旧版本 {v3_sub_counts['直接写旧版本']}，"
+                f"写成后下层又出新版本 {v3_sub_counts['写成后下层又出新版本']}）"
+            )
+        else:
+            parts.append(f"{k} {v}")
+    print("路径覆盖：" + "，".join(parts))
 
     if violations:
         inv, sc, rd, msg, inp, res = violations[0]

@@ -118,8 +118,8 @@ def resolve_type(conn, text, design_id=None):
     if text.startswith("{"):
         assert text.endswith("}"), text
         return "DYNAMIC", None, None, text[1:-1]
-    m = re.fullmatch(r"(def/[a-z0-9_/]+?)(?:@(\d+))?", text)
-    assert m, ("类型名写法不对", text)
+    m = re.fullmatch(r"(def/[a-z0-9_/]+?)(?:@([1-9][0-9]*))?", text)
+    assert m and (m.group(2) is None or int(m.group(2)) <= 2147483647), ("类型名写法不对", text)
     name, ver = m.group(1), m.group(2)
     row = conn.execute("SELECT id, kind FROM type_def WHERE full_name = ?", (name,)).fetchone()
     if name.startswith("def/core/"):

@@ -2,7 +2,7 @@
   "format": "baton-cases/1",
   "group": "TC-MODEL",
   "title": "定义模型与交换格式",
-  "spec_version": "9.13",
+  "spec_version": "9.15",
   "matrix": [
     {
       "row": "SAMPLE",
@@ -108,7 +108,8 @@
         "错误.版本号三段",
         "错误.版本号带v",
         "错误.language_version为null",
-        "错误.format写成数组"
+        "错误.format写成数组",
+        "错误.版本号超过2147483647"
       ]
     },
     {
@@ -186,7 +187,10 @@
         "错误.name为空",
         "错误.quantity写成数组",
         "错误.quantity取值不对且有list_spec",
-        "错误.列表字段缺quantity"
+        "错误.列表字段缺quantity",
+        "边界.项数最大值2147483647",
+        "错误.min_items超过2147483647",
+        "错误.max_items超过2147483647"
       ]
     },
     {
@@ -24227,6 +24231,203 @@
                   "quantity": "必填",
                   "type": "{main_ref.kind_def}",
                   "description": "沿路径看到的计量方式"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-MODEL-158",
+      "capability": "model.roundtrip",
+      "covers": [
+        "FIELD/边界.项数最大值2147483647"
+      ],
+      "title": "列表规格 min_items 与 max_items 取最大合法值 2147483647 往返不变",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "项数上限正例"
+          },
+          "types": [
+            {
+              "identifier": "def/m/max_list",
+              "name": "最大列表",
+              "sentence": "{xs}。",
+              "fields": [
+                {
+                  "identifier": "xs",
+                  "name": "项",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 2147483647,
+                    "max_items": 2147483647
+                  },
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "text_of": "input"
+        }
+      }
+    },
+    {
+      "id": "TC-MODEL-159",
+      "capability": "model.roundtrip",
+      "covers": [
+        "FIELD/错误.min_items超过2147483647"
+      ],
+      "title": "列表规格 min_items 为 2147483648 超过非负整数上限：报 FORMAT_VALUE_INVALID",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "项数越界"
+          },
+          "types": [
+            {
+              "identifier": "def/m/over_min",
+              "name": "越界",
+              "sentence": "{xs}。",
+              "fields": [
+                {
+                  "identifier": "xs",
+                  "name": "项",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 2147483648
+                  },
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-MODEL-160",
+      "capability": "model.roundtrip",
+      "covers": [
+        "FIELD/错误.max_items超过2147483647"
+      ],
+      "title": "列表规格 max_items 为 2147483648 超过非负整数上限：报 FORMAT_VALUE_INVALID",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "最多越界"
+          },
+          "types": [
+            {
+              "identifier": "def/m/over_max",
+              "name": "越界",
+              "sentence": "{xs}。",
+              "fields": [
+                {
+                  "identifier": "xs",
+                  "name": "项",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1,
+                    "max_items": 2147483648
+                  },
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-MODEL-161",
+      "capability": "model.roundtrip",
+      "covers": [
+        "ENVELOPE/错误.版本号超过2147483647"
+      ],
+      "title": "language_version 次版本号 2147483648 超过非负整数上限：报 FORMAT_VALUE_INVALID",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.2147483648",
+          "package": "设计",
+          "design": {
+            "name": "版本越界"
+          },
+          "types": [
+            {
+              "identifier": "def/m/lv_over",
+              "name": "类型",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-MODEL-162",
+      "capability": "model.roundtrip",
+      "covers": [
+        "FIELD/错误.type不合法"
+      ],
+      "title": "字段类型引用的版本号 2147483648 超过正整数上限：报 FORMAT_VALUE_INVALID",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "引用版本越界"
+          },
+          "types": [
+            {
+              "identifier": "def/m/ref_ver_over",
+              "name": "类型",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/x/y@2147483648"
                 }
               ]
             }

@@ -138,7 +138,7 @@ def validate_finalized_entry(d, require_upgrade_reason):
     k = M.type_name(d["identifier"])
     M.need(k["kind"] == "static" and "version" not in k, "FORMAT_VALUE_INVALID")
     ver = d["version"]
-    M.need(isinstance(ver, int) and not isinstance(ver, bool) and ver >= 1, "FORMAT_VALUE_INVALID")
+    M.need(isinstance(ver, int) and not isinstance(ver, bool) and 1 <= ver <= L.MAX_INT, "FORMAT_VALUE_INVALID")
     if "causes" in d:
         seen_cause_types = set()
         for c in d["causes"]:
@@ -286,7 +286,7 @@ def store_finalized_db(conn, entry):
     vid = RT.ins(
         conn, "type_version", type_id=tid, status="FINAL", version_no=ver, unversioned_marker=None,
         category="COMPOSITE", design_id=None, package_seq=None, name=entry["name"],
-        description=entry.get("description"), sentence=entry["sentence"], language_version="9.14",
+        description=entry.get("description"), sentence=entry["sentence"], language_version="9.15",
         upgrade_reason=reason_code, deprecated=1 if entry.get("deprecated") else 0,
         finalized_at="2026-12-11 00:00:00")
     if reason_code == "CASCADE":

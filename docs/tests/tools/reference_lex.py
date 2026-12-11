@@ -12,6 +12,14 @@ import unicodedata
 IDENT = r"[a-z][a-z0-9_]*"
 INST_ID = r"[a-z][a-z0-9]*"
 POS_INT = r"[1-9][0-9]*"
+MAX_INT = 2147483647
+
+
+def _pos_int(s):
+    if not re.fullmatch(POS_INT, s):
+        return None
+    v = int(s)
+    return v if v <= MAX_INT else None
 
 
 def has_control(s):
@@ -51,7 +59,10 @@ def _def_name(s, allow_version):
         return None
     r = {"kind": "static", "name": name}
     if version is not None:
-        r["version"] = int(version)
+        v = _pos_int(version)
+        if v is None:
+            return None
+        r["version"] = v
     return r
 
 
@@ -119,7 +130,10 @@ def def_position(s):
         if re.fullmatch(rf"\${IDENT}", member):
             out["member"] = {"param": member[1:]}
         elif re.fullmatch(rf"类型校验({POS_INT})", member):
-            out["member"] = {"type_check": int(member[4:])}
+            n = _pos_int(member[4:])
+            if n is None:
+                return err("DEF_POSITION_INVALID")
+            out["member"] = {"type_check": n}
         elif member == "定义句":
             out["member"] = {"sentence": True}
         elif re.fullmatch(rf"{IDENT}/传参\${IDENT}", member):
@@ -127,7 +141,10 @@ def def_position(s):
             out["member"] = {"field": f, "argument": p}
         elif re.fullmatch(rf"{IDENT}/字段校验{POS_INT}", member):
             f, _, n = member.partition("/字段校验")
-            out["member"] = {"field": f, "field_check": int(n)}
+            nv = _pos_int(n)
+            if nv is None:
+                return err("DEF_POSITION_INVALID")
+            out["member"] = {"field": f, "field_check": nv}
         elif re.fullmatch(IDENT, member):
             out["member"] = {"field": member}
         else:
@@ -139,10 +156,13 @@ def material_position(s):
     m = re.fullmatch(rf"src/d({POS_INT})(?:/({POS_INT})~({POS_INT}))?", s)
     if not m:
         return err("MATERIAL_POSITION_INVALID")
-    r = {"doc": int(m.group(1))}
+    doc = _pos_int(m.group(1))
+    if doc is None:
+        return err("MATERIAL_POSITION_INVALID")
+    r = {"doc": doc}
     if m.group(2):
-        a, b = int(m.group(2)), int(m.group(3))
-        if a > b:
+        a, b = _pos_int(m.group(2)), _pos_int(m.group(3))
+        if a is None or b is None or a > b:
             return err("MATERIAL_POSITION_INVALID")
         r.update(start=a, end=b)
     return ok(r)
@@ -150,7 +170,7 @@ def material_position(s):
 
 # ---------- 字面量 ----------
 
-TP_RE = r"(\d{4})-(\d{2})-(\d{2})(?: (\d{2}):(\d{2}))?"
+TP_RE = r"([0-9]{4})-([0-9]{2})-([0-9]{2})(?: ([0-9]{2}):([0-9]{2}))?"
 TEXT_RE = r'"([^"]*)"'
 REL_RE = r'"([^"]*)" (前|后) ([1-9][0-9]*) (天|周|月)'
 NUM_RE = r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]*[1-9])?"
@@ -209,7 +229,10 @@ def _relative(s):
     m = re.fullmatch(REL_RE, s)
     if not m or not m.group(1).strip() or has_control(m.group(1)):
         return None
-    return {"event": m.group(1), "direction": m.group(2), "amount": int(m.group(3)), "unit": m.group(4)}
+    amt = _pos_int(m.group(3))
+    if amt is None:
+        return None
+    return {"event": m.group(1), "direction": m.group(2), "amount": amt, "unit": m.group(4)}
 
 
 def _number(s):

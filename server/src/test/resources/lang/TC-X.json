@@ -2,7 +2,7 @@
   "format": "baton-cases/1",
   "group": "TC-X",
   "title": "静态检查：跨类型规则",
-  "spec_version": "9.14",
+  "spec_version": "9.15",
   "matrix": [
     {
       "row": "S3",
@@ -40,7 +40,8 @@
         "边界.按引用的参数传了两次集合",
         "边界.引用非列表参数不算按引用",
         "边界.重复传参不参与追溯",
-        "边界.转交的不是列表参数"
+        "边界.转交的不是列表参数",
+        "错误.集合传给落后已定稿类型转交旧版的按引用参数"
       ]
     },
     {
@@ -2987,7 +2988,7 @@
       "covers": [
         "V6/正例.文本里的类型名不算"
       ],
-      "title": "引号里的 def/x/e@1 只是文字",
+      "title": "w@1 用的是 e@1，引号里的 def/x/e@2 只是文字",
       "input": {
         "package": {
           "format": "baton-types/2",
@@ -3006,7 +3007,7 @@
                   "identifier": "e1",
                   "name": "e1名",
                   "quantity": "必填",
-                  "type": "def/x/e@2",
+                  "type": "def/x/w@1",
                   "description": "说明"
                 },
                 {
@@ -3019,7 +3020,7 @@
                     {
                       "scope": "本身",
                       "form": "表达式",
-                      "content": "{note} 不等于 \"def/x/e@1\""
+                      "content": "{note} 不等于 \"def/x/e@2\""
                     }
                   ]
                 }
@@ -3068,7 +3069,7 @@
                 "identifier": "e",
                 "name": "e名",
                 "quantity": "必填",
-                "type": "def/x/e@2",
+                "type": "def/x/e@1",
                 "description": "说明"
               }
             ]
@@ -3710,6 +3711,123 @@
             {
               "rule": "S3",
               "at": "def/t/self_dup#类型校验1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-X-038",
+      "capability": "check.design",
+      "covers": [
+        "S10/错误.集合传给落后已定稿类型转交旧版的按引用参数"
+      ],
+      "title": "落后的 outer@1 将列表参数转交给旧版 inner@1 的按引用参数（库中另有 inner@2）：传集合照报 S10",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "落后按引用转交"
+          },
+          "types": [
+            {
+              "identifier": "def/t/caller",
+              "name": "调用方",
+              "sentence": "{o}。",
+              "fields": [
+                {
+                  "identifier": "o",
+                  "name": "外层项",
+                  "quantity": "必填",
+                  "type": "def/x/outer@1",
+                  "arguments": [
+                    {
+                      "param": "ys",
+                      "value": "{\"甲\", \"乙\"}"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "finalized": [
+          {
+            "identifier": "def/x/inner",
+            "version": 1,
+            "name": "内一",
+            "params": [
+              {
+                "identifier": "xs",
+                "name": "候选",
+                "quantity": "列表",
+                "type": "def/core/text"
+              }
+            ],
+            "sentence": "{pick}。",
+            "fields": [
+              {
+                "identifier": "pick",
+                "name": "选一",
+                "quantity": "必填",
+                "ref_target": "$xs",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/x/inner",
+            "version": 2,
+            "name": "内二",
+            "sentence": "{v}。",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "值",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "二版无参"
+              }
+            ]
+          },
+          {
+            "identifier": "def/x/outer",
+            "version": 1,
+            "name": "外一",
+            "params": [
+              {
+                "identifier": "ys",
+                "name": "上层候选",
+                "quantity": "列表",
+                "type": "def/core/text"
+              }
+            ],
+            "sentence": "{in1}。",
+            "fields": [
+              {
+                "identifier": "in1",
+                "name": "内项",
+                "quantity": "必填",
+                "type": "def/x/inner@1",
+                "arguments": [
+                  {
+                    "param": "xs",
+                    "value": "{$ys}"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S10",
+              "at": "def/t/caller#o/传参$ys"
             }
           ]
         }

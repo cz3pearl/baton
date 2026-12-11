@@ -40,7 +40,7 @@ def _check_draft_entry_format(entry):
 
 
 def _static_deps_of_entry(entry):
-    """提取条目中用到的全部静态类型引用：[(不带版本全名, 版本号或None), ...]。"""
+    """提取条目中 V2 范围的全部静态类型引用：[(不带版本全名, 版本号或None), ...]。"""
     out = []
 
     def add(text):
@@ -55,9 +55,6 @@ def _static_deps_of_entry(entry):
     for f in entry["fields"]:
         if "type" in f:
             add(f["type"])
-        for a in f.get("arguments", []):
-            for lit in RT.extract_type_literals(a["value"], False):
-                add(lit)
         for c in f.get("field_checks", []):
             if c["form"] == "表达式":
                 for lit in RT.extract_type_literals(c["content"], True):
@@ -124,6 +121,12 @@ class Library:
         for name, ver in _static_deps_of_entry(entry):
             if ver is None:
                 self.registered_type_defs.add(name)
+        for f in entry["fields"]:
+            for a in f.get("arguments", []):
+                for lit in RT.extract_type_literals(a["value"], False):
+                    r = L.type_ref(lit)
+                    if "ok" in r and r["ok"]["kind"] == "static" and "version" not in r["ok"]:
+                        self.registered_type_defs.add(r["ok"]["name"])
 
     def _finalized_keys(self):
         return {(e["identifier"], e["version"]) for e in self.finalized}
@@ -155,7 +158,8 @@ class Library:
         raw_fin = state.get("finalized", [])
         if not isinstance(raw_fin, list):
             raise CaseStateError("state.finalized 必须是数组")
-        by_type = {}
+        next_ver_by_type = {}
+        fin_keys = set()
         validated_fin = []
         for raw in raw_fin:
             try:
@@ -163,31 +167,30 @@ class Library:
             except M.Bad as b:
                 raise CaseStateError(f"state.finalized 条目格式不合法：{b.code}")
             ident, ver = ve["identifier"], ve["version"]
-            if ver in by_type.setdefault(ident, set()):
-                raise CaseStateError(f"state.finalized 同一版本重复：{ident}@{ver}")
-            by_type[ident].add(ver)
-            validated_fin.append(DB.canon_finalized_entry(ve))
-        for ident, vers in by_type.items():
-            if sorted(vers) != list(range(1, len(vers) + 1)):
-                raise CaseStateError(f"state.finalized 版本号不连续：{ident} -> {sorted(vers)}")
-        fin_keys = {(e["identifier"], e["version"]) for e in validated_fin}
-        for e in validated_fin:
+            exp_ver = next_ver_by_type.get(ident, 1)
+            if ver != exp_ver:
+                raise CaseStateError(f"state.finalized 版本号须从 1 连续递增：{ident}@{ver}（期望 @{exp_ver}）")
+            e = DB.canon_finalized_entry(ve)
             pure = {k: v for k, v in e.items() if k not in DB.FINALIZED_META_KEYS}
             try:
                 DB.check_entry_refs(pure, self.builtin_names, fin_keys, allow_unversioned_static=False)
                 DB.check_entry_storage_constraints(pure)
             except M.Bad as b:
-                raise CaseStateError(f"state.finalized 条目引用或约束不合法：{e['identifier']}@{e['version']} ({b.code})")
-            self._register_entry_type_defs(pure)
+                raise CaseStateError(f"state.finalized 条目引用或约束不合法：{ident}@{ver} ({b.code})")
             if e["upgrade_reason"] == "级联":
                 seen_cause_types = set()
                 for c in e["causes"]:
                     cname, cver = c.split("@")[0], int(c.split("@")[1])
-                    if (cname, cver) not in fin_keys or (cname == e["identifier"] and cver == e["version"]):
-                        raise CaseStateError(f"state.finalized 的 causes 版本不存在：{c}")
+                    if (cname, cver) not in fin_keys:
+                        raise CaseStateError(f"state.finalized 的 causes 版本须排在前面：{c}")
                     if cname in seen_cause_types:
                         raise CaseStateError(f"state.finalized 的 causes 下层类型重复：{c}")
                     seen_cause_types.add(cname)
+            self._register_entry_type_defs(pure)
+            fin_keys.add((ident, ver))
+            next_ver_by_type[ident] = ver + 1
+            validated_fin.append(e)
+        by_type = next_ver_by_type
         self.finalized = validated_fin
         latest_fin = self._latest_map()
         fin_deps = {
@@ -441,7 +444,7 @@ class Library:
         # 1. 对本设计内的全部草稿跑静态检查（含 V3、V6）
         pkg = {
             "format": "baton-types/2",
-            "language_version": "9.14",
+            "language_version": "9.15",
             "package": "设计",
             "design": {"name": d["name"]},
             "types": copy.deepcopy(d["types"]),
@@ -561,7 +564,7 @@ class Library:
             cand = _rewrite_entry_versions(base_pure, replace_map)
             chk_pkg = {
                 "format": "baton-types/2",
-                "language_version": "9.14",
+                "language_version": "9.15",
                 "package": "设计",
                 "design": {"name": "级联检查"},
                 "types": [copy.deepcopy(cand)],

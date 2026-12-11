@@ -2,7 +2,7 @@
   "format": "baton-cases/1",
   "group": "TC-S-EXPR",
   "title": "静态检查：表达式与可见性规则",
-  "spec_version": "9.12",
+  "spec_version": "9.15",
   "matrix": [
     {
       "row": "PASS",
@@ -48,7 +48,8 @@
         "边界.路径经过类型无法解析的参数",
         "边界.路径经过引用无法解析列表的项",
         "边界.每项校验里类型无法解析的本列表字段取子字段",
-        "错误.来源无从核对的动态类型字段取子字段"
+        "错误.来源无从核对的动态类型字段取子字段",
+        "错误.穿过落后已定稿类型的旧版子字段取不存在成员"
       ]
     },
     {
@@ -117,7 +118,8 @@
         "正例.引用动态复合类型列表的项与同一动态复合类型",
         "错误.经由不同字段到达的动态复合类型",
         "正例.引用类型列表的项与类型字面量",
-        "错误.取值待定与类型的值"
+        "错误.取值待定与类型的值",
+        "边界.穿过落后已定稿类型及其引用字段按所记旧版核对类型"
       ]
     },
     {
@@ -139,7 +141,8 @@
         "错误.取值待定与复合值",
         "错误.取值待定与无序的值",
         "正例.引用的项取值待定",
-        "正例.两边都取值待定"
+        "正例.两边都取值待定",
+        "正例.穿过落后已定稿类型的旧版数值子字段"
       ]
     },
     {
@@ -8899,6 +8902,501 @@
             {
               "rule": "V3",
               "at": "def/t/a#boss"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-151",
+      "capability": "check.design",
+      "covers": [
+        "S11/错误.穿过落后已定稿类型的旧版子字段取不存在成员"
+      ],
+      "title": "草稿引用落后的 wrap@1（内部 it 引 item@1）：{w.it.ghost} 按 item@1 核对报 S11",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "落后成员S11"
+          },
+          "types": [
+            {
+              "identifier": "def/a/top",
+              "name": "顶层",
+              "sentence": "{w}。",
+              "fields": [
+                {
+                  "identifier": "w",
+                  "name": "包装",
+                  "quantity": "必填",
+                  "type": "def/a/wrap@1"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{w.it.ghost} 等于 1"
+                }
+              ]
+            }
+          ]
+        },
+        "finalized": [
+          {
+            "identifier": "def/a/item",
+            "version": 1,
+            "name": "项一",
+            "sentence": "{v}。",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "数值",
+                "quantity": "必填",
+                "type": "def/core/number",
+                "description": "初版数值"
+              }
+            ]
+          },
+          {
+            "identifier": "def/a/item",
+            "version": 2,
+            "name": "项二",
+            "sentence": "{v}。",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "文本",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "二版文本"
+              }
+            ]
+          },
+          {
+            "identifier": "def/a/wrap",
+            "version": 1,
+            "name": "包装",
+            "sentence": "{it}。",
+            "fields": [
+              {
+                "identifier": "it",
+                "name": "内项",
+                "quantity": "必填",
+                "type": "def/a/item@1"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S11",
+              "at": "def/a/top#类型校验1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-152",
+      "capability": "check.design",
+      "covers": [
+        "S12.EQ/边界.穿过落后已定稿类型及其引用字段按所记旧版核对类型"
+      ],
+      "title": "草稿引用落后的 wrap@1（内部 it 引数值版 item@1）：{w.it.v} 等于 \"文本\" 按 item@1 报 S12",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "落后成员S12"
+          },
+          "types": [
+            {
+              "identifier": "def/a/top",
+              "name": "顶层",
+              "sentence": "{w}。",
+              "fields": [
+                {
+                  "identifier": "w",
+                  "name": "包装",
+                  "quantity": "必填",
+                  "type": "def/a/wrap@1"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{w.it.v} 等于 \"文本\""
+                }
+              ]
+            }
+          ]
+        },
+        "finalized": [
+          {
+            "identifier": "def/a/item",
+            "version": 1,
+            "name": "项一",
+            "sentence": "{v}。",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "数值",
+                "quantity": "必填",
+                "type": "def/core/number",
+                "description": "初版数值"
+              }
+            ]
+          },
+          {
+            "identifier": "def/a/item",
+            "version": 2,
+            "name": "项二",
+            "sentence": "{v}。",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "文本",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "二版文本"
+              }
+            ]
+          },
+          {
+            "identifier": "def/a/wrap",
+            "version": 1,
+            "name": "包装",
+            "sentence": "{it}。",
+            "fields": [
+              {
+                "identifier": "it",
+                "name": "内项",
+                "quantity": "必填",
+                "type": "def/a/item@1"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S12",
+              "at": "def/a/top#类型校验1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-153",
+      "capability": "check.design",
+      "covers": [
+        "S12.ORD/正例.穿过落后已定稿类型的旧版数值子字段"
+      ],
+      "title": "草稿引用落后的 wrap@1（内部 it 引数值版 item@1）：{w.it.v} 不高于 100 无报错",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "落后成员正例"
+          },
+          "types": [
+            {
+              "identifier": "def/a/top",
+              "name": "顶层",
+              "sentence": "{w}。",
+              "fields": [
+                {
+                  "identifier": "w",
+                  "name": "包装",
+                  "quantity": "必填",
+                  "type": "def/a/wrap@1"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{w.it.v} 不高于 100"
+                }
+              ]
+            }
+          ]
+        },
+        "finalized": [
+          {
+            "identifier": "def/a/item",
+            "version": 1,
+            "name": "项一",
+            "sentence": "{v}。",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "数值",
+                "quantity": "必填",
+                "type": "def/core/number",
+                "description": "初版数值"
+              }
+            ]
+          },
+          {
+            "identifier": "def/a/item",
+            "version": 2,
+            "name": "项二",
+            "sentence": "{v}。",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "文本",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "二版文本"
+              }
+            ]
+          },
+          {
+            "identifier": "def/a/wrap",
+            "version": 1,
+            "name": "包装",
+            "sentence": "{it}。",
+            "fields": [
+              {
+                "identifier": "it",
+                "name": "内项",
+                "quantity": "必填",
+                "type": "def/a/item@1"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "errors": []
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-154",
+      "capability": "check.design",
+      "covers": [
+        "S12.EQ/边界.穿过落后已定稿类型及其引用字段按所记旧版核对类型"
+      ],
+      "title": "落后的 wrap@1 内部引用字段 pick 指向旧版 item@1 列表：穿过 {w.pick.v} 与文本比较报 S12",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "穿过落后引用子字段"
+          },
+          "types": [
+            {
+              "identifier": "def/a/top",
+              "name": "顶层",
+              "sentence": "{w}。",
+              "fields": [
+                {
+                  "identifier": "w",
+                  "name": "包装",
+                  "quantity": "必填",
+                  "type": "def/a/wrap@1"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{w.pick.v} 等于 \"文本\""
+                }
+              ]
+            }
+          ]
+        },
+        "finalized": [
+          {
+            "identifier": "def/a/item",
+            "version": 1,
+            "name": "项一",
+            "sentence": "{v}。",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "数值",
+                "quantity": "必填",
+                "type": "def/core/number",
+                "description": "初版数值"
+              }
+            ]
+          },
+          {
+            "identifier": "def/a/item",
+            "version": 2,
+            "name": "项二",
+            "sentence": "{v}。",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "文本",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "二版文本"
+              }
+            ]
+          },
+          {
+            "identifier": "def/a/wrap",
+            "version": 1,
+            "name": "含引用包装",
+            "sentence": "{items}，{pick}。",
+            "fields": [
+              {
+                "identifier": "items",
+                "name": "项列",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 1
+                },
+                "type": "def/a/item@1"
+              },
+              {
+                "identifier": "pick",
+                "name": "选中项",
+                "quantity": "必填",
+                "ref_target": "items",
+                "description": "选一项"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S12",
+              "at": "def/a/top#类型校验1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-EXPR-155",
+      "capability": "check.design",
+      "covers": [
+        "S12.EQ/边界.穿过落后已定稿类型及其引用字段按所记旧版核对类型"
+      ],
+      "title": "落后的 wrap@1 内部引用字段 pick 指向旧版 item@1 列表：以 {w.pick} 为终点与数值比较报 S12",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "落后引用终点比较"
+          },
+          "types": [
+            {
+              "identifier": "def/a/top",
+              "name": "顶层",
+              "sentence": "{w}。",
+              "fields": [
+                {
+                  "identifier": "w",
+                  "name": "包装",
+                  "quantity": "必填",
+                  "type": "def/a/wrap@1"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{w.pick} 等于 1"
+                }
+              ]
+            }
+          ]
+        },
+        "finalized": [
+          {
+            "identifier": "def/a/item",
+            "version": 1,
+            "name": "项一",
+            "sentence": "{v}。",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "数值",
+                "quantity": "必填",
+                "type": "def/core/number",
+                "description": "初版数值"
+              }
+            ]
+          },
+          {
+            "identifier": "def/a/item",
+            "version": 2,
+            "name": "项二",
+            "sentence": "{v}。",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "文本",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "二版文本"
+              }
+            ]
+          },
+          {
+            "identifier": "def/a/wrap",
+            "version": 1,
+            "name": "含引用包装",
+            "sentence": "{items}，{pick}。",
+            "fields": [
+              {
+                "identifier": "items",
+                "name": "项列",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 1
+                },
+                "type": "def/a/item@1"
+              },
+              {
+                "identifier": "pick",
+                "name": "选中项",
+                "quantity": "必填",
+                "ref_target": "items",
+                "description": "选一项"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S12",
+              "at": "def/a/top#类型校验1"
             }
           ]
         }

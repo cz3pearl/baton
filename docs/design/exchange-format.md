@@ -163,7 +163,7 @@
 运行方法（在仓库根目录）：
 
 ```
-python3 docs/design/types/tools/convert.py docs/meta-logic-v9.14.md docs/design/language-samples-v3.md /tmp/out
+python3 docs/design/types/tools/convert.py docs/meta-logic-v9.15.md docs/design/language-samples-v3.md /tmp/out
 diff -r /tmp/out docs/design/types --exclude=tools
 python3 docs/design/types/tools/selfcheck.py docs/design/types/builtin.json docs/design/types/samples.json docs/design/types/goal.json --md docs/design/language-samples-v3.md
 python3 docs/design/types/tools/mutate.py docs/design/types docs/design/language-samples-v3.md

@@ -82,10 +82,13 @@ def check_format(path, raw, pkg):
                 report("S6", fw, "列表字段才有、也必须有列表规格")
             ls = f.get("list_spec")
             if ls is not None:
-                if not isinstance(ls.get("min_items"), int):
-                    report("S6", fw, "必须写至少几项（整数）")
-                elif "max_items" in ls and (not isinstance(ls["max_items"], int) or ls["max_items"] < ls["min_items"]
-                                            or ls["max_items"] < 1):
+                if (not isinstance(ls.get("min_items"), int) or isinstance(ls.get("min_items"), bool)
+                        or not (0 <= ls["min_items"] <= 2147483647)):
+                    report("S6", fw, "必须写至少几项（非负整数，不超过 2147483647）")
+                elif "max_items" in ls and (
+                    not isinstance(ls["max_items"], int) or isinstance(ls["max_items"], bool)
+                    or ls["max_items"] < ls["min_items"] or ls["max_items"] < 1 or ls["max_items"] > 2147483647
+                ):
                     report("S6", fw, "最多几项不能小于至少几项，并且至少为 1")
             if ("type" in f) == ("ref_target" in f):
                 report("格式", fw, "type 和 ref_target 必须恰好写一个")

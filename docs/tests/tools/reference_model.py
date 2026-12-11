@@ -15,7 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "design", "types", "tools"))
 import convert  # noqa: E402  规范写法的键顺序
 
-CURRENT_VERSION = (9, 14)  # 当前的语言版本：读入接受同一主版本、不高于当前的版本；写出沿用包里的版本
+CURRENT_VERSION = (9, 15)  # 当前的语言版本：读入接受同一主版本、不高于当前的版本；写出沿用包里的版本
 QUANTITY = {"必填", "可选", "列表"}
 SCOPE = {"本身", "每项", "整体"}
 FORM = {"自然语言", "表达式"}
@@ -133,7 +133,7 @@ def check_type_entry(t, builtin):
             ls = f["list_spec"]
             obj(ls, ["min_items"], ["max_items"])
             for v in ls.values():
-                need(isinstance(v, int) and not isinstance(v, bool) and v >= 0, "FORMAT_VALUE_INVALID")
+                need(isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= L.MAX_INT, "FORMAT_VALUE_INVALID")
         for a in arr(f.get("arguments", [])):
             obj(a, ["param", "value"], [])
             ident_ok(a["param"])
@@ -152,6 +152,7 @@ def read(pkg):
     lv = pkg["language_version"]
     need(isinstance(lv, str) and re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", lv), "FORMAT_VALUE_INVALID")
     major, minor = (int(x) for x in lv.split("."))
+    need(major <= L.MAX_INT and minor <= L.MAX_INT, "FORMAT_VALUE_INVALID")
     need(major == CURRENT_VERSION[0] and minor <= CURRENT_VERSION[1], "FORMAT_UNSUPPORTED")
     one_of(pkg["package"], {"设计", "内置"})
     builtin = pkg["package"] == "内置"

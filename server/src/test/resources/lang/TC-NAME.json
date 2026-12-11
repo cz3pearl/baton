@@ -2,7 +2,7 @@
   "format": "baton-cases/1",
   "group": "TC-NAME",
   "title": "名字与位置",
-  "spec_version": "9.9",
+  "spec_version": "9.15",
   "matrix": [
     {
       "row": "IDENT",
@@ -47,7 +47,9 @@
         "错误.@后为空",
         "错误.版本号非数字",
         "错误.多个@",
-        "错误.版本号前有空格"
+        "错误.版本号前有空格",
+        "边界.最大版本号2147483647",
+        "错误.版本号超过2147483647"
       ]
     },
     {
@@ -135,7 +137,9 @@
         "错误.序号为0",
         "错误.缺序号",
         "错误.序号前导零",
-        "错误.序号非数字"
+        "错误.序号非数字",
+        "边界.最大序号2147483647",
+        "错误.序号超过2147483647"
       ]
     },
     {
@@ -152,7 +156,9 @@
         "错误.缺序号",
         "错误.序号前导零",
         "错误.序号非数字",
-        "错误.序号后多余段"
+        "错误.序号后多余段",
+        "边界.最大序号2147483647",
+        "错误.序号超过2147483647"
       ]
     },
     {
@@ -248,7 +254,9 @@
         "错误.有~缺起",
         "错误.有~缺止",
         "错误.多个~",
-        "错误.多余段"
+        "错误.多余段",
+        "边界.最大文档号与起止2147483647",
+        "错误.文档号或起止超过2147483647"
       ]
     },
     {
@@ -2498,6 +2506,179 @@
       "input": "def/goal/effect@3#indicator/传参$$obs",
       "expect": {
         "error": "DEF_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-156",
+      "capability": "lex.type",
+      "covers": [
+        "TYPE.STATIC/边界.最大版本号2147483647"
+      ],
+      "title": "最大合法版本号 2147483647",
+      "input": "def/goal/effect@2147483647",
+      "expect": {
+        "ok": {
+          "kind": "static",
+          "name": "def/goal/effect",
+          "version": 2147483647
+        }
+      }
+    },
+    {
+      "id": "TC-NAME-157",
+      "capability": "lex.type",
+      "covers": [
+        "TYPE.STATIC/错误.版本号超过2147483647"
+      ],
+      "title": "版本号 2147483648 超过上限",
+      "input": "def/goal/effect@2147483648",
+      "expect": {
+        "error": "TYPE_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-158",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.TYPE/错误.类型部分不合法"
+      ],
+      "title": "定义位置中的版本号 2147483648 超过上限",
+      "input": "def/goal/effect@2147483648#due",
+      "expect": {
+        "error": "DEF_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-159",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.TYPE_CHECK/边界.最大序号2147483647"
+      ],
+      "title": "类型校验最大合法序号 2147483647",
+      "input": "def/goal/effect@1#类型校验2147483647",
+      "expect": {
+        "ok": {
+          "type": {
+            "kind": "static",
+            "name": "def/goal/effect",
+            "version": 1
+          },
+          "member": {
+            "type_check": 2147483647
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-NAME-160",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.TYPE_CHECK/错误.序号超过2147483647"
+      ],
+      "title": "类型校验序号 2147483648 超过上限",
+      "input": "def/goal/effect@1#类型校验2147483648",
+      "expect": {
+        "error": "DEF_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-161",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.FIELD_CHECK/边界.最大序号2147483647"
+      ],
+      "title": "字段校验最大合法序号 2147483647",
+      "input": "def/goal/effect@1#due/字段校验2147483647",
+      "expect": {
+        "ok": {
+          "type": {
+            "kind": "static",
+            "name": "def/goal/effect",
+            "version": 1
+          },
+          "member": {
+            "field": "due",
+            "field_check": 2147483647
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-NAME-162",
+      "capability": "lex.def_position",
+      "covers": [
+        "DEF.FIELD_CHECK/错误.序号超过2147483647"
+      ],
+      "title": "字段校验序号 2147483648 超过上限",
+      "input": "def/goal/effect@1#due/字段校验2147483648",
+      "expect": {
+        "error": "DEF_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-163",
+      "capability": "lex.material_position",
+      "covers": [
+        "SRC/边界.最大文档号与起止2147483647"
+      ],
+      "title": "素材位置最大合法文档号 2147483647",
+      "input": "src/d2147483647",
+      "expect": {
+        "ok": {
+          "doc": 2147483647
+        }
+      }
+    },
+    {
+      "id": "TC-NAME-164",
+      "capability": "lex.material_position",
+      "covers": [
+        "SRC/错误.文档号或起止超过2147483647"
+      ],
+      "title": "素材位置文档号 2147483648 超过上限",
+      "input": "src/d2147483648",
+      "expect": {
+        "error": "MATERIAL_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-165",
+      "capability": "lex.material_position",
+      "covers": [
+        "SRC/边界.最大文档号与起止2147483647"
+      ],
+      "title": "素材位置起止最大合法值 2147483647~2147483647",
+      "input": "src/d1/2147483647~2147483647",
+      "expect": {
+        "ok": {
+          "doc": 1,
+          "start": 2147483647,
+          "end": 2147483647
+        }
+      }
+    },
+    {
+      "id": "TC-NAME-166",
+      "capability": "lex.material_position",
+      "covers": [
+        "SRC/错误.文档号或起止超过2147483647"
+      ],
+      "title": "素材位置止 2147483648 超过上限",
+      "input": "src/d1/1~2147483648",
+      "expect": {
+        "error": "MATERIAL_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-NAME-167",
+      "capability": "lex.material_position",
+      "covers": [
+        "SRC/错误.文档号或起止超过2147483647"
+      ],
+      "title": "素材位置起 2147483648 超过上限",
+      "input": "src/d1/2147483648~2147483648",
+      "expect": {
+        "error": "MATERIAL_POSITION_INVALID"
       }
     }
   ]

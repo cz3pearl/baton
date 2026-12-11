@@ -2,7 +2,7 @@
   "format": "baton-cases/1",
   "group": "TC-LIT",
   "title": "字面量",
-  "spec_version": "9.10",
+  "spec_version": "9.15",
   "matrix": [
     {
       "row": "TIME_POINT.DATE",
@@ -26,7 +26,8 @@
         "边界.最小年份",
         "错误.年份0000",
         "错误.日未补零",
-        "错误.首尾空格"
+        "错误.首尾空格",
+        "错误.非半角数字"
       ]
     },
     {
@@ -46,7 +47,8 @@
         "错误.小时未补零",
         "错误.日期不合法",
         "错误.分钟未补零",
-        "错误.小时25"
+        "错误.小时25",
+        "错误.非半角数字"
       ]
     },
     {
@@ -75,7 +77,8 @@
         "错误.~左边缺空格",
         "错误.~右边缺空格",
         "错误.多余空格",
-        "边界.起为23:59"
+        "边界.起为23:59",
+        "错误.非半角数字"
       ]
     },
     {
@@ -104,7 +107,9 @@
         "边界.事件名含方向词",
         "错误.数量与单位之间缺空格",
         "错误.方向与数量之间缺空格",
-        "错误.事件名含换行"
+        "错误.事件名含换行",
+        "边界.最大数量2147483647",
+        "错误.数量超过2147483647"
       ]
     },
     {
@@ -203,7 +208,8 @@
         "错误.缺右括号",
         "边界.文本元素含右花括号",
         "边界.相对时间事件名含逗号",
-        "错误.元素不相邻重复"
+        "错误.元素不相邻重复",
+        "错误.相对时间元素数量越界"
       ]
     }
   ],
@@ -2701,6 +2707,131 @@
       },
       "expect": {
         "error": "TEXT_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-149",
+      "capability": "lex.literal",
+      "covers": [
+        "RELATIVE_TIME/边界.最大数量2147483647"
+      ],
+      "title": "相对时间最大合法数量 2147483647",
+      "input": {
+        "kind": "relative_time",
+        "text": "\"上线\" 后 2147483647 天"
+      },
+      "expect": {
+        "ok": {
+          "event": "上线",
+          "direction": "后",
+          "amount": 2147483647,
+          "unit": "天"
+        }
+      }
+    },
+    {
+      "id": "TC-LIT-150",
+      "capability": "lex.literal",
+      "covers": [
+        "RELATIVE_TIME/错误.数量超过2147483647"
+      ],
+      "title": "相对时间数量 2147483648 超过上限",
+      "input": {
+        "kind": "relative_time",
+        "text": "\"上线\" 后 2147483648 天"
+      },
+      "expect": {
+        "error": "RELATIVE_TIME_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-151",
+      "capability": "lex.literal",
+      "covers": [
+        "SET/错误.相对时间元素数量越界"
+      ],
+      "title": "集合中含数量越界的相对时间：报 SET_INVALID",
+      "input": {
+        "kind": "set",
+        "text": "{\"上线\" 后 30 天, \"上线\" 后 2147483648 天}"
+      },
+      "expect": {
+        "error": "SET_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-152",
+      "capability": "lex.literal",
+      "covers": [
+        "TIME_POINT.DATE/错误.非半角数字"
+      ],
+      "title": "时点年份出现全角数字：报 TIME_POINT_INVALID",
+      "input": {
+        "kind": "time_point",
+        "text": "２０２６-12-31"
+      },
+      "expect": {
+        "error": "TIME_POINT_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-153",
+      "capability": "lex.literal",
+      "covers": [
+        "TIME_POINT.DATE/错误.非半角数字"
+      ],
+      "title": "时点年份出现阿拉伯-印度数字：报 TIME_POINT_INVALID",
+      "input": {
+        "kind": "time_point",
+        "text": "٢٠٢٦-12-31"
+      },
+      "expect": {
+        "error": "TIME_POINT_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-154",
+      "capability": "lex.literal",
+      "covers": [
+        "TIME_POINT.TIME/错误.非半角数字"
+      ],
+      "title": "时点时分出现阿拉伯-印度数字：报 TIME_POINT_INVALID",
+      "input": {
+        "kind": "time_point",
+        "text": "2026-12-31 ١٨:٠٠"
+      },
+      "expect": {
+        "error": "TIME_POINT_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-155",
+      "capability": "lex.literal",
+      "covers": [
+        "TIME_SPAN/错误.非半角数字"
+      ],
+      "title": "时间段出现全角数字：报 TIME_SPAN_INVALID",
+      "input": {
+        "kind": "time_span",
+        "text": "2026-09-01 ~ ２０２６-11-30"
+      },
+      "expect": {
+        "error": "TIME_SPAN_INVALID"
+      }
+    },
+    {
+      "id": "TC-LIT-156",
+      "capability": "lex.literal",
+      "covers": [
+        "TIME_SPAN/错误.非半角数字"
+      ],
+      "title": "时间段出现阿拉伯-印度数字：报 TIME_SPAN_INVALID",
+      "input": {
+        "kind": "time_span",
+        "text": "2026-09-01 ~ ٢٠٢٦-11-30"
+      },
+      "expect": {
+        "error": "TIME_SPAN_INVALID"
       }
     }
   ]

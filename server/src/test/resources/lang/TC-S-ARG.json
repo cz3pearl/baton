@@ -2,7 +2,7 @@
   "format": "baton-cases/1",
   "group": "TC-S-ARG",
   "title": "静态检查：传参规则",
-  "spec_version": "9.14",
+  "spec_version": "9.15",
   "matrix": [
     {
       "row": "S7",
@@ -60,7 +60,8 @@
         "错误.二级引用的元素类型不一致",
         "边界.引用目标违反S9时不比较类型",
         "边界.路径经过类型无法确定的字段",
-        "边界.来源无从核对的动态类型字段传参"
+        "边界.来源无从核对的动态类型字段传参",
+        "错误.传入落后已定稿类型内部引用旧版字段类型不符"
       ]
     },
     {
@@ -10435,6 +10436,147 @@
             {
               "rule": "V3",
               "at": "def/t/caller#boss"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-ARG-082",
+      "capability": "check.design",
+      "covers": [
+        "S7/错误.传入落后已定稿类型内部引用旧版字段类型不符"
+      ],
+      "title": "将落后的 wrap@1 内部引用旧版 item@1 的字段 {w.pick} 传给文本参数：按 item@1 比较类型报 S7",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "落后引用传参"
+          },
+          "types": [
+            {
+              "identifier": "def/a/top",
+              "name": "顶层",
+              "sentence": "{w}，{c}。",
+              "fields": [
+                {
+                  "identifier": "w",
+                  "name": "包装",
+                  "quantity": "必填",
+                  "type": "def/a/wrap@1"
+                },
+                {
+                  "identifier": "c",
+                  "name": "调用",
+                  "quantity": "必填",
+                  "type": "def/a/callee@1",
+                  "arguments": [
+                    {
+                      "param": "p",
+                      "value": "{w.pick}"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "finalized": [
+          {
+            "identifier": "def/a/item",
+            "version": 1,
+            "name": "项一",
+            "sentence": "{v}。",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "数值",
+                "quantity": "必填",
+                "type": "def/core/number",
+                "description": "初版数值"
+              }
+            ]
+          },
+          {
+            "identifier": "def/a/item",
+            "version": 2,
+            "name": "项二",
+            "sentence": "{v}。",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "文本",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "二版文本"
+              }
+            ]
+          },
+          {
+            "identifier": "def/a/wrap",
+            "version": 1,
+            "name": "含引用包装",
+            "sentence": "{items}，{pick}。",
+            "fields": [
+              {
+                "identifier": "items",
+                "name": "项列",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 1
+                },
+                "type": "def/a/item@1"
+              },
+              {
+                "identifier": "pick",
+                "name": "选中项",
+                "quantity": "必填",
+                "ref_target": "items",
+                "description": "选一项"
+              }
+            ]
+          },
+          {
+            "identifier": "def/a/callee",
+            "version": 1,
+            "name": "被调",
+            "params": [
+              {
+                "identifier": "p",
+                "name": "文本参",
+                "quantity": "必填",
+                "type": "def/core/text"
+              }
+            ],
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "值",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明",
+                "field_checks": [
+                  {
+                    "scope": "本身",
+                    "form": "自然语言",
+                    "content": "同 {$p}"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S7",
+              "at": "def/a/top#c/传参$p"
             }
           ]
         }

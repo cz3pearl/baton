@@ -2,7 +2,7 @@
   "format": "baton-cases/1",
   "group": "TC-DB",
   "title": "存储往返与查找",
-  "spec_version": "9.14",
+  "spec_version": "9.15",
   "matrix": [
     {
       "row": "SAMPLE",
@@ -75,7 +75,8 @@
         "正例.级联升级单个原因",
         "正例.级联升级多个原因",
         "正例.标为不再推荐的版本",
-        "正例.级联升级且标为不再推荐的版本"
+        "正例.级联升级且标为不再推荐的版本",
+        "边界.最大版本号2147483647"
       ]
     },
     {
@@ -104,7 +105,8 @@
         "错误.已定稿版本条件键causes与upgrade_reason不匹配",
         "错误.已定稿版本deprecated或重复下层原因取值非法",
         "错误.已定稿版本causes指向本版本自身",
-        "错误.已定稿版本含不带版本的静态类型引用"
+        "错误.已定稿版本含不带版本的静态类型引用",
+        "错误.已定稿版本号超过2147483647"
       ]
     },
     {
@@ -3660,6 +3662,70 @@
       },
       "expect": {
         "error": "STORAGE_CONFLICT"
+      }
+    },
+    {
+      "id": "TC-DB-059",
+      "capability": "db.roundtrip",
+      "covers": [
+        "FINALIZED/边界.最大版本号2147483647"
+      ],
+      "title": "已定稿版本 version 取最大正整数 2147483647 存储往返一致",
+      "input": {
+        "finalized": [
+          {
+            "identifier": "def/db/max_ver",
+            "version": 2147483647,
+            "upgrade_reason": "自身修改",
+            "name": "最大版本",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "值",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "text_of": "input"
+        }
+      }
+    },
+    {
+      "id": "TC-DB-060",
+      "capability": "db.roundtrip",
+      "covers": [
+        "STORE_ERR/错误.已定稿版本号超过2147483647"
+      ],
+      "title": "已定稿版本 version 为 2147483648 超过正整数上限：报 FORMAT_VALUE_INVALID",
+      "input": {
+        "finalized": [
+          {
+            "identifier": "def/db/over_ver",
+            "version": 2147483648,
+            "upgrade_reason": "自身修改",
+            "name": "越界版本",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "值",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
       }
     }
   ]

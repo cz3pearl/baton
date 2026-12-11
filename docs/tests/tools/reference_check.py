@@ -750,11 +750,6 @@ def _cycles(self):
             r = L.type_ref(ty)
             if "ok" in r and r["ok"]["kind"] == "static":
                 adj.setdefault(ident, set()).add(r["ok"]["name"])
-        for f in firsts(e["fields"]):
-            for arg in f.get("arguments", []):
-                ar = S.arg_value(arg["value"])
-                if "ok" in ar and isinstance(ar["ok"].get("type"), dict) and ar["ok"]["type"].get("kind") == "static":
-                    adj.setdefault(ident, set()).add(ar["ok"]["type"]["name"])
 
     def reaches(x, goal):
         seen, stack = set(), [x]
