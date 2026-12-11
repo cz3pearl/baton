@@ -102,6 +102,7 @@ class Checker:
         self.pkg = pkg
         self.builtin = {t["identifier"]: t for t in builtin_pkg["types"]}
         self.drafts = {t["identifier"]: t for t in pkg["types"]}
+        self.draft_obj_ids = {id(t) for t in pkg["types"]}
         self.finals = {(e["identifier"], e["version"]): e for e in finalized}
         self.errors = []
 
@@ -121,7 +122,7 @@ class Checker:
             return self.finals.get((name, ver))
         return None
 
-    def resolve(self, text):
+    def resolve(self, text, from_draft=True):
         """类型名原文 → (种类, 全名, 版本)；不能解析时返回 None。动态类型返回 ("dynamic", 路径, None)。"""
         r = L.type_ref(text)
         if "error" in r:
@@ -134,6 +135,8 @@ class Checker:
                 return ("value", t["name"], None)
             return ("builtin", t["name"], None) if t["name"] in self.builtin else None
         if "version" in t:
+            if from_draft and t["name"] in self.drafts:
+                return None  # 本设计里有草稿的类型，本设计的草稿只能用不带版本的写法引用它（v9.13 二、5、V3）
             return ("final", t["name"], t["version"]) if (t["name"], t["version"]) in self.finals else None
         return ("draft", t["name"], None) if t["name"] in self.drafts else None
 
@@ -279,7 +282,7 @@ class Checker:
             return ("value", ty)
         if ty in DEF_TYPES:
             return ("defdata", ty)
-        ref = self.resolve(ty)
+        ref = self.resolve(ty, from_draft=(id(t) in self.draft_obj_ids))
         return ("static", ref) if ref else ("unresolved", ty)
 
     def ref_ok(self, owner, f):
@@ -316,7 +319,7 @@ class Checker:
                 return UNKNOWN
             if el.startswith("{"):
                 return None  # 不能深入动态类型的值
-            ref = self.resolve(el)
+            ref = self.resolve(el, from_draft=(id(owner) in self.draft_obj_ids))
             if ref is None:
                 return UNKNOWN
             return self.entry(ref) if ref[0] in ("draft", "final", "builtin") else None
@@ -336,8 +339,10 @@ class Checker:
             return None  # 不能传类型本身
         if "literal" in v:
             if v["literal"] == "set":
-                return (LITERAL_TYPE.get(v["value"]["element_kind"]), "列表")
-            return (LITERAL_TYPE.get(v["literal"]), "必填")
+                lt = LITERAL_TYPE.get(v["value"]["element_kind"])
+                return (("value", lt, None) if lt else None, "列表")
+            lt = LITERAL_TYPE.get(v["literal"])
+            return (("value", lt, None) if lt else None, "必填")
         path = v["name"]
         fields = t["fields"]
         if path[0].startswith("$"):
@@ -363,6 +368,7 @@ class Checker:
                 return None
             cur_field, owner = nxt, sub
             optional = optional or cur_field["quantity"] == "可选"
+        owner_is_draft = id(owner) in self.draft_obj_ids
         kind, detail = self.field_value_type(owner, cur_field)
         if kind in ("dynamic", "defdata") or detail == "def/core/type_ref":
             return None  # 动态类型的值、定义字段（指它定义的类型）、类型的值，都不能传
@@ -370,12 +376,15 @@ class Checker:
             ty = self.element_type(owner, cur_field)  # 目标不合 S9 时为 None：类型无法确定，不比较
             if ty and (ty.startswith("{") or ty in DEF_TYPES or ty == "def/core/type_ref"):
                 return None  # 引用的项是动态类型的值、定义字段或类型的值，同样不能传
+            resolved = self.resolve(ty, from_draft=owner_is_draft) if ty else None
         elif kind == "static":
-            ty = cur_field["type"]
+            resolved = detail
+        elif kind == "value":
+            resolved = ("value", detail, None)
         else:
-            ty = detail
+            resolved = None
         q = "列表" if cur_field["quantity"] == "列表" else ("可选" if optional else "必填")
-        return (ty, q)
+        return (resolved, q)
 
     def check_arguments(self, t, i):
         P = t["identifier"]
@@ -401,6 +410,7 @@ class Checker:
         kind, detail = self.field_value_type(t, f)
         if kind == "unresolved" or id(f) in getattr(self, "bad_type", ()):
             return
+        callee_is_draft = False
         if kind == "dynamic":
             # 动态复合类型：S7 推迟到动态链接（D2）；动态值类型没有参数
             target = self.dynamic_def_type(t, i, detail)
@@ -409,6 +419,7 @@ class Checker:
             params = []
         elif kind == "static":
             entry = self.entry(detail)
+            callee_is_draft = entry is not None and id(entry) in self.draft_obj_ids
             params = entry.get("params", []) if entry else []
         else:
             params = []
@@ -419,18 +430,18 @@ class Checker:
             if n == 0:
                 self.report("S7", at(p["identifier"]))
             elif n == 1 and sources.get(p["identifier"]) not in (None, UNKNOWN):
-                ty, q = sources[p["identifier"]]
+                ra, q = sources[p["identifier"]]
                 tq = p["quantity"]
                 q_ok = (tq == "列表" and q == "列表") or (tq == "必填" and q == "必填") or \
                        (tq == "可选" and q in ("必填", "可选"))
-                if not q_ok or not self.same_type(ty, p["type"]):
+                rb = self.resolve(p["type"], from_draft=callee_is_draft) if p.get("type") else None
+                if not q_ok or not self.same_type(ra, rb):
                     self.report("S7", at(p["identifier"]))
         for pid, n in counts.items():
             if pid not in declared and n == 1:
                 self.report("S7", at(pid))
 
-    def same_type(self, a, b):
-        ra, rb = self.resolve(a) if a else None, self.resolve(b) if b else None
+    def same_type(self, ra, rb):
         if ra is None or rb is None:
             return True  # 类型无法解析（已按 V3 或 S9 报告）时不比较
         return ra == rb
@@ -514,7 +525,7 @@ def _describe(self, owner, cur, prefix):
             return {"cat": "type"}  # 引用的项是定义字段（指它定义的类型）或类型的值
         if el in VALUE_BUILTINS:
             return {"cat": "value", "kind": el}
-        r = self.resolve(el)
+        r = self.resolve(el, from_draft=(id(owner) in self.draft_obj_ids))
         return {"cat": "comp", "kind": ("static", r)} if r else {"cat": "unknown"}
     return {"cat": "unknown"}  # 类型名无法解析时已按 V3 报告
 
@@ -694,23 +705,27 @@ def _member_types(self, entry):
     """一个类型条目中用到的类型：[(定义位置的成员, 类型原文)]，包括字段类型、参数类型、表达式中的类型字面量。"""
     out = [(f"${p['identifier']}", p["type"]) for p in firsts(entry.get("params", []))]
     out += [(f["identifier"], f["type"]) for f in firsts(entry["fields"]) if "type" in f and not f["type"].startswith("{")]
-    texts = [c["content"] for c in entry.get("type_checks", []) if c["form"] == "表达式"]
-    for f in firsts(entry["fields"]):
-        texts += [c["content"] for c in f.get("field_checks", []) if c["form"] == "表达式"]
-    for text in texts:
-        for ty in type_literals(text):
-            out.append((None, ty))
+    for n, c in enumerate(entry.get("type_checks", []), 1):
+        if c["form"] == "表达式":
+            for ty in type_literals(c["content"]):
+                out.append((f"类型校验{n}", ty))
+    live = live_ids(entry["fields"])
+    for f in entry["fields"]:
+        if id(f) not in live:
+            continue
+        for n, c in enumerate(f.get("field_checks", []), 1):
+            if c["form"] == "表达式":
+                for ty in type_literals(c["content"]):
+                    out.append((f"{f['identifier']}/字段校验{n}", ty))
     return out
 
 
 def _cycles(self):
-    """S3：环上的每一条边（字段类型、参数类型）报一条。"""
+    """S3：环上的每一条边（字段类型、参数类型、校验表达式中的类型字面量，包括指向自身）报一条。"""
     edges = []
     for t in self.pkg["types"]:
         for member, ty in _member_types(self, t):
-            if member is None:
-                continue
-            r = self.resolve(ty)
+            r = self.resolve(ty, from_draft=True)
             if r and r[0] == "draft":
                 edges.append((t["identifier"], member, r[1]))
     adj = {}
@@ -749,7 +764,8 @@ def _byref(self):
                 if rt.startswith("$") and rt[1:] in list_params and rt[1:] not in byref[k]:
                     byref[k].add(rt[1:])  # 只有列表参数能被引用（S9）；引用非列表参数已按 S9 报告
                     changed = True
-                tgt = self.resolve(f["type"]) if "type" in f and not f["type"].startswith("{") else None
+                tgt = self.resolve(f["type"], from_draft=(k[0] == "draft")) \
+                    if "type" in f and not f["type"].startswith("{") else None
                 passed = [a["param"] for a in f.get("arguments", [])]
                 for a in f.get("arguments", []):
                     if passed.count(a["param"]) > 1:
@@ -761,7 +777,8 @@ def _byref(self):
                         changed = True
     for t in self.pkg["types"]:
         for f in firsts(t["fields"]):
-            tgt = self.resolve(f["type"]) if "type" in f and not f["type"].startswith("{") else None
+            tgt = self.resolve(f["type"], from_draft=True) \
+                if "type" in f and not f["type"].startswith("{") else None
             if tgt not in byref:
                 continue
             passed = [a["param"] for a in f.get("arguments", [])]
@@ -783,7 +800,7 @@ def _versions(self):
         if entry is None:
             return
         for _, ty in _member_types(self, entry):
-            r = self.resolve(ty)
+            r = self.resolve(ty, from_draft=(key[0] == "draft"))
             if r and r[0] in ("draft", "final"):
                 deps(r, seen)
 

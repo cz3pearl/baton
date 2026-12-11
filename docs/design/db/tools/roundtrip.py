@@ -344,89 +344,136 @@ def finalize_design(conn, did):
 # ---------- 约束反例 ----------
 
 def negative_cases(conn, ids):
-    """每一条都应被数据库拒绝。ids：已有数据中可用作外键的行号。"""
+    """每一条都应被数据库拒绝，且报错信息必须命中预期的约束或列名。ids：已有数据中可用作外键的行号。"""
     person_def, draft_vid, field_id, design_id, text_vid = (
         ids["person_def"], ids["draft_vid"], ids["field_id"], ids["design_id"], ids["text_vid"])
     base_field = dict(version_id=draft_vid, name="新字段", identifier="new_field", seq=99, quantity="REQUIRED",
                       value_mode="TYPE", type_ref_kind="VERSION", type_version_ref_id=text_vid)
     cases = [
         ("一个类型同时两份草稿", "type_version", dict(type_id=person_def, status="DRAFT", unversioned_marker=1,
-            category="COMPOSITE", design_id=design_id, package_seq=98, name="人", sentence="{x}", language_version="9.3")),
+            category="COMPOSITE", design_id=design_id, package_seq=98, name="人", sentence="{x}", language_version="9.3"),
+            "type_version.type_id, type_version.unversioned_marker"),
         ("草稿没有所属设计", "type_version", dict(type_id=ids["new_def"], status="DRAFT", unversioned_marker=1,
-            category="COMPOSITE", package_seq=1, name="新", sentence="{x}", language_version="9.3")),
+            category="COMPOSITE", package_seq=1, name="新", sentence="{x}", language_version="9.3"),
+            "chk_type_version_status"),
         ("定稿版本没有版本号", "type_version", dict(type_id=ids["new_def"], status="FINAL", category="COMPOSITE",
-            name="新", sentence="{x}", language_version="9.3", finalized_at="2026-12-10", upgrade_reason="SELF")),
+            name="新", sentence="{x}", language_version="9.3", finalized_at="2026-12-10", upgrade_reason="SELF"),
+            "chk_type_version_status"),
         ("定稿版本重复版本号", "type_version", dict(type_id=ids["final_def"], status="FINAL", version_no=1,
             category="COMPOSITE", name="新", sentence="{x}", language_version="9.3", finalized_at="2026-12-10",
-            upgrade_reason="SELF")),
+            upgrade_reason="SELF"),
+            "type_version.type_id, type_version.version_no"),
         ("升级原因取值不对", "type_version", dict(type_id=ids["final_def"], status="FINAL", version_no=7,
             category="COMPOSITE", name="新", sentence="{x}", language_version="9.3", finalized_at="2026-12-10",
-            upgrade_reason="MANUAL")),
+            upgrade_reason="MANUAL"),
+            "chk_type_version_upgrade"),
         ("原因顺序小于 1", "type_version_cause", dict(version_id=ids["cascade_vid"], seq=0,
-            cause_version_id=ids["task_vid"])),
+            cause_version_id=ids["team_vid"]),
+            "chk_type_version_cause_seq"),
         ("同一版本原因顺序重复", "type_version_cause", dict(version_id=ids["cascade_vid"], seq=1,
-            cause_version_id=ids["task_vid"])),
+            cause_version_id=ids["team_vid"]),
+            "type_version_cause.version_id, type_version_cause.seq"),
         ("同一版本同一原因重复", "type_version_cause", dict(version_id=ids["cascade_vid"], seq=3,
-            cause_version_id=ids["cause1_vid"])),
+            cause_version_id=ids["cause1_vid"]),
+            "type_version_cause.version_id, type_version_cause.cause_version_id"),
         ("原因版本指向自身", "type_version_cause", dict(version_id=ids["cascade_vid"], seq=3,
-            cause_version_id=ids["cascade_vid"])),
+            cause_version_id=ids["cascade_vid"]),
+            "chk_type_version_cause_not_self"),
         ("原因版本指向不存在的版本（外键）", "type_version_cause", dict(version_id=ids["cascade_vid"], seq=3,
-            cause_version_id=999999)),
+            cause_version_id=999999),
+            "FOREIGN KEY"),
+        ("草稿升级原因写成自身修改", "type_version", dict(type_id=ids["new_def"], status="DRAFT", unversioned_marker=1,
+            category="COMPOSITE", design_id=design_id, package_seq=94, name="新", sentence="{x}",
+            language_version="9.3", upgrade_reason="SELF"),
+            "chk_type_version_status"),
         ("草稿标为不再推荐", "type_version", dict(type_id=ids["new_def"], status="DRAFT", unversioned_marker=1,
             category="COMPOSITE", design_id=design_id, package_seq=97, name="新", sentence="{x}",
-            language_version="9.3", deprecated=1)),
+            language_version="9.3", deprecated=1),
+            "chk_type_version_status"),
         ("静态类型做成值类型", "type_version", dict(type_id=ids["new_def"], status="DRAFT", unversioned_marker=1,
-            category="VALUE", design_id=design_id, package_seq=96, name="新", language_version="9.3")),
+            category="VALUE", design_id=design_id, package_seq=96, name="新", language_version="9.3"),
+            "chk_type_version_category"),
         ("复合类型没有定义句", "type_version", dict(type_id=ids["new_def"], status="DRAFT", unversioned_marker=1,
-            category="COMPOSITE", design_id=design_id, package_seq=95, name="新", language_version="9.3")),
+            category="COMPOSITE", design_id=design_id, package_seq=95, name="新", language_version="9.3"),
+            "chk_type_version_category"),
         ("同一内置类型两行", "type_version", dict(type_id=ids["text_def"], status="BUILTIN", unversioned_marker=1,
-            category="VALUE", package_seq=99, name="文本", language_version="9.3")),
-        ("自定义类型放在 def/core/ 下（S17）", "type_def", dict(full_name="def/core/my_type", kind="STATIC")),
-        ("内置类型不在 def/core/ 下", "type_def", dict(full_name="def/sample/x", kind="BUILTIN")),
-        ("类型全名重复", "type_def", dict(full_name="def/sample/basic/person", kind="STATIC")),
-        ("设计名称重复", "type_design", dict(name="第二个设计", status="OPEN")),
-        ("已定稿的设计没有定稿时间", "type_design", dict(name="x", status="FINALIZED")),
-        ("设计状态取值不对", "type_design", dict(name="x", status="DONE")),
-        ("列表字段没写至少几项（S6）", "type_field", dict(base_field, quantity="LIST")),
-        ("非列表字段写了至少几项", "type_field", dict(base_field, min_items=1)),
-        ("最多几项小于至少几项（S6）", "type_field", dict(base_field, quantity="LIST", min_items=3, max_items=2)),
-        ("至少几项为负数", "type_field", dict(base_field, quantity="LIST", min_items=-1)),
-        ("最多几项为 0（S6）", "type_field", dict(base_field, quantity="LIST", min_items=0, max_items=0)),
-        ("数量取值不对", "type_field", dict(base_field, quantity="MANY")),
-        ("自己存值的字段又写了引用目标", "type_field", dict(base_field, ref_field_id=field_id)),
+            category="VALUE", package_seq=99, name="文本", language_version="9.3"),
+            "type_version.type_id, type_version.unversioned_marker"),
+        ("自定义类型放在 def/core/ 下（S17）", "type_def", dict(full_name="def/core/my_type", kind="STATIC"),
+            "chk_type_def_kind"),
+        ("内置类型不在 def/core/ 下", "type_def", dict(full_name="def/sample/x", kind="BUILTIN"),
+            "chk_type_def_kind"),
+        ("类型全名重复", "type_def", dict(full_name="def/sample/basic/person", kind="STATIC"),
+            "type_def.full_name"),
+        ("设计名称重复", "type_design", dict(name="第二个设计", status="OPEN"),
+            "type_design.name"),
+        ("已定稿的设计没有定稿时间", "type_design", dict(name="x", status="FINALIZED"),
+            "chk_type_design_status"),
+        ("设计状态取值不对", "type_design", dict(name="x", status="DONE"),
+            "chk_type_design_status"),
+        ("列表字段没写至少几项（S6）", "type_field", dict(base_field, quantity="LIST"),
+            "chk_type_field_quantity"),
+        ("非列表字段写了至少几项", "type_field", dict(base_field, min_items=1),
+            "chk_type_field_quantity"),
+        ("最多几项小于至少几项（S6）", "type_field", dict(base_field, quantity="LIST", min_items=3, max_items=2),
+            "chk_type_field_quantity"),
+        ("至少几项为负数", "type_field", dict(base_field, quantity="LIST", min_items=-1),
+            "chk_type_field_quantity"),
+        ("最多几项为 0（S6）", "type_field", dict(base_field, quantity="LIST", min_items=0, max_items=0),
+            "chk_type_field_quantity"),
+        ("数量取值不对", "type_field", dict(base_field, quantity="MANY"),
+            "chk_type_field_quantity"),
+        ("自己存值的字段又写了引用目标", "type_field", dict(base_field, ref_field_id=field_id),
+            "chk_type_field_value_mode"),
         ("引用字段同时引用字段和参数", "type_field", dict(base_field, value_mode="REF", type_ref_kind=None,
-            type_version_ref_id=None, ref_field_id=field_id, ref_param_id=ids["param_id"])),
-        ("引用字段又写了类型", "type_field", dict(base_field, value_mode="REF", ref_field_id=field_id)),
-        ("动态类型没有路径", "type_field", dict(base_field, type_ref_kind="DYNAMIC", type_version_ref_id=None)),
-        ("类型引用指向不存在的版本（外键）", "type_field", dict(base_field, type_version_ref_id=999999)),
-        ("字段标识符重复（S20 的一半）", "type_field", dict(base_field, identifier="name")),
-        ("字段名称重复", "type_field", dict(base_field, name="姓名")),
-        ("字段顺序号重复", "type_field", dict(base_field, seq=1)),
+            type_version_ref_id=None, ref_field_id=field_id, ref_param_id=ids["param_id"]),
+            "chk_type_field_value_mode"),
+        ("引用字段又写了类型", "type_field", dict(base_field, value_mode="REF", ref_field_id=field_id),
+            "chk_type_field_value_mode"),
+        ("动态类型没有路径", "type_field", dict(base_field, type_ref_kind="DYNAMIC", type_version_ref_id=None),
+            "chk_type_field_value_mode"),
+        ("类型引用指向不存在的版本（外键）", "type_field", dict(base_field, type_version_ref_id=999999),
+            "FOREIGN KEY"),
+        ("字段标识符重复（S20 的一半）", "type_field", dict(base_field, identifier="name"),
+            "type_field.version_id, type_field.identifier"),
+        ("字段名称重复", "type_field", dict(base_field, name="姓名"),
+            "type_field.version_id, type_field.name"),
+        ("字段顺序号重复", "type_field", dict(base_field, seq=1),
+            "type_field.version_id, type_field.seq"),
         ("参数用动态类型", "type_param", dict(version_id=draft_vid, seq=9, identifier="p", name="p",
-            quantity="REQUIRED", type_ref_kind="DYNAMIC")),
+            quantity="REQUIRED", type_ref_kind="DYNAMIC"),
+            "chk_type_param_type_ref"),
         ("参数标识符重复", "type_param", dict(version_id=ids["task_vid"], seq=9, identifier="candidates", name="p",
-            quantity="REQUIRED", type_ref_kind="VERSION", type_version_ref_id=text_vid)),
+            quantity="REQUIRED", type_ref_kind="VERSION", type_version_ref_id=text_vid),
+            "type_param.version_id, type_param.identifier"),
         ("参数名称重复（S20）", "type_param", dict(version_id=ids["task_vid"], seq=9, identifier="other", name="候选人",
-            quantity="REQUIRED", type_ref_kind="VERSION", type_version_ref_id=text_vid)),
+            quantity="REQUIRED", type_ref_kind="VERSION", type_version_ref_id=text_vid),
+            "type_param.version_id, type_param.name"),
         ("同一参数传了两次（S7 的一半）", "type_field_arg", dict(field_id=ids["arg_field_id"], seq=9,
-            param_identifier="candidates", value_text="{$people}")),
+            param_identifier="candidates", value_text="{$people}"),
+            "type_field_arg.field_id, type_field_arg.param_identifier"),
         ("字段校验作用对象取值不对", "type_field_check", dict(field_id=field_id, seq=9, scope="ALL",
-            form="EXPRESSION", content="{x} 为空")),
-        ("校验写法取值不对", "type_check", dict(version_id=draft_vid, seq=9, form="SQL", content="x")),
+            form="EXPRESSION", content="{x} 为空"),
+            "chk_type_field_check_scope"),
+        ("校验写法取值不对", "type_check", dict(version_id=draft_vid, seq=9, form="SQL", content="x"),
+            "chk_type_check_form"),
         ("类型字面量同时属于两处", "type_literal_ref", dict(check_id=ids["check_id"], arg_id=ids["arg_id"],
-            literal_text="def/core/text", ref_kind="VERSION", type_version_ref_id=text_vid)),
+            literal_text="def/core/text", ref_kind="VERSION", type_version_ref_id=text_vid),
+            "chk_type_literal_ref_owner"),
         ("类型字面量不属于任何一处", "type_literal_ref", dict(literal_text="def/core/text", ref_kind="VERSION",
-            type_version_ref_id=text_vid)),
+            type_version_ref_id=text_vid),
+            "chk_type_literal_ref_owner"),
     ]
     missed = []
-    for title, table, cols in cases:
+    for title, table, cols, expected_err in cases:
         cols = {k: v for k, v in cols.items() if v is not None}
         try:
             conn.execute("SAVEPOINT s")
             ins(conn, table, **cols)
             missed.append(title)
-        except sqlite3.IntegrityError:
-            pass
+        except sqlite3.IntegrityError as exc:
+            if expected_err not in str(exc):
+                missed.append(f"{title}（拦在 {exc}，预期含 {expected_err}）")
         finally:
             conn.execute("ROLLBACK TO s")
             conn.execute("RELEASE s")
@@ -434,8 +481,9 @@ def negative_cases(conn, ids):
     try:
         conn.execute("DELETE FROM type_version WHERE id = ?", (text_vid,))
         missed.append("删除被引用的内置类型")
-    except sqlite3.IntegrityError:
-        pass
+    except sqlite3.IntegrityError as exc:
+        if "FOREIGN KEY" not in str(exc):
+            missed.append(f"删除被引用的内置类型（拦在 {exc}，预期含 FOREIGN KEY）")
     return len(cases) + 1, missed
 
 
@@ -489,7 +537,15 @@ def main():
     ins(conn, "type_version_cause", version_id=cascade_vid, seq=2, cause_version_id=task_v1)
     draft2 = ins(conn, "type_version", type_id=person_def, status="DRAFT", unversioned_marker=1, category="COMPOSITE",
                  design_id=design2, package_seq=1, name="人", sentence="{name}", language_version="9.3")
-    print("定稿后为同一类型新开草稿，以及级联版本记录多个原因：可以")
+    cascade_design = ins(conn, "type_design", name="级联：第二个设计", status="OPEN")
+    team_def = one(conn, "SELECT id FROM type_def WHERE full_name = 'def/sample/list/team'")[0]
+    team_v1 = one(conn, "SELECT id FROM type_version WHERE type_id = ? AND version_no = 1", team_def)[0]
+    cascade_draft = ins(conn, "type_version", type_id=team_def, status="DRAFT", unversioned_marker=1,
+                        category="COMPOSITE", design_id=cascade_design, package_seq=1, name="团队",
+                        sentence="{team_name}", language_version="9.3", upgrade_reason="CASCADE")
+    ins(conn, "type_version_cause", version_id=cascade_draft, seq=1, cause_version_id=person_v1)
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    print("定稿后为同一类型新开草稿、级联版本记录多个原因、级联草稿预记 CASCADE 并挂原因：可以")
 
     # 3. 约束反例
     ids = {
@@ -500,6 +556,7 @@ def main():
         "final_def": person_def,
         "cascade_vid": cascade_vid,
         "cause1_vid": person_v1,
+        "team_vid": team_v1,
         "text_def": one(conn, "SELECT id FROM type_def WHERE full_name = 'def/core/text'")[0],
         "text_vid": one(conn, "SELECT v.id FROM type_version v JOIN type_def d ON d.id = v.type_id "
                               "WHERE d.full_name = 'def/core/text'")[0],

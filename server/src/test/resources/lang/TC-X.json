@@ -2,7 +2,7 @@
   "format": "baton-cases/1",
   "group": "TC-X",
   "title": "静态检查：跨类型规则",
-  "spec_version": "9.11",
+  "spec_version": "9.13",
   "matrix": [
     {
       "row": "S3",
@@ -17,7 +17,9 @@
         "错误.三个类型的环",
         "错误.经过参数类型的环",
         "错误.列表字段形成的环",
-        "错误.两条边都在环上"
+        "错误.两条边都在环上",
+        "错误.表达式类型字面量互相引用成环",
+        "错误.表达式类型字面量指向本类型自己"
       ]
     },
     {
@@ -3476,6 +3478,146 @@
             {
               "rule": "S7",
               "at": "def/t/top#m/传参$one"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-X-035",
+      "capability": "check.design",
+      "covers": [
+        "S3/错误.表达式类型字面量互相引用成环"
+      ],
+      "title": "两份草稿分别在类型校验和字段校验表达式中以类型字面量互引成环：各报在该条校验上",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.13",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/a",
+              "name": "甲",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{x} 不属于 def/t/b"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/b",
+              "name": "乙",
+              "sentence": "{y}。",
+              "fields": [
+                {
+                  "identifier": "y",
+                  "name": "y名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{y} 不属于 def/t/a"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S3",
+              "at": "def/t/a#类型校验1"
+            },
+            {
+              "rule": "S3",
+              "at": "def/t/b#y/字段校验1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-X-036",
+      "capability": "check.design",
+      "covers": [
+        "S3/错误.表达式类型字面量指向本类型自己"
+      ],
+      "title": "校验表达式中的类型字面量指向本类型自己成自环（环外引用它的草稿不报）",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.13",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/caller",
+              "name": "外层",
+              "sentence": "{s}。",
+              "fields": [
+                {
+                  "identifier": "s",
+                  "name": "下层",
+                  "quantity": "必填",
+                  "type": "def/t/self_ref"
+                }
+              ]
+            },
+            {
+              "identifier": "def/t/self_ref",
+              "name": "自引",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "x名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{x} 不属于 def/t/self_ref"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S3",
+              "at": "def/t/self_ref#类型校验1"
             }
           ]
         }

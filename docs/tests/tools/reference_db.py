@@ -42,6 +42,85 @@ def canon_finalized_entry(entry):
     return out
 
 
+def load_builtin_names():
+    with open(os.path.join(M.SAMPLES_DIR, "builtin.json"), encoding="utf-8") as fh:
+        pkg = json.load(fh)
+    names = {v["identifier"] for v in pkg["value_types"]}
+    names |= {t["identifier"] for t in pkg["types"]}
+    return names
+
+
+def check_type_ref_resolvable(text, builtin_names, finalized_keys, allow_unversioned_static=True):
+    if text.startswith("{"):
+        return
+    r = L.type_ref(text)
+    if "error" in r:
+        raise M.Bad("FORMAT_VALUE_INVALID")
+    t = r["ok"]
+    if t["kind"] == "builtin":
+        if t["name"] not in builtin_names:
+            raise M.Bad("REFERENCE_UNRESOLVED")
+    elif "version" in t:
+        if (t["name"], t["version"]) not in finalized_keys:
+            raise M.Bad("REFERENCE_UNRESOLVED")
+    elif not allow_unversioned_static:
+        raise M.Bad("REFERENCE_UNRESOLVED")
+
+
+def check_entry_refs(entry, builtin_names, finalized_keys, allow_unversioned_static=True):
+    """检查条目中库表外键存不下的引用（REFERENCE_UNRESOLVED）；ref_target 只要求目标在本类型内存在。"""
+    all_param_ids = {p["identifier"] for p in entry.get("params", [])}
+    all_field_ids = {f["identifier"] for f in entry["fields"]}
+    for p in entry.get("params", []):
+        check_type_ref_resolvable(p["type"], builtin_names, finalized_keys, allow_unversioned_static)
+    for f in entry["fields"]:
+        if "ref_target" in f:
+            rt = f["ref_target"]
+            if rt.startswith("$"):
+                if rt[1:] not in all_param_ids:
+                    raise M.Bad("REFERENCE_UNRESOLVED")
+            else:
+                if rt not in all_field_ids:
+                    raise M.Bad("REFERENCE_UNRESOLVED")
+        else:
+            check_type_ref_resolvable(f["type"], builtin_names, finalized_keys, allow_unversioned_static)
+        for a in f.get("arguments", []):
+            for lit in RT.extract_type_literals(a["value"], False):
+                check_type_ref_resolvable(lit, builtin_names, finalized_keys, allow_unversioned_static)
+        for c in f.get("field_checks", []):
+            if c["form"] == "表达式":
+                for lit in RT.extract_type_literals(c["content"], True):
+                    check_type_ref_resolvable(lit, builtin_names, finalized_keys, allow_unversioned_static)
+    for c in entry.get("type_checks", []):
+        if c["form"] == "表达式":
+            for lit in RT.extract_type_literals(c["content"], True):
+                check_type_ref_resolvable(lit, builtin_names, finalized_keys, allow_unversioned_static)
+
+
+def check_entry_storage_constraints(entry):
+    """检查 type-library.sql 在单条目上的唯一键与 CHECK 约束（违反时报 STORAGE_CONFLICT）。"""
+    seen_pid, seen_pname = set(), set()
+    for p in entry.get("params", []):
+        if p["identifier"] in seen_pid or p["name"] in seen_pname:
+            raise M.Bad("STORAGE_CONFLICT")
+        seen_pid.add(p["identifier"])
+        seen_pname.add(p["name"])
+    seen_fid, seen_fname = set(), set()
+    for f in entry["fields"]:
+        if f["identifier"] in seen_fid or f["name"] in seen_fname:
+            raise M.Bad("STORAGE_CONFLICT")
+        seen_fid.add(f["identifier"])
+        seen_fname.add(f["name"])
+        ls = f.get("list_spec")
+        if ls and "max_items" in ls and (ls["max_items"] < ls["min_items"] or ls["max_items"] < 1):
+            raise M.Bad("STORAGE_CONFLICT")
+        seen_arg = set()
+        for a in f.get("arguments", []):
+            if a["param"] in seen_arg:
+                raise M.Bad("STORAGE_CONFLICT")
+            seen_arg.add(a["param"])
+
+
 def validate_finalized_entry(d, require_upgrade_reason):
     """按四步顺序检查已定稿版本条目的格式；通过后返回补齐默认 upgrade_reason 的字典。"""
     req = ["identifier", "version", "name", "sentence", "fields"]
@@ -56,14 +135,21 @@ def validate_finalized_entry(d, require_upgrade_reason):
     reason = d.get("upgrade_reason", "自身修改")
     M.one_of(reason, {"自身修改", "级联"})
     M.need((reason == "级联") == ("causes" in d), "FORMAT_STRUCTURE_INVALID")
+    k = M.type_name(d["identifier"])
+    M.need(k["kind"] == "static" and "version" not in k, "FORMAT_VALUE_INVALID")
     ver = d["version"]
     M.need(isinstance(ver, int) and not isinstance(ver, bool) and ver >= 1, "FORMAT_VALUE_INVALID")
-    if "deprecated" in d:
-        M.need(d["deprecated"] is True, "FORMAT_VALUE_INVALID")
     if "causes" in d:
+        seen_cause_types = set()
         for c in d["causes"]:
             r = L.type_ref(c) if isinstance(c, str) else {"error": 1}
             M.need("ok" in r and r["ok"]["kind"] == "static" and "version" in r["ok"], "FORMAT_VALUE_INVALID")
+            cname, cver = r["ok"]["name"], r["ok"]["version"]
+            M.need(cname not in seen_cause_types and not (cname == d["identifier"] and cver == ver),
+                   "FORMAT_VALUE_INVALID")
+            seen_cause_types.add(cname)
+    if "deprecated" in d:
+        M.need(d["deprecated"] is True, "FORMAT_VALUE_INVALID")
     # 复用模型层对类型条目其余字段的检查
     pure = {k: v for k, v in d.items() if k not in FINALIZED_META_KEYS}
     M.check_type_entry(pure, False)
@@ -117,7 +203,7 @@ def _store_literals_db(conn, text, is_expr, **owner):
                type_version_ref_id=vid, type_def_ref_id=tid, **owner)
 
 
-def _store_children_db(conn, vid, t):
+def _store_children_db(conn, vid, version_type_id, t):
     params = {}
     for i, p in enumerate(t.get("params", []), 1):
         kind, tv, td, _ = _resolve_type_db(conn, p["type"])
@@ -125,7 +211,11 @@ def _store_children_db(conn, vid, t):
             conn, "type_param", version_id=vid, seq=i, identifier=p["identifier"],
             name=p["name"], quantity=RT.QUANTITY[p["quantity"]], type_ref_kind=kind,
             type_version_ref_id=tv, type_def_ref_id=td)
+    all_field_ids = {g["identifier"] for g in t["fields"]}
     fields = {}
+    field_row_ids = []
+    deferred_field_refs = []
+    # 第一遍：先按 seq 存入全部字段行；若 ref_target 指向排在后面的字段或自身，先以占位外键落表，紧接着第二遍补 ref_field_id
     for i, f in enumerate(t["fields"], 1):
         cols = dict(version_id=vid, seq=i, identifier=f["identifier"], name=f["name"],
                     quantity=RT.QUANTITY[f["quantity"]], description=f.get("description"))
@@ -134,21 +224,35 @@ def _store_children_db(conn, vid, t):
             cols.update(min_items=ls["min_items"], max_items=ls.get("max_items"))
         if "ref_target" in f:
             rt = f["ref_target"]
-            cols.update(value_mode="REF")
             if rt.startswith("$"):
                 if rt[1:] not in params:
                     raise M.Bad("REFERENCE_UNRESOLVED")
-                cols.update(ref_param_id=params[rt[1:]])
+                cols.update(value_mode="REF", ref_param_id=params[rt[1:]])
+                fid = RT.ins(conn, "type_field", **cols)
             else:
-                if rt not in fields:
+                if rt not in all_field_ids:
                     raise M.Bad("REFERENCE_UNRESOLVED")
-                cols.update(ref_field_id=fields[rt])
+                if rt in fields:
+                    cols.update(value_mode="REF", ref_field_id=fields[rt])
+                    fid = RT.ins(conn, "type_field", **cols)
+                else:
+                    cols.update(value_mode="TYPE", type_ref_kind="DRAFT", type_def_ref_id=version_type_id)
+                    fid = RT.ins(conn, "type_field", **cols)
+                    deferred_field_refs.append((fid, rt))
         else:
             kind, tv, td, path = _resolve_type_db(conn, f["type"])
             cols.update(value_mode="TYPE", type_ref_kind=kind, type_version_ref_id=tv,
                         type_def_ref_id=td, type_path=path)
-        fid = RT.ins(conn, "type_field", **cols)
+            fid = RT.ins(conn, "type_field", **cols)
         fields[f["identifier"]] = fid
+        field_row_ids.append((fid, f))
+    for fid, rt in deferred_field_refs:
+        conn.execute(
+            "UPDATE type_field SET value_mode = 'REF', type_ref_kind = NULL, type_def_ref_id = NULL, "
+            "ref_field_id = ? WHERE id = ?",
+            (fields[rt], fid),
+        )
+    for fid, f in field_row_ids:
         for j, a in enumerate(f.get("arguments", []), 1):
             aid = RT.ins(conn, "type_field_arg", field_id=fid, seq=j, param_identifier=a["param"],
                          value_text=a["value"])
@@ -178,18 +282,14 @@ def store_finalized_db(conn, entry):
     vid = RT.ins(
         conn, "type_version", type_id=tid, status="FINAL", version_no=ver, unversioned_marker=None,
         category="COMPOSITE", design_id=None, package_seq=None, name=entry["name"],
-        description=entry.get("description"), sentence=entry["sentence"], language_version="9.12",
+        description=entry.get("description"), sentence=entry["sentence"], language_version="9.13",
         upgrade_reason=reason_code, deprecated=1 if entry.get("deprecated") else 0,
-        finalized_at="2026-12-10 00:00:00")
+        finalized_at="2026-12-11 00:00:00")
     if reason_code == "CASCADE":
-        seen_causes = set()
         for seq, cause_text in enumerate(entry["causes"], 1):
             _, cvid, _, _ = _resolve_type_db(conn, cause_text)
-            if cvid == vid or cvid in seen_causes:
-                raise M.Bad("FORMAT_VALUE_INVALID")
-            seen_causes.add(cvid)
             RT.ins(conn, "type_version_cause", version_id=vid, seq=seq, cause_version_id=cvid)
-    _store_children_db(conn, vid, entry)
+    _store_children_db(conn, vid, tid, entry)
     return vid
 
 
@@ -211,9 +311,9 @@ def store_design_db(conn, pkg):
                 language_version=pkg["language_version"])
         except sqlite3.IntegrityError:
             raise M.Bad("STORAGE_CONFLICT")
-        vids.append(vid)
-    for vid, t in zip(vids, pkg["types"]):
-        _store_children_db(conn, vid, t)
+        vids.append((vid, tid))
+    for (vid, tid), t in zip(vids, pkg["types"]):
+        _store_children_db(conn, vid, tid, t)
     return did
 
 
@@ -251,6 +351,31 @@ def input_text(inp):
     return json.dumps(inp["finalized"], ensure_ascii=False, indent=2) + "\n"
 
 
+def _precheck_finalized_and_pkg(validated_fin, pkg_types, builtin_names):
+    """严格按“引用（REFERENCE_UNRESOLVED）→ 库表约束（STORAGE_CONFLICT）”顺序预检。"""
+    fin_keys = set()
+    for ve in validated_fin:
+        if ve["upgrade_reason"] == "级联":
+            for c in ve["causes"]:
+                cname, cver = c.split("@")[0], int(c.split("@")[1])
+                if (cname, cver) not in fin_keys:
+                    raise M.Bad("REFERENCE_UNRESOLVED")
+        check_entry_refs(ve, builtin_names, fin_keys)
+        fin_keys.add((ve["identifier"], ve["version"]))
+    for t in pkg_types:
+        check_entry_refs(t, builtin_names, fin_keys)
+
+    seen_fin = set()
+    for ve in validated_fin:
+        key = (ve["identifier"], ve["version"])
+        if key in seen_fin:
+            raise M.Bad("STORAGE_CONFLICT")
+        seen_fin.add(key)
+        check_entry_storage_constraints(ve)
+    for t in pkg_types:
+        check_entry_storage_constraints(t)
+
+
 def db_roundtrip(inp):
     try:
         has_pkg = any(k in inp for k in ("sample", "package", "text"))
@@ -258,16 +383,23 @@ def db_roundtrip(inp):
             pkg = M.parse(M.input_text(inp))
             M.read(pkg)
             if pkg["package"] == "内置":
+                b_names = {v["identifier"] for v in pkg["value_types"]} | {t["identifier"] for t in pkg["types"]}
+                for t in pkg["types"]:
+                    check_entry_refs(t, b_names, set(), allow_unversioned_static=False)
+                for t in pkg["types"]:
+                    check_entry_storage_constraints(t)
                 conn = RT.open_db(DDL_PATH)
                 RT.store_builtin(conn, pkg)
                 out_pkg = RT.load_builtin(conn)
                 return {"ok": {"text": RT.text(out_pkg)}}
-            conn = _open_with_builtin()
+            validated_fin = []
             if "finalized" in inp:
                 M.need(isinstance(inp["finalized"], list) and len(inp["finalized"]) > 0, "FORMAT_STRUCTURE_INVALID")
-                for e in inp["finalized"]:
-                    ve = validate_finalized_entry(e, require_upgrade_reason=False)
-                    store_finalized_db(conn, ve)
+                validated_fin = [validate_finalized_entry(e, require_upgrade_reason=False) for e in inp["finalized"]]
+            _precheck_finalized_and_pkg(validated_fin, pkg["types"], load_builtin_names())
+            conn = _open_with_builtin()
+            for ve in validated_fin:
+                store_finalized_db(conn, ve)
             did = store_design_db(conn, pkg)
             out_pkg = RT.load_design(conn, did)
             return {"ok": {"text": RT.text(out_pkg)}}
@@ -275,12 +407,15 @@ def db_roundtrip(inp):
         fin = inp["finalized"]
         M.need(isinstance(fin, list) and len(fin) > 0, "FORMAT_STRUCTURE_INVALID")
         validated = [validate_finalized_entry(e, require_upgrade_reason=True) for e in fin]
+        _precheck_finalized_and_pkg(validated, [], load_builtin_names())
         conn = _open_with_builtin()
         vids = [store_finalized_db(conn, e) for e in validated]
         restored = [load_finalized_db(conn, vid) for vid in vids]
         return {"ok": {"text": json.dumps(restored, ensure_ascii=False, indent=2) + "\n"}}
     except M.Bad as b:
         return {"error": b.code}
+    except sqlite3.IntegrityError:
+        return {"error": "STORAGE_CONFLICT"}
 
 
 def db_lookup(inp):

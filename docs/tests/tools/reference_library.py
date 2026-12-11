@@ -28,60 +28,15 @@ class CaseStateError(Exception):
     """用例给的前置状态本身不合规（不是被测操作的错误码）。"""
 
 
-def _load_builtin_names():
-    with open(os.path.join(M.SAMPLES_DIR, "builtin.json"), encoding="utf-8") as fh:
-        pkg = json.load(fh)
-    names = {v["identifier"] for v in pkg["value_types"]}
-    names |= {t["identifier"] for t in pkg["types"]}
-    return names
-
-
-def _check_entry_refs(entry, builtin_names, finalized_keys):
-    """检查草稿或版本条目中库表存不下的引用；不带版本的静态类型一律放行。"""
-    param_ids = set()
-    for p in entry.get("params", []):
-        _check_type_ref_resolvable(p["type"], builtin_names, finalized_keys)
-        param_ids.add(p["identifier"])
-    field_ids = set()
-    for f in entry["fields"]:
-        if "ref_target" in f:
-            rt = f["ref_target"]
-            if rt.startswith("$"):
-                if rt[1:] not in param_ids:
-                    raise M.Bad("REFERENCE_UNRESOLVED")
-            else:
-                if rt not in field_ids:
-                    raise M.Bad("REFERENCE_UNRESOLVED")
-        else:
-            _check_type_ref_resolvable(f["type"], builtin_names, finalized_keys)
-        field_ids.add(f["identifier"])
-        for a in f.get("arguments", []):
-            for lit in RT.extract_type_literals(a["value"], False):
-                _check_type_ref_resolvable(lit, builtin_names, finalized_keys)
-        for c in f.get("field_checks", []):
-            if c["form"] == "表达式":
-                for lit in RT.extract_type_literals(c["content"], True):
-                    _check_type_ref_resolvable(lit, builtin_names, finalized_keys)
-    for c in entry.get("type_checks", []):
-        if c["form"] == "表达式":
-            for lit in RT.extract_type_literals(c["content"], True):
-                _check_type_ref_resolvable(lit, builtin_names, finalized_keys)
-
-
-def _check_type_ref_resolvable(text, builtin_names, finalized_keys):
-    if text.startswith("{"):
-        return
-    r = L.type_ref(text)
-    if "error" in r:
-        raise M.Bad("FORMAT_VALUE_INVALID")
-    t = r["ok"]
-    if t["kind"] == "builtin":
-        if t["name"] not in builtin_names:
-            raise M.Bad("REFERENCE_UNRESOLVED")
-    elif "version" in t:
-        if (t["name"], t["version"]) not in finalized_keys:
-            raise M.Bad("REFERENCE_UNRESOLVED")
-    # 不带版本的静态类型一律放行
+def _check_draft_entry_format(entry):
+    """草稿 entry 先过四步格式检查的第 1–3 步；第 4 步查 identifier 取值时若为内置类型报 TYPE_BUILTIN（V10）。"""
+    M.obj(entry, ["identifier", "name", "sentence", "fields"], ["description", "params", "type_checks"],
+          containers={"params": list, "fields": list, "type_checks": list})
+    k = M.type_name(entry["identifier"])
+    M.need("version" not in k and k["kind"] != "dynamic", "FORMAT_VALUE_INVALID")
+    if k["kind"] == "builtin":
+        raise M.Bad("TYPE_BUILTIN")
+    M.check_type_entry(entry, False)
 
 
 def _static_deps_of_entry(entry):
@@ -141,7 +96,7 @@ def _rewrite_entry_versions(entry, version_map):
 
 
 def _topo_sort(nodes, dep_map):
-    """自下而上拓扑排序；同一批依赖已就绪的结点按全名字典序排列。"""
+    """自下而上拓扑排序；同一批依赖已就绪的结点按全名字典序排列。定稿前已由 S3 保证无环。"""
     node_set = set(nodes)
     deps = {u: {v for v in dep_map.get(u, set()) if v in node_set and v != u} for u in node_set}
     done = set()
@@ -149,8 +104,7 @@ def _topo_sort(nodes, dep_map):
     while len(order) < len(node_set):
         ready = sorted(u for u in node_set - done if deps[u] <= done)
         if not ready:
-            # 仅在纯类型字面量互引的退化情形下按字典序打破平局
-            ready = [min(node_set - done)]
+            raise RuntimeError(f"拓扑排序遇到环（应由 S3 拒绝）：{sorted(node_set - done)}")
         nxt = ready[0]
         order.append(nxt)
         done.add(nxt)
@@ -159,10 +113,17 @@ def _topo_sort(nodes, dep_map):
 
 class Library:
     def __init__(self, state=None):
-        self.builtin_names = _load_builtin_names()
+        self.builtin_names = DB.load_builtin_names()
         self.finalized = []  # [canon_finalized_entry, ...]
         self.designs = []    # [OrderedDict(name, description?, status, types, cascade_causes), ...]
+        self.registered_type_defs = set(self.builtin_names)  # 模拟库表 type_def（不带版本引用自动登记后保留）
         self._load_state(state)
+
+    def _register_entry_type_defs(self, entry):
+        self.registered_type_defs.add(entry["identifier"])
+        for name, ver in _static_deps_of_entry(entry):
+            if ver is None:
+                self.registered_type_defs.add(name)
 
     def _finalized_keys(self):
         return {(e["identifier"], e["version"]) for e in self.finalized}
@@ -213,9 +174,11 @@ class Library:
         for e in validated_fin:
             pure = {k: v for k, v in e.items() if k not in DB.FINALIZED_META_KEYS}
             try:
-                _check_entry_refs(pure, self.builtin_names, fin_keys)
+                DB.check_entry_refs(pure, self.builtin_names, fin_keys, allow_unversioned_static=False)
+                DB.check_entry_storage_constraints(pure)
             except M.Bad as b:
-                raise CaseStateError(f"state.finalized 引用不存在：{e['identifier']}@{e['version']} ({b.code})")
+                raise CaseStateError(f"state.finalized 条目引用或约束不合法：{e['identifier']}@{e['version']} ({b.code})")
+            self._register_entry_type_defs(pure)
             if e["upgrade_reason"] == "级联":
                 seen_cause_types = set()
                 for c in e["causes"]:
@@ -256,16 +219,21 @@ class Library:
             for t in rd.get("types", []):
                 try:
                     M.check_type_entry(t, False)
-                    _check_entry_refs(t, self.builtin_names, fin_keys)
+                    DB.check_entry_refs(t, self.builtin_names, fin_keys)
+                    DB.check_entry_storage_constraints(t)
                 except M.Bad as b:
                     raise CaseStateError(f"state.designs 草稿不合法：{rd['name']} ({b.code})")
                 if t["identifier"] in seen_draft_types:
                     raise CaseStateError(f"state.designs 同一类型存在两份草稿：{t['identifier']}")
                 seen_draft_types.add(t["identifier"])
-                types_list.append(convert.canon_type(copy.deepcopy(t)))
+                canon_t = convert.canon_type(copy.deepcopy(t))
+                types_list.append(canon_t)
+                self._register_entry_type_defs(canon_t)
             draft_ids_in_d = {t["identifier"] for t in types_list}
             cc_out = OrderedDict()
             if "cascade_causes" in rd:
+                if not rd["name"].startswith(RESERVED_PREFIX):
+                    raise CaseStateError(f"非级联设计不能带 cascade_causes：{rd['name']}")
                 cc = rd["cascade_causes"]
                 if not isinstance(cc, dict) or not cc:
                     raise CaseStateError(f"cascade_causes 必须是非空对象：{rd['name']}")
@@ -362,8 +330,8 @@ class Library:
     def create_draft(self, inp):
         body = {k: v for k, v in inp.items() if k != "state"}
         M.obj(body, ["design"], [], ["identifier", "entry"], containers={"entry": dict})
-        M.need(isinstance(body["design"], str), "FORMAT_VALUE_INVALID")
         M.need(("identifier" in body) != ("entry" in body), "FORMAT_STRUCTURE_INVALID")
+        M.need(isinstance(body["design"], str), "FORMAT_VALUE_INVALID")
         d = self._find_design(body["design"])
         if "identifier" in body:
             ident = body["identifier"]
@@ -386,13 +354,10 @@ class Library:
             base_pure = {k: v for k, v in latest[ident].items() if k not in DB.FINALIZED_META_KEYS}
             canon = convert.canon_type(copy.deepcopy(base_pure))
             d["types"].append(canon)
+            self._register_entry_type_defs(canon)
             return {"ok": {"design": d["name"], "entry": copy.deepcopy(canon)}}
         entry = body["entry"]
-        if isinstance(entry.get("identifier"), str):
-            r = L.type_ref(entry["identifier"])
-            if "ok" in r and r["ok"]["kind"] == "builtin":
-                return {"error": "TYPE_BUILTIN"}
-        M.check_type_entry(entry, False)
+        _check_draft_entry_format(entry)
         ident = entry["identifier"]
         if d is None:
             return {"error": "DESIGN_NOT_FOUND"}
@@ -400,11 +365,14 @@ class Library:
             return {"error": "DESIGN_NOT_OPEN"}
         if ident in self._all_open_draft_owners():
             return {"error": "DRAFT_ALREADY_EXISTS"}
+        # 以“有没有已定稿版本”区分已有类型和新类型；只有 type_def 而无定稿版本时直接复用（B-R3）
         if ident in self._latest_map():
             return {"error": "TYPE_ALREADY_EXISTS"}
-        _check_entry_refs(entry, self.builtin_names, self._finalized_keys())
+        DB.check_entry_refs(entry, self.builtin_names, self._finalized_keys())
+        DB.check_entry_storage_constraints(entry)
         canon = convert.canon_type(copy.deepcopy(entry))
         d["types"].append(canon)
+        self._register_entry_type_defs(canon)
         return {"ok": {"design": d["name"], "entry": copy.deepcopy(canon)}}
 
     def save_draft(self, inp):
@@ -412,11 +380,7 @@ class Library:
         M.obj(body, ["design", "entry"], [], containers={"entry": dict})
         M.need(isinstance(body["design"], str), "FORMAT_VALUE_INVALID")
         entry = body["entry"]
-        if isinstance(entry.get("identifier"), str):
-            r = L.type_ref(entry["identifier"])
-            if "ok" in r and r["ok"]["kind"] == "builtin":
-                return {"error": "TYPE_BUILTIN"}
-        M.check_type_entry(entry, False)
+        _check_draft_entry_format(entry)
         d = self._find_design(body["design"])
         if d is None:
             return {"error": "DESIGN_NOT_FOUND"}
@@ -426,9 +390,11 @@ class Library:
         idx = next((i for i, t in enumerate(d["types"]) if t["identifier"] == ident), None)
         if idx is None:
             return {"error": "DRAFT_NOT_FOUND"}
-        _check_entry_refs(entry, self.builtin_names, self._finalized_keys())
+        DB.check_entry_refs(entry, self.builtin_names, self._finalized_keys())
+        DB.check_entry_storage_constraints(entry)
         canon = convert.canon_type(copy.deepcopy(entry))
         d["types"][idx] = canon
+        self._register_entry_type_defs(canon)
         return {"ok": {"design": d["name"], "entry": copy.deepcopy(canon)}}
 
     def delete_draft(self, inp):
@@ -466,7 +432,7 @@ class Library:
         # 1. 对本设计内的全部草稿跑静态检查（含 V3、V6）
         pkg = {
             "format": "baton-types/2",
-            "language_version": "9.12",
+            "language_version": "9.13",
             "package": "设计",
             "design": {"name": d["name"]},
             "types": copy.deepcopy(d["types"]),
@@ -521,13 +487,13 @@ class Library:
 
     def _run_cascade(self, newly_finalized_ids, trigger_design_name):
         latest = self._latest_map()
-        # 每个已定稿类型的最新版本直接依赖的静态类型全名集合
+        # 每个已定稿类型按它最新定稿版本中 V2 记下的下层类型（不按版本号回追历史版本）确定直接依赖
         direct_deps = {
             ident: {name for name, _ in _static_deps_of_entry(entry)}
             for ident, entry in latest.items()
         }
 
-        # 范围：设计之外，直接或间接用到本次定稿类型的已定稿类型
+        # 范围：直接或间接用到本次新定稿类型的已定稿类型（包括本设计刚定稿的类型）
         def uses_new(u, visiting=None):
             if visiting is None:
                 visiting = set()
@@ -537,11 +503,11 @@ class Library:
             for dep in direct_deps.get(u, ()):
                 if dep in newly_finalized_ids:
                     return True
-                if dep in latest and dep not in newly_finalized_ids and uses_new(dep, visiting):
+                if dep in latest and uses_new(dep, visiting):
                     return True
             return False
 
-        scope = {ident for ident in latest if ident not in newly_finalized_ids and uses_new(ident)}
+        scope = {ident for ident in latest if uses_new(ident)}
         if not scope:
             return [], None
 
@@ -553,17 +519,25 @@ class Library:
         cascade_causes = OrderedDict()
 
         for u in order:
-            # 3a. U 在任何设计里已有草稿 → 已有草稿
+            # 3.1 本设计刚定稿的类型，若最新定稿版本中没有低于最新的版本号，不处理、不列入结果
+            if u in newly_finalized_ids:
+                has_outdated = any(
+                    dep_ver is not None and dep_name in latest and dep_ver < latest[dep_name]["version"]
+                    for dep_name, dep_ver in _static_deps_of_entry(latest[u])
+                )
+                if not has_outdated:
+                    continue
+            # 3.2 U 在任何设计里已有草稿 → 已有草稿
             if u in open_draft_owners:
                 outcomes[u] = "已有草稿"
                 cascade_results.append(OrderedDict([("identifier", u), ("result", "已有草稿")]))
                 continue
-            # 3b. U 直接用到的下层中，有本次级联结果为“已有草稿”“检查不通过”“等待”的 → 等待
+            # 3.3 U 直接用到的下层中，有本次级联结果为“已有草稿”“检查不通过”“等待”的 → 等待
             if any(outcomes.get(dep) in ("已有草稿", "检查不通过", "等待") for dep in direct_deps.get(u, ())):
                 outcomes[u] = "等待"
                 cascade_results.append(OrderedDict([("identifier", u), ("result", "等待")]))
                 continue
-            # 3c. 以 U 最新定稿版本为底稿，替换所有低于下层最新定稿版本的版本号
+            # 3.4 以 U 最新定稿版本为底稿，替换所有低于下层最新定稿版本的版本号
             base = latest[u]
             base_pure = {k: v for k, v in base.items() if k not in DB.FINALIZED_META_KEYS}
             replace_map = {}
@@ -577,7 +551,7 @@ class Library:
             cand = _rewrite_entry_versions(base_pure, replace_map)
             chk_pkg = {
                 "format": "baton-types/2",
-                "language_version": "9.12",
+                "language_version": "9.13",
                 "package": "设计",
                 "design": {"name": "级联检查"},
                 "types": [copy.deepcopy(cand)],
@@ -701,73 +675,140 @@ def execute_with_state(capability, inp):
     return res, before, after
 
 
+def _canon_design_snapshot(d):
+    item = OrderedDict()
+    item["name"] = d["name"]
+    if d.get("description") is not None:
+        item["description"] = d["description"]
+    item["status"] = d["status"]
+    if d["status"] == "进行中" and d.get("types"):
+        item["types"] = [convert.canon_type(copy.deepcopy(t)) for t in d["types"]]
+    if d["status"] == "进行中" and d.get("cascade_causes"):
+        item["cascade_causes"] = OrderedDict((k, list(v)) for k, v in d["cascade_causes"].items())
+    return item
+
+
 def verify_post_state(capability, inp, res, before, after):
-    """核对执行后的类型库状态与返回结果一致（README 三、6 比较规则）。返回不一致说明或 None。"""
+    """由执行前状态和返回结果机械构造完整的期望后状态，直接与执行后状态整体比较（README 三、6）。"""
     if capability == "library.preview" or "error" in res:
         return None if before == after else "预演或报错后类型库状态发生了变化"
     ok = res["ok"]
-    if capability in ("library.finalize",) and not ok["finalized"]:
+    if capability == "library.finalize" and not ok["finalized"]:
         return None if before == after else "定稿未通过时类型库状态发生了变化（违反全有或全无）"
 
-    fin_by_key = {(e["identifier"], e["version"]): e for e in after["finalized"]}
-    designs_by_name = {d["name"]: d for d in after["designs"]}
+    expected = copy.deepcopy(before)
+    exp_fin = expected["finalized"]
+    exp_designs = expected["designs"]
 
     if capability == "library.create_design":
-        d = designs_by_name.get(ok["design"]["name"])
-        if d != ok["design"] or after["finalized"] != before["finalized"]:
-            return "新建设计后的状态与返回结果不一致"
+        exp_designs.append(_canon_design_snapshot(ok["design"]))
     elif capability == "library.abandon_design":
-        d = designs_by_name.get(ok["design"])
-        if not d or d["status"] != "已放弃" or "types" in d or "cascade_causes" in d:
-            return "放弃设计后的状态与返回结果不一致"
-    elif capability in ("library.create_draft", "library.save_draft"):
-        d = designs_by_name.get(ok["design"])
-        t = next((x for x in d.get("types", []) if x["identifier"] == ok["entry"]["identifier"]), None) if d else None
-        if t != ok["entry"] or after["finalized"] != before["finalized"]:
-            return "草稿写入后的状态与返回结果不一致"
+        for i, d in enumerate(exp_designs):
+            if d["name"] == ok["design"]:
+                exp_designs[i] = _canon_design_snapshot({
+                    "name": d["name"],
+                    "description": d.get("description"),
+                    "status": "已放弃",
+                })
+                break
+        else:
+            return "放弃的设计在原状态中不存在"
+    elif capability == "library.create_draft":
+        for i, d in enumerate(exp_designs):
+            if d["name"] == ok["design"]:
+                types = list(d.get("types", [])) + [convert.canon_type(copy.deepcopy(ok["entry"]))]
+                exp_designs[i] = _canon_design_snapshot({
+                    "name": d["name"],
+                    "description": d.get("description"),
+                    "status": d["status"],
+                    "types": types,
+                    "cascade_causes": d.get("cascade_causes"),
+                })
+                break
+        else:
+            return "新建草稿的目标设计不存在"
+    elif capability == "library.save_draft":
+        for i, d in enumerate(exp_designs):
+            if d["name"] == ok["design"]:
+                types = [
+                    convert.canon_type(copy.deepcopy(ok["entry"]))
+                    if x["identifier"] == ok["entry"]["identifier"] else x
+                    for x in d.get("types", [])
+                ]
+                exp_designs[i] = _canon_design_snapshot({
+                    "name": d["name"],
+                    "description": d.get("description"),
+                    "status": d["status"],
+                    "types": types,
+                    "cascade_causes": d.get("cascade_causes"),
+                })
+                break
+        else:
+            return "保存草稿的目标设计不存在"
     elif capability == "library.delete_draft":
-        d = designs_by_name.get(ok["design"])
-        if not d or any(x["identifier"] == ok["deleted"] for x in d.get("types", [])):
-            return "删除草稿后的状态中仍存在该草稿"
+        for i, d in enumerate(exp_designs):
+            if d["name"] == ok["design"]:
+                types = [x for x in d.get("types", []) if x["identifier"] != ok["deleted"]]
+                cc = OrderedDict((k, list(v)) for k, v in d.get("cascade_causes", {}).items() if k != ok["deleted"])
+                exp_designs[i] = _canon_design_snapshot({
+                    "name": d["name"],
+                    "description": d.get("description"),
+                    "status": d["status"],
+                    "types": types,
+                    "cascade_causes": cc,
+                })
+                break
+        else:
+            return "删除草稿的目标设计不存在"
     elif capability == "library.deprecate":
         name, ver = ok["name"].split("@")[0], int(ok["name"].split("@")[1])
-        e = fin_by_key.get((name, ver))
-        if not e or e.get("deprecated") is not True:
-            return "标为不再推荐后的状态未更新 deprecated"
+        for i, e in enumerate(exp_fin):
+            if e["identifier"] == name and e["version"] == ver:
+                updated = dict(e)
+                updated["deprecated"] = True
+                exp_fin[i] = DB.canon_finalized_entry(updated)
+                break
+        else:
+            return "标为不再推荐的版本在原状态中不存在"
     elif capability == "library.finalize":
-        d = designs_by_name.get(inp["design"])
-        if not d or d["status"] != "已定稿" or "types" in d or "cascade_causes" in d:
-            return "定稿后原设计状态未变为已定稿或残留草稿"
+        for i, d in enumerate(exp_designs):
+            if d["name"] == inp["design"]:
+                exp_designs[i] = _canon_design_snapshot({
+                    "name": d["name"],
+                    "description": d.get("description"),
+                    "status": "已定稿",
+                })
+                break
+        else:
+            return "定稿的目标设计在原状态中不存在"
         for v in ok["versions"]:
-            if fin_by_key.get((v["identifier"], v["version"])) != v:
-                return f"versions 中的 {v['identifier']}@{v['version']} 与状态中的新版本不一致"
+            exp_fin.append(DB.canon_finalized_entry(copy.deepcopy(v)))
         failed_items = []
         for c in ok["cascade"]:
             if c["result"] == "已升级":
-                expected_ver = dict(c["entry"])
-                expected_ver["version"] = c["version"]
-                expected_ver["upgrade_reason"] = c["upgrade_reason"]
-                expected_ver["causes"] = c["causes"]
+                ver_entry = dict(c["entry"])
+                ver_entry["version"] = c["version"]
+                ver_entry["upgrade_reason"] = c["upgrade_reason"]
+                ver_entry["causes"] = list(c["causes"])
                 if c.get("deprecated"):
-                    expected_ver["deprecated"] = True
-                expected_ver = DB.canon_finalized_entry(expected_ver)
-                if fin_by_key.get((c["identifier"], c["version"])) != expected_ver:
-                    return f"cascade 已升级的 {c['identifier']}@{c['version']} 与状态中的新版本不一致"
+                    ver_entry["deprecated"] = True
+                exp_fin.append(DB.canon_finalized_entry(ver_entry))
             elif c["result"] == "检查不通过":
                 failed_items.append(c)
         if failed_items:
-            cd_name = ok.get("cascade_design")
-            cd = designs_by_name.get(cd_name)
-            if not cd or cd["status"] != "进行中":
-                return "存在检查不通过的上层但未在状态中创建进行中的级联设计"
-            if cd.get("types") != [x["entry"] for x in failed_items]:
-                return "级联设计中的草稿与 cascade 检查不通过的条目不一致"
-            expected_cc = OrderedDict((x["identifier"], x["causes"]) for x in failed_items)
-            if cd.get("cascade_causes") != expected_cc:
-                return "级联设计中的 cascade_causes 与返回结果不一致"
-        else:
-            if "cascade_design" in ok or len(after["designs"]) != len(before["designs"]):
-                return "没有检查不通过的上层却新建了级联设计"
+            if "cascade_design" not in ok:
+                return "存在检查不通过的上层但返回结果缺少 cascade_design"
+            exp_designs.append(_canon_design_snapshot({
+                "name": ok["cascade_design"],
+                "status": "进行中",
+                "types": [x["entry"] for x in failed_items],
+                "cascade_causes": OrderedDict((x["identifier"], list(x["causes"])) for x in failed_items),
+            }))
+        elif "cascade_design" in ok:
+            return "没有检查不通过的上层但返回结果多出了 cascade_design"
+
+    if after != expected:
+        return "执行后从类型库读出的完整状态与机械构造的期望后状态不一致"
     return None
 
 

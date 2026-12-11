@@ -2,7 +2,7 @@
   "format": "baton-cases/1",
   "group": "TC-DB",
   "title": "存储往返与查找",
-  "spec_version": "9.12",
+  "spec_version": "9.13",
   "matrix": [
     {
       "row": "SAMPLE",
@@ -59,7 +59,9 @@
         "校验写法.自然语言",
         "校验写法.表达式",
         "校验.含类型字面量",
-        "定义句.含为空写法片段"
+        "定义句.含为空写法片段",
+        "取值.引用排在后面的字段或自身",
+        "类型.外部已定稿历史旧版本"
       ]
     },
     {
@@ -72,7 +74,8 @@
         "正例.同一类型多个历史版本",
         "正例.级联升级单个原因",
         "正例.级联升级多个原因",
-        "正例.标为不再推荐的版本"
+        "正例.标为不再推荐的版本",
+        "正例.级联升级且标为不再推荐的版本"
       ]
     },
     {
@@ -87,7 +90,18 @@
         "错误.表达式中带版本的类型字面量不存在",
         "错误.级联原因版本不存在",
         "错误.已定稿版本往返缺少upgrade_reason",
-        "错误.同一类型重复存入相同版本号"
+        "错误.同一类型重复存入相同版本号",
+        "边界.引用排在后面的字段或自身照样存入还原",
+        "边界.参数与字段同标识符分属两表照样存入还原",
+        "边界.引号内与自然语言中的类型名不建外键",
+        "错误.字段校验表达式中内置类型字面量不存在",
+        "错误.传参中带版本的类型字面量不存在",
+        "错误.列表项数违反库表约束",
+        "错误.同一类型内字段或参数的标识符或名称重复",
+        "错误.同一字段重复传同一参数",
+        "顺序.引用不存在先于库表约束冲突",
+        "错误.已定稿版本条件键causes与upgrade_reason不匹配",
+        "错误.已定稿版本deprecated或重复下层原因取值非法"
       ]
     },
     {
@@ -110,7 +124,9 @@
         "错误.不存在的内置类型",
         "错误.内置类型带版本号",
         "错误.动态类型写法",
-        "错误.非法类型名"
+        "错误.非法类型名",
+        "正例.传入进行中设计名时仍能查到内置类型与已定稿版本",
+        "错误.仅因引用登记了type_def但无版本和草稿时查不到"
       ]
     }
   ],
@@ -2454,6 +2470,1033 @@
       },
       "expect": {
         "error": "TYPE_INVALID"
+      }
+    },
+    {
+      "id": "TC-DB-034",
+      "capability": "db.roundtrip",
+      "covers": [
+        "STORE_ERR/错误.列表项数违反库表约束"
+      ],
+      "title": "列表字段 max_items 小于 min_items（违反 chk_type_field_quantity）：报 STORAGE_CONFLICT",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.13",
+          "package": "设计",
+          "design": {
+            "name": "列表项数冲突一"
+          },
+          "types": [
+            {
+              "identifier": "def/db/bad_list_range",
+              "name": "坏列表范围",
+              "sentence": "{xs}。",
+              "fields": [
+                {
+                  "identifier": "xs",
+                  "name": "列表",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 3,
+                    "max_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "STORAGE_CONFLICT"
+      }
+    },
+    {
+      "id": "TC-DB-035",
+      "capability": "db.roundtrip",
+      "covers": [
+        "STORE_ERR/错误.列表项数违反库表约束"
+      ],
+      "title": "列表字段 max_items 为 0（违反 chk_type_field_quantity）：报 STORAGE_CONFLICT",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.13",
+          "package": "设计",
+          "design": {
+            "name": "列表项数冲突二"
+          },
+          "types": [
+            {
+              "identifier": "def/db/bad_list_zero",
+              "name": "坏列表零上限",
+              "sentence": "[{xs} | 无]。",
+              "fields": [
+                {
+                  "identifier": "xs",
+                  "name": "列表",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0,
+                    "max_items": 0
+                  },
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "STORAGE_CONFLICT"
+      }
+    },
+    {
+      "id": "TC-DB-036",
+      "capability": "db.roundtrip",
+      "covers": [
+        "STORE_ERR/错误.同一类型内字段或参数的标识符或名称重复"
+      ],
+      "title": "同一类型内两个字段名称重复（违反 uk_type_field_name）：报 STORAGE_CONFLICT",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.13",
+          "package": "设计",
+          "design": {
+            "name": "字段重名冲突"
+          },
+          "types": [
+            {
+              "identifier": "def/db/dup_field_name",
+              "name": "重名字段",
+              "sentence": "{a}，{b}。",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "同名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "一"
+                },
+                {
+                  "identifier": "b",
+                  "name": "同名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "二"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "STORAGE_CONFLICT"
+      }
+    },
+    {
+      "id": "TC-DB-037",
+      "capability": "db.roundtrip",
+      "covers": [
+        "STORE_ERR/错误.同一类型内字段或参数的标识符或名称重复"
+      ],
+      "title": "同一类型内两个字段标识符重复（违反 uk_type_field_identifier）：报 STORAGE_CONFLICT",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.13",
+          "package": "设计",
+          "design": {
+            "name": "字段同标识冲突"
+          },
+          "types": [
+            {
+              "identifier": "def/db/dup_field_id",
+              "name": "重标识字段",
+              "sentence": "{a}。",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "甲",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "一"
+                },
+                {
+                  "identifier": "a",
+                  "name": "乙",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "二"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "STORAGE_CONFLICT"
+      }
+    },
+    {
+      "id": "TC-DB-038",
+      "capability": "db.roundtrip",
+      "covers": [
+        "STORE_ERR/错误.同一类型内字段或参数的标识符或名称重复"
+      ],
+      "title": "同一类型内两个参数名称重复（违反 uk_type_param_name）：报 STORAGE_CONFLICT",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.13",
+          "package": "设计",
+          "design": {
+            "name": "参数重名冲突"
+          },
+          "types": [
+            {
+              "identifier": "def/db/dup_param_name",
+              "name": "重名参数",
+              "params": [
+                {
+                  "identifier": "p1",
+                  "name": "候选",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "p2",
+                  "name": "候选",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                }
+              ],
+              "sentence": "{a}。",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "甲",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "STORAGE_CONFLICT"
+      }
+    },
+    {
+      "id": "TC-DB-039",
+      "capability": "db.roundtrip",
+      "covers": [
+        "STORE_ERR/错误.同一字段重复传同一参数"
+      ],
+      "title": "同一字段对同一 param 传了两次（违反 uk_type_field_arg_param）：报 STORAGE_CONFLICT",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.13",
+          "package": "设计",
+          "design": {
+            "name": "重复传参冲突"
+          },
+          "types": [
+            {
+              "identifier": "def/db/dup_arg",
+              "name": "重复传参",
+              "sentence": "{sub}。",
+              "fields": [
+                {
+                  "identifier": "sub",
+                  "name": "下层",
+                  "quantity": "必填",
+                  "type": "def/db/target_unver",
+                  "arguments": [
+                    {
+                      "param": "p",
+                      "value": "\"甲\""
+                    },
+                    {
+                      "param": "p",
+                      "value": "\"乙\""
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "STORAGE_CONFLICT"
+      }
+    },
+    {
+      "id": "TC-DB-040",
+      "capability": "db.roundtrip",
+      "covers": [
+        "STORE_ERR/边界.参数与字段同标识符分属两表照样存入还原"
+      ],
+      "title": "参数与字段分属两张表，标识符相同时不违反库表唯一键，照样存入并原样还原",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.13",
+          "package": "设计",
+          "design": {
+            "name": "跨表同标识"
+          },
+          "types": [
+            {
+              "identifier": "def/db/param_field_same_id",
+              "name": "跨表同标识",
+              "params": [
+                {
+                  "identifier": "x",
+                  "name": "参数x",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                }
+              ],
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "字段x",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "text_of": "input"
+        }
+      }
+    },
+    {
+      "id": "TC-DB-041",
+      "capability": "db.roundtrip",
+      "covers": [
+        "STORE_ERR/顺序.引用不存在先于库表约束冲突"
+      ],
+      "title": "同时存在不存在的带版本引用与同类型字段重名：按顺序先报 REFERENCE_UNRESOLVED",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.13",
+          "package": "设计",
+          "design": {
+            "name": "检查先后"
+          },
+          "types": [
+            {
+              "identifier": "def/db/order_ref_before_storage",
+              "name": "先后",
+              "sentence": "{a}，{b}。",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "同名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "一"
+                },
+                {
+                  "identifier": "b",
+                  "name": "同名",
+                  "quantity": "必填",
+                  "type": "def/x/missing@1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "REFERENCE_UNRESOLVED"
+      }
+    },
+    {
+      "id": "TC-DB-042",
+      "capability": "db.roundtrip",
+      "covers": [
+        "CONSTRUCT/取值.引用排在后面的字段或自身",
+        "STORE_ERR/边界.引用排在后面的字段或自身照样存入还原"
+      ],
+      "title": "ref_target 指向本类型排在后面的字段或本字段自己：先存字段再补外键，照样存入并原样还原",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.13",
+          "package": "设计",
+          "design": {
+            "name": "后置与自引用往返"
+          },
+          "types": [
+            {
+              "identifier": "def/db/forward_and_self_ref",
+              "name": "后置与自引",
+              "sentence": "{first_ref}，{self_ref}，{later_list}。",
+              "fields": [
+                {
+                  "identifier": "first_ref",
+                  "name": "先引用后置列表",
+                  "quantity": "必填",
+                  "ref_target": "later_list",
+                  "description": "指向排在后面的字段"
+                },
+                {
+                  "identifier": "self_ref",
+                  "name": "自引用",
+                  "quantity": "必填",
+                  "ref_target": "self_ref",
+                  "description": "指向本字段自己"
+                },
+                {
+                  "identifier": "later_list",
+                  "name": "后置列表",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "排在后面的列表"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "text_of": "input"
+        }
+      }
+    },
+    {
+      "id": "TC-DB-043",
+      "capability": "db.lookup",
+      "covers": [
+        "LOOKUP/错误.仅因引用登记了type_def但无版本和草稿时查不到"
+      ],
+      "title": "设计甲的草稿不带版本引用了未建草稿的 def/a/placeholder（已登记 type_def）：在设计甲内查找仍报 TYPE_NOT_FOUND",
+      "input": {
+        "name": "def/a/placeholder",
+        "design": "设计甲",
+        "designs": [
+          {
+            "format": "baton-types/2",
+            "language_version": "9.13",
+            "package": "设计",
+            "design": {
+              "name": "设计甲"
+            },
+            "types": [
+              {
+                "identifier": "def/a/top",
+                "name": "上层",
+                "sentence": "{sub}。",
+                "fields": [
+                  {
+                    "identifier": "sub",
+                    "name": "下层",
+                    "quantity": "必填",
+                    "type": "def/a/placeholder"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "error": "TYPE_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-DB-044",
+      "capability": "db.roundtrip",
+      "covers": [
+        "CONSTRUCT/类型.外部已定稿历史旧版本",
+        "STORE_ERR/边界.引号内与自然语言中的类型名不建外键"
+      ],
+      "title": "库中有 @1 和 @2 时参数与字段外键准确还原 @1；文本引号内和自然语言校验中的 def/x/ghost@9 不提取外键",
+      "input": {
+        "finalized": [
+          {
+            "identifier": "def/x/ext",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "初版",
+            "sentence": "{c}。",
+            "fields": [
+              {
+                "identifier": "c",
+                "name": "编码",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/x/ext",
+            "version": 2,
+            "upgrade_reason": "自身修改",
+            "name": "二版",
+            "sentence": "{c}。",
+            "fields": [
+              {
+                "identifier": "c",
+                "name": "编码",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          }
+        ],
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.13",
+          "package": "设计",
+          "design": {
+            "name": "历史版本与非字面量测试"
+          },
+          "types": [
+            {
+              "identifier": "def/db/use_old",
+              "name": "用旧版",
+              "params": [
+                {
+                  "identifier": "p_old",
+                  "name": "旧参",
+                  "quantity": "必填",
+                  "type": "def/x/ext@1"
+                }
+              ],
+              "sentence": "{old_ext}，{note}。",
+              "fields": [
+                {
+                  "identifier": "old_ext",
+                  "name": "旧外部",
+                  "quantity": "必填",
+                  "type": "def/x/ext@1"
+                },
+                {
+                  "identifier": "note",
+                  "name": "备注",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "备注",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{note} 不等于 \"def/core/money\""
+                    },
+                    {
+                      "scope": "本身",
+                      "form": "自然语言",
+                      "content": "字段说明提及 def/x/ghost@9 与 def/core/money"
+                    }
+                  ]
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{note} 不等于 \"def/x/ghost@9\""
+                },
+                {
+                  "scope": "本身",
+                  "form": "自然语言",
+                  "content": "说明中提到 {$p_old}、def/x/ghost@9 和 def/core/money"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "text_of": "input"
+        }
+      }
+    },
+    {
+      "id": "TC-DB-045",
+      "capability": "db.roundtrip",
+      "covers": [
+        "STORE_ERR/错误.字段校验表达式中内置类型字面量不存在"
+      ],
+      "title": "字段校验表达式句法树中出现不存在的内置类型字面量 def/core/money：报 REFERENCE_UNRESOLVED",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.13",
+          "package": "设计",
+          "design": {
+            "name": "字段校验内置字面量不存在"
+          },
+          "types": [
+            {
+              "identifier": "def/db/bad_fc_lit",
+              "name": "坏字段校验字面量",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{x} 属于 def/core/money"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "REFERENCE_UNRESOLVED"
+      }
+    },
+    {
+      "id": "TC-DB-046",
+      "capability": "db.roundtrip",
+      "covers": [
+        "STORE_ERR/错误.传参中带版本的类型字面量不存在"
+      ],
+      "title": "传参句法树中出现不存在的带版本类型字面量 def/x/missing@1：报 REFERENCE_UNRESOLVED",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.13",
+          "package": "设计",
+          "design": {
+            "name": "传参字面量不存在"
+          },
+          "types": [
+            {
+              "identifier": "def/db/bad_arg_lit",
+              "name": "坏传参字面量",
+              "sentence": "{sub}。",
+              "fields": [
+                {
+                  "identifier": "sub",
+                  "name": "下层",
+                  "quantity": "必填",
+                  "type": "def/db/unver_target",
+                  "arguments": [
+                    {
+                      "param": "p",
+                      "value": "def/x/missing@1"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "REFERENCE_UNRESOLVED"
+      }
+    },
+    {
+      "id": "TC-DB-047",
+      "capability": "db.lookup",
+      "covers": [
+        "LOOKUP/正例.传入进行中设计名时仍能查到内置类型与已定稿版本"
+      ],
+      "title": "传入进行中的 design 名称时查找内置类型 def/core/number，照常查到",
+      "input": {
+        "name": "def/core/number",
+        "design": "设计甲",
+        "designs": [
+          {
+            "format": "baton-types/2",
+            "language_version": "9.13",
+            "package": "设计",
+            "design": {
+              "name": "设计甲"
+            },
+            "types": [
+              {
+                "identifier": "def/a/d",
+                "name": "草稿",
+                "sentence": "{x}。",
+                "fields": [
+                  {
+                    "identifier": "x",
+                    "name": "x名",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "说明"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "status": "内置",
+          "name": "数值"
+        }
+      }
+    },
+    {
+      "id": "TC-DB-048",
+      "capability": "db.lookup",
+      "covers": [
+        "LOOKUP/正例.传入进行中设计名时仍能查到内置类型与已定稿版本"
+      ],
+      "title": "传入进行中的 design 名称时查找已定稿版本 def/a/item@1，照常查到",
+      "input": {
+        "name": "def/a/item@1",
+        "design": "设计甲",
+        "finalized": [
+          {
+            "identifier": "def/a/item",
+            "version": 1,
+            "name": "条目一版",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "x名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          }
+        ],
+        "designs": [
+          {
+            "format": "baton-types/2",
+            "language_version": "9.13",
+            "package": "设计",
+            "design": {
+              "name": "设计甲"
+            },
+            "types": [
+              {
+                "identifier": "def/a/other",
+                "name": "其他草稿",
+                "sentence": "{x}。",
+                "fields": [
+                  {
+                    "identifier": "x",
+                    "name": "x名",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "说明"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "status": "已定稿",
+          "version": 1,
+          "name": "条目一版",
+          "deprecated": false
+        }
+      }
+    },
+    {
+      "id": "TC-DB-049",
+      "capability": "db.roundtrip",
+      "covers": [
+        "FINALIZED/正例.级联升级且标为不再推荐的版本"
+      ],
+      "title": "同时带 upgrade_reason=级联、causes 与 deprecated=true 的已定稿版本存入再还原，键序与内容逐字一致",
+      "input": {
+        "finalized": [
+          {
+            "identifier": "def/db/low",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "底层",
+            "sentence": "{v}。",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "值",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "一版"
+              }
+            ]
+          },
+          {
+            "identifier": "def/db/low",
+            "version": 2,
+            "upgrade_reason": "自身修改",
+            "name": "底层",
+            "sentence": "{v}。",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "值",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "二版"
+              }
+            ]
+          },
+          {
+            "identifier": "def/db/up",
+            "version": 1,
+            "upgrade_reason": "级联",
+            "causes": [
+              "def/db/low@2"
+            ],
+            "deprecated": true,
+            "name": "上层",
+            "sentence": "{l}。",
+            "fields": [
+              {
+                "identifier": "l",
+                "name": "底层",
+                "quantity": "必填",
+                "type": "def/db/low@2"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "text_of": "input"
+        }
+      }
+    },
+    {
+      "id": "TC-DB-050",
+      "capability": "db.roundtrip",
+      "covers": [
+        "STORE_ERR/错误.已定稿版本条件键causes与upgrade_reason不匹配"
+      ],
+      "title": "已定稿版本 upgrade_reason 为级联却未写 causes：报 FORMAT_STRUCTURE_INVALID",
+      "input": {
+        "finalized": [
+          {
+            "identifier": "def/db/no_causes",
+            "version": 1,
+            "upgrade_reason": "级联",
+            "name": "缺原因",
+            "sentence": "{v}。",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "值",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-DB-051",
+      "capability": "db.roundtrip",
+      "covers": [
+        "STORE_ERR/错误.已定稿版本条件键causes与upgrade_reason不匹配"
+      ],
+      "title": "已定稿版本 upgrade_reason 为自身修改却写了 causes：报 FORMAT_STRUCTURE_INVALID",
+      "input": {
+        "finalized": [
+          {
+            "identifier": "def/db/extra_causes",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "causes": [
+              "def/db/low@1"
+            ],
+            "name": "多原因",
+            "sentence": "{v}。",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "值",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-DB-052",
+      "capability": "db.roundtrip",
+      "covers": [
+        "STORE_ERR/错误.已定稿版本deprecated或重复下层原因取值非法"
+      ],
+      "title": "已定稿版本 deprecated 写成 false（未标时应省略）：报 FORMAT_VALUE_INVALID",
+      "input": {
+        "finalized": [
+          {
+            "identifier": "def/db/dep_false",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "deprecated": false,
+            "name": "假弃用",
+            "sentence": "{v}。",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "值",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-DB-053",
+      "capability": "db.roundtrip",
+      "covers": [
+        "STORE_ERR/错误.已定稿版本deprecated或重复下层原因取值非法"
+      ],
+      "title": "已定稿版本 causes 中出现同一类型的两个版本：违反每个下层类型一条，报 FORMAT_VALUE_INVALID",
+      "input": {
+        "finalized": [
+          {
+            "identifier": "def/db/low_a",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "底一",
+            "sentence": "{v}。",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "值",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "一"
+              }
+            ]
+          },
+          {
+            "identifier": "def/db/low_a",
+            "version": 2,
+            "upgrade_reason": "自身修改",
+            "name": "底二",
+            "sentence": "{v}。",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "值",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "二"
+              }
+            ]
+          },
+          {
+            "identifier": "def/db/up_dup_cause",
+            "version": 1,
+            "upgrade_reason": "级联",
+            "causes": [
+              "def/db/low_a@1",
+              "def/db/low_a@2"
+            ],
+            "name": "重复下层类型原因",
+            "sentence": "{l}。",
+            "fields": [
+              {
+                "identifier": "l",
+                "name": "底",
+                "quantity": "必填",
+                "type": "def/db/low_a@2"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-DB-054",
+      "capability": "db.roundtrip",
+      "covers": [
+        "STORE_ERR/错误.引用目标在本类型内不存在"
+      ],
+      "title": "字段 ref_target 指向本类型不存在的参数 $no_such_param：报 REFERENCE_UNRESOLVED",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.13",
+          "package": "设计",
+          "design": {
+            "name": "引用不存在参数"
+          },
+          "types": [
+            {
+              "identifier": "def/db/bad_ref_param",
+              "name": "坏引用参数",
+              "sentence": "{r}。",
+              "fields": [
+                {
+                  "identifier": "r",
+                  "name": "引用",
+                  "quantity": "必填",
+                  "ref_target": "$no_such_param",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "REFERENCE_UNRESOLVED"
       }
     }
   ]

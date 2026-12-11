@@ -2,7 +2,7 @@
   "format": "baton-cases/1",
   "group": "TC-S-ARG",
   "title": "静态检查：传参规则",
-  "spec_version": "9.11",
+  "spec_version": "9.13",
   "matrix": [
     {
       "row": "S7",
@@ -94,7 +94,8 @@
         "错误.定义数据中写作base的子字段",
         "错误.二级引用动态类型列表的项",
         "错误.引用类型列表的项",
-        "错误.传出来源无从核对的动态类型字段"
+        "错误.传出来源无从核对的动态类型字段",
+        "错误.传出引用来源无从核对的动态类型列表的项"
       ]
     },
     {
@@ -10341,6 +10342,114 @@
             {
               "rule": "V3",
               "at": "def/t/parent#boss"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-S-ARG-081",
+      "capability": "check.design",
+      "covers": [
+        "S8/错误.传出引用来源无从核对的动态类型列表的项"
+      ],
+      "title": "引用来源无从核对的动态类型列表（合乎 S9）作为传参值传出：仍按动态类型报 S8",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.13",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/caller",
+              "name": "调用方",
+              "sentence": "{boss}，{items}，{pick}，{call}。",
+              "fields": [
+                {
+                  "identifier": "boss",
+                  "name": "上级",
+                  "quantity": "必填",
+                  "type": "def/t/nope"
+                },
+                {
+                  "identifier": "items",
+                  "name": "条目列表",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "{boss.kind}",
+                  "description": "来源经过类型无法解析字段的动态类型列表"
+                },
+                {
+                  "identifier": "pick",
+                  "name": "选中项",
+                  "quantity": "必填",
+                  "ref_target": "items",
+                  "description": "引用 items 中的一项"
+                },
+                {
+                  "identifier": "call",
+                  "name": "调用下层",
+                  "quantity": "必填",
+                  "type": "def/x/callee@1",
+                  "arguments": [
+                    {
+                      "param": "p",
+                      "value": "{pick}"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "finalized": [
+          {
+            "identifier": "def/x/callee",
+            "version": 1,
+            "name": "被调方",
+            "params": [
+              {
+                "identifier": "p",
+                "name": "参数",
+                "quantity": "必填",
+                "type": "def/core/number"
+              }
+            ],
+            "sentence": "{v}。",
+            "fields": [
+              {
+                "identifier": "v",
+                "name": "值",
+                "quantity": "必填",
+                "type": "def/core/number",
+                "description": "说明"
+              }
+            ],
+            "type_checks": [
+              {
+                "scope": "本身",
+                "form": "表达式",
+                "content": "{$p} 不高于 100"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S8",
+              "at": "def/t/caller#call/传参$p"
+            },
+            {
+              "rule": "V3",
+              "at": "def/t/caller#boss"
             }
           ]
         }

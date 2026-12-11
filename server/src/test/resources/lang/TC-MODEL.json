@@ -2,7 +2,7 @@
   "format": "baton-cases/1",
   "group": "TC-MODEL",
   "title": "定义模型与交换格式",
-  "spec_version": "9.12",
+  "spec_version": "9.13",
   "matrix": [
     {
       "row": "SAMPLE",
@@ -23277,10 +23277,6 @@
           "format": "baton-types/2",
           "language_version": "9.5",
           "package": "设计",
-          "design": {
-            "name": "",
-            "description": "每一种定义构件都出现一次"
-          },
           "types": [
             {
               "identifier": "def/m/main",
@@ -23451,7 +23447,11 @@
                 }
               ]
             }
-          ]
+          ],
+          "design": {
+            "name": "",
+            "description": "每一种定义构件都出现一次"
+          }
         }
       },
       "expect": {
@@ -23585,6 +23585,24 @@
             {
               "identifier": "def/m/part",
               "name": "部件",
+              "fields": [
+                {
+                  "identifier": "part_name",
+                  "name": "名称",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "部件的名称",
+                  "note": "x"
+                },
+                {
+                  "identifier": "label",
+                  "name": "标签",
+                  "quantity": "可选",
+                  "ref_target": "$labels",
+                  "description": "部件的标签"
+                }
+              ],
+              "sentence": "{part_name}[（{label}） | （无标签）]",
               "params": [
                 {
                   "identifier": "Bad",
@@ -23603,24 +23621,6 @@
                   "name": "预算",
                   "quantity": "可选",
                   "type": "def/core/number"
-                }
-              ],
-              "sentence": "{part_name}[（{label}） | （无标签）]",
-              "fields": [
-                {
-                  "identifier": "part_name",
-                  "name": "名称",
-                  "quantity": "必填",
-                  "type": "def/core/text",
-                  "description": "部件的名称",
-                  "note": "x"
-                },
-                {
-                  "identifier": "label",
-                  "name": "标签",
-                  "quantity": "可选",
-                  "ref_target": "$labels",
-                  "description": "部件的标签"
                 }
               ]
             },
@@ -23692,11 +23692,6 @@
                   "identifier": "parts",
                   "name": "部件",
                   "quantity": "列表",
-                  "list_spec": {
-                    "min_items": -1,
-                    "max_items": 3
-                  },
-                  "type": "def/m/part",
                   "arguments": [
                     {
                       "param": "labels",
@@ -23711,7 +23706,12 @@
                       "param": "budget",
                       "value": "100"
                     }
-                  ]
+                  ],
+                  "type": "def/m/part",
+                  "list_spec": {
+                    "min_items": -1,
+                    "max_items": 3
+                  }
                 },
                 {
                   "identifier": "chosen",
@@ -23890,6 +23890,14 @@
                     "max_items": 3
                   },
                   "type": "def/m/part",
+                  "field_checks": [
+                    {
+                      "scope": "整体",
+                      "form": "表达式",
+                      "content": "{parts} 不为空",
+                      "note": "x"
+                    }
+                  ],
                   "arguments": [
                     {
                       "param": "Labels",
@@ -23902,14 +23910,6 @@
                     {
                       "param": "budget",
                       "value": "100"
-                    }
-                  ],
-                  "field_checks": [
-                    {
-                      "scope": "整体",
-                      "form": "表达式",
-                      "content": "{parts} 不为空",
-                      "note": "x"
                     }
                   ]
                 },
