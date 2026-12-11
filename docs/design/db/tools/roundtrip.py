@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """验证类型库表结构：定义能无损存入、原样还原；约束能拒绝不合法的数据。
 
-用法：python3 roundtrip.py <type-library.sql> <types 目录>
+用法：
+  1. 完整表结构、定稿模拟与约束反例验证：
+     python3 roundtrip.py <type-library.sql> <types 目录>
+  2. 种子迁移读出核对（在 SQLite 中依次执行建表迁移与种子迁移，还原内置包与 builtin.json 逐字比较）：
+     python3 roundtrip.py --verify-seed <V5 建表迁移.sql> <V6 种子迁移.sql> <builtin.json>
 
 做法：把 MySQL 的 DDL 机械地转成 SQLite（打开外键和 CHECK 约束）建库，然后
   1. 存入内置包 builtin.json 和两个设计包 samples.json、goal.json，再从表中还原成 JSON，与原文件逐字节比较；
@@ -502,7 +506,38 @@ def negative_cases(conn, ids):
     return len(cases) + 1, missed
 
 
+def verify_seed_migrations(ddl_path, seed_sql_path, builtin_json_path):
+    """在 SQLite 中依次执行建表迁移与种子迁移，按外键还原内置包并与 builtin.json 逐字比较。"""
+    conn = open_db(ddl_path)
+    seed_sql = open(seed_sql_path, encoding="utf-8").read()
+    conn.executescript(seed_sql)
+    conn.commit()
+    fk_errors = conn.execute("PRAGMA foreign_key_check").fetchall()
+    if fk_errors:
+        print(f"外键检查失败：{fk_errors}")
+        sys.exit(1)
+
+    counts = {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in (
+        "type_def", "type_version", "type_param", "type_field", "type_field_arg", "type_check",
+        "type_field_check", "type_literal_ref")}
+    print("种子迁移行数：" + "，".join(f"{k} {v}" for k, v in counts.items()))
+
+    expected_text = open(builtin_json_path, encoding="utf-8").read()
+    restored_text = text(load_builtin(conn))
+    same = restored_text == expected_text
+    print(f"种子迁移还原 builtin.json：{'逐字节一致' if same else '不一致'}")
+    print("全部通过" if same else "有问题")
+    sys.exit(0 if same else 1)
+
+
 def main():
+    if len(sys.argv) >= 2 and sys.argv[1] == "--verify-seed":
+        if len(sys.argv) != 5:
+            print("用法：python3 roundtrip.py --verify-seed <V5 建表迁移.sql> <V6 种子迁移.sql> <builtin.json>",
+                  file=sys.stderr)
+            sys.exit(2)
+        verify_seed_migrations(sys.argv[2], sys.argv[3], sys.argv[4])
+        return
     ddl, types_dir = sys.argv[1], sys.argv[2]
     conn = open_db(ddl)
     ok = True

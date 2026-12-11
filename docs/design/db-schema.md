@@ -12,8 +12,10 @@
 
 | 部分 | 本步做到什么程度 | 落地 |
 |---|---|---|
-| 类型库（定义） | 可以直接执行的 DDL：`docs/design/db/type-library.sql`；用脚本验证全部内置类型和两个样例设计包都能无损存入、原样还原 | 计划 2.1 把它原样作为新的 Flyway 迁移 |
+| 类型库（定义） | 可以直接执行的 DDL：`docs/design/db/type-library.sql`；用脚本验证全部内置类型和两个样例设计包都能无损存入、原样还原 | 计划 2.1 把它原样作为新的 Flyway 迁移（`V5__type_library_schema.sql`） |
 | 运行 | 表的划分、表之间的关系、必须现在就固定的原则（第三节）。每张表的列，由建它的那一步写迁移，在该阶段的测试用例设计（x.0）里一并评审 | 计划 3.1 起，用到哪张建哪张 |
+
+迁移演进规则：建表迁移 `server/src/main/resources/db/migration/V5__type_library_schema.sql` 与 `docs/design/db/type-library.sql` 逐字节相同；将来表结构要改时，另加新的 Flyway 迁移并同步更新 `docs/design/db/type-library.sql` 与本文档，不修改已提交的 `V5__type_library_schema.sql`。
 
 不动的：旧的 `concept_*` 表留到 9.1 下线；已有的 `ai_call_log` 沿用，在 4.5 增加列。
 
@@ -166,7 +168,7 @@ type_literal_ref ──► type_check / type_field_check / type_field_arg（三�
 
 | 事项 | 本步的处理 | 在哪一步定 |
 |---|---|---|
-| 内置类型的种子数据怎么写 | 建议由 `builtin.json` 机械生成插入语句，放在建表迁移之后；读出后应与 `builtin.json` 逐字节一致 | 2.1 |
+| 内置类型的种子数据怎么写 | 已由 `BuiltinSeedSqlGenerator` 从 `docs/design/types/builtin.json` 机械生成为 `V6__type_library_builtin_seed.sql`（紧随 `V5__type_library_schema.sql` 之后，不写死主键 `id`，外键按唯一键子查询取得）；读出后与 `builtin.json` 逐字节一致 | 2.1（已落地） |
 | 运行各表的列 | 第三节给出骨架和主要内容 | 各阶段的 x.0 与建表步骤 |
 | 列表字段的“字段级状态”与逐项结果是否分表 | `run_field_value` 每个列表项一行；列表整体的状态（如项数不足的“缺失”）放在哪里，届时决定 | 4.0 |
 | 验证台的运行记录 `verify_run` | 计划第六节列为可选；阶段 1 不连数据库 | 用到时 |
@@ -192,3 +194,14 @@ python3 docs/design/db/tools/roundtrip.py docs/design/db/type-library.sql docs/d
 ```
 
 最后一行应输出“全部通过”。
+
+种子迁移读出核对（在 SQLite 中依次执行建表迁移 `V5` 与种子迁移 `V6`，按外键还原内置包并与 `builtin.json` 逐字节比较）：
+
+```
+python3 docs/design/db/tools/roundtrip.py --verify-seed \
+  server/src/main/resources/db/migration/V5__type_library_schema.sql \
+  server/src/main/resources/db/migration/V6__type_library_builtin_seed.sql \
+  docs/design/types/builtin.json
+```
+
+应输出各表种子行数、`种子迁移还原 builtin.json：逐字节一致`，最后一行输出“全部通过”。

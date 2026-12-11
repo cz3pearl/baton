@@ -171,12 +171,13 @@ class ConceptDefinitionRepositoryTest {
                 ))
                 .list();
 
-        assertThat(rows).containsExactly(
+        assertThat(rows).startsWith(
                 new HistoryRow("1", "SQL", true),
                 new HistoryRow("2", "SQL", true),
                 new HistoryRow("3", "SQL", true),
                 new HistoryRow("4", "SQL", true)
         );
+        assertThat(rows).allMatch(HistoryRow::success);
     }
 
     private long findConceptId(String conceptKey) {
