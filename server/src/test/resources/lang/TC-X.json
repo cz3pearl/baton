@@ -2,7 +2,7 @@
   "format": "baton-cases/1",
   "group": "TC-X",
   "title": "静态检查：跨类型规则",
-  "spec_version": "9.13",
+  "spec_version": "9.14",
   "matrix": [
     {
       "row": "S3",
@@ -1394,7 +1394,7 @@
       "covers": [
         "V6/正例.同一版本"
       ],
-      "title": "两处都用 e@1",
+      "title": "两处都用 e@2",
       "input": {
         "package": {
           "format": "baton-types/2",
@@ -1413,14 +1413,14 @@
                   "identifier": "e1",
                   "name": "e1名",
                   "quantity": "必填",
-                  "type": "def/x/e@1",
+                  "type": "def/x/e@2",
                   "description": "说明"
                 },
                 {
                   "identifier": "e2",
                   "name": "e2名",
                   "quantity": "必填",
-                  "type": "def/x/e@1",
+                  "type": "def/x/e@2",
                   "description": "说明"
                 }
               ]
@@ -1487,7 +1487,7 @@
       "covers": [
         "V6/错误.两个版本经过不同字段"
       ],
-      "title": "e@1 和 e@2 同时出现",
+      "title": "经不同字段分别引入 e@1 和 e@2",
       "input": {
         "package": {
           "format": "baton-types/2",
@@ -1506,14 +1506,14 @@
                   "identifier": "e1",
                   "name": "e1名",
                   "quantity": "必填",
-                  "type": "def/x/e@1",
+                  "type": "def/x/m1@1",
                   "description": "说明"
                 },
                 {
                   "identifier": "e2",
                   "name": "e2名",
                   "quantity": "必填",
-                  "type": "def/x/e@2",
+                  "type": "def/x/m2@1",
                   "description": "说明"
                 }
               ]
@@ -1552,9 +1552,24 @@
             ]
           },
           {
-            "identifier": "def/x/w",
+            "identifier": "def/x/m1",
             "version": 1,
-            "name": "w",
+            "name": "m1",
+            "sentence": "{e}",
+            "fields": [
+              {
+                "identifier": "e",
+                "name": "e名",
+                "quantity": "必填",
+                "type": "def/x/e@1",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/x/m2",
+            "version": 1,
+            "name": "m2",
             "sentence": "{e}",
             "fields": [
               {
@@ -1585,7 +1600,7 @@
       "covers": [
         "V6/错误.经过已定稿类型引入的另一个版本"
       ],
-      "title": "w@1 用的是 e@2，a 自己用 e@1",
+      "title": "w@1 用的是 e@1，a 自己用 e@2",
       "input": {
         "package": {
           "format": "baton-types/2",
@@ -1604,7 +1619,7 @@
                   "identifier": "e1",
                   "name": "e1名",
                   "quantity": "必填",
-                  "type": "def/x/e@1",
+                  "type": "def/x/e@2",
                   "description": "说明"
                 },
                 {
@@ -1659,7 +1674,7 @@
                 "identifier": "e",
                 "name": "e名",
                 "quantity": "必填",
-                "type": "def/x/e@2",
+                "type": "def/x/e@1",
                 "description": "说明"
               }
             ]
@@ -1814,7 +1829,7 @@
                   "identifier": "e1",
                   "name": "e1名",
                   "quantity": "必填",
-                  "type": "def/x/e@1",
+                  "type": "def/x/w@1",
                   "description": "说明"
                 },
                 {
@@ -1876,7 +1891,7 @@
                 "identifier": "e",
                 "name": "e名",
                 "quantity": "必填",
-                "type": "def/x/e@2",
+                "type": "def/x/e@1",
                 "description": "说明"
               }
             ]
@@ -1919,7 +1934,7 @@
                   "identifier": "e1",
                   "name": "e1名",
                   "quantity": "必填",
-                  "type": "def/x/e@1",
+                  "type": "def/x/w@1",
                   "description": "说明"
                 },
                 {
@@ -1988,7 +2003,7 @@
                 "identifier": "e",
                 "name": "e名",
                 "quantity": "必填",
-                "type": "def/x/e@2",
+                "type": "def/x/e@1",
                 "description": "说明"
               }
             ]
@@ -2619,7 +2634,7 @@
                   "identifier": "e1",
                   "name": "e1名",
                   "quantity": "必填",
-                  "type": "def/x/e@1",
+                  "type": "def/x/we@1",
                   "description": "说明"
                 },
                 {
@@ -2633,7 +2648,7 @@
                   "identifier": "f1",
                   "name": "f1名",
                   "quantity": "必填",
-                  "type": "def/x/f@1",
+                  "type": "def/x/wf@1",
                   "description": "说明"
                 },
                 {
@@ -2679,16 +2694,16 @@
             ]
           },
           {
-            "identifier": "def/x/w",
+            "identifier": "def/x/we",
             "version": 1,
-            "name": "w",
+            "name": "we",
             "sentence": "{e}",
             "fields": [
               {
                 "identifier": "e",
                 "name": "e名",
                 "quantity": "必填",
-                "type": "def/x/e@2",
+                "type": "def/x/e@1",
                 "description": "说明"
               }
             ]
@@ -2719,6 +2734,21 @@
                 "name": "v名",
                 "quantity": "必填",
                 "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          },
+          {
+            "identifier": "def/x/wf",
+            "version": 1,
+            "name": "wf",
+            "sentence": "{f}",
+            "fields": [
+              {
+                "identifier": "f",
+                "name": "f名",
+                "quantity": "必填",
+                "type": "def/x/f@1",
                 "description": "说明"
               }
             ]
@@ -2773,7 +2803,7 @@
                   "identifier": "e1",
                   "name": "e1名",
                   "quantity": "必填",
-                  "type": "def/x/e@1",
+                  "type": "def/x/w@1",
                   "description": "说明",
                   "field_checks": [
                     {
@@ -2828,7 +2858,7 @@
                 "identifier": "e",
                 "name": "e名",
                 "quantity": "必填",
-                "type": "def/x/e@2",
+                "type": "def/x/e@1",
                 "description": "说明"
               }
             ]
@@ -2871,7 +2901,7 @@
                   "identifier": "e1",
                   "name": "e1名",
                   "quantity": "必填",
-                  "type": "def/x/e@1",
+                  "type": "def/x/w@1",
                   "description": "说明"
                 },
                 {
@@ -2933,7 +2963,7 @@
                 "identifier": "e",
                 "name": "e名",
                 "quantity": "必填",
-                "type": "def/x/e@2",
+                "type": "def/x/e@1",
                 "description": "说明"
               }
             ]
@@ -2957,7 +2987,7 @@
       "covers": [
         "V6/正例.文本里的类型名不算"
       ],
-      "title": "引号里的 def/x/e@2 只是文字",
+      "title": "引号里的 def/x/e@1 只是文字",
       "input": {
         "package": {
           "format": "baton-types/2",
@@ -2976,7 +3006,7 @@
                   "identifier": "e1",
                   "name": "e1名",
                   "quantity": "必填",
-                  "type": "def/x/e@1",
+                  "type": "def/x/e@2",
                   "description": "说明"
                 },
                 {
@@ -2989,7 +3019,7 @@
                     {
                       "scope": "本身",
                       "form": "表达式",
-                      "content": "{note} 不等于 \"def/x/e@2\""
+                      "content": "{note} 不等于 \"def/x/e@1\""
                     }
                   ]
                 }
@@ -3618,6 +3648,68 @@
             {
               "rule": "S3",
               "at": "def/t/self_ref#类型校验1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-X-037",
+      "capability": "check.design",
+      "covers": [
+        "S3/错误.表达式类型字面量指向本类型自己"
+      ],
+      "title": "同一条校验表达式中两处类型字面量指向本类型自己成环：每处各报一条 S3",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.14",
+          "package": "设计",
+          "design": {
+            "name": "静态检查用例"
+          },
+          "types": [
+            {
+              "identifier": "def/t/self_dup",
+              "name": "双自引",
+              "sentence": "{x}，{y}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "甲",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                },
+                {
+                  "identifier": "y",
+                  "name": "乙",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{x} 不属于 def/t/self_dup 且 {y} 不属于 def/t/self_dup"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "errors": [
+            {
+              "rule": "S3",
+              "at": "def/t/self_dup#类型校验1"
+            },
+            {
+              "rule": "S3",
+              "at": "def/t/self_dup#类型校验1"
             }
           ]
         }

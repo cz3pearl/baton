@@ -44,7 +44,7 @@
 
 ## 5. 规范依据约定
 
-- 概念定义语言（元逻辑）的实现，以 `docs/meta-logic-v9.13.md` 为唯一依据；规范升级时，同步更新该文件以及本节中的文件名。
+- 概念定义语言（元逻辑）的实现，以 `docs/meta-logic-v9.14.md` 为唯一依据；规范升级时，同步更新该文件以及本节中的文件名。
 - 代码中的规则编号沿用规范（S1–S20、L1–L3、D1–D2、E1–E3、G1–G4、V1–V10 等）。现有概念模块中的旧编号 V1–V6 与规范的版本规则同名，新代码不再沿用旧编号。
 - 实现按 `docs/implementation-plan-v10.md` 的步骤逐步推进，每一步只做该步写明的内容；本步没写的，一律不做。
 - 阶段 0 的设计产物放在 `docs/design/` 下：语言样例集 `docs/design/language-samples-v3.md`；交换格式 `docs/design/exchange-format.md`，样例文件在 `docs/design/types/`；库表设计 `docs/design/db-schema.md`，类型库的 DDL 在 `docs/design/db/type-library.sql`。

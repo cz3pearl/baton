@@ -166,8 +166,8 @@ def _open_with_builtin():
     return conn
 
 
-def _resolve_type_db(conn, text):
-    """解析类型引用为四列；内置或带版本不存在时报 REFERENCE_UNRESOLVED；不带版本静态类型一律放行。"""
+def _resolve_type_db(conn, text, allow_unversioned_static=True):
+    """解析类型引用为四列；内置或带版本不存在时报 REFERENCE_UNRESOLVED；不带版本静态类型仅草稿放行。"""
     if text.startswith("{"):
         return "DYNAMIC", None, None, text[1:-1]
     r = L.type_ref(text)
@@ -192,21 +192,23 @@ def _resolve_type_db(conn, text):
         if vrow is None:
             raise M.Bad("REFERENCE_UNRESOLVED")
         return "VERSION", vrow[0], None, None
+    if not allow_unversioned_static:
+        raise M.Bad("REFERENCE_UNRESOLVED")
     tid = row[0] if row else RT.ins(conn, "type_def", full_name=name, kind="STATIC")
     return "DRAFT", None, tid, None
 
 
-def _store_literals_db(conn, text, is_expr, **owner):
+def _store_literals_db(conn, text, is_expr, allow_unversioned_static=True, **owner):
     for lit in RT.extract_type_literals(text, is_expr):
-        kind, vid, tid, _ = _resolve_type_db(conn, lit)
+        kind, vid, tid, _ = _resolve_type_db(conn, lit, allow_unversioned_static=allow_unversioned_static)
         RT.ins(conn, "type_literal_ref", literal_text=lit, ref_kind=kind,
                type_version_ref_id=vid, type_def_ref_id=tid, **owner)
 
 
-def _store_children_db(conn, vid, version_type_id, t):
+def _store_children_db(conn, vid, version_type_id, t, allow_unversioned_static=True):
     params = {}
     for i, p in enumerate(t.get("params", []), 1):
-        kind, tv, td, _ = _resolve_type_db(conn, p["type"])
+        kind, tv, td, _ = _resolve_type_db(conn, p["type"], allow_unversioned_static=allow_unversioned_static)
         params[p["identifier"]] = RT.ins(
             conn, "type_param", version_id=vid, seq=i, identifier=p["identifier"],
             name=p["name"], quantity=RT.QUANTITY[p["quantity"]], type_ref_kind=kind,
@@ -240,7 +242,7 @@ def _store_children_db(conn, vid, version_type_id, t):
                     fid = RT.ins(conn, "type_field", **cols)
                     deferred_field_refs.append((fid, rt))
         else:
-            kind, tv, td, path = _resolve_type_db(conn, f["type"])
+            kind, tv, td, path = _resolve_type_db(conn, f["type"], allow_unversioned_static=allow_unversioned_static)
             cols.update(value_mode="TYPE", type_ref_kind=kind, type_version_ref_id=tv,
                         type_def_ref_id=td, type_path=path)
             fid = RT.ins(conn, "type_field", **cols)
@@ -256,16 +258,18 @@ def _store_children_db(conn, vid, version_type_id, t):
         for j, a in enumerate(f.get("arguments", []), 1):
             aid = RT.ins(conn, "type_field_arg", field_id=fid, seq=j, param_identifier=a["param"],
                          value_text=a["value"])
-            _store_literals_db(conn, a["value"], False, arg_id=aid)
+            _store_literals_db(conn, a["value"], False, allow_unversioned_static=allow_unversioned_static, arg_id=aid)
         for j, c in enumerate(f.get("field_checks", []), 1):
             cid = RT.ins(conn, "type_field_check", field_id=fid, seq=j, scope=RT.SCOPE[c["scope"]],
                          form=RT.FORM[c["form"]], content=c["content"])
             if c["form"] == "表达式":
-                _store_literals_db(conn, c["content"], True, field_check_id=cid)
+                _store_literals_db(conn, c["content"], True, allow_unversioned_static=allow_unversioned_static,
+                                   field_check_id=cid)
     for j, c in enumerate(t.get("type_checks", []), 1):
         cid = RT.ins(conn, "type_check", version_id=vid, seq=j, form=RT.FORM[c["form"]], content=c["content"])
         if c["form"] == "表达式":
-            _store_literals_db(conn, c["content"], True, check_id=cid)
+            _store_literals_db(conn, c["content"], True, allow_unversioned_static=allow_unversioned_static,
+                               check_id=cid)
 
 
 def store_finalized_db(conn, entry):
@@ -282,14 +286,14 @@ def store_finalized_db(conn, entry):
     vid = RT.ins(
         conn, "type_version", type_id=tid, status="FINAL", version_no=ver, unversioned_marker=None,
         category="COMPOSITE", design_id=None, package_seq=None, name=entry["name"],
-        description=entry.get("description"), sentence=entry["sentence"], language_version="9.13",
+        description=entry.get("description"), sentence=entry["sentence"], language_version="9.14",
         upgrade_reason=reason_code, deprecated=1 if entry.get("deprecated") else 0,
         finalized_at="2026-12-11 00:00:00")
     if reason_code == "CASCADE":
         for seq, cause_text in enumerate(entry["causes"], 1):
-            _, cvid, _, _ = _resolve_type_db(conn, cause_text)
+            _, cvid, _, _ = _resolve_type_db(conn, cause_text, allow_unversioned_static=False)
             RT.ins(conn, "type_version_cause", version_id=vid, seq=seq, cause_version_id=cvid)
-    _store_children_db(conn, vid, tid, entry)
+    _store_children_db(conn, vid, tid, entry, allow_unversioned_static=False)
     return vid
 
 
@@ -360,10 +364,10 @@ def _precheck_finalized_and_pkg(validated_fin, pkg_types, builtin_names):
                 cname, cver = c.split("@")[0], int(c.split("@")[1])
                 if (cname, cver) not in fin_keys:
                     raise M.Bad("REFERENCE_UNRESOLVED")
-        check_entry_refs(ve, builtin_names, fin_keys)
+        check_entry_refs(ve, builtin_names, fin_keys, allow_unversioned_static=False)
         fin_keys.add((ve["identifier"], ve["version"]))
     for t in pkg_types:
-        check_entry_refs(t, builtin_names, fin_keys)
+        check_entry_refs(t, builtin_names, fin_keys, allow_unversioned_static=True)
 
     seen_fin = set()
     for ve in validated_fin:
@@ -378,6 +382,7 @@ def _precheck_finalized_and_pkg(validated_fin, pkg_types, builtin_names):
 
 def db_roundtrip(inp):
     try:
+        M.need(isinstance(inp, dict) and inp, "FORMAT_STRUCTURE_INVALID")
         has_pkg = any(k in inp for k in ("sample", "package", "text"))
         if has_pkg:
             pkg = M.parse(M.input_text(inp))
@@ -403,9 +408,8 @@ def db_roundtrip(inp):
             did = store_design_db(conn, pkg)
             out_pkg = RT.load_design(conn, did)
             return {"ok": {"text": RT.text(out_pkg)}}
-        M.need(isinstance(inp, dict) and "finalized" in inp, "FORMAT_KEY_MISSING")
+        M.obj(inp, ["finalized"], [], containers={"finalized": list})
         fin = inp["finalized"]
-        M.need(isinstance(fin, list) and len(fin) > 0, "FORMAT_STRUCTURE_INVALID")
         validated = [validate_finalized_entry(e, require_upgrade_reason=True) for e in fin]
         _precheck_finalized_and_pkg(validated, [], load_builtin_names())
         conn = _open_with_builtin()

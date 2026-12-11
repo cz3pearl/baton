@@ -104,6 +104,11 @@ class Checker:
         self.drafts = {t["identifier"]: t for t in pkg["types"]}
         self.draft_obj_ids = {id(t) for t in pkg["types"]}
         self.finals = {(e["identifier"], e["version"]): e for e in finalized}
+        self.latest_final_ver = {}
+        for e in finalized:
+            ident, ver = e["identifier"], e["version"]
+            if ident not in self.latest_final_ver or ver > self.latest_final_ver[ident]:
+                self.latest_final_ver[ident] = ver
         self.errors = []
 
     # ---------- 基础 ----------
@@ -135,8 +140,9 @@ class Checker:
                 return ("value", t["name"], None)
             return ("builtin", t["name"], None) if t["name"] in self.builtin else None
         if "version" in t:
-            if from_draft and t["name"] in self.drafts:
-                return None  # 本设计里有草稿的类型，本设计的草稿只能用不带版本的写法引用它（v9.13 二、5、V3）
+            if from_draft:
+                if t["name"] in self.drafts or self.latest_final_ver.get(t["name"]) != t["version"]:
+                    return None  # 草稿只能用不带版本引本设计草稿，带版本必须引本设计无草稿的类型的最新定稿版本（v9.14 二、5、V3）
             return ("final", t["name"], t["version"]) if (t["name"], t["version"]) in self.finals else None
         return ("draft", t["name"], None) if t["name"] in self.drafts else None
 
@@ -721,16 +727,34 @@ def _member_types(self, entry):
 
 
 def _cycles(self):
-    """S3：环上的每一条边（字段类型、参数类型、校验表达式中的类型字面量，包括指向自身）报一条。"""
-    edges = []
-    for t in self.pkg["types"]:
-        for member, ty in _member_types(self, t):
-            r = self.resolve(ty, from_draft=True)
-            if r and r[0] == "draft":
-                edges.append((t["identifier"], member, r[1]))
+    """S3：在类型的依赖关系图（本设计草稿 + 其他已定稿类型的最新定稿版本，只看类型不看版本号）上，
+    经过本设计草稿的环（含自环）中，草稿上落在环上的每一处出边（字段、参数、校验表达式中的每处类型字面量）各报一条；已定稿类型内部的边不报。
+    """
+    latest_finals = {}
+    for (ident, ver), e in self.finals.items():
+        if ident not in self.drafts:
+            if ident not in latest_finals or ver > latest_finals[ident][0]:
+                latest_finals[ident] = (ver, e)
+    draft_edges = []
     adj = {}
-    for a, _, b in edges:
-        adj.setdefault(a, set()).add(b)
+    for t in self.pkg["types"]:
+        a = t["identifier"]
+        for member, ty in _member_types(self, t):
+            r = L.type_ref(ty)
+            if "ok" in r and r["ok"]["kind"] == "static":
+                b = r["ok"]["name"]
+                draft_edges.append((a, member, b))
+                adj.setdefault(a, set()).add(b)
+    for ident, (_, e) in latest_finals.items():
+        for _, ty in _member_types(self, e):
+            r = L.type_ref(ty)
+            if "ok" in r and r["ok"]["kind"] == "static":
+                adj.setdefault(ident, set()).add(r["ok"]["name"])
+        for f in firsts(e["fields"]):
+            for arg in f.get("arguments", []):
+                ar = S.arg_value(arg["value"])
+                if "ok" in ar and isinstance(ar["ok"].get("type"), dict) and ar["ok"]["type"].get("kind") == "static":
+                    adj.setdefault(ident, set()).add(ar["ok"]["type"]["name"])
 
     def reaches(x, goal):
         seen, stack = set(), [x]
@@ -744,7 +768,7 @@ def _cycles(self):
             stack += list(adj.get(n, ()))
         return False
 
-    for a, member, b in edges:
+    for a, member, b in draft_edges:
         if reaches(b, a):
             self.report("S3", f"{a}#{member}")
 

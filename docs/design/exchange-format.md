@@ -121,7 +121,7 @@
 
 | 包 | 合格的条件 |
 |---|---|
-| 设计包 | 1. 外层和每个条目只有本格式规定的键，取值在规定范围内<br>2. 每个类型条目都满足附录 A 中复合类型定义及其组成部分的校验（可读名取全名的最后一段）<br>3. 每个类型条目都通过静态语义规则（S 组）；类型名都能解析：内置类型、本设计内的草稿、或类型库中已定稿的版本 |
+| 设计包 | 1. 外层和每个条目只有本格式规定的键，取值在规定范围内<br>2. 每个类型条目都满足附录 A 中复合类型定义及其组成部分的校验（可读名取全名的最后一段）<br>3. 每个类型条目都通过静态语义规则（S 组）、V3 与 V6；类型名都能解析：内置类型、本设计内的草稿（不带版本）、或本设计无草稿的外部类型的最新定稿版本（带版本） |
 | 内置包 | 语言自带，随实现一起发布，不按附录 A 检查（它含有附录 A 不允许出现在定义数据里的“内置”写法）。由测试保证它与附录 A 一致 |
 
 导入时，任何一处不合格，整个包在预览阶段被拒绝，并列出全部问题（规则编号、定义位置）。格式层面的错误码，以及检查的顺序（每个对象分四步：结构，无条件键，决定条件键的取值与条件键，其余的值），见 `docs/tests/README.md` 第三节第 3 小节。
@@ -163,7 +163,7 @@
 运行方法（在仓库根目录）：
 
 ```
-python3 docs/design/types/tools/convert.py docs/meta-logic-v9.13.md docs/design/language-samples-v3.md /tmp/out
+python3 docs/design/types/tools/convert.py docs/meta-logic-v9.14.md docs/design/language-samples-v3.md /tmp/out
 diff -r /tmp/out docs/design/types --exclude=tools
 python3 docs/design/types/tools/selfcheck.py docs/design/types/builtin.json docs/design/types/samples.json docs/design/types/goal.json --md docs/design/language-samples-v3.md
 python3 docs/design/types/tools/mutate.py docs/design/types docs/design/language-samples-v3.md

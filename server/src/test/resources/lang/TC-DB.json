@@ -2,7 +2,7 @@
   "format": "baton-cases/1",
   "group": "TC-DB",
   "title": "存储往返与查找",
-  "spec_version": "9.13",
+  "spec_version": "9.14",
   "matrix": [
     {
       "row": "SAMPLE",
@@ -100,8 +100,11 @@
         "错误.同一类型内字段或参数的标识符或名称重复",
         "错误.同一字段重复传同一参数",
         "顺序.引用不存在先于库表约束冲突",
+        "顺序.格式错误先于引用不存在",
         "错误.已定稿版本条件键causes与upgrade_reason不匹配",
-        "错误.已定稿版本deprecated或重复下层原因取值非法"
+        "错误.已定稿版本deprecated或重复下层原因取值非法",
+        "错误.已定稿版本causes指向本版本自身",
+        "错误.已定稿版本含不带版本的静态类型引用"
       ]
     },
     {
@@ -3497,6 +3500,166 @@
       },
       "expect": {
         "error": "REFERENCE_UNRESOLVED"
+      }
+    },
+    {
+      "id": "TC-DB-055",
+      "capability": "db.roundtrip",
+      "covers": [
+        "STORE_ERR/错误.已定稿版本含不带版本的静态类型引用"
+      ],
+      "title": "已定稿版本 finalized 中字段类型出现不带版本的静态类型引用：报 REFERENCE_UNRESOLVED",
+      "input": {
+        "finalized": [
+          {
+            "identifier": "def/db/fin_with_draft_ref",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "含未锁定引用",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "草稿项",
+                "quantity": "必填",
+                "type": "def/db/unlocked_draft"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "error": "REFERENCE_UNRESOLVED"
+      }
+    },
+    {
+      "id": "TC-DB-056",
+      "capability": "db.roundtrip",
+      "covers": [
+        "STORE_ERR/顺序.格式错误先于引用不存在"
+      ],
+      "title": "finalized 首项引用不存在的版本、次项缺必填键 upgrade_reason：整批先查格式报 FORMAT_KEY_MISSING",
+      "input": {
+        "finalized": [
+          {
+            "identifier": "def/db/first_bad_ref",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "首项坏引用",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "不存在版本",
+                "quantity": "必填",
+                "type": "def/db/ghost@1"
+              }
+            ]
+          },
+          {
+            "identifier": "def/db/second_missing_key",
+            "version": 1,
+            "name": "次项缺键",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "值",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "error": "FORMAT_KEY_MISSING"
+      }
+    },
+    {
+      "id": "TC-DB-057",
+      "capability": "db.roundtrip",
+      "covers": [
+        "STORE_ERR/错误.已定稿版本causes指向本版本自身"
+      ],
+      "title": "已定稿版本的 causes 指向本版本自身 def/db/self_cause@1：报 FORMAT_VALUE_INVALID",
+      "input": {
+        "finalized": [
+          {
+            "identifier": "def/db/self_cause",
+            "version": 1,
+            "upgrade_reason": "级联",
+            "causes": [
+              "def/db/self_cause@1"
+            ],
+            "name": "自指原因",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "值",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-DB-058",
+      "capability": "db.roundtrip",
+      "covers": [
+        "STORE_ERR/错误.同一类型内字段或参数的标识符或名称重复"
+      ],
+      "title": "同一类型内两个参数的标识符重复（违反 uk_type_param_identifier）：报 STORAGE_CONFLICT",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.14",
+          "package": "设计",
+          "design": {
+            "name": "重复参数标识符"
+          },
+          "types": [
+            {
+              "identifier": "def/db/dup_param_id",
+              "name": "重复参数标识符",
+              "params": [
+                {
+                  "identifier": "p",
+                  "name": "参甲",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "p",
+                  "name": "参乙",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                }
+              ],
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "STORAGE_CONFLICT"
       }
     }
   ]

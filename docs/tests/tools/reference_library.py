@@ -96,9 +96,9 @@ def _rewrite_entry_versions(entry, version_map):
 
 
 def _topo_sort(nodes, dep_map):
-    """自下而上拓扑排序；同一批依赖已就绪的结点按全名字典序排列。定稿前已由 S3 保证无环。"""
+    """自下而上拓扑排序；同一批依赖已就绪的结点按全名字典序排列。定稿前已由 S3 保证无环（含自环）。"""
     node_set = set(nodes)
-    deps = {u: {v for v in dep_map.get(u, set()) if v in node_set and v != u} for u in node_set}
+    deps = {u: {v for v in dep_map.get(u, set()) if v in node_set} for u in node_set}
     done = set()
     order = []
     while len(order) < len(node_set):
@@ -189,6 +189,15 @@ class Library:
                         raise CaseStateError(f"state.finalized 的 causes 下层类型重复：{c}")
                     seen_cause_types.add(cname)
         self.finalized = validated_fin
+        latest_fin = self._latest_map()
+        fin_deps = {
+            ident: {name for name, _ in _static_deps_of_entry(entry) if name in latest_fin}
+            for ident, entry in latest_fin.items()
+        }
+        try:
+            _topo_sort(latest_fin.keys(), fin_deps)
+        except RuntimeError:
+            raise CaseStateError("state.finalized 已定稿类型之间存在循环依赖")
 
         raw_designs = state.get("designs", [])
         if not isinstance(raw_designs, list):
@@ -432,7 +441,7 @@ class Library:
         # 1. 对本设计内的全部草稿跑静态检查（含 V3、V6）
         pkg = {
             "format": "baton-types/2",
-            "language_version": "9.13",
+            "language_version": "9.14",
             "package": "设计",
             "design": {"name": d["name"]},
             "types": copy.deepcopy(d["types"]),
@@ -519,7 +528,17 @@ class Library:
         cascade_causes = OrderedDict()
 
         for u in order:
-            # 3.1 本设计刚定稿的类型，若最新定稿版本中没有低于最新的版本号，不处理、不列入结果
+            # 3.1 U 在任何设计里已有草稿 → 已有草稿
+            if u in open_draft_owners:
+                outcomes[u] = "已有草稿"
+                cascade_results.append(OrderedDict([("identifier", u), ("result", "已有草稿")]))
+                continue
+            # 3.2 U 直接用到的下层中，有本次级联结果为“已有草稿”“检查不通过”“等待”的 → 等待
+            if any(outcomes.get(dep) in ("已有草稿", "检查不通过", "等待") for dep in direct_deps.get(u, ())):
+                outcomes[u] = "等待"
+                cascade_results.append(OrderedDict([("identifier", u), ("result", "等待")]))
+                continue
+            # 3.3 本设计刚定稿的类型，若最新定稿版本中没有低于最新的版本号，不处理、不列入结果
             if u in newly_finalized_ids:
                 has_outdated = any(
                     dep_ver is not None and dep_name in latest and dep_ver < latest[dep_name]["version"]
@@ -527,17 +546,7 @@ class Library:
                 )
                 if not has_outdated:
                     continue
-            # 3.2 U 在任何设计里已有草稿 → 已有草稿
-            if u in open_draft_owners:
-                outcomes[u] = "已有草稿"
-                cascade_results.append(OrderedDict([("identifier", u), ("result", "已有草稿")]))
-                continue
-            # 3.3 U 直接用到的下层中，有本次级联结果为“已有草稿”“检查不通过”“等待”的 → 等待
-            if any(outcomes.get(dep) in ("已有草稿", "检查不通过", "等待") for dep in direct_deps.get(u, ())):
-                outcomes[u] = "等待"
-                cascade_results.append(OrderedDict([("identifier", u), ("result", "等待")]))
-                continue
-            # 3.4 以 U 最新定稿版本为底稿，替换所有低于下层最新定稿版本的版本号
+            # 3.4 以 U 最新定稿版本为底稿，替换所有低于下层最新定稿版本的版本号（此时原因必须非空）
             base = latest[u]
             base_pure = {k: v for k, v in base.items() if k not in DB.FINALIZED_META_KEYS}
             replace_map = {}
@@ -548,10 +557,11 @@ class Library:
                     replace_map[f"{dep_name}@{dep_ver}"] = newest_v
                     causes_set.add(f"{dep_name}@{newest_v}")
             causes_list = sorted(causes_set, key=lambda s: s.split("@")[0])
+            assert causes_list, f"级联 3.4 出新版本时升级原因必须非空：{u}"
             cand = _rewrite_entry_versions(base_pure, replace_map)
             chk_pkg = {
                 "format": "baton-types/2",
-                "language_version": "9.13",
+                "language_version": "9.14",
                 "package": "设计",
                 "design": {"name": "级联检查"},
                 "types": [copy.deepcopy(cand)],

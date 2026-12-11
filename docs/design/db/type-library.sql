@@ -141,7 +141,7 @@ CREATE TABLE type_field (
     type_version_ref_id BIGINT NULL COMMENT 'VERSION 时指向的版本(type_version.id)',
     type_def_ref_id BIGINT NULL COMMENT 'DRAFT 时指向的类型(type_def.id)',
     type_path VARCHAR(255) NULL COMMENT 'DYNAMIC 时 {} 里的路径，如 value_form、indicator.value_form',
-    ref_field_id BIGINT NULL COMMENT 'REF 时被引用的列表字段(type_field.id)，同一版本中排在前面',
+    ref_field_id BIGINT NULL COMMENT 'REF 时被引用的列表字段(type_field.id)，同一版本内的字段；定稿时须排在前面，由 S9 检查',
     ref_param_id BIGINT NULL COMMENT 'REF 时被引用的列表参数(type_param.id)，同一版本',
     description VARCHAR(2000) NULL COMMENT '字段描述',
     PRIMARY KEY (id),

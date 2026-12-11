@@ -151,6 +151,8 @@ def store_children(conn, vid, t, design_id):
                                       name=p["name"], quantity=QUANTITY[p["quantity"]], type_ref_kind=kind,
                                       type_version_ref_id=tv, type_def_ref_id=td)
     fields = {}
+    field_row_ids = []
+    deferred_field_refs = []
     for i, f in enumerate(t["fields"], 1):
         cols = dict(version_id=vid, seq=i, identifier=f["identifier"], name=f["name"],
                     quantity=QUANTITY[f["quantity"]], description=f.get("description"))
@@ -159,17 +161,30 @@ def store_children(conn, vid, t, design_id):
             cols.update(min_items=ls["min_items"], max_items=ls.get("max_items"))
         if "ref_target" in f:
             rt = f["ref_target"]
-            cols.update(value_mode="REF")
             if rt.startswith("$"):
-                cols.update(ref_param_id=params[rt[1:]])
+                cols.update(value_mode="REF", ref_param_id=params[rt[1:]])
+                fid = ins(conn, "type_field", **cols)
+            elif rt in fields:
+                cols.update(value_mode="REF", ref_field_id=fields[rt])
+                fid = ins(conn, "type_field", **cols)
             else:
-                cols.update(ref_field_id=fields[rt])
+                cols.update(value_mode="TYPE", type_ref_kind="DYNAMIC", type_path="_")
+                fid = ins(conn, "type_field", **cols)
+                deferred_field_refs.append((fid, rt))
         else:
             kind, tv, td, path = resolve_type(conn, f["type"], design_id)
             cols.update(value_mode="TYPE", type_ref_kind=kind, type_version_ref_id=tv,
                         type_def_ref_id=td, type_path=path)
-        fid = ins(conn, "type_field", **cols)
+            fid = ins(conn, "type_field", **cols)
         fields[f["identifier"]] = fid
+        field_row_ids.append((fid, f))
+    for fid, rt in deferred_field_refs:
+        conn.execute(
+            "UPDATE type_field SET value_mode = 'REF', type_ref_kind = NULL, type_path = NULL, "
+            "ref_field_id = ? WHERE id = ?",
+            (fields[rt], fid),
+        )
+    for fid, f in field_row_ids:
         for j, a in enumerate(f.get("arguments", []), 1):
             aid = ins(conn, "type_field_arg", field_id=fid, seq=j, param_identifier=a["param"],
                       value_text=a["value"])

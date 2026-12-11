@@ -2,7 +2,7 @@
   "format": "baton-cases/1",
   "group": "TC-S-ARG",
   "title": "静态检查：传参规则",
-  "spec_version": "9.13",
+  "spec_version": "9.14",
   "matrix": [
     {
       "row": "S7",
@@ -6783,21 +6783,6 @@
           {
             "identifier": "def/x/item",
             "version": 1,
-            "name": "项",
-            "sentence": "{v}",
-            "fields": [
-              {
-                "identifier": "v",
-                "name": "v名",
-                "quantity": "必填",
-                "type": "def/core/text",
-                "description": "说明"
-              }
-            ]
-          },
-          {
-            "identifier": "def/x/item",
-            "version": 2,
             "name": "项",
             "sentence": "{v}",
             "fields": [
