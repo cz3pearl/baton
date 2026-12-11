@@ -12,6 +12,8 @@ import org.opentest4j.AssertionFailedError;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.stream.Stream;
 
 /**
@@ -41,9 +43,14 @@ class LangCaseTest {
             throw new IllegalStateException("读取用例文件失败: classpath:" + resourcePath, ex);
         }
 
+        Map<String, CaseGroupFile.CaseItem> groupCasesById = new LinkedHashMap<>();
+        for (CaseGroupFile.CaseItem item : groupFile.cases()) {
+            groupCasesById.put(item.id(), item);
+        }
+
         Stream<DynamicTest> tests = groupFile.cases().stream().map(item ->
                 DynamicTest.dynamicTest(item.id() + " " + item.title(), () -> {
-                    CaseRunner.CaseRunResult result = runner.runCase(item);
+                    CaseRunner.CaseRunResult result = runner.runCase(item, groupCasesById);
                     if (!result.passed()) {
                         String msg = String.format(
                                 "[%s] %s (%s) — %s%n期望:%n%s%n实际:%n%s",

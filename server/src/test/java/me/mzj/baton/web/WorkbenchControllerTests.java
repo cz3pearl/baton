@@ -253,6 +253,56 @@ class WorkbenchControllerTests {
         assertThat(badKind.path("inputError").asText()).contains("money");
         assertThat(badKind.path("output").isNull()).isTrue();
 
+        // 第 3 层定义模型能力手动试验：model.roundtrip 与 model.catalog_lookup
+        String modelRtText = mockMvc.perform(post("/api/workbench/try")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "capability", "model.roundtrip",
+                                "rawInput", "{\"sample\": \"goal.json\"}"
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+        JsonNode modelRt = objectMapper.readTree(modelRtText);
+        assertThat(modelRt.path("outcome").asText()).isEqualTo("OK");
+        assertThat(modelRt.path("output").path("ok").path("text").asText()).contains("\"baton-types/2\"");
+
+        String lookupText = mockMvc.perform(post("/api/workbench/try")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "capability", "model.catalog_lookup",
+                                "rawInput", "{\"load\": [\"builtin.json\", \"samples.json\"], \"name\": \"def/sample/basic/person\"}"
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+        JsonNode lookupResp = objectMapper.readTree(lookupText);
+        assertThat(lookupResp.path("outcome").asText()).isEqualTo("OK");
+        assertThat(lookupResp.path("output").path("ok").path("status").asText()).isEqualTo("草稿");
+
+        // 输入本身不合法 C：sample 含 ../ 路径穿越，或 catalog_lookup 的 load 重复装入同名类型 -> INVALID_INPUT
+        for (Map.Entry<String, String> badSample : List.of(
+                Map.entry("model.roundtrip", "{\"sample\": \"../goal.json\"}"),
+                Map.entry("model.catalog_lookup", "{\"load\": [\"../builtin.json\"], \"name\": \"def/core/text\"}"),
+                Map.entry("model.catalog_lookup", "{\"load\": [\"builtin.json\", \"builtin.json\"], \"name\": \"def/core/text\"}")
+        )) {
+            String respJson = mockMvc.perform(post("/api/workbench/try")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of(
+                                    "capability", badSample.getKey(),
+                                    "rawInput", badSample.getValue()
+                            ))))
+                    .andExpect(status().isOk())
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsString();
+            JsonNode respNode = objectMapper.readTree(respJson);
+            assertThat(respNode.path("outcome").asText()).isEqualTo("INVALID_INPUT");
+            assertThat(respNode.path("output").isNull()).isTrue();
+        }
+
         // 请求缺少 capability -> HTTP 400；请求未注册 capability -> HTTP 404
         mockMvc.perform(post("/api/workbench/try")
                         .contentType(MediaType.APPLICATION_JSON)

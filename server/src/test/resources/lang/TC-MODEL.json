@@ -190,7 +190,8 @@
         "错误.列表字段缺quantity",
         "边界.项数最大值2147483647",
         "错误.min_items超过2147483647",
-        "错误.max_items超过2147483647"
+        "错误.max_items超过2147483647",
+        "错误.min_items为-0"
       ]
     },
     {
@@ -24433,6 +24434,20 @@
             }
           ]
         }
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-MODEL-163",
+      "capability": "model.roundtrip",
+      "covers": [
+        "FIELD/错误.min_items为-0"
+      ],
+      "title": "列表规格 min_items 写成 -0 不合非负整数写法：报 FORMAT_VALUE_INVALID",
+      "input": {
+        "text": "{\n  \"format\": \"baton-types/2\",\n  \"language_version\": \"9.15\",\n  \"package\": \"设计\",\n  \"design\": {\n    \"name\": \"负零项数\"\n  },\n  \"types\": [\n    {\n      \"identifier\": \"def/m/neg_zero\",\n      \"name\": \"负零\",\n      \"sentence\": \"{xs}。\",\n      \"fields\": [\n        {\n          \"identifier\": \"xs\",\n          \"name\": \"项\",\n          \"quantity\": \"列表\",\n          \"list_spec\": {\n            \"min_items\": -0\n          },\n          \"type\": \"def/core/text\",\n          \"description\": \"说明\"\n        }\n      ]\n    }\n  ]\n}\n"
       },
       "expect": {
         "error": "FORMAT_VALUE_INVALID"

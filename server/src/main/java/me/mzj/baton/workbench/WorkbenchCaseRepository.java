@@ -43,6 +43,7 @@ public class WorkbenchCaseRepository {
         List<LocatedCase> allCases = new ArrayList<>();
         Map<String, LocatedCase> byId = new LinkedHashMap<>();
         Map<String, String> groupByCaseId = new LinkedHashMap<>();
+        Map<String, Map<String, CaseGroupFile.CaseItem>> casesByGroup = new LinkedHashMap<>();
 
         for (String groupName : registry.registeredCaseGroups()) {
             Path file = dir.resolve(groupName + ".json");
@@ -60,6 +61,7 @@ public class WorkbenchCaseRepository {
                         "用例文件 group 字段与文件名不一致: 文件 " + file + " 期望 " + groupName + "，实际 " + groupFile.group()
                 );
             }
+            Map<String, CaseGroupFile.CaseItem> singleGroupMap = new LinkedHashMap<>();
             for (CaseGroupFile.CaseItem item : groupFile.cases()) {
                 String prevGroup = groupByCaseId.put(item.id(), groupName);
                 if (prevGroup != null) {
@@ -70,9 +72,11 @@ public class WorkbenchCaseRepository {
                 LocatedCase located = new LocatedCase(groupName, item);
                 allCases.add(located);
                 byId.put(item.id(), located);
+                singleGroupMap.put(item.id(), item);
             }
+            casesByGroup.put(groupName, Collections.unmodifiableMap(singleGroupMap));
         }
-        return new LoadedCaseSnapshot(dir, allCases, byId, registry);
+        return new LoadedCaseSnapshot(dir, allCases, byId, casesByGroup, registry);
     }
 
     public Path resolveCasesDirectory() {
@@ -104,18 +108,25 @@ public class WorkbenchCaseRepository {
         private final Path directory;
         private final List<LocatedCase> allCases;
         private final Map<String, LocatedCase> byId;
+        private final Map<String, Map<String, CaseGroupFile.CaseItem>> casesByGroup;
         private final CapabilityRegistry registry;
 
         private LoadedCaseSnapshot(
                 Path directory,
                 List<LocatedCase> allCases,
                 Map<String, LocatedCase> byId,
+                Map<String, Map<String, CaseGroupFile.CaseItem>> casesByGroup,
                 CapabilityRegistry registry
         ) {
             this.directory = directory;
             this.allCases = List.copyOf(allCases);
             this.byId = Collections.unmodifiableMap(new LinkedHashMap<>(byId));
+            this.casesByGroup = Collections.unmodifiableMap(new LinkedHashMap<>(casesByGroup));
             this.registry = registry;
+        }
+
+        public Map<String, CaseGroupFile.CaseItem> groupCasesById(String groupName) {
+            return casesByGroup.getOrDefault(groupName, Map.of());
         }
 
         public Path directory() {

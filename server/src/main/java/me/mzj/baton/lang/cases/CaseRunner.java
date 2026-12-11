@@ -4,11 +4,14 @@ import com.fasterxml.jackson.databind.JsonNode;
 import me.mzj.baton.lang.capability.CallContext;
 import me.mzj.baton.lang.capability.CallTraceNode;
 import me.mzj.baton.lang.capability.CapabilityRegistry;
+import me.mzj.baton.lang.capability.ExpectationResolver;
 import me.mzj.baton.lang.capability.RegisteredCapability;
 import me.mzj.baton.lang.capability.RoundtripCheck;
 
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Function;
 
 /**
  * baton-cases/1 用例运行器：按能力注册表分派、记录调用链、严格比较结果并自动执行正例往返检查。
@@ -34,7 +37,16 @@ public final class CaseRunner {
     }
 
     public CaseRunResult runCase(CaseGroupFile.CaseItem item) {
+        return runCase(item, Map.of());
+    }
+
+    public CaseRunResult runCase(
+            CaseGroupFile.CaseItem item,
+            Map<String, CaseGroupFile.CaseItem> groupCasesById
+    ) {
         Objects.requireNonNull(item, "item");
+        Map<String, CaseGroupFile.CaseItem> safeGroupMap =
+                groupCasesById == null ? Map.of() : groupCasesById;
         String cap = item.capability();
         Optional<RegisteredCapability> regOpt = registry.find(cap);
         if (regOpt.isEmpty()) {
@@ -58,15 +70,38 @@ public final class CaseRunner {
         JsonNode actual = null;
         try {
             actual = ctx.call(cap, item.input());
-            if (!JsonResultComparator.equalsStrict(item.expect(), actual)) {
+
+            JsonNode expectedNode = item.expect();
+            String customExpectedDisplay = null;
+            Function<JsonNode, String> customActualFormatter = null;
+            ExpectationResolver resolver = registered.expectationResolver();
+            if (resolver != null) {
+                ExpectationResolver.ResolvedExpectation resolved = resolver.resolve(
+                        item.id(),
+                        item.input(),
+                        item.expect(),
+                        refId -> Optional.ofNullable(safeGroupMap.get(refId)).map(CaseGroupFile.CaseItem::input)
+                );
+                expectedNode = resolved.expectedResponse();
+                customExpectedDisplay = resolved.expectedDisplayOverride();
+                customActualFormatter = resolved.actualDisplayFormatter();
+            }
+
+            if (!JsonResultComparator.equalsStrict(expectedNode, actual)) {
+                String expectedDisp = customExpectedDisplay != null
+                        ? customExpectedDisplay
+                        : JsonResultComparator.formatJson(expectedNode);
+                String actualDisp = customActualFormatter != null
+                        ? customActualFormatter.apply(actual)
+                        : JsonResultComparator.formatJson(actual);
                 return new CaseRunResult(
                         item.id(),
                         cap,
                         item.title(),
                         false,
                         "结果与期望不一致",
-                        JsonResultComparator.formatJson(item.expect()),
-                        JsonResultComparator.formatJson(actual),
+                        expectedDisp,
+                        actualDisp,
                         actual,
                         null,
                         null,

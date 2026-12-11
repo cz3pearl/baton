@@ -14,8 +14,22 @@ public record RegisteredCapability(
         String outputDescription,
         List<String> caseGroups,
         CapabilityHandler handler,
-        RoundtripCheck roundtrip
+        RoundtripCheck roundtrip,
+        ExpectationResolver expectationResolver
 ) {
+    public RegisteredCapability(
+            CapabilityLayer layer,
+            String name,
+            String title,
+            InputFormat inputFormat,
+            String outputDescription,
+            List<String> caseGroups,
+            CapabilityHandler handler,
+            RoundtripCheck roundtrip
+    ) {
+        this(layer, name, title, inputFormat, outputDescription, caseGroups, handler, roundtrip, null);
+    }
+
     public RegisteredCapability {
         Objects.requireNonNull(layer, "layer");
         if (name == null || name.isBlank()) {

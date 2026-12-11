@@ -185,13 +185,21 @@ def _no_dup(pairs):
     return dict(pairs)
 
 
+class _NegZero:
+    pass
+
+
+def _parse_int(s):
+    return _NegZero() if s == "-0" else int(s)
+
+
 def _no_constant(name):
     raise Bad("FORMAT_STRUCTURE_INVALID")  # NaN、Infinity 不是 JSON
 
 
 def parse(text):
     try:
-        return json.loads(text, object_pairs_hook=_no_dup, parse_constant=_no_constant)
+        return json.loads(text, object_pairs_hook=_no_dup, parse_constant=_no_constant, parse_int=_parse_int)
     except json.JSONDecodeError:
         raise Bad("FORMAT_STRUCTURE_INVALID")
 

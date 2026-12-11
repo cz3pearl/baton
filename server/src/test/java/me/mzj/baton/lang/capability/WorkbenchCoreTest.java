@@ -36,8 +36,11 @@ class WorkbenchCoreTest {
     void defaultRegistryContainsSixLexCapabilitiesAndDeduplicatedCaseGroups() {
         CapabilityRegistry reg = DefaultCapabilities.registry();
 
-        assertThat(reg.activeLayers()).containsExactly(CapabilityLayer.LEX);
-        assertThat(reg.registeredCaseGroups()).containsExactly("TC-NAME", "TC-LIT");
+        assertThat(reg.activeLayers()).containsExactly(
+                CapabilityLayer.LEX,
+                CapabilityLayer.MODEL_AND_CHECK
+        );
+        assertThat(reg.registeredCaseGroups()).containsExactly("TC-NAME", "TC-LIT", "TC-MODEL");
         assertThat(reg.all())
                 .extracting(RegisteredCapability::name)
                 .containsExactly(
@@ -46,7 +49,9 @@ class WorkbenchCoreTest {
                         "lex.def_position",
                         "lex.instance_position",
                         "lex.material_position",
-                        "lex.literal"
+                        "lex.literal",
+                        "model.roundtrip",
+                        "model.catalog_lookup"
                 );
         // 确认产品默认注册表中不含任何测试假能力
         assertThat(reg.all()).noneMatch(c -> c.name().startsWith("fake."));

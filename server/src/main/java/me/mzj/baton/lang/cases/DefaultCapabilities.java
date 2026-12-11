@@ -19,6 +19,7 @@ public final class DefaultCapabilities {
     private static CapabilityRegistry buildRegistry() {
         CapabilityRegistry.Builder builder = CapabilityRegistry.builder();
         LexCapabilities.registerAll(builder);
+        ModelCapabilities.registerAll(builder);
         return builder.build();
     }
 }

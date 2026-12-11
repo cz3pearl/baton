@@ -222,7 +222,7 @@ public class WorkbenchService {
         LocatedCase lc = snapshot.findCase(caseId.trim())
                 .orElseThrow(() -> new NoSuchElementException("找不到用例: " + caseId));
 
-        CaseRunner.CaseRunResult result = caseRunner.runCase(lc.item());
+        CaseRunner.CaseRunResult result = caseRunner.runCase(lc.item(), snapshot.groupCasesById(lc.group()));
         latestResults.put(lc.item().id(), result);
 
         return new RunSingleCaseResponse(toCaseItemView(lc, result), buildRootNode(snapshot));
@@ -243,7 +243,7 @@ public class WorkbenchService {
         List<CaseItemView> failures = new ArrayList<>();
 
         for (LocatedCase lc : targetCases) {
-            CaseRunner.CaseRunResult res = caseRunner.runCase(lc.item());
+            CaseRunner.CaseRunResult res = caseRunner.runCase(lc.item(), snapshot.groupCasesById(lc.group()));
             latestResults.put(lc.item().id(), res);
             caseIds.add(lc.item().id());
             if (res.passed()) {
