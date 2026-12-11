@@ -24,18 +24,15 @@ import me.mzj.baton.lang.syntax.ValueNode;
 import me.mzj.baton.lang.syntax.ValueParser;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * 结构规则与类型名解析检查器（计划 1.5）：
- * 负责 S1、S5、S6、S9、S15、S19、V3（参数与字段类型及校验表达式中的类型字面量），
- * 以及 README 三、4 末尾约定的传参句法错误报 S8、表达式句法错误报 S12。
+ * 负责 S1、S5、S6、S9、S15、S19、V3（参数与字段类型）。
  */
 final class StructureRuleChecker {
 
@@ -279,45 +276,15 @@ final class StructureRuleChecker {
     }
 
     /**
-     * 1.5 步对传参值句法（不合句法报 S8）与校验表达式句法（不合句法报 S12，合句法时检查其中的类型字面量 V3）的解析检查。
+     * 对类型校验与存活字段校验的表达式做句法检查（不合句法报 S12）及句法树中的类型字面量 V3 检查。
      */
-    static void checkSyntaxAndExpressionTypeLiterals(
+    static void checkCheckExpressionsSyntaxAndTypeLiterals(
             CheckContext ctx,
             CompositeTypeDef typeDef,
             MemberIndex index,
             DefTargetType targetType,
             String typePathPrefix
     ) {
-        // 传参句法错误报 S8（重复传同一参数的传参只报 S7，不查 S8）
-        for (MemberIndex.IndexedField ifld : index.firstFields()) {
-            FieldDef f = ifld.field();
-            String fid = f.identifier().value();
-            int fi = ifld.rawIndex();
-            Map<String, Integer> counts = new HashMap<>();
-            for (ArgumentDef arg : f.arguments()) {
-                counts.merge(arg.param().value(), 1, Integer::sum);
-            }
-            List<ArgumentDef> args = f.arguments();
-            for (int ai = 0; ai < args.size(); ai++) {
-                ArgumentDef arg = args.get(ai);
-                String pid = arg.param().value();
-                if (counts.getOrDefault(pid, 0) > 1) {
-                    continue;
-                }
-                try {
-                    ValueParser.parseArgValue(arg.value());
-                } catch (SyntaxException ex) {
-                    ctx.report(
-                            "S8",
-                            targetType,
-                            new DefMember.Argument(fid, pid),
-                            CheckContext.joinPath(typePathPrefix, "fields." + fi + ".arguments." + ai)
-                    );
-                }
-            }
-        }
-
-        // 类型校验与存活字段校验：表达式不合句法报 S12；合句法时核对句法树中的类型字面量 V3
         List<CheckDef> typeChecks = typeDef.typeChecks();
         for (int ci = 0; ci < typeChecks.size(); ci++) {
             CheckDef chk = typeChecks.get(ci);

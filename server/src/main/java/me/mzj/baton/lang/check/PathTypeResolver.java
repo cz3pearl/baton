@@ -1,0 +1,354 @@
+package me.mzj.baton.lang.check;
+
+import me.mzj.baton.lang.lex.BuiltinTypeRef;
+import me.mzj.baton.lang.lex.DynamicFieldTypeRef;
+import me.mzj.baton.lang.lex.LiteralKind;
+import me.mzj.baton.lang.lex.LiteralValue;
+import me.mzj.baton.lang.lex.TypeRef;
+import me.mzj.baton.lang.model.CompositeTypeDef;
+import me.mzj.baton.lang.model.FieldDef;
+import me.mzj.baton.lang.model.ParamDef;
+import me.mzj.baton.lang.model.Quantity;
+import me.mzj.baton.lang.model.RefTarget;
+import me.mzj.baton.lang.syntax.SyntaxException;
+import me.mzj.baton.lang.syntax.ValueNode;
+import me.mzj.baton.lang.syntax.ValueParser;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 统一的路径类型推导、引用链追底与动态类型来源核对器：
+ * 承载 {@link ResolvedType}（含 {@link ResolvedType.Indeterminate}）沿引用链和字段路径的统一传递。
+ */
+final class PathTypeResolver {
+
+    enum DynamicSourceOutcome {
+        VALUE_DEF,
+        COMPOSITE_DEF,
+        INVALID,
+        INDETERMINATE
+    }
+
+    sealed interface ArgSource
+            permits ArgSource.Valid, ArgSource.Invalid, ArgSource.PathIndeterminate {
+
+        record Valid(ResolvedType valueType, Quantity quantity) implements ArgSource {
+        }
+
+        enum Invalid implements ArgSource {
+            INSTANCE
+        }
+
+        enum PathIndeterminate implements ArgSource {
+            INSTANCE
+        }
+    }
+
+    private sealed interface StepOutcome
+            permits StepOutcome.Composite, StepOutcome.CannotStep, StepOutcome.Indeterminate {
+
+        record Composite(CompositeTypeDef definition) implements StepOutcome {
+        }
+
+        enum CannotStep implements StepOutcome {
+            INSTANCE
+        }
+
+        enum Indeterminate implements StepOutcome {
+            INSTANCE
+        }
+    }
+
+    private PathTypeResolver() {
+    }
+
+    /**
+     * 核对动态类型 {@code {path}} 的来源路径：
+     * <ul>
+     *   <li>首段必须是当前字段之前已声明的存活字段；</li>
+     *   <li>沿途每一段及终点自身都必须是 {@link Quantity#REQUIRED}（不能穿过列表，也不能经过可选字段）；</li>
+     *   <li>定义字段本身指它定义的类型，不能再往下取子字段；</li>
+     *   <li>遇到类型无法确定的成员（且自身数量为必填）时返回 {@link DynamicSourceOutcome#INDETERMINATE}。</li>
+     * </ul>
+     */
+    static DynamicSourceOutcome resolveDynamicSource(
+            CheckContext ctx,
+            CompositeTypeDef owner,
+            int currentFieldRawIndex,
+            List<String> pathSegments
+    ) {
+        if (pathSegments.isEmpty()) {
+            return DynamicSourceOutcome.INVALID;
+        }
+        MemberIndex ownerIndex = MemberIndex.buildReadOnly(owner);
+        MemberIndex.IndexedField head = ownerIndex.findField(pathSegments.get(0));
+        if (head == null || head.rawIndex() >= currentFieldRawIndex) {
+            return DynamicSourceOutcome.INVALID;
+        }
+
+        FieldDef cur = head.field();
+        CompositeTypeDef curOwner = owner;
+
+        for (int idx = 1; idx < pathSegments.size(); idx++) {
+            if (cur.quantity() != Quantity.REQUIRED) {
+                return DynamicSourceOutcome.INVALID;
+            }
+            ResolvedType curResolved = resolveFieldValueType(ctx, curOwner, cur, List.of());
+            if (curResolved instanceof ResolvedType.DefDataComposite) {
+                // 定义字段指它定义的类型，在 S16 路径中不能继续往下取
+                return DynamicSourceOutcome.INVALID;
+            }
+            StepOutcome step = toStepOutcome(curResolved);
+            if (step instanceof StepOutcome.Indeterminate) {
+                return DynamicSourceOutcome.INDETERMINATE;
+            }
+            if (!(step instanceof StepOutcome.Composite comp)) {
+                return DynamicSourceOutcome.INVALID;
+            }
+            MemberIndex subIndex = MemberIndex.buildReadOnly(comp.definition());
+            MemberIndex.IndexedField nxt = subIndex.findField(pathSegments.get(idx));
+            if (nxt == null) {
+                return DynamicSourceOutcome.INVALID;
+            }
+            cur = nxt.field();
+            curOwner = comp.definition();
+        }
+
+        if (cur.quantity() != Quantity.REQUIRED || cur.type() == null) {
+            return DynamicSourceOutcome.INVALID;
+        }
+        if (cur.type() instanceof BuiltinTypeRef b) {
+            if ("def/core/value_type_def".equals(b.name())) {
+                return DynamicSourceOutcome.VALUE_DEF;
+            }
+            if ("def/core/composite_type_def".equals(b.name())) {
+                return DynamicSourceOutcome.COMPOSITE_DEF;
+            }
+        }
+        return DynamicSourceOutcome.INVALID;
+    }
+
+    /**
+     * 解析并推导传参值（服务 S8 与 S7）。
+     */
+    static ArgSource resolveArgSource(
+            CheckContext ctx,
+            CompositeTypeDef owner,
+            MemberIndex ownerIndex,
+            int currentFieldRawIndex,
+            String rawValueText
+    ) {
+        ValueNode ast;
+        try {
+            ast = ValueParser.parseArgValue(rawValueText);
+        } catch (SyntaxException ex) {
+            return ArgSource.Invalid.INSTANCE;
+        }
+
+        if (ast instanceof ValueNode.TypeValue) {
+            // 传参中写类型字面量一律按 S8 报告（不能传类型本身）
+            return ArgSource.Invalid.INSTANCE;
+        }
+
+        if (ast instanceof ValueNode.LiteralNode litNode) {
+            if (litNode.kind() == LiteralKind.SET) {
+                LiteralValue.SetLiteral setLit = (LiteralValue.SetLiteral) litNode.value();
+                ResolvedType elemType = literalKindToResolvedType(setLit.elementKind());
+                return elemType == null
+                        ? ArgSource.Invalid.INSTANCE
+                        : new ArgSource.Valid(elemType, Quantity.LIST);
+            }
+            ResolvedType valType = literalKindToResolvedType(litNode.kind());
+            return valType == null
+                    ? ArgSource.Invalid.INSTANCE
+                    : new ArgSource.Valid(valType, Quantity.REQUIRED);
+        }
+
+        List<String> segments = ((ValueNode.NameValue) ast).segments();
+        String head = segments.get(0);
+
+        CompositeTypeDef curOwner = owner;
+        FieldDef curField = null;
+        ParamDef curParam = null;
+        Quantity curQuantity;
+
+        if (head.startsWith("$")) {
+            MemberIndex.IndexedParam ip = ownerIndex.findParam(head.substring(1));
+            if (ip == null) {
+                return ArgSource.Invalid.INSTANCE;
+            }
+            curParam = ip.param();
+            curQuantity = curParam.quantity();
+        } else {
+            MemberIndex.IndexedField ifld = ownerIndex.findField(head);
+            if (ifld == null || ifld.rawIndex() >= currentFieldRawIndex) {
+                return ArgSource.Invalid.INSTANCE;
+            }
+            curField = ifld.field();
+            curQuantity = curField.quantity();
+        }
+
+        boolean passedOptional = (curQuantity == Quantity.OPTIONAL);
+        List<String> prefix = new ArrayList<>();
+        prefix.add(head);
+
+        for (int idx = 1; idx < segments.size(); idx++) {
+            // 第一步：先按当前成员自身声明的数量判断，是列表照报“不能穿过列表”（不被类型无法确定抑制）
+            if (curQuantity == Quantity.LIST) {
+                return ArgSource.Invalid.INSTANCE;
+            }
+            ResolvedType curType = (curParam != null)
+                    ? ctx.resolveTypeRef(curParam.type(), ctx.isDraftInstance(curOwner))
+                    : resolveFieldValueType(ctx, curOwner, curField, prefix.subList(0, prefix.size() - 1));
+            StepOutcome step = toStepOutcome(curType);
+            if (step instanceof StepOutcome.Indeterminate) {
+                return ArgSource.PathIndeterminate.INSTANCE;
+            }
+            if (!(step instanceof StepOutcome.Composite comp)) {
+                return ArgSource.Invalid.INSTANCE;
+            }
+            MemberIndex subIndex = MemberIndex.buildReadOnly(comp.definition());
+            MemberIndex.IndexedField nxt = subIndex.findField(segments.get(idx));
+            if (nxt == null) {
+                return ArgSource.Invalid.INSTANCE;
+            }
+            curParam = null;
+            curField = nxt.field();
+            curOwner = comp.definition();
+            curQuantity = curField.quantity();
+            passedOptional = passedOptional || (curQuantity == Quantity.OPTIONAL);
+            prefix.add(segments.get(idx));
+        }
+
+        ResolvedType endType = (curParam != null)
+                ? ctx.resolveTypeRef(curParam.type(), ctx.isDraftInstance(curOwner))
+                : resolveFieldValueType(ctx, curOwner, curField, prefix.subList(0, prefix.size() - 1));
+
+        // 动态类型的值（含内置定义结构中的动态子字段及来源无从核对的动态类型）、定义字段、类型引用（含引用它们的项）均不能作为参数传入
+        if (endType instanceof ResolvedType.DynamicComposite
+                || endType instanceof ResolvedType.PendingDynamicValue
+                || endType instanceof ResolvedType.UnresolvedDynamic
+                || endType instanceof ResolvedType.DefDataComposite
+                || endType instanceof ResolvedType.TypeMeta) {
+            return ArgSource.Invalid.INSTANCE;
+        }
+
+        Quantity effectiveQuantity = (curQuantity == Quantity.LIST)
+                ? Quantity.LIST
+                : (passedOptional ? Quantity.OPTIONAL : Quantity.REQUIRED);
+        return new ArgSource.Valid(endType, effectiveQuantity);
+    }
+
+    /**
+     * 解析某个字段自身的值类型（若为引用字段则沿引用链追到底）。
+     */
+    static ResolvedType resolveFieldValueType(
+            CheckContext ctx,
+            CompositeTypeDef owner,
+            FieldDef field,
+            List<String> ownerPrefix
+    ) {
+        if (field.refTarget() != null) {
+            return resolveRefElementType(ctx, owner, field, ownerPrefix, 0);
+        }
+        TypeRef ty = field.type();
+        if (ty instanceof DynamicFieldTypeRef dynRef) {
+            List<String> key = new ArrayList<>(ownerPrefix.size() + dynRef.path().size());
+            key.addAll(ownerPrefix);
+            key.addAll(dynRef.path());
+            if (ctx.isBuiltinComposite(owner)) {
+                // 内置定义数据（如 def/core/value_type_def）中写作 {base} 的动态子字段：取值待定
+                return new ResolvedType.PendingDynamicValue(key);
+            }
+            int fieldIndex = findRawFieldIndexByIdentity(owner, field);
+            DynamicSourceOutcome outcome = resolveDynamicSource(ctx, owner, fieldIndex, dynRef.path());
+            return switch (outcome) {
+                case COMPOSITE_DEF -> new ResolvedType.DynamicComposite(key);
+                case VALUE_DEF -> new ResolvedType.PendingDynamicValue(key);
+                case INVALID, INDETERMINATE -> ResolvedType.UnresolvedDynamic.INSTANCE;
+            };
+        }
+        return ctx.resolveTypeRef(ty, ctx.isDraftInstance(owner));
+    }
+
+    /**
+     * 沿引用链追到底，取得引用字段所指项的元素类型。
+     * 若本级或上游引用违反 S9，或追到底的基础列表违反 V3，统一返回 {@link ResolvedType.Indeterminate#INSTANCE}。
+     */
+    static ResolvedType resolveRefElementType(
+            CheckContext ctx,
+            CompositeTypeDef owner,
+            FieldDef refField,
+            List<String> ownerPrefix,
+            int depth
+    ) {
+        if (depth > owner.fields().size()) {
+            return ResolvedType.Indeterminate.INSTANCE;
+        }
+        MemberIndex ownerIndex = MemberIndex.buildReadOnly(owner);
+        RefTarget rt = refField.refTarget();
+        if (rt == null) {
+            return resolveFieldValueType(ctx, owner, refField, ownerPrefix);
+        }
+
+        if (rt.param()) {
+            MemberIndex.IndexedParam targetParam = ownerIndex.findParam(rt.identifier().value());
+            if (targetParam == null || targetParam.param().quantity() != Quantity.LIST) {
+                return ResolvedType.Indeterminate.INSTANCE;
+            }
+            return ctx.resolveTypeRef(targetParam.param().type(), ctx.isDraftInstance(owner));
+        }
+
+        int selfIdx = findRawFieldIndexByIdentity(owner, refField);
+        MemberIndex.IndexedField targetField = ownerIndex.findField(rt.identifier().value());
+        if (selfIdx < 0
+                || targetField == null
+                || targetField.rawIndex() >= selfIdx
+                || targetField.field().quantity() != Quantity.LIST) {
+            return ResolvedType.Indeterminate.INSTANCE;
+        }
+
+        FieldDef g = targetField.field();
+        if (g.refTarget() != null) {
+            return resolveRefElementType(ctx, owner, g, ownerPrefix, depth + 1);
+        }
+        return resolveFieldValueType(ctx, owner, g, ownerPrefix);
+    }
+
+    static StepOutcome toStepOutcome(ResolvedType resolvedType) {
+        return switch (resolvedType) {
+            case ResolvedType.Indeterminate ignored -> StepOutcome.Indeterminate.INSTANCE;
+            case ResolvedType.StaticComposite sc -> new StepOutcome.Composite(sc.definition());
+            case ResolvedType.DefDataComposite ddc -> new StepOutcome.Composite(ddc.builtinDef());
+            case ResolvedType.BuiltinValue ignored -> StepOutcome.CannotStep.INSTANCE;
+            case ResolvedType.TypeMeta ignored -> StepOutcome.CannotStep.INSTANCE;
+            case ResolvedType.DynamicComposite ignored -> StepOutcome.CannotStep.INSTANCE;
+            case ResolvedType.PendingDynamicValue ignored -> StepOutcome.CannotStep.INSTANCE;
+            case ResolvedType.UnresolvedDynamic ignored -> StepOutcome.CannotStep.INSTANCE;
+        };
+    }
+
+    static int findRawFieldIndexByIdentity(CompositeTypeDef owner, FieldDef target) {
+        List<FieldDef> fields = owner.fields();
+        for (int i = 0; i < fields.size(); i++) {
+            if (fields.get(i) == target) {
+                return i;
+            }
+        }
+        return fields.size();
+    }
+
+    static ResolvedType.BuiltinValue literalKindToResolvedType(LiteralKind kind) {
+        String builtinName = switch (kind) {
+            case TEXT -> "def/core/text";
+            case NUMBER -> "def/core/number";
+            case TIME_POINT -> "def/core/time_point";
+            case TIME_SPAN -> "def/core/time_span";
+            case RELATIVE_TIME -> "def/core/relative_time";
+            case BOOLEAN -> "def/core/boolean";
+            case SET -> null;
+        };
+        return builtinName == null ? null : new ResolvedType.BuiltinValue(new BuiltinTypeRef(builtinName));
+    }
+}
