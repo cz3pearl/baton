@@ -6,6 +6,7 @@ import me.mzj.baton.lang.model.PackageKind;
 import me.mzj.baton.lang.model.TypeCatalog;
 import me.mzj.baton.lang.model.TypePackage;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
@@ -29,10 +30,17 @@ public final class StaticChecker {
 
         List<CompositeTypeDef> drafts = pkg.types();
         CheckContext ctx = new CheckContext(catalog, pkg.design().name(), drafts);
+        List<CrossTypeRuleChecker.TargetEntry> targets = new ArrayList<>(drafts.size());
         for (int ti = 0; ti < drafts.size(); ti++) {
             CompositeTypeDef draft = drafts.get(ti);
-            checkSingleType(ctx, draft, draft.identifier(), "types." + ti);
+            String prefix = "types." + ti;
+            checkSingleType(ctx, draft, draft.identifier(), prefix);
+            targets.add(new CrossTypeRuleChecker.TargetEntry(draft, draft.identifier(), prefix));
         }
+
+        CrossTypeRuleChecker.checkCycles(ctx, drafts);
+        CrossTypeRuleChecker.checkByRefArguments(ctx, targets);
+        CrossTypeRuleChecker.checkVersionConflicts(ctx, targets);
         return ctx.buildSortedResult();
     }
 
@@ -48,7 +56,7 @@ public final class StaticChecker {
     }
 
     /**
-     * 阶段 7 预留入口（带可选设计上下文）。
+     * 阶段 7 预留入口（带可选设计上下文）：执行除 S3 静态类型环之外的全部单类型规则、S10 与 V6。
      */
     public static CheckResult checkDefinitionData(
             CompositeTypeDef definitionData,
@@ -62,6 +70,11 @@ public final class StaticChecker {
 
         CheckContext ctx = new CheckContext(catalog, designName, List.of(definitionData));
         checkSingleType(ctx, definitionData, hostPositionTarget, "");
+        List<CrossTypeRuleChecker.TargetEntry> targets = List.of(
+                new CrossTypeRuleChecker.TargetEntry(definitionData, hostPositionTarget, "")
+        );
+        CrossTypeRuleChecker.checkByRefArguments(ctx, targets);
+        CrossTypeRuleChecker.checkVersionConflicts(ctx, targets);
         return ctx.buildSortedResult();
     }
 

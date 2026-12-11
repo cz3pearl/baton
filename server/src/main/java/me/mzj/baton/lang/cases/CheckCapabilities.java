@@ -73,7 +73,7 @@ public final class CheckCapabilities {
                 "设计包静态检查",
                 InputFormat.JSON,
                 "见 docs/tests/README.md 三、4 静态检查（返回 {\"errors\": [{\"rule\", \"at\"}, ...]}，或 FORMAT_* 错误码）",
-                List.of("TC-S-STRUCT", "TC-S-ARG", "TC-S-EXPR"),
+                List.of("TC-S-STRUCT", "TC-S-ARG", "TC-S-EXPR", "TC-X"),
                 (in, ctx) -> runCheckDesign(in),
                 null
         ));

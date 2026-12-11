@@ -50,7 +50,8 @@ class WorkbenchCoreTest {
                 "TC-MODEL",
                 "TC-S-STRUCT",
                 "TC-S-ARG",
-                "TC-S-EXPR"
+                "TC-S-EXPR",
+                "TC-X"
         );
         assertThat(reg.all())
                 .extracting(RegisteredCapability::name)
