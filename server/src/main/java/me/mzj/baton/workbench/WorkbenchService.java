@@ -13,6 +13,8 @@ import me.mzj.baton.lang.capability.CapabilityRegistry;
 import me.mzj.baton.lang.capability.InputFormat;
 import me.mzj.baton.lang.capability.RegisteredCapability;
 import me.mzj.baton.lang.capability.RoundtripCheck;
+import me.mzj.baton.lang.capability.TrialDiagnosticsProvider;
+import me.mzj.baton.lang.capability.TrialDiagnosticsProvider.TrialDiagnostics;
 import me.mzj.baton.lang.cases.CaseRunner;
 import me.mzj.baton.lang.cases.JsonResultComparator;
 import me.mzj.baton.workbench.WorkbenchCaseRepository.LoadedCaseSnapshot;
@@ -21,12 +23,14 @@ import me.mzj.baton.workbench.WorkbenchDtos.CapabilityNodeView;
 import me.mzj.baton.workbench.WorkbenchDtos.CaseItemView;
 import me.mzj.baton.workbench.WorkbenchDtos.CaseLastRunView;
 import me.mzj.baton.workbench.WorkbenchDtos.CasesPageResponse;
+import me.mzj.baton.workbench.WorkbenchDtos.DiagnosticItemView;
 import me.mzj.baton.workbench.WorkbenchDtos.LayerNodeView;
 import me.mzj.baton.workbench.WorkbenchDtos.RootNodeView;
 import me.mzj.baton.workbench.WorkbenchDtos.RoundtripView;
 import me.mzj.baton.workbench.WorkbenchDtos.RunNodeResponse;
 import me.mzj.baton.workbench.WorkbenchDtos.RunSingleCaseResponse;
 import me.mzj.baton.workbench.WorkbenchDtos.TreeResponse;
+import me.mzj.baton.workbench.WorkbenchDtos.TrialDiagnosticsView;
 import me.mzj.baton.workbench.WorkbenchDtos.TryRequest;
 import me.mzj.baton.workbench.WorkbenchDtos.TryResponse;
 import org.springframework.stereotype.Service;
@@ -154,6 +158,7 @@ public class WorkbenchService {
                     null,
                     null,
                     null,
+                    null,
                     ctx.rootTrace()
             );
         }
@@ -170,21 +175,36 @@ public class WorkbenchService {
                     outputDisplay,
                     errCode,
                     null,
+                    null,
                     ctx.rootTrace()
             );
         }
 
         RoundtripView roundtripView = null;
-        RoundtripCheck rt = cap.roundtrip();
-        if (output != null && output.has("ok") && rt != null) {
+        TrialDiagnosticsView diagnosticsView = null;
+        if (output != null && output.has("ok")) {
+            JsonNode okPayload = output.get("ok");
+            RoundtripCheck rt = cap.roundtrip();
+            TrialDiagnosticsProvider diagProvider = cap.diagnosticsProvider();
             try {
-                String sourceText = rt.sourceExtractor().apply(parsedInput);
-                String regeneratedText = rt.regenerator().apply(parsedInput, output.get("ok"));
-                roundtripView = new RoundtripView(
-                        sourceText,
-                        regeneratedText,
-                        Objects.equals(sourceText, regeneratedText)
-                );
+                if (rt != null) {
+                    String sourceText = rt.sourceExtractor().apply(parsedInput);
+                    String regeneratedText = rt.regenerator().apply(parsedInput, okPayload);
+                    roundtripView = new RoundtripView(
+                            sourceText,
+                            regeneratedText,
+                            Objects.equals(sourceText, regeneratedText)
+                    );
+                }
+                if (diagProvider != null) {
+                    TrialDiagnostics diag = diagProvider.inspect(parsedInput, okPayload);
+                    if (diag != null) {
+                        List<DiagnosticItemView> errViews = diag.errors().stream()
+                                .map(e -> new DiagnosticItemView(e.rule(), e.at(), e.targetPath()))
+                                .toList();
+                        diagnosticsView = new TrialDiagnosticsView(diag.inputTree(), errViews);
+                    }
+                }
             } catch (RuntimeException ex) {
                 String reason = "运行异常：" + ex.getClass().getSimpleName() + ": " + ex.getMessage();
                 return new TryResponse(
@@ -194,6 +214,7 @@ public class WorkbenchService {
                         reason,
                         output,
                         outputDisplay,
+                        null,
                         null,
                         null,
                         ctx.rootTrace()
@@ -210,6 +231,7 @@ public class WorkbenchService {
                 outputDisplay,
                 null,
                 roundtripView,
+                diagnosticsView,
                 ctx.rootTrace()
         );
     }
@@ -282,6 +304,7 @@ public class WorkbenchService {
                 capability,
                 OUTCOME_INVALID_INPUT,
                 inputError,
+                null,
                 null,
                 null,
                 null,

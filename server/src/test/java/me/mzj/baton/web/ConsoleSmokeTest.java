@@ -477,6 +477,145 @@ class ConsoleSmokeTest {
         }
     }
 
+    @Test
+    @Order(5)
+    void workbenchManualTrialDisplaysErrorListAndHighlightsTargetNodeInInputJsonTree() {
+        String baseUrl = "http://127.0.0.1:" + port;
+        try (BrowserContext context = browser.newContext();
+             Page page = context.newPage()) {
+            SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+
+            try {
+                tracker.setContext("初始加载", "document");
+                page.navigate(baseUrl + "/index.html");
+                tracker.waitForSettled();
+                tracker.assertHealthy();
+
+                // 1. 切换到「验证台」页签并选中第 3 层的 check.design 能力节点
+                tracker.setContext("顶部导航", "button.tab-btn[data-tab=\"workbench\"] (验证台)");
+                clickAndRequireReaction(page, tracker, page.locator("header .tab-nav button[data-tab='workbench']"));
+
+                tracker.setContext("验证台 / 能力树", "button[data-key=\"cap:check.design\"]");
+                Locator checkCapBtn = page.locator("#wb-tree-container button[data-key='cap:check.design']");
+                assertThat(checkCapBtn.isVisible()).as("能力树中应显示 check.design 节点").isTrue();
+                clickAndRequireReaction(page, tracker, checkCapBtn);
+
+                // 2. 在手动试验区填入包含多条静态报错的设计包 JSON 并运行试验
+                String trialJson = """
+                        {
+                          "package": {
+                            "format": "baton-types/2",
+                            "language_version": "9.15",
+                            "package": "设计",
+                            "design": { "name": "页面定位冒烟" },
+                            "types": [
+                              {
+                                "identifier": "def/smoke_diag/t",
+                                "name": "测试项",
+                                "sentence": "{x}，{sub}",
+                                "fields": [
+                                  {
+                                    "identifier": "x",
+                                    "name": "甲",
+                                    "quantity": "必填",
+                                    "type": "def/core/text",
+                                    "description": "甲一",
+                                    "field_checks": [
+                                      { "scope": "本身", "form": "表达式", "content": "{x} 等于 1" }
+                                    ]
+                                  },
+                                  {
+                                    "identifier": "x",
+                                    "name": "甲",
+                                    "quantity": "必填",
+                                    "type": "def/core/text",
+                                    "description": "重名字段"
+                                  },
+                                  {
+                                    "identifier": "sub",
+                                    "name": "子项",
+                                    "quantity": "必填",
+                                    "type": "def/smoke_diag/child"
+                                  }
+                                ]
+                              },
+                              {
+                                "identifier": "def/smoke_diag/child",
+                                "name": "子类型",
+                                "params": [
+                                  { "identifier": "req", "name": "必传", "quantity": "必填", "type": "def/core/text" }
+                                ],
+                                "sentence": "{v}",
+                                "fields": [
+                                  {
+                                    "identifier": "v",
+                                    "name": "值",
+                                    "quantity": "必填",
+                                    "type": "def/core/text",
+                                    "description": "值说明",
+                                    "field_checks": [
+                                      { "scope": "本身", "form": "表达式", "content": "{v} 等于 {$req}" }
+                                    ]
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        }
+                        """;
+                page.locator("#wb-trial-json-input").fill(trialJson);
+                tracker.setContext("验证台 / 手动试验", "button#btn-wb-trial-run");
+                clickAndRequireReaction(page, tracker, page.locator("#btn-wb-trial-run"));
+
+                // 3. 断言报错清单展示规则编号与定义位置，且支持一键全部折叠后逐条展开定位
+                Locator diagButtons = page.locator("#wb-diag-error-list .wb-diag-error-btn");
+                assertThat(diagButtons.count()).isEqualTo(4);
+
+                clickAndRequireReaction(page, tracker, page.locator("#btn-wb-input-tree-collapse-all"));
+                Boolean allCollapsed = (Boolean) page.evaluate(
+                        "() => Array.from(document.querySelectorAll('#wb-input-json-tree-root details.wb-json-tree-node')).every(d => !d.open)"
+                );
+                assertThat(allCollapsed).isTrue();
+
+                // 4. 点击第 1 条报错（S12 -> package.types.0.fields.0.field_checks.0）：对应校验结点展开并高亮
+                tracker.setContext("验证台 / 报错清单", "button[data-id=\"diag-0\"] (S12)");
+                clickAndRequireReaction(page, tracker, page.locator("#wb-diag-error-list button[data-id='diag-0']"));
+                Boolean s12Located = (Boolean) page.evaluate("""
+                        () => {
+                          const target = document.querySelector("#wb-input-json-tree-root [data-json-path='package.types.0.fields.0.field_checks.0']");
+                          if (!target || !target.classList.contains('wb-json-node-highlight')) return false;
+                          let cur = target;
+                          const root = document.getElementById('wb-input-json-tree-root');
+                          while (cur && cur !== root) {
+                            if (cur.tagName === 'DETAILS' && !cur.open) return false;
+                            cur = cur.parentElement;
+                          }
+                          return true;
+                        }
+                        """);
+                assertThat(s12Located).as("点击 S12 报错后应展开并高亮 package.types.0.fields.0.field_checks.0").isTrue();
+
+                // 5. 点击第 4 条报错（S7 -> package.types.0.fields.2）：高亮切换到缺少必传参数的字段结点
+                tracker.setContext("验证台 / 报错清单", "button[data-id=\"diag-3\"] (S7)");
+                clickAndRequireReaction(page, tracker, page.locator("#wb-diag-error-list button[data-id='diag-3']"));
+                Boolean s7Located = (Boolean) page.evaluate("""
+                        () => {
+                          const prev = document.querySelector("#wb-input-json-tree-root [data-json-path='package.types.0.fields.0.field_checks.0']");
+                          const target = document.querySelector("#wb-input-json-tree-root [data-json-path='package.types.0.fields.2']");
+                          if (!target || !target.classList.contains('wb-json-node-highlight')) return false;
+                          if (prev && prev.classList.contains('wb-json-node-highlight')) return false;
+                          return target.tagName === 'DETAILS' && target.open;
+                        }
+                        """);
+                assertThat(s7Located).as("点击 S7 报错后应切换到并展开高亮 package.types.0.fields.2").isTrue();
+
+                tracker.assertHealthy();
+            } catch (Throwable t) {
+                throw failWithScreenshot(page, tracker, "workbench-diag-locate", t);
+            }
+        }
+    }
+
     private static int countRegisteredCasesFromFiles() throws IOException {
         int total = 0;
         for (String group : DefaultCapabilities.registry().registeredCaseGroups()) {

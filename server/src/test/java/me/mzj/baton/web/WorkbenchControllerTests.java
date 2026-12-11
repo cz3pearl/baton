@@ -549,4 +549,139 @@ class WorkbenchControllerTests {
                 .getContentAsString();
         assertThat(objectMapper.readTree(badDisplayJson).path("outcome").asText()).isEqualTo("INVALID_INPUT");
     }
+
+    @Test
+    void manualTrialDiagnosticsHookReturnsInputTreeAndExactTargetPathsWithoutAlteringCapabilityOutput() throws Exception {
+        String rawInput = """
+                {
+                  "package": {
+                    "format": "baton-types/2",
+                    "language_version": "9.15",
+                    "package": "设计",
+                    "design": { "name": "定位路径核验" },
+                    "types": [
+                      {
+                        "identifier": "def/diag_test/target",
+                        "name": "目标",
+                        "sentence": "{x}，{sub}",
+                        "fields": [
+                          {
+                            "identifier": "x",
+                            "name": "同名字段",
+                            "quantity": "必填",
+                            "type": "def/core/text",
+                            "description": "说明",
+                            "field_checks": [
+                              { "scope": "本身", "form": "表达式", "content": "{x} 等于 1" }
+                            ]
+                          },
+                          {
+                            "identifier": "x",
+                            "name": "同名字段",
+                            "quantity": "必填",
+                            "type": "def/core/text",
+                            "description": "说明"
+                          },
+                          {
+                            "identifier": "sub",
+                            "name": "子项",
+                            "quantity": "必填",
+                            "type": "def/diag_test/child"
+                          }
+                        ]
+                      },
+                      {
+                        "identifier": "def/diag_test/child",
+                        "name": "子类型",
+                        "params": [
+                          { "identifier": "req", "name": "必传", "quantity": "必填", "type": "def/core/text" }
+                        ],
+                        "sentence": "{v}",
+                        "fields": [
+                          {
+                            "identifier": "v",
+                            "name": "值",
+                            "quantity": "必填",
+                            "type": "def/core/text",
+                            "description": "说明",
+                            "field_checks": [
+                              { "scope": "本身", "form": "表达式", "content": "{v} 等于 {$req}" }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+                """;
+
+        String respText = mockMvc.perform(post("/api/workbench/try")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "capability", "check.design",
+                                "rawInput", rawInput
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+
+        JsonNode resp = objectMapper.readTree(respText);
+        assertThat(resp.path("outcome").asText()).isEqualTo("OK");
+
+        // 1. 能力原始输出严格保持只有 {"rule", "at"}，不夹带 targetPath
+        JsonNode outErrors = resp.path("output").path("ok").path("errors");
+        assertThat(outErrors.isArray()).isTrue();
+        assertThat(outErrors.size()).isEqualTo(4);
+        for (JsonNode errNode : outErrors) {
+            assertThat(errNode.size()).isEqualTo(2);
+            assertThat(errNode.has("rule")).isTrue();
+            assertThat(errNode.has("at")).isTrue();
+            assertThat(errNode.has("targetPath")).isFalse();
+        }
+
+        // 2. 通用诊断钩子返回 inputTree 与每条报错在输入树中的精确下标路径
+        JsonNode diag = resp.path("diagnostics");
+        assertThat(diag.isObject()).isTrue();
+        assertThat(diag.path("inputTree").path("package").path("design").path("name").asText())
+                .isEqualTo("定位路径核验");
+
+        JsonNode diagErrors = diag.path("errors");
+        assertThat(diagErrors.size()).isEqualTo(4);
+        assertThat(diagErrors.get(0).path("rule").asText()).isEqualTo("S12");
+        assertThat(diagErrors.get(0).path("at").asText()).isEqualTo("def/diag_test/target#x/字段校验1");
+        assertThat(diagErrors.get(0).path("targetPath").asText())
+                .isEqualTo("package.types.0.fields.0.field_checks.0");
+
+        // 两条 S20 报在同一定义位置 def/diag_test/target#x，且均准确指向第二个字段 package.types.0.fields.1
+        assertThat(diagErrors.get(1).path("rule").asText()).isEqualTo("S20");
+        assertThat(diagErrors.get(1).path("at").asText()).isEqualTo("def/diag_test/target#x");
+        assertThat(diagErrors.get(1).path("targetPath").asText()).isEqualTo("package.types.0.fields.1");
+
+        assertThat(diagErrors.get(2).path("rule").asText()).isEqualTo("S20");
+        assertThat(diagErrors.get(2).path("at").asText()).isEqualTo("def/diag_test/target#x");
+        assertThat(diagErrors.get(2).path("targetPath").asText()).isEqualTo("package.types.0.fields.1");
+
+        // 缺少必传参数的 S7 没有对应的 arguments 子项，准确指向该字段本身 package.types.0.fields.2
+        assertThat(diagErrors.get(3).path("rule").asText()).isEqualTo("S7");
+        assertThat(diagErrors.get(3).path("at").asText()).isEqualTo("def/diag_test/target#sub/传参$req");
+        assertThat(diagErrors.get(3).path("targetPath").asText()).isEqualTo("package.types.0.fields.2");
+
+        // 3. sample 模式同样能展开出输入包 JSON 树（例如 samples.json 0 条报错）
+        String sampleRespText = mockMvc.perform(post("/api/workbench/try")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "capability", "check.design",
+                                "rawInput", "{\"sample\": \"samples.json\"}"
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+        JsonNode sampleResp = objectMapper.readTree(sampleRespText);
+        assertThat(sampleResp.path("outcome").asText()).isEqualTo("OK");
+        assertThat(sampleResp.path("diagnostics").path("errors").size()).isZero();
+        assertThat(sampleResp.path("diagnostics").path("inputTree").path("format").asText())
+                .isEqualTo("baton-types/2");
+    }
 }

@@ -1,6 +1,7 @@
 package me.mzj.baton.lang.cases;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -9,6 +10,9 @@ import me.mzj.baton.lang.capability.CapabilityLayer;
 import me.mzj.baton.lang.capability.CapabilityRegistry;
 import me.mzj.baton.lang.capability.InputFormat;
 import me.mzj.baton.lang.capability.RegisteredCapability;
+import me.mzj.baton.lang.capability.TrialDiagnosticsProvider;
+import me.mzj.baton.lang.capability.TrialDiagnosticsProvider.DiagnosticItem;
+import me.mzj.baton.lang.capability.TrialDiagnosticsProvider.TrialDiagnostics;
 import me.mzj.baton.lang.check.CheckError;
 import me.mzj.baton.lang.check.CheckResult;
 import me.mzj.baton.lang.check.StaticChecker;
@@ -40,6 +44,7 @@ import me.mzj.baton.lang.syntax.SyntaxException;
 import me.mzj.baton.lang.syntax.ValueNode;
 import me.mzj.baton.lang.syntax.ValueParser;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -48,13 +53,14 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * 静态检查能力 {@code check.design} 的 JSON 适配（对应 docs/tests/README.md 第三节第 4 小节）。
+ * 静态检查能力 {@code check.design} 的 JSON 适配及手动试验输入树定位钩子实现（对应 docs/tests/README.md 第三节第 4 小节）。
  */
 public final class CheckCapabilities {
 
     public static final String CHECK_DESIGN = "check.design";
 
     private static final JsonNodeFactory NF = JsonNodeFactory.instance;
+    private static final ObjectMapper JSON_TREE_READER = new ObjectMapper();
 
     public record ExecutedDesignCheck(
             TypePackage designPackage,
@@ -75,7 +81,9 @@ public final class CheckCapabilities {
                 "见 docs/tests/README.md 三、4 静态检查（返回 {\"errors\": [{\"rule\", \"at\"}, ...]}，或 FORMAT_* 错误码）",
                 List.of("TC-S-STRUCT", "TC-S-ARG", "TC-S-EXPR", "TC-X"),
                 (in, ctx) -> runCheckDesign(in),
-                null
+                null,
+                null,
+                CheckCapabilities::inspectTrialDiagnostics
         ));
     }
 
@@ -104,6 +112,52 @@ public final class CheckCapabilities {
         ObjectNode ok = NF.objectNode();
         ok.set("errors", errorsArr);
         return okEnvelope(ok);
+    }
+
+    private static TrialDiagnostics inspectTrialDiagnostics(JsonNode parsedInput, JsonNode ignoredOkPayload) {
+        byte[] rawBytes = extractPackageInputBytes(parsedInput);
+        List<CatalogEntry.FinalizedEntry> finalizedEntries = readAndValidateFinalized(parsedInput);
+        TypePackage pkg = TypePackageReader.read(rawBytes);
+        ExecutedDesignCheck executed = executeOnPackage(pkg, rawBytes, finalizedEntries);
+
+        JsonNode pkgTree;
+        try {
+            pkgTree = JSON_TREE_READER.readTree(rawBytes);
+        } catch (IOException ex) {
+            throw new IllegalStateException("解析设计包 JSON 树失败", ex);
+        }
+
+        JsonNode inputTree;
+        String pathPrefix;
+        if (parsedInput.has("package")) {
+            inputTree = parsedInput.deepCopy();
+            pathPrefix = "package";
+        } else if (parsedInput.has("finalized")) {
+            ObjectNode wrapper = NF.objectNode();
+            wrapper.set("package", pkgTree);
+            wrapper.set("finalized", parsedInput.get("finalized").deepCopy());
+            inputTree = wrapper;
+            pathPrefix = "package";
+        } else {
+            inputTree = pkgTree;
+            pathPrefix = "";
+        }
+
+        List<DiagnosticItem> diagnosticItems = new ArrayList<>(executed.result().errors().size());
+        for (CheckError err : executed.result().errors()) {
+            String srcPath = err.sourcePath();
+            String fullPath;
+            if (pathPrefix.isEmpty()) {
+                fullPath = srcPath;
+            } else if (srcPath.isEmpty()) {
+                fullPath = pathPrefix;
+            } else {
+                fullPath = pathPrefix + "." + srcPath;
+            }
+            diagnosticItems.add(new DiagnosticItem(err.rule(), err.atText(), fullPath));
+        }
+
+        return new TrialDiagnostics(inputTree, diagnosticItems);
     }
 
     public static ExecutedDesignCheck executeOnPackage(

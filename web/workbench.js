@@ -339,6 +339,76 @@
     renderTrialResult(cap);
   }
 
+  function renderDiagnosticsBlock(diagnostics) {
+    if (!diagnostics) return "";
+    const errors = Array.isArray(diagnostics.errors) ? diagnostics.errors : [];
+    const hasErrors = errors.length > 0;
+    const summaryBadge = hasErrors
+      ? `<span class="badge badge-danger">发现 ${errors.length} 条报错</span>`
+      : `<span class="badge badge-ok">检查通过 · 0 条报错</span>`;
+    const hintHtml = hasErrors
+      ? `<span class="muted-note">点击任一报错项，可在下方输入 JSON 树视图中展开并高亮对应字段、参数或校验</span>`
+      : `<span class="muted-note">全部静态规则检查通过</span>`;
+
+    const listHtml = hasErrors
+      ? `<div class="wb-diag-error-list" id="wb-diag-error-list">
+           ${errors
+             .map(
+               (err, idx) => `
+             <button
+               type="button"
+               class="wb-diag-error-btn"
+               data-action="locate-diag"
+               data-id="diag-${idx}"
+               data-diag-idx="${idx}"
+               data-diag-rule="${esc(err.rule)}"
+               data-diag-at="${esc(err.at)}"
+               data-target-path="${esc(err.targetPath || "")}"
+             >
+               <span class="wb-diag-error-main">
+                 <span class="badge badge-danger mono wb-diag-rule">${esc(err.rule)}</span>
+                 <span class="mono wb-diag-at">${esc(err.at)}</span>
+               </span>
+               <span class="wb-diag-jump muted-note">定位到输入树 →</span>
+             </button>`
+             )
+             .join("")}
+         </div>
+         <div id="wb-diag-locate-status" class="wb-diag-locate-status hidden mono"></div>`
+      : "";
+
+    const inputTreeMaxOpen = hasErrors ? 2 : 3;
+    const inputTreeHtml =
+      diagnostics.inputTree !== null && diagnostics.inputTree !== undefined
+        ? `<div class="wb-json-tree-wrap wb-input-json-tree-wrap">
+             <div class="wb-json-tree-header">
+               <div class="wb-block-title">输入 JSON 树视图（点击上方报错项自动展开并高亮对应位置）</div>
+               <div class="wb-json-tree-actions">
+                 <button type="button" id="btn-wb-input-tree-expand-all" class="btn btn-sm">全部展开</button>
+                 <button type="button" id="btn-wb-input-tree-collapse-all" class="btn btn-sm">全部折叠</button>
+               </div>
+             </div>
+             <div id="wb-input-json-tree-root" class="wb-json-tree-box mono">${renderJsonTreeRoot(
+               diagnostics.inputTree,
+               inputTreeMaxOpen,
+               ""
+             )}</div>
+           </div>`
+        : "";
+
+    return `
+      <div class="wb-diag-box">
+        <div class="wb-result-header">
+          <span class="wb-block-title wb-diag-title">报错清单</span>
+          ${summaryBadge}
+          ${hintHtml}
+        </div>
+        ${listHtml}
+        ${inputTreeHtml}
+      </div>
+    `;
+  }
+
   function renderTrialResult(cap) {
     const box = document.getElementById("wb-trial-result-box");
     if (!box) return;
@@ -384,6 +454,8 @@
       ? `<span class="badge badge-ok">能力返回 ok</span>`
       : `<span class="badge badge-danger">能力错误码：${esc(res.errorCode)}</span>`;
 
+    const diagnosticsHtml = isOk && res.diagnostics ? renderDiagnosticsBlock(res.diagnostics) : "";
+
     let roundtripHtml = "";
     if (isOk && res.roundtrip) {
       const rtBadge = res.roundtrip.matched
@@ -416,7 +488,7 @@
                <button type="button" id="btn-wb-tree-collapse-all" class="btn btn-sm">全部折叠</button>
              </div>
            </div>
-           <div id="wb-json-tree-root" class="wb-json-tree-box mono">${renderJsonTreeRoot(res.output)}</div>
+           <div id="wb-json-tree-root" class="wb-json-tree-box mono">${renderJsonTreeRoot(res.output, 3, "")}</div>
          </div>`
       : "";
 
@@ -426,6 +498,7 @@
           ${headerBadge}
           <span class="mono muted-note">${esc(res.capability)}</span>
         </div>
+        ${diagnosticsHtml}
         ${jsonTreeHtml}
         <div class="wb-block-title">格式化 JSON 结果</div>
         <pre class="wb-code-pre">${esc(res.outputDisplay || "")}</pre>
@@ -433,41 +506,53 @@
         ${traceHtml}
       </div>
     `;
-    syncJsonTreeActionButtons();
+    syncAllJsonTreeActionButtons();
   }
 
-  function renderJsonTreeRoot(value) {
+  function joinJsonPath(parentPath, segment) {
+    const seg = String(segment);
+    return parentPath ? `${parentPath}.${seg}` : seg;
+  }
+
+  function renderJsonTreeRoot(value, maxOpenDepth = 3, basePath = "") {
     if (value !== null && typeof value === "object" && !Array.isArray(value)) {
       const keys = Object.keys(value);
       if (keys.length === 0) {
-        return `<div class="wb-json-leaf"><span class="wb-json-brace">{}</span></div>`;
+        return `<div class="wb-json-leaf" data-json-path="${esc(basePath)}"><span class="wb-json-brace">{}</span></div>`;
       }
-      return keys.map((k) => renderJsonTreeEntry(k, value[k], 1)).join("");
+      return keys
+        .map((k) => renderJsonTreeEntry(k, value[k], 1, maxOpenDepth, joinJsonPath(basePath, k)))
+        .join("");
     }
     if (Array.isArray(value)) {
       if (value.length === 0) {
-        return `<div class="wb-json-leaf"><span class="wb-json-brace">[]</span></div>`;
+        return `<div class="wb-json-leaf" data-json-path="${esc(basePath)}"><span class="wb-json-brace">[]</span></div>`;
       }
-      return value.map((item, idx) => renderJsonTreeEntry(`[${idx}]`, item, 1)).join("");
+      return value
+        .map((item, idx) => renderJsonTreeEntry(`[${idx}]`, item, 1, maxOpenDepth, joinJsonPath(basePath, idx)))
+        .join("");
     }
-    return renderJsonTreeEntry(null, value, 1);
+    return renderJsonTreeEntry(null, value, 1, maxOpenDepth, basePath);
   }
 
-  function renderJsonTreeEntry(label, value, depth) {
+  function renderJsonTreeEntry(label, value, depth, maxOpenDepth, currentPath) {
     const keyHtml = label !== null
       ? `<span class="wb-json-key">${esc(label)}</span><span class="wb-json-colon">: </span>`
       : "";
-    const openAttr = depth <= 3 ? " open" : "";
+    const openAttr = depth <= maxOpenDepth ? " open" : "";
+    const pathAttr = ` data-json-path="${esc(currentPath)}"`;
 
     if (Array.isArray(value)) {
       if (value.length === 0) {
-        return `<div class="wb-json-leaf">${keyHtml}<span class="wb-json-brace">[]</span></div>`;
+        return `<div class="wb-json-leaf"${pathAttr}>${keyHtml}<span class="wb-json-brace">[]</span></div>`;
       }
       const children = value
-        .map((item, idx) => renderJsonTreeEntry(`[${idx}]`, item, depth + 1))
+        .map((item, idx) =>
+          renderJsonTreeEntry(`[${idx}]`, item, depth + 1, maxOpenDepth, joinJsonPath(currentPath, idx))
+        )
         .join("");
       return `
-        <details class="wb-json-tree-node"${openAttr}>
+        <details class="wb-json-tree-node"${openAttr}${pathAttr}>
           <summary class="wb-json-tree-summary">${keyHtml}<span class="wb-json-meta">[${value.length} 项]</span></summary>
           <div class="wb-json-tree-children">${children}</div>
         </details>
@@ -477,20 +562,20 @@
     if (value !== null && typeof value === "object") {
       const keys = Object.keys(value);
       if (keys.length === 0) {
-        return `<div class="wb-json-leaf">${keyHtml}<span class="wb-json-brace">{}</span></div>`;
+        return `<div class="wb-json-leaf"${pathAttr}>${keyHtml}<span class="wb-json-brace">{}</span></div>`;
       }
       const children = keys
-        .map((k) => renderJsonTreeEntry(k, value[k], depth + 1))
+        .map((k) => renderJsonTreeEntry(k, value[k], depth + 1, maxOpenDepth, joinJsonPath(currentPath, k)))
         .join("");
       return `
-        <details class="wb-json-tree-node"${openAttr}>
+        <details class="wb-json-tree-node"${openAttr}${pathAttr}>
           <summary class="wb-json-tree-summary">${keyHtml}<span class="wb-json-meta">{${keys.length} 项}</span></summary>
           <div class="wb-json-tree-children">${children}</div>
         </details>
       `;
     }
 
-    return `<div class="wb-json-leaf">${keyHtml}${renderJsonScalarHtml(value)}</div>`;
+    return `<div class="wb-json-leaf"${pathAttr}>${keyHtml}${renderJsonScalarHtml(value)}</div>`;
   }
 
   function renderJsonScalarHtml(value) {
@@ -513,10 +598,10 @@
     return `<span class="wb-json-str">${esc(JSON.stringify(str))}</span>`;
   }
 
-  function syncJsonTreeActionButtons() {
-    const root = document.getElementById("wb-json-tree-root");
-    const expandBtn = document.getElementById("btn-wb-tree-expand-all");
-    const collapseBtn = document.getElementById("btn-wb-tree-collapse-all");
+  function syncSingleJsonTreeActionButtons(rootId, expandBtnId, collapseBtnId) {
+    const root = document.getElementById(rootId);
+    const expandBtn = document.getElementById(expandBtnId);
+    const collapseBtn = document.getElementById(collapseBtnId);
     if (!expandBtn || !collapseBtn) return;
     if (!root) {
       expandBtn.disabled = true;
@@ -531,6 +616,75 @@
     }
     expandBtn.disabled = nodes.every((d) => d.open);
     collapseBtn.disabled = nodes.every((d) => !d.open);
+  }
+
+  function syncAllJsonTreeActionButtons() {
+    syncSingleJsonTreeActionButtons(
+      "wb-json-tree-root",
+      "btn-wb-tree-expand-all",
+      "btn-wb-tree-collapse-all"
+    );
+    syncSingleJsonTreeActionButtons(
+      "wb-input-json-tree-root",
+      "btn-wb-input-tree-expand-all",
+      "btn-wb-input-tree-collapse-all"
+    );
+  }
+
+  function locateDiagnosticInInputTree(btn) {
+    const errList = document.getElementById("wb-diag-error-list");
+    if (errList) {
+      errList.querySelectorAll(".wb-diag-error-btn").forEach((el) => el.classList.remove("active"));
+    }
+    btn.classList.add("active");
+
+    const idx = Number(btn.getAttribute("data-diag-idx") || "0");
+    const rule = btn.getAttribute("data-diag-rule") || "";
+    const at = btn.getAttribute("data-diag-at") || "";
+    const targetPath = btn.getAttribute("data-target-path") || "";
+
+    const statusEl = document.getElementById("wb-diag-locate-status");
+    const inputRoot = document.getElementById("wb-input-json-tree-root");
+    if (!inputRoot) return;
+
+    inputRoot.querySelectorAll(".wb-json-node-highlight").forEach((el) => {
+      el.classList.remove("wb-json-node-highlight");
+    });
+
+    let targetEl = null;
+    if (targetPath) {
+      const candidates = inputRoot.querySelectorAll("[data-json-path]");
+      for (const el of candidates) {
+        if (el.getAttribute("data-json-path") === targetPath) {
+          targetEl = el;
+          break;
+        }
+      }
+    } else {
+      targetEl = inputRoot;
+    }
+
+    if (targetEl) {
+      let cur = targetEl;
+      while (cur && cur !== inputRoot) {
+        if (cur.tagName === "DETAILS" && cur.classList.contains("wb-json-tree-node")) {
+          cur.open = true;
+        }
+        cur = cur.parentElement;
+      }
+      targetEl.classList.add("wb-json-node-highlight");
+      syncAllJsonTreeActionButtons();
+      targetEl.scrollIntoView({ block: "nearest" });
+      if (statusEl) {
+        statusEl.textContent =
+          `已定位第 ${idx + 1} 条报错：[${rule}] ${at}` +
+          (targetPath ? `（输入树路径：${targetPath}）` : "");
+        statusEl.classList.remove("hidden");
+      }
+    } else if (statusEl) {
+      statusEl.textContent = `第 ${idx + 1} 条报错：[${rule}] ${at}（未在输入树中找到路径 ${targetPath}）`;
+      statusEl.classList.remove("hidden");
+    }
   }
 
   function renderCasesTable() {
@@ -886,20 +1040,40 @@
 
     const trialResultBox = document.getElementById("wb-trial-result-box");
     trialResultBox.addEventListener("click", (e) => {
-      const expandBtn = e.target.closest("#btn-wb-tree-expand-all");
-      const collapseBtn = e.target.closest("#btn-wb-tree-collapse-all");
-      if (!expandBtn && !collapseBtn) return;
-      const root = document.getElementById("wb-json-tree-root");
-      if (!root) return;
-      const shouldOpen = Boolean(expandBtn);
-      root.querySelectorAll("details.wb-json-tree-node").forEach((d) => {
-        d.open = shouldOpen;
-      });
-      syncJsonTreeActionButtons();
+      const locateBtn = e.target.closest("button[data-action='locate-diag']");
+      if (locateBtn) {
+        locateDiagnosticInInputTree(locateBtn);
+        return;
+      }
+
+      const outExpandBtn = e.target.closest("#btn-wb-tree-expand-all");
+      const outCollapseBtn = e.target.closest("#btn-wb-tree-collapse-all");
+      if (outExpandBtn || outCollapseBtn) {
+        const root = document.getElementById("wb-json-tree-root");
+        if (!root) return;
+        const shouldOpen = Boolean(outExpandBtn);
+        root.querySelectorAll("details.wb-json-tree-node").forEach((d) => {
+          d.open = shouldOpen;
+        });
+        syncAllJsonTreeActionButtons();
+        return;
+      }
+
+      const inExpandBtn = e.target.closest("#btn-wb-input-tree-expand-all");
+      const inCollapseBtn = e.target.closest("#btn-wb-input-tree-collapse-all");
+      if (inExpandBtn || inCollapseBtn) {
+        const root = document.getElementById("wb-input-json-tree-root");
+        if (!root) return;
+        const shouldOpen = Boolean(inExpandBtn);
+        root.querySelectorAll("details.wb-json-tree-node").forEach((d) => {
+          d.open = shouldOpen;
+        });
+        syncAllJsonTreeActionButtons();
+      }
     });
     trialResultBox.addEventListener("toggle", (e) => {
       if (e.target && e.target.classList && e.target.classList.contains("wb-json-tree-node")) {
-        syncJsonTreeActionButtons();
+        syncAllJsonTreeActionButtons();
       }
     }, true);
 

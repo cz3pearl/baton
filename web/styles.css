@@ -1304,3 +1304,98 @@ input:focus, select:focus, textarea:focus {
   color: #94a3b8;
   font-style: italic;
 }
+
+.wb-diag-box {
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.wb-diag-title {
+  margin-bottom: 0;
+}
+
+.wb-diag-error-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.wb-diag-error-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 1px solid #fecaca;
+  border-radius: 6px;
+  background: #fffafa;
+  cursor: pointer;
+  text-align: left;
+  color: var(--text);
+}
+
+.wb-diag-error-btn:hover {
+  background: #fef2f2;
+  border-color: #f87171;
+}
+
+.wb-diag-error-btn.active {
+  background: #eff6ff;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.14);
+}
+
+.wb-diag-error-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.wb-diag-rule {
+  flex-shrink: 0;
+}
+
+.wb-diag-at {
+  color: #1e293b;
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.wb-diag-jump {
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.wb-diag-locate-status {
+  margin-bottom: 10px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1e40af;
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.wb-input-json-tree-wrap {
+  margin-bottom: 4px;
+}
+
+.wb-json-node-highlight {
+  background: #fef9c3;
+  outline: 2px solid #eab308;
+  border-radius: 5px;
+}
+
+details.wb-json-node-highlight > summary.wb-json-tree-summary {
+  background: #fef08a;
+  font-weight: 600;
+}
+

@@ -110,6 +110,19 @@ public final class WorkbenchDtos {
     ) {
     }
 
+    public record DiagnosticItemView(
+            String rule,
+            String at,
+            String targetPath
+    ) {
+    }
+
+    public record TrialDiagnosticsView(
+            JsonNode inputTree,
+            List<DiagnosticItemView> errors
+    ) {
+    }
+
     public record TryResponse(
             String capability,
             String outcome,
@@ -119,6 +132,7 @@ public final class WorkbenchDtos {
             String outputDisplay,
             String errorCode,
             RoundtripView roundtrip,
+            TrialDiagnosticsView diagnostics,
             CallTraceNode trace
     ) {
     }

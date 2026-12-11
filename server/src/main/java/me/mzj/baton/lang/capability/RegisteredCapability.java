@@ -15,7 +15,8 @@ public record RegisteredCapability(
         List<String> caseGroups,
         CapabilityHandler handler,
         RoundtripCheck roundtrip,
-        ExpectationResolver expectationResolver
+        ExpectationResolver expectationResolver,
+        TrialDiagnosticsProvider diagnosticsProvider
 ) {
     public RegisteredCapability(
             CapabilityLayer layer,
@@ -27,7 +28,32 @@ public record RegisteredCapability(
             CapabilityHandler handler,
             RoundtripCheck roundtrip
     ) {
-        this(layer, name, title, inputFormat, outputDescription, caseGroups, handler, roundtrip, null);
+        this(layer, name, title, inputFormat, outputDescription, caseGroups, handler, roundtrip, null, null);
+    }
+
+    public RegisteredCapability(
+            CapabilityLayer layer,
+            String name,
+            String title,
+            InputFormat inputFormat,
+            String outputDescription,
+            List<String> caseGroups,
+            CapabilityHandler handler,
+            RoundtripCheck roundtrip,
+            ExpectationResolver expectationResolver
+    ) {
+        this(
+                layer,
+                name,
+                title,
+                inputFormat,
+                outputDescription,
+                caseGroups,
+                handler,
+                roundtrip,
+                expectationResolver,
+                null
+        );
     }
 
     public RegisteredCapability {
