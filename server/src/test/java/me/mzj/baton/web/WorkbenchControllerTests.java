@@ -455,4 +455,98 @@ class WorkbenchControllerTests {
                 .isInstanceOf(CaseRepositoryException.class)
                 .hasMessageContaining("TC-A-001");
     }
+
+    @Test
+    void manualTrialExercisesAllFiveSyntaxCapabilitiesWithNestedCallTracesAndInvalidInputs() throws Exception {
+        Map<String, String> validTrials = Map.of(
+                "syntax.expression", "{status} 属于 {\"进行中\", \"已完成\"} 且 {$limit} 不低于 1",
+                "syntax.arg_value", "\"立项\" 后 30 天",
+                "syntax.expand_shorthand", "{\"field\": \"due\", \"text\": \"不高于 2026-12-31\"}",
+                "syntax.template", "{owner}负责[，限期{due} | ，不限期]。",
+                "syntax.template_display",
+                "{\"sentence\": \"{owner}负责[，限期{due} | ，不限期]。\", \"names\": {\"owner\": \"负责人\", \"due\": \"到期日\"}}"
+        );
+
+        Set<String> roundtripCaps = Set.of("syntax.expression", "syntax.arg_value", "syntax.template");
+
+        for (Map.Entry<String, String> entry : validTrials.entrySet()) {
+            String cap = entry.getKey();
+            String body = objectMapper.writeValueAsString(Map.of(
+                    "capability", cap,
+                    "rawInput", entry.getValue()
+            ));
+            String respText = mockMvc.perform(post("/api/workbench/try")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(body))
+                    .andExpect(status().isOk())
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsString();
+            JsonNode resp = objectMapper.readTree(respText);
+            assertThat(resp.path("outcome").asText())
+                    .as("句法能力 " + cap + " 手动试验应返回 OK")
+                    .isEqualTo("OK");
+            assertThat(resp.path("output").has("ok")).isTrue();
+            assertThat(resp.path("trace").path("capability").asText()).isEqualTo(cap);
+            assertThat(resp.path("trace").path("children").size())
+                    .as("句法能力 " + cap + " 应记录下层调用链子结点")
+                    .isPositive();
+            if (roundtripCaps.contains(cap)) {
+                assertThat(resp.path("roundtrip").path("matched").asBoolean()).isTrue();
+                assertThat(resp.path("roundtrip").path("regeneratedText").asText()).isEqualTo(entry.getValue());
+            } else {
+                assertThat(resp.path("roundtrip").isNull()).isTrue();
+            }
+        }
+
+        // 五个句法能力的业务错误码核验
+        Map<String, String[]> domainErrorTrials = Map.of(
+                "syntax.expression", new String[]{"{a}  等于 1", "EXPRESSION_INVALID"},
+                "syntax.arg_value", new String[]{"10 ", "ARG_VALUE_INVALID"},
+                "syntax.expand_shorthand", new String[]{"{\"field\": \"$due\", \"text\": \"等于 1\"}", "SHORTHAND_INVALID"},
+                "syntax.template", new String[]{"[{a}  | 无]", "TEMPLATE_INVALID"},
+                "syntax.template_display", new String[]{"{\"sentence\": \"{a}{b}\", \"names\": {\"a\": \"甲\"}}", "SLOT_UNKNOWN"}
+        );
+        for (Map.Entry<String, String[]> entry : domainErrorTrials.entrySet()) {
+            String cap = entry.getKey();
+            String respText = mockMvc.perform(post("/api/workbench/try")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of(
+                                    "capability", cap,
+                                    "rawInput", entry.getValue()[0]
+                            ))))
+                    .andExpect(status().isOk())
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsString();
+            JsonNode resp = objectMapper.readTree(respText);
+            assertThat(resp.path("outcome").asText()).isEqualTo("CAPABILITY_ERROR");
+            assertThat(resp.path("errorCode").asText()).isEqualTo(entry.getValue()[1]);
+        }
+
+        // JSON 协议输入本身不合法 -> HTTP 200 + INVALID_INPUT
+        String badShorthandJson = mockMvc.perform(post("/api/workbench/try")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "capability", "syntax.expand_shorthand",
+                                "rawInput", "{\"field\": \"due\"}"
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+        assertThat(objectMapper.readTree(badShorthandJson).path("outcome").asText()).isEqualTo("INVALID_INPUT");
+
+        String badDisplayJson = mockMvc.perform(post("/api/workbench/try")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "capability", "syntax.template_display",
+                                "rawInput", "{\"sentence\": \"{a}\", \"names\": {\"a\": 123}}"
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+        assertThat(objectMapper.readTree(badDisplayJson).path("outcome").asText()).isEqualTo("INVALID_INPUT");
+    }
 }

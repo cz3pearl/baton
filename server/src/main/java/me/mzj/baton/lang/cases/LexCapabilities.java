@@ -261,7 +261,7 @@ public final class LexCapabilities {
 
     // ---------- Domain -> JSON ----------
 
-    private static ObjectNode typeRefToJson(TypeRef ref) {
+    static ObjectNode typeRefToJson(TypeRef ref) {
         ObjectNode node = NF.objectNode();
         switch (ref) {
             case BuiltinTypeRef b -> {
@@ -334,7 +334,7 @@ public final class LexCapabilities {
         return node;
     }
 
-    private static ObjectNode literalToJson(LiteralValue val) {
+    static ObjectNode literalToJson(LiteralValue val) {
         ObjectNode node = NF.objectNode();
         switch (val) {
             case LiteralValue.TimePointLiteral tp -> {
@@ -370,11 +370,11 @@ public final class LexCapabilities {
 
     // ---------- JSON -> Domain (供往返检查：由结果重新生成规范写法字符串) ----------
 
-    private static Identifier identifierFromJson(JsonNode node) {
+    static Identifier identifierFromJson(JsonNode node) {
         return new Identifier(node.get("identifier").textValue());
     }
 
-    private static TypeRef typeRefFromJson(JsonNode node) {
+    static TypeRef typeRefFromJson(JsonNode node) {
         String kind = node.get("kind").textValue();
         return switch (kind) {
             case "builtin" -> new BuiltinTypeRef(node.get("name").textValue());
@@ -470,7 +470,7 @@ public final class LexCapabilities {
         );
     }
 
-    private static LiteralValue literalFromJson(LiteralKind kind, JsonNode node) {
+    static LiteralValue literalFromJson(LiteralKind kind, JsonNode node) {
         return switch (kind) {
             case TIME_POINT -> timePointFromJson(node);
             case TIME_SPAN -> new LiteralValue.TimeSpanLiteral(

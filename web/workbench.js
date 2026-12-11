@@ -407,18 +407,130 @@
          </div>`
       : "";
 
+    const jsonTreeHtml = res.output !== null && res.output !== undefined
+      ? `<div class="wb-json-tree-wrap">
+           <div class="wb-json-tree-header">
+             <div class="wb-block-title">结果树视图（可折叠，默认展开前 3 层）</div>
+             <div class="wb-json-tree-actions">
+               <button type="button" id="btn-wb-tree-expand-all" class="btn btn-sm">全部展开</button>
+               <button type="button" id="btn-wb-tree-collapse-all" class="btn btn-sm">全部折叠</button>
+             </div>
+           </div>
+           <div id="wb-json-tree-root" class="wb-json-tree-box mono">${renderJsonTreeRoot(res.output)}</div>
+         </div>`
+      : "";
+
     box.innerHTML = `
       <div class="wb-exec-result-box">
         <div class="wb-result-header">
           ${headerBadge}
           <span class="mono muted-note">${esc(res.capability)}</span>
         </div>
+        ${jsonTreeHtml}
         <div class="wb-block-title">格式化 JSON 结果</div>
         <pre class="wb-code-pre">${esc(res.outputDisplay || "")}</pre>
         ${roundtripHtml}
         ${traceHtml}
       </div>
     `;
+    syncJsonTreeActionButtons();
+  }
+
+  function renderJsonTreeRoot(value) {
+    if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+      const keys = Object.keys(value);
+      if (keys.length === 0) {
+        return `<div class="wb-json-leaf"><span class="wb-json-brace">{}</span></div>`;
+      }
+      return keys.map((k) => renderJsonTreeEntry(k, value[k], 1)).join("");
+    }
+    if (Array.isArray(value)) {
+      if (value.length === 0) {
+        return `<div class="wb-json-leaf"><span class="wb-json-brace">[]</span></div>`;
+      }
+      return value.map((item, idx) => renderJsonTreeEntry(`[${idx}]`, item, 1)).join("");
+    }
+    return renderJsonTreeEntry(null, value, 1);
+  }
+
+  function renderJsonTreeEntry(label, value, depth) {
+    const keyHtml = label !== null
+      ? `<span class="wb-json-key">${esc(label)}</span><span class="wb-json-colon">: </span>`
+      : "";
+    const openAttr = depth <= 3 ? " open" : "";
+
+    if (Array.isArray(value)) {
+      if (value.length === 0) {
+        return `<div class="wb-json-leaf">${keyHtml}<span class="wb-json-brace">[]</span></div>`;
+      }
+      const children = value
+        .map((item, idx) => renderJsonTreeEntry(`[${idx}]`, item, depth + 1))
+        .join("");
+      return `
+        <details class="wb-json-tree-node"${openAttr}>
+          <summary class="wb-json-tree-summary">${keyHtml}<span class="wb-json-meta">[${value.length} 项]</span></summary>
+          <div class="wb-json-tree-children">${children}</div>
+        </details>
+      `;
+    }
+
+    if (value !== null && typeof value === "object") {
+      const keys = Object.keys(value);
+      if (keys.length === 0) {
+        return `<div class="wb-json-leaf">${keyHtml}<span class="wb-json-brace">{}</span></div>`;
+      }
+      const children = keys
+        .map((k) => renderJsonTreeEntry(k, value[k], depth + 1))
+        .join("");
+      return `
+        <details class="wb-json-tree-node"${openAttr}>
+          <summary class="wb-json-tree-summary">${keyHtml}<span class="wb-json-meta">{${keys.length} 项}</span></summary>
+          <div class="wb-json-tree-children">${children}</div>
+        </details>
+      `;
+    }
+
+    return `<div class="wb-json-leaf">${keyHtml}${renderJsonScalarHtml(value)}</div>`;
+  }
+
+  function renderJsonScalarHtml(value) {
+    if (value === null || value === undefined) {
+      return `<span class="wb-json-null">null</span>`;
+    }
+    if (typeof value === "boolean") {
+      return `<span class="wb-json-bool">${value ? "true" : "false"}</span>`;
+    }
+    if (typeof value === "number") {
+      return `<span class="wb-json-num">${esc(String(value))}</span>`;
+    }
+    const str = String(value);
+    const hasNewline = str.indexOf("\n") >= 0 || str.indexOf("\r") >= 0;
+    if (hasNewline || str.length > 120) {
+      const firstLine = str.split(/\r?\n/, 1)[0].slice(0, 120);
+      return `<span class="wb-json-str">${esc(JSON.stringify(firstLine))}</span> ` +
+        `<span class="wb-json-meta">（共 ${str.length} 字符，完整文本见下方 JSON）</span>`;
+    }
+    return `<span class="wb-json-str">${esc(JSON.stringify(str))}</span>`;
+  }
+
+  function syncJsonTreeActionButtons() {
+    const root = document.getElementById("wb-json-tree-root");
+    const expandBtn = document.getElementById("btn-wb-tree-expand-all");
+    const collapseBtn = document.getElementById("btn-wb-tree-collapse-all");
+    if (!expandBtn || !collapseBtn) return;
+    if (!root) {
+      expandBtn.disabled = true;
+      collapseBtn.disabled = true;
+      return;
+    }
+    const nodes = Array.from(root.querySelectorAll("details.wb-json-tree-node"));
+    if (nodes.length === 0) {
+      expandBtn.disabled = true;
+      collapseBtn.disabled = true;
+      return;
+    }
+    expandBtn.disabled = nodes.every((d) => d.open);
+    collapseBtn.disabled = nodes.every((d) => !d.open);
   }
 
   function renderCasesTable() {
@@ -771,6 +883,25 @@
     document.getElementById("btn-wb-trial-sample").addEventListener("click", () => {
       restoreSampleTrialInput();
     });
+
+    const trialResultBox = document.getElementById("wb-trial-result-box");
+    trialResultBox.addEventListener("click", (e) => {
+      const expandBtn = e.target.closest("#btn-wb-tree-expand-all");
+      const collapseBtn = e.target.closest("#btn-wb-tree-collapse-all");
+      if (!expandBtn && !collapseBtn) return;
+      const root = document.getElementById("wb-json-tree-root");
+      if (!root) return;
+      const shouldOpen = Boolean(expandBtn);
+      root.querySelectorAll("details.wb-json-tree-node").forEach((d) => {
+        d.open = shouldOpen;
+      });
+      syncJsonTreeActionButtons();
+    });
+    trialResultBox.addEventListener("toggle", (e) => {
+      if (e.target && e.target.classList && e.target.classList.contains("wb-json-tree-node")) {
+        syncJsonTreeActionButtons();
+      }
+    }, true);
 
     const onTrialInputEdit = () => {
       const meta = findNodeMeta(selectedNodeId);

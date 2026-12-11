@@ -38,9 +38,17 @@ class WorkbenchCoreTest {
 
         assertThat(reg.activeLayers()).containsExactly(
                 CapabilityLayer.LEX,
+                CapabilityLayer.SYNTAX,
                 CapabilityLayer.MODEL_AND_CHECK
         );
-        assertThat(reg.registeredCaseGroups()).containsExactly("TC-NAME", "TC-LIT", "TC-MODEL");
+        assertThat(reg.registeredCaseGroups()).containsExactly(
+                "TC-NAME",
+                "TC-LIT",
+                "TC-EXPR",
+                "TC-ARG",
+                "TC-TMPL",
+                "TC-MODEL"
+        );
         assertThat(reg.all())
                 .extracting(RegisteredCapability::name)
                 .containsExactly(
@@ -50,6 +58,11 @@ class WorkbenchCoreTest {
                         "lex.instance_position",
                         "lex.material_position",
                         "lex.literal",
+                        "syntax.expression",
+                        "syntax.arg_value",
+                        "syntax.expand_shorthand",
+                        "syntax.template",
+                        "syntax.template_display",
                         "model.roundtrip",
                         "model.catalog_lookup"
                 );
