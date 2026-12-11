@@ -30,9 +30,10 @@ public final class CallContext {
             throw new IllegalStateException("同一个 CallContext 不能发起第二次根调用: " + capabilityName);
         }
 
+        boolean nestedCall = !stack.isEmpty();
         JsonNode inputSnapshot = input == null ? null : input.deepCopy();
         MutableTraceNode current = new MutableTraceNode(capabilityName, inputSnapshot);
-        if (stack.isEmpty()) {
+        if (!nestedCall) {
             root = current;
         } else {
             stack.peek().children.add(current);
@@ -44,6 +45,15 @@ public final class CallContext {
             JsonNode output = cap.handler().execute(input, this);
             current.output = output == null ? null : output.deepCopy();
             return output;
+        } catch (CapabilityInputException ex) {
+            current.exception = formatException(ex);
+            if (nestedCall) {
+                throw new IllegalStateException(
+                        "调用下层能力 " + capabilityName + " 时传入的输入不合法：" + ex.getMessage(),
+                        ex
+                );
+            }
+            throw ex;
         } catch (RuntimeException ex) {
             current.exception = formatException(ex);
             throw ex;

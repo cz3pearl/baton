@@ -6,6 +6,11 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import me.mzj.baton.lang.cases.CaseGroupFile;
 import me.mzj.baton.lang.cases.CaseRunner;
 import me.mzj.baton.lang.cases.DefaultCapabilities;
+import me.mzj.baton.workbench.BatonWorkbenchProperties;
+import me.mzj.baton.workbench.WorkbenchCaseRepository;
+import me.mzj.baton.workbench.WorkbenchDtos.TryRequest;
+import me.mzj.baton.workbench.WorkbenchDtos.TryResponse;
+import me.mzj.baton.workbench.WorkbenchService;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -386,5 +391,89 @@ class WorkbenchCoreTest {
         assertThat(results.get(3).passed()).isTrue();
         assertThat(results.get(3).regeneratedText()).isEqualTo("abc");
         assertThat(results.get(3).roundtripMatched()).isTrue();
+    }
+
+    @Test
+    void nestedCapabilityInputExceptionIsWrappedAsRuntimeBugWhileRootInputExceptionStaysUnwrapped() {
+        CapabilityRegistry fakeRegistry = CapabilityRegistry.builder()
+                .register(new RegisteredCapability(
+                        CapabilityLayer.LEX,
+                        "fake.low",
+                        "底层文本能力",
+                        InputFormat.TEXT,
+                        "测试说明",
+                        List.of("TC-FAKE"),
+                        (in, ctx) -> {
+                            if (in == null || !in.isTextual()) {
+                                throw new CapabilityInputException("fake.low 的输入必须是文本字符串");
+                            }
+                            return NF.objectNode().put("ok", in.asText());
+                        },
+                        null
+                ))
+                .register(new RegisteredCapability(
+                        CapabilityLayer.SYNTAX,
+                        "fake.top",
+                        "上层有缺陷能力",
+                        InputFormat.TEXT,
+                        "测试说明",
+                        List.of("TC-FAKE"),
+                        (in, ctx) -> {
+                            if (in == null || !in.isTextual()) {
+                                throw new CapabilityInputException("fake.top 的输入必须是文本字符串");
+                            }
+                            // 用户给 fake.top 传了合法文本，但 fake.top 错误地给 fake.low 传了数字 42
+                            return ctx.call("fake.low", NF.numberNode(42));
+                        },
+                        null
+                ))
+                .build();
+
+        // 1. 嵌套调用时：逃出根调用的不是 CapabilityInputException，而是包装后的 IllegalStateException（保留原 cause）
+        CallContext nestedCtx = fakeRegistry.newCallContext();
+        assertThatThrownBy(() -> nestedCtx.call("fake.top", NF.textNode("valid-user-text")))
+                .isNotInstanceOf(CapabilityInputException.class)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("调用下层能力 fake.low 时传入的输入不合法：fake.low 的输入必须是文本字符串")
+                .hasCauseInstanceOf(CapabilityInputException.class);
+
+        // 2. 调用树中：fake.low 记录原 CapabilityInputException，fake.top 记录包装后的 IllegalStateException
+        CallTraceNode rootTrace = nestedCtx.rootTrace();
+        assertThat(rootTrace).isNotNull();
+        assertThat(rootTrace.capability()).isEqualTo("fake.top");
+        assertThat(rootTrace.exception())
+                .isEqualTo("IllegalStateException: 调用下层能力 fake.low 时传入的输入不合法：fake.low 的输入必须是文本字符串");
+        assertThat(rootTrace.children()).hasSize(1);
+        CallTraceNode lowTrace = rootTrace.children().get(0);
+        assertThat(lowTrace.capability()).isEqualTo("fake.low");
+        assertThat(lowTrace.input().asInt()).isEqualTo(42);
+        assertThat(lowTrace.exception())
+                .isEqualTo("CapabilityInputException: fake.low 的输入必须是文本字符串");
+
+        // 3. 根调用自己抛出的 CapabilityInputException 不包装
+        CallContext rootBadInputCtx = fakeRegistry.newCallContext();
+        assertThatThrownBy(() -> rootBadInputCtx.call("fake.low", NF.numberNode(42)))
+                .isInstanceOf(CapabilityInputException.class)
+                .hasMessage("fake.low 的输入必须是文本字符串");
+
+        // 4. 经 WorkbenchService.tryCapability：outcome 为 RUNTIME_ERROR，绝不误判为 INVALID_INPUT
+        WorkbenchService service = new WorkbenchService(
+                fakeRegistry,
+                new WorkbenchCaseRepository(new BatonWorkbenchProperties(), fakeRegistry),
+                new CaseRunner(fakeRegistry)
+        );
+        TryResponse tryRes = service.tryCapability(new TryRequest("fake.top", "valid-user-text"));
+        assertThat(tryRes.outcome())
+                .isNotEqualTo(WorkbenchService.OUTCOME_INVALID_INPUT)
+                .isEqualTo(WorkbenchService.OUTCOME_RUNTIME_ERROR);
+        assertThat(tryRes.inputError()).isNull();
+        assertThat(tryRes.runtimeError())
+                .isEqualTo("运行异常：IllegalStateException: 调用下层能力 fake.low 时传入的输入不合法：fake.low 的输入必须是文本字符串");
+        assertThat(tryRes.trace()).isNotNull();
+        assertThat(tryRes.trace().exception())
+                .isEqualTo("IllegalStateException: 调用下层能力 fake.low 时传入的输入不合法：fake.low 的输入必须是文本字符串");
+        assertThat(tryRes.trace().children()).hasSize(1);
+        assertThat(tryRes.trace().children().get(0).exception())
+                .isEqualTo("CapabilityInputException: fake.low 的输入必须是文本字符串");
     }
 }
