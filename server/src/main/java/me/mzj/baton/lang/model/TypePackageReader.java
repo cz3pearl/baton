@@ -40,12 +40,12 @@ public final class TypePackageReader {
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .build();
 
-    private enum ContainerKind {
+    enum ContainerKind {
         OBJECT,
         ARRAY
     }
 
-    private record ObjectSpec(
+    record ObjectSpec(
             List<String> requiredKeys,
             Set<String> optionalKeys,
             Set<String> conditionalKeys,
@@ -294,7 +294,7 @@ public final class TypePackageReader {
         return new CompositeTypeDef(targetId, name, description, params, sentence, fields, typeChecks);
     }
 
-    private static ParamDef readParamDef(RawJsonValue node) {
+    static ParamDef readParamDef(RawJsonValue node) {
         RawObject obj = validateSteps1And2(node, PARAM_SPEC);
         Identifier identifier = requireIdentifier(obj.get("identifier"));
         String name = requirePureText(obj.get("name"));
@@ -306,7 +306,7 @@ public final class TypePackageReader {
         return new ParamDef(identifier, name, quantity, type);
     }
 
-    private static FieldDef readFieldDef(RawJsonValue node, boolean isBuiltin) {
+    static FieldDef readFieldDef(RawJsonValue node, boolean isBuiltin) {
         // 第 1、2 步：字段结构与无条件键
         RawObject obj = validateSteps1And2(node, FIELD_SPEC);
 
@@ -376,7 +376,7 @@ public final class TypePackageReader {
         return new ArgumentDef(param, value);
     }
 
-    private static CheckDef readCheckDef(
+    static CheckDef readCheckDef(
             RawJsonValue node,
             boolean isBuiltin,
             boolean typeLevel,
@@ -408,7 +408,7 @@ public final class TypePackageReader {
     /**
      * 统一执行对象的第 1 步（结构）和第 2 步（无条件未知键 → 无条件缺失键）。
      */
-    private static RawObject validateSteps1And2(RawJsonValue node, ObjectSpec spec) {
+    static RawObject validateSteps1And2(RawJsonValue node, ObjectSpec spec) {
         // 第 1 步：对象本身非空；无 null / 空数组 / 空对象值；该是对象或数组的键确实是对应容器
         if (!(node instanceof RawObject obj) || obj.fields().isEmpty()) {
             throw structureInvalid("期望非空 JSON 对象");
@@ -518,7 +518,7 @@ public final class TypePackageReader {
         }
     }
 
-    private static TypeRef requireTypeRef(RawJsonValue node) {
+    static TypeRef requireTypeRef(RawJsonValue node) {
         if (!(node instanceof RawString s)) {
             throw valueInvalid("类型名必须是字符串");
         }
@@ -543,7 +543,7 @@ public final class TypePackageReader {
     /**
      * 名称、描述（含设计名称与说明）：至少一个非空白字符，不含控制字符，不含英文双引号（规范一、5）。
      */
-    private static String requirePureText(RawJsonValue node) {
+    static String requirePureText(RawJsonValue node) {
         String text = requireSourceText(node);
         if (text.indexOf('"') >= 0) {
             throw valueInvalid("名称或描述不能包含英文双引号");
@@ -554,7 +554,7 @@ public final class TypePackageReader {
     /**
      * 语言原文（定义句、校验内容、传参值）：至少一个非空白字符，不含控制字符，允许含英文双引号。
      */
-    private static String requireSourceText(RawJsonValue node) {
+    static String requireSourceText(RawJsonValue node) {
         if (!(node instanceof RawString s)) {
             throw valueInvalid("期望字符串值");
         }
@@ -563,6 +563,17 @@ public final class TypePackageReader {
             throw valueInvalid("文本不能为空、不能全为空白且不能包含控制字符");
         }
         return text;
+    }
+
+    static int requirePositiveInt(RawJsonValue node) {
+        if (!(node instanceof RawNumber num) || !num.integralToken()) {
+            throw valueInvalid("版本号必须是正整数");
+        }
+        try {
+            return LexChars.parsePositiveInt(num.rawText(), LexErrorCode.NUMBER_INVALID);
+        } catch (LexException ex) {
+            throw valueInvalid("正整数写法不合法或超过上限: " + num.rawText());
+        }
     }
 
     private static int requireNonNegativeInt(RawJsonValue node) {
@@ -589,7 +600,7 @@ public final class TypePackageReader {
         }
     }
 
-    private static RawJsonValue parseStrictJson(String jsonText) {
+    static RawJsonValue parseStrictJson(String jsonText) {
         try (JsonParser parser = STRICT_JSON_FACTORY.createParser(jsonText)) {
             JsonToken first = parser.nextToken();
             if (first == null) {
@@ -660,19 +671,19 @@ public final class TypePackageReader {
         };
     }
 
-    private static ModelFormatException structureInvalid(String message) {
+    static ModelFormatException structureInvalid(String message) {
         return new ModelFormatException(ModelErrorCode.FORMAT_STRUCTURE_INVALID, message);
     }
 
-    private static ModelFormatException valueInvalid(String message) {
+    static ModelFormatException valueInvalid(String message) {
         return new ModelFormatException(ModelErrorCode.FORMAT_VALUE_INVALID, message);
     }
 
-    private sealed interface RawJsonValue
+    sealed interface RawJsonValue
             permits RawObject, RawArray, RawString, RawNumber, RawBoolean, RawNull {
     }
 
-    private record RawObject(LinkedHashMap<String, RawJsonValue> fields) implements RawJsonValue {
+    record RawObject(LinkedHashMap<String, RawJsonValue> fields) implements RawJsonValue {
         RawJsonValue get(String key) {
             return fields.get(key);
         }
@@ -682,19 +693,19 @@ public final class TypePackageReader {
         }
     }
 
-    private record RawArray(List<RawJsonValue> elements) implements RawJsonValue {
+    record RawArray(List<RawJsonValue> elements) implements RawJsonValue {
     }
 
-    private record RawString(String value) implements RawJsonValue {
+    record RawString(String value) implements RawJsonValue {
     }
 
-    private record RawNumber(boolean integralToken, String rawText) implements RawJsonValue {
+    record RawNumber(boolean integralToken, String rawText) implements RawJsonValue {
     }
 
-    private record RawBoolean(boolean value) implements RawJsonValue {
+    record RawBoolean(boolean value) implements RawJsonValue {
     }
 
-    private enum RawNull implements RawJsonValue {
+    enum RawNull implements RawJsonValue {
         INSTANCE
     }
 }

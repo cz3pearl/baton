@@ -2,6 +2,7 @@ package me.mzj.baton.lang.model;
 
 import me.mzj.baton.lang.lex.BuiltinTypeRef;
 
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -20,7 +21,7 @@ public interface TypeCatalog {
     }
 
     /**
-     * 在可选的设计上下文中按类型全名字符串查找（供第 2 阶段限定草稿仅在本设计内可见）。
+     * 在可选的设计上下文中按类型全名字符串查找（供限定草稿仅在本设计内可见）。
      */
     Optional<CatalogEntry> findByName(String typeName, String designName);
 
@@ -29,7 +30,17 @@ public interface TypeCatalog {
     Optional<CatalogEntry.DraftEntry> findDraft(String fullName, String designName);
 
     /**
-     * 查找带版本号的已定稿静态类型。阶段 1 的内存目录无已定稿版本，恒返回 {@link Optional#empty()}。
+     * 查找带版本号的已定稿静态类型。
      */
     Optional<CatalogEntry.FinalizedEntry> findFinalized(String fullName, int version);
+
+    /**
+     * 查找某静态类型当前的最新已定稿版本；无已定稿版本时返回 {@link Optional#empty()}。
+     */
+    Optional<CatalogEntry.FinalizedEntry> findLatestFinalized(String fullName);
+
+    /**
+     * 按装入顺序列出目录中的全部已定稿版本条目（只读视图）。
+     */
+    List<CatalogEntry.FinalizedEntry> listFinalizedEntries();
 }

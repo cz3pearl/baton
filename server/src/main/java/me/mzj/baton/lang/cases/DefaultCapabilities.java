@@ -21,6 +21,7 @@ public final class DefaultCapabilities {
         LexCapabilities.registerAll(builder);
         SyntaxCapabilities.registerAll(builder);
         ModelCapabilities.registerAll(builder);
+        CheckCapabilities.registerAll(builder);
         return builder.build();
     }
 }
