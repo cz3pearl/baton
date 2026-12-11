@@ -77,6 +77,7 @@ public final class StaticChecker {
         StructureRuleChecker.checkSentence(ctx, typeDef, index, targetType, typePathPrefix);
         StructureRuleChecker.checkParamsUsed(ctx, typeDef, index, targetType, typePathPrefix);
         ArgumentRuleChecker.checkArguments(ctx, typeDef, index, targetType, typePathPrefix);
-        StructureRuleChecker.checkCheckExpressionsSyntaxAndTypeLiterals(ctx, typeDef, index, targetType, typePathPrefix);
+        ExpressionRuleChecker.checkDynamicSources(ctx, typeDef, index, targetType, typePathPrefix);
+        ExpressionRuleChecker.checkAllChecks(ctx, typeDef, index, targetType, typePathPrefix);
     }
 }

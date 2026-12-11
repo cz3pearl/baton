@@ -16,6 +16,8 @@ import me.mzj.baton.lang.syntax.ValueParser;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.Set;
 
 /**
  * 统一的路径类型推导、引用链追底与动态类型来源核对器：
@@ -64,7 +66,7 @@ final class PathTypeResolver {
     }
 
     /**
-     * 核对动态类型 {@code {path}} 的来源路径：
+     * 核对动态类型 {@code {path}} 的来源路径（服务 S16、S7、S12）：
      * <ul>
      *   <li>首段必须是当前字段之前已声明的存活字段；</li>
      *   <li>沿途每一段及终点自身都必须是 {@link Quantity#REQUIRED}（不能穿过列表，也不能经过可选字段）；</li>
@@ -147,7 +149,6 @@ final class PathTypeResolver {
         }
 
         if (ast instanceof ValueNode.TypeValue) {
-            // 传参中写类型字面量一律按 S8 报告（不能传类型本身）
             return ArgSource.Invalid.INSTANCE;
         }
 
@@ -194,7 +195,6 @@ final class PathTypeResolver {
         prefix.add(head);
 
         for (int idx = 1; idx < segments.size(); idx++) {
-            // 第一步：先按当前成员自身声明的数量判断，是列表照报“不能穿过列表”（不被类型无法确定抑制）
             if (curQuantity == Quantity.LIST) {
                 return ArgSource.Invalid.INSTANCE;
             }
@@ -225,7 +225,6 @@ final class PathTypeResolver {
                 ? ctx.resolveTypeRef(curParam.type(), ctx.isDraftInstance(curOwner))
                 : resolveFieldValueType(ctx, curOwner, curField, prefix.subList(0, prefix.size() - 1));
 
-        // 动态类型的值（含内置定义结构中的动态子字段及来源无从核对的动态类型）、定义字段、类型引用（含引用它们的项）均不能作为参数传入
         if (endType instanceof ResolvedType.DynamicComposite
                 || endType instanceof ResolvedType.PendingDynamicValue
                 || endType instanceof ResolvedType.UnresolvedDynamic
@@ -238,6 +237,111 @@ final class PathTypeResolver {
                 ? Quantity.LIST
                 : (passedOptional ? Quantity.OPTIONAL : Quantity.REQUIRED);
         return new ArgSource.Valid(endType, effectiveQuantity);
+    }
+
+    /**
+     * 解析校验（表达式与自然语言）中的名字路径（服务 S11 与 S12）：
+     * 名字不可见、路径非法穿过列表或深入非复合/动态类型时返回 {@link Optional#empty()}（调用方报 S11）；
+     * 路径中途或终点落在类型无法确定成员上时返回 {@link OperandType.IndeterminateOperand#INSTANCE}（抑制 S11、S12）。
+     */
+    static Optional<OperandType> resolveExprName(
+            CheckContext ctx,
+            CompositeTypeDef owner,
+            MemberIndex ownerIndex,
+            List<String> segments,
+            Set<String> visibleFieldIds,
+            String selfFieldId,
+            boolean perItemScope
+    ) {
+        if (segments.isEmpty()) {
+            return Optional.empty();
+        }
+        String head = segments.get(0);
+
+        CompositeTypeDef curOwner = owner;
+        FieldDef curField = null;
+        ParamDef curParam = null;
+        boolean passedOptional;
+        boolean isList;
+
+        if (head.startsWith("$")) {
+            MemberIndex.IndexedParam ip = ownerIndex.findParam(head.substring(1));
+            if (ip == null) {
+                return Optional.empty();
+            }
+            curParam = ip.param();
+            passedOptional = (curParam.quantity() == Quantity.OPTIONAL);
+            isList = (curParam.quantity() == Quantity.LIST);
+        } else {
+            if (!visibleFieldIds.contains(head)) {
+                return Optional.empty();
+            }
+            MemberIndex.IndexedField ifld = ownerIndex.findField(head);
+            if (ifld == null) {
+                return Optional.empty();
+            }
+            curField = ifld.field();
+            boolean isSelfItem = perItemScope && head.equals(selfFieldId);
+            passedOptional = (curField.quantity() == Quantity.OPTIONAL);
+            isList = (curField.quantity() == Quantity.LIST) && !isSelfItem;
+        }
+
+        List<String> prefix = new ArrayList<>();
+        prefix.add(head);
+
+        for (int idx = 1; idx < segments.size(); idx++) {
+            // 第一步：先按当前成员声明的数量判断，是列表（“每项”校验的本字段首段除外）照报 S11
+            if (isList) {
+                return Optional.empty();
+            }
+            ResolvedType curType = (curParam != null)
+                    ? ctx.resolveTypeRef(curParam.type(), ctx.isDraftInstance(curOwner))
+                    : resolveFieldValueType(ctx, curOwner, curField, prefix.subList(0, prefix.size() - 1));
+            StepOutcome step = toStepOutcome(curType);
+            if (step instanceof StepOutcome.Indeterminate) {
+                return Optional.of(OperandType.IndeterminateOperand.INSTANCE);
+            }
+            if (!(step instanceof StepOutcome.Composite comp)) {
+                return Optional.empty();
+            }
+            MemberIndex subIndex = MemberIndex.buildReadOnly(comp.definition());
+            MemberIndex.IndexedField nxt = subIndex.findField(segments.get(idx));
+            if (nxt == null) {
+                return Optional.empty();
+            }
+            curParam = null;
+            curField = nxt.field();
+            curOwner = comp.definition();
+            prefix.add(segments.get(idx));
+            passedOptional = passedOptional || (curField.quantity() == Quantity.OPTIONAL);
+            isList = (curField.quantity() == Quantity.LIST);
+        }
+
+        ResolvedType endType = (curParam != null)
+                ? ctx.resolveTypeRef(curParam.type(), ctx.isDraftInstance(curOwner))
+                : resolveFieldValueType(ctx, curOwner, curField, prefix.subList(0, prefix.size() - 1));
+
+        boolean canBeEmpty = passedOptional || isList;
+        OperandType operand = switch (endType) {
+            case ResolvedType.BuiltinValue bv ->
+                    new OperandType.BuiltinValueOperand(bv.ref().name(), isList, canBeEmpty);
+            case ResolvedType.TypeMeta ignored ->
+                    new OperandType.TypeMetaOperand(isList, canBeEmpty);
+            case ResolvedType.DefDataComposite ignored ->
+                    // 路径以定义字段为终点时，名字指它定义的那个动态类型本身
+                    new OperandType.TypeMetaOperand(isList, canBeEmpty);
+            case ResolvedType.StaticComposite sc ->
+                    new OperandType.StaticCompositeOperand(sc.key(), isList, canBeEmpty);
+            case ResolvedType.DynamicComposite dc ->
+                    new OperandType.DynamicCompositeOperand(dc.canonicalKey(), isList, canBeEmpty);
+            case ResolvedType.PendingDynamicValue ignored ->
+                    new OperandType.PendingValueOperand(isList, canBeEmpty);
+            case ResolvedType.UnresolvedDynamic ignored ->
+                    OperandType.IndeterminateOperand.INSTANCE;
+            case ResolvedType.Indeterminate ignored ->
+                    OperandType.IndeterminateOperand.INSTANCE;
+        };
+        return Optional.of(operand);
     }
 
     /**
@@ -258,7 +362,6 @@ final class PathTypeResolver {
             key.addAll(ownerPrefix);
             key.addAll(dynRef.path());
             if (ctx.isBuiltinComposite(owner)) {
-                // 内置定义数据（如 def/core/value_type_def）中写作 {base} 的动态子字段：取值待定
                 return new ResolvedType.PendingDynamicValue(key);
             }
             int fieldIndex = findRawFieldIndexByIdentity(owner, field);
@@ -274,7 +377,6 @@ final class PathTypeResolver {
 
     /**
      * 沿引用链追到底，取得引用字段所指项的元素类型。
-     * 若本级或上游引用违反 S9，或追到底的基础列表违反 V3，统一返回 {@link ResolvedType.Indeterminate#INSTANCE}。
      */
     static ResolvedType resolveRefElementType(
             CheckContext ctx,

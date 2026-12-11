@@ -32,7 +32,7 @@ import java.util.regex.Pattern;
 
 /**
  * 结构规则与类型名解析检查器（计划 1.5）：
- * 负责 S1、S5、S6、S9、S15、S19、V3（参数与字段类型）。
+ * 负责 S1、S5、S6、S9、S15、S19 与成员类型的 V3。
  */
 final class StructureRuleChecker {
 
@@ -74,7 +74,6 @@ final class StructureRuleChecker {
             String fieldPath = CheckContext.joinPath(typePathPrefix, "fields." + ifld.rawIndex());
             TypeRef ty = f.type();
 
-            // 定义字段只能是必填（v9.10 S19）；非必填报在定义字段上，但不标记 badTypeField（S5 照查，引用它的动态字段另报 S16）
             if (ty instanceof BuiltinTypeRef b
                     && CheckContext.isDefDataType(b.name())
                     && f.quantity() != Quantity.REQUIRED) {
@@ -109,7 +108,6 @@ final class StructureRuleChecker {
             DefMember fieldMember = new DefMember.Field(fid);
             String fieldPath = CheckContext.joinPath(typePathPrefix, "fields." + fi);
 
-            // S5：引用字段、动态类型字段、内置值类型及定义类型的字段必须写描述；违反 S19(禁止类型) 或 V3 时抑制
             boolean needsDescription = f.refTarget() != null
                     || f.type() instanceof DynamicFieldTypeRef
                     || (f.type() instanceof BuiltinTypeRef b
@@ -118,14 +116,12 @@ final class StructureRuleChecker {
                 ctx.report("S5", targetType, fieldMember, fieldPath);
             }
 
-            // S6：列表规格 max_items >= min_items 且 max_items >= 1
             ListSpec ls = f.listSpec();
             if (ls != null && ls.maxItems() != null
                     && (ls.maxItems() < ls.minItems() || ls.maxItems() < 1)) {
                 ctx.report("S6", targetType, fieldMember, fieldPath);
             }
 
-            // S9：引用目标必须是排在前面的列表字段或本类型的列表参数
             RefTarget rt = f.refTarget();
             if (rt != null) {
                 boolean ok;
@@ -196,7 +192,6 @@ final class StructureRuleChecker {
             }
             String fieldPath = CheckContext.joinPath(typePathPrefix, "fields." + ifld.rawIndex());
             if (occFragments.size() != 1) {
-                // 字段出现次数不对时，不再检查它在不在片段里
                 ctx.report("S1", targetType, new DefMember.Field(fid), fieldPath);
             } else if (canBeEmptyInSentence(f) && occFragments.get(0) == null) {
                 ctx.report("S1", targetType, new DefMember.Field(fid), fieldPath);
@@ -237,7 +232,6 @@ final class StructureRuleChecker {
 
     /**
      * 检查依据参数是否均被用到（S15）。
-     * 按句法找名字（文本字面量引号内的 {$x} 不算）；不合句法时退回按 {名字} 提取；重名后一个字段中写到的 {$参数} 照算。
      */
     static void checkParamsUsed(
             CheckContext ctx,
@@ -271,103 +265,6 @@ final class StructureRuleChecker {
                         new DefMember.Param(pid),
                         CheckContext.joinPath(typePathPrefix, "params." + ip.rawIndex())
                 );
-            }
-        }
-    }
-
-    /**
-     * 对类型校验与存活字段校验的表达式做句法检查（不合句法报 S12）及句法树中的类型字面量 V3 检查。
-     */
-    static void checkCheckExpressionsSyntaxAndTypeLiterals(
-            CheckContext ctx,
-            CompositeTypeDef typeDef,
-            MemberIndex index,
-            DefTargetType targetType,
-            String typePathPrefix
-    ) {
-        List<CheckDef> typeChecks = typeDef.typeChecks();
-        for (int ci = 0; ci < typeChecks.size(); ci++) {
-            CheckDef chk = typeChecks.get(ci);
-            if (chk.form() == CheckForm.EXPRESSION) {
-                DefMember member = new DefMember.TypeCheck(ci + 1);
-                String checkPath = CheckContext.joinPath(typePathPrefix, "type_checks." + ci);
-                parseCheckExprAndCheckTypeLiterals(ctx, chk.content(), targetType, member, checkPath);
-            }
-        }
-        for (MemberIndex.IndexedField ifld : index.firstFields()) {
-            FieldDef f = ifld.field();
-            String fid = f.identifier().value();
-            int fi = ifld.rawIndex();
-            List<CheckDef> fieldChecks = f.fieldChecks();
-            for (int ci = 0; ci < fieldChecks.size(); ci++) {
-                CheckDef chk = fieldChecks.get(ci);
-                if (chk.form() == CheckForm.EXPRESSION) {
-                    DefMember member = new DefMember.FieldCheck(fid, ci + 1);
-                    String checkPath = CheckContext.joinPath(typePathPrefix, "fields." + fi + ".field_checks." + ci);
-                    parseCheckExprAndCheckTypeLiterals(ctx, chk.content(), targetType, member, checkPath);
-                }
-            }
-        }
-    }
-
-    private static void parseCheckExprAndCheckTypeLiterals(
-            CheckContext ctx,
-            String exprText,
-            DefTargetType targetType,
-            DefMember member,
-            String checkPath
-    ) {
-        ExprNode ast;
-        try {
-            ast = ExpressionParser.parse(exprText);
-        } catch (SyntaxException ex) {
-            ctx.report("S12", targetType, member, checkPath);
-            return;
-        }
-        checkExprTypeLiteralsV3(ctx, ast, targetType, member, checkPath);
-    }
-
-    private static void checkExprTypeLiteralsV3(
-            CheckContext ctx,
-            ExprNode node,
-            DefTargetType targetType,
-            DefMember member,
-            String checkPath
-    ) {
-        switch (node) {
-            case ExprNode.OrExpr orExpr -> {
-                for (ExprNode sub : orExpr.operands()) {
-                    checkExprTypeLiteralsV3(ctx, sub, targetType, member, checkPath);
-                }
-            }
-            case ExprNode.AndExpr andExpr -> {
-                for (ExprNode sub : andExpr.operands()) {
-                    checkExprTypeLiteralsV3(ctx, sub, targetType, member, checkPath);
-                }
-            }
-            case ExprNode.NotExpr notExpr ->
-                    checkExprTypeLiteralsV3(ctx, notExpr.operand(), targetType, member, checkPath);
-            case ExprNode.GroupExpr groupExpr ->
-                    checkExprTypeLiteralsV3(ctx, groupExpr.inner(), targetType, member, checkPath);
-            case ExprNode.EmptyCondition ignored -> {
-            }
-            case ExprNode.BinaryCondition bin -> {
-                checkValueNodeTypeLiteralV3(ctx, bin.left(), targetType, member, checkPath);
-                checkValueNodeTypeLiteralV3(ctx, bin.right(), targetType, member, checkPath);
-            }
-        }
-    }
-
-    private static void checkValueNodeTypeLiteralV3(
-            CheckContext ctx,
-            ValueNode val,
-            DefTargetType targetType,
-            DefMember member,
-            String checkPath
-    ) {
-        if (val instanceof ValueNode.TypeValue tv) {
-            if (ctx.resolveTypeRef(tv.type(), true) == ResolvedType.Indeterminate.INSTANCE) {
-                ctx.report("V3", targetType, member, checkPath);
             }
         }
     }
