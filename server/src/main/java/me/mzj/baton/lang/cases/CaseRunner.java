@@ -1,47 +1,43 @@
 package me.mzj.baton.lang.cases;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import me.mzj.baton.lang.capability.CallContext;
+import me.mzj.baton.lang.capability.CallTraceNode;
+import me.mzj.baton.lang.capability.CapabilityRegistry;
+import me.mzj.baton.lang.capability.RegisteredCapability;
+import me.mzj.baton.lang.capability.RoundtripCheck;
 
-import java.util.Collections;
-import java.util.LinkedHashMap;
-import java.util.Map;
 import java.util.Objects;
-import java.util.function.BiFunction;
-import java.util.function.Function;
+import java.util.Optional;
 
 /**
- * baton-cases/1 用例运行器：按能力名分派、严格比较结果并自动执行正例往返检查。
- * 供 JUnit 5 动态测试与后续验证台（计划 1.2）共用同一套执行与比较逻辑。
+ * baton-cases/1 用例运行器：按能力注册表分派、记录调用链、严格比较结果并自动执行正例往返检查。
+ * 供 JUnit 5 动态测试与验证台（计划 1.2）共用同一套执行与比较逻辑。
  */
 public final class CaseRunner {
 
-    private final Map<String, Function<JsonNode, JsonNode>> capabilities;
-    private final Map<String, RoundtripCheck> roundtrips;
+    private final CapabilityRegistry registry;
 
-    public CaseRunner(
-            Map<String, Function<JsonNode, JsonNode>> capabilities,
-            Map<String, RoundtripCheck> roundtrips
-    ) {
-        this.capabilities = Collections.unmodifiableMap(new LinkedHashMap<>(
-                Objects.requireNonNull(capabilities, "capabilities")
-        ));
-        this.roundtrips = Collections.unmodifiableMap(new LinkedHashMap<>(
-                Objects.requireNonNull(roundtrips, "roundtrips")
-        ));
+    public CaseRunner(CapabilityRegistry registry) {
+        this.registry = Objects.requireNonNull(registry, "registry");
     }
 
     /**
-     * 创建包含当前已实现能力（计划 1.1：词法层六个能力）的默认运行器。
+     * 创建基于产品默认能力注册表的运行器。
      */
     public static CaseRunner createDefault() {
-        return new CaseRunner(LexCapabilities.functions(), LexCapabilities.roundtrips());
+        return new CaseRunner(DefaultCapabilities.registry());
+    }
+
+    public CapabilityRegistry registry() {
+        return registry;
     }
 
     public CaseRunResult runCase(CaseGroupFile.CaseItem item) {
         Objects.requireNonNull(item, "item");
         String cap = item.capability();
-        Function<JsonNode, JsonNode> fn = capabilities.get(cap);
-        if (fn == null) {
+        Optional<RegisteredCapability> regOpt = registry.find(cap);
+        if (regOpt.isEmpty()) {
             return new CaseRunResult(
                     item.id(),
                     cap,
@@ -50,62 +46,87 @@ public final class CaseRunner {
                     "未实现的能力: " + cap,
                     JsonResultComparator.formatJson(item.expect()),
                     "<未实现能力: " + cap + ">",
+                    null,
+                    null,
+                    null,
                     null
             );
         }
 
-        JsonNode actual = fn.apply(item.input());
-        if (!JsonResultComparator.equalsStrict(item.expect(), actual)) {
-            return new CaseRunResult(
-                    item.id(),
-                    cap,
-                    item.title(),
-                    false,
-                    "结果与期望不一致",
-                    JsonResultComparator.formatJson(item.expect()),
-                    JsonResultComparator.formatJson(actual),
-                    actual
-            );
-        }
-
-        JsonNode expectedOk = item.expect().get("ok");
-        RoundtripCheck rt = roundtrips.get(cap);
-        if (expectedOk != null && rt != null) {
-            String sourceText = rt.sourceExtractor().apply(item.input());
-            String regenerated = rt.regenerator().apply(item.input(), actual.get("ok"));
-            if (!Objects.equals(sourceText, regenerated)) {
+        RegisteredCapability registered = regOpt.get();
+        CallContext ctx = registry.newCallContext();
+        JsonNode actual = null;
+        try {
+            actual = ctx.call(cap, item.input());
+            if (!JsonResultComparator.equalsStrict(item.expect(), actual)) {
                 return new CaseRunResult(
                         item.id(),
                         cap,
                         item.title(),
                         false,
-                        "往返检查失败：由结果重新生成的字符串与输入不同",
-                        sourceText,
-                        regenerated,
-                        actual
+                        "结果与期望不一致",
+                        JsonResultComparator.formatJson(item.expect()),
+                        JsonResultComparator.formatJson(actual),
+                        actual,
+                        null,
+                        null,
+                        ctx.rootTrace()
                 );
             }
-        }
 
-        return new CaseRunResult(
-                item.id(),
-                cap,
-                item.title(),
-                true,
-                null,
-                null,
-                null,
-                actual
-        );
-    }
+            String regeneratedText = null;
+            Boolean roundtripMatched = null;
+            JsonNode expectedOk = item.expect().get("ok");
+            RoundtripCheck rt = registered.roundtrip();
+            if (expectedOk != null && rt != null) {
+                String sourceText = rt.sourceExtractor().apply(item.input());
+                regeneratedText = rt.regenerator().apply(item.input(), actual.get("ok"));
+                roundtripMatched = Objects.equals(sourceText, regeneratedText);
+                if (!roundtripMatched) {
+                    return new CaseRunResult(
+                            item.id(),
+                            cap,
+                            item.title(),
+                            false,
+                            "往返检查失败：由结果重新生成的字符串与输入不同",
+                            sourceText,
+                            regeneratedText,
+                            actual,
+                            regeneratedText,
+                            false,
+                            ctx.rootTrace()
+                    );
+                }
+            }
 
-    public record RoundtripCheck(
-            Function<JsonNode, String> sourceExtractor,
-            BiFunction<JsonNode, JsonNode, String> regenerator
-    ) {
-        public RoundtripCheck {
-            Objects.requireNonNull(sourceExtractor, "sourceExtractor");
-            Objects.requireNonNull(regenerator, "regenerator");
+            return new CaseRunResult(
+                    item.id(),
+                    cap,
+                    item.title(),
+                    true,
+                    null,
+                    null,
+                    null,
+                    actual,
+                    regeneratedText,
+                    roundtripMatched,
+                    ctx.rootTrace()
+            );
+        } catch (RuntimeException ex) {
+            String reason = "运行异常：" + ex.getClass().getSimpleName() + ": " + ex.getMessage();
+            return new CaseRunResult(
+                    item.id(),
+                    cap,
+                    item.title(),
+                    false,
+                    reason,
+                    JsonResultComparator.formatJson(item.expect()),
+                    actual != null ? JsonResultComparator.formatJson(actual) : "<" + reason + ">",
+                    actual,
+                    null,
+                    null,
+                    ctx.rootTrace()
+            );
         }
     }
 
@@ -117,7 +138,10 @@ public final class CaseRunner {
             String failureReason,
             String expectedDisplay,
             String actualDisplay,
-            JsonNode actualResponse
+            JsonNode actualResponse,
+            String regeneratedText,
+            Boolean roundtripMatched,
+            CallTraceNode trace
     ) {
     }
 }

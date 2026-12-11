@@ -4,6 +4,12 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import me.mzj.baton.lang.capability.CapabilityInputException;
+import me.mzj.baton.lang.capability.CapabilityLayer;
+import me.mzj.baton.lang.capability.CapabilityRegistry;
+import me.mzj.baton.lang.capability.InputFormat;
+import me.mzj.baton.lang.capability.RegisteredCapability;
+import me.mzj.baton.lang.capability.RoundtripCheck;
 import me.mzj.baton.lang.lex.BuiltinTypeRef;
 import me.mzj.baton.lang.lex.DefMember;
 import me.mzj.baton.lang.lex.DefPosition;
@@ -23,14 +29,11 @@ import me.mzj.baton.lang.lex.StaticTypeRef;
 import me.mzj.baton.lang.lex.TypeRef;
 
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.LinkedHashMap;
+import java.util.Iterator;
 import java.util.List;
-import java.util.Map;
-import java.util.function.Function;
 
 /**
- * 词法六个能力的 JSON 适配表与往返重生成器（对应 docs/tests/README.md 第三节第 1 小节）。
+ * 词法六个能力的 JSON 适配与往返重生成器（对应 docs/tests/README.md 第三节第 1 小节）。
  */
 public final class LexCapabilities {
 
@@ -42,65 +45,103 @@ public final class LexCapabilities {
     public static final String LEX_LITERAL = "lex.literal";
 
     private static final JsonNodeFactory NF = JsonNodeFactory.instance;
-    private static final Map<String, Function<JsonNode, JsonNode>> FUNCTIONS = buildFunctions();
-    private static final Map<String, CaseRunner.RoundtripCheck> ROUNDTRIPS = buildRoundtrips();
 
     private LexCapabilities() {
     }
 
-    public static Map<String, Function<JsonNode, JsonNode>> functions() {
-        return FUNCTIONS;
-    }
-
-    public static Map<String, CaseRunner.RoundtripCheck> roundtrips() {
-        return ROUNDTRIPS;
-    }
-
-    private static Map<String, Function<JsonNode, JsonNode>> buildFunctions() {
-        Map<String, Function<JsonNode, JsonNode>> map = new LinkedHashMap<>();
-        map.put(LEX_IDENTIFIER, LexCapabilities::runIdentifier);
-        map.put(LEX_TYPE, LexCapabilities::runType);
-        map.put(LEX_DEF_POSITION, LexCapabilities::runDefPosition);
-        map.put(LEX_INSTANCE_POSITION, LexCapabilities::runInstancePosition);
-        map.put(LEX_MATERIAL_POSITION, LexCapabilities::runMaterialPosition);
-        map.put(LEX_LITERAL, LexCapabilities::runLiteral);
-        return Collections.unmodifiableMap(map);
-    }
-
-    private static Map<String, CaseRunner.RoundtripCheck> buildRoundtrips() {
-        Map<String, CaseRunner.RoundtripCheck> map = new LinkedHashMap<>();
-        map.put(LEX_IDENTIFIER, new CaseRunner.RoundtripCheck(
-                LexCapabilities::asTextOrNull,
-                (in, okNode) -> identifierFromJson(okNode).format()
+    public static void registerAll(CapabilityRegistry.Builder builder) {
+        builder.register(new RegisteredCapability(
+                CapabilityLayer.LEX,
+                LEX_IDENTIFIER,
+                "标识符",
+                InputFormat.TEXT,
+                "见 docs/tests/README.md 三、1 词法能力（返回 identifier 或 IDENTIFIER_INVALID）",
+                List.of("TC-NAME"),
+                (in, ctx) -> runIdentifier(in),
+                new RoundtripCheck(
+                        LexCapabilities::asTextOrNull,
+                        (in, okNode) -> identifierFromJson(okNode).format()
+                )
         ));
-        map.put(LEX_TYPE, new CaseRunner.RoundtripCheck(
-                LexCapabilities::asTextOrNull,
-                (in, okNode) -> typeRefFromJson(okNode).format()
+        builder.register(new RegisteredCapability(
+                CapabilityLayer.LEX,
+                LEX_TYPE,
+                "类型名",
+                InputFormat.TEXT,
+                "见 docs/tests/README.md 三、1 词法能力 · 类型（builtin / static / dynamic 或 TYPE_INVALID）",
+                List.of("TC-NAME"),
+                (in, ctx) -> runType(in),
+                new RoundtripCheck(
+                        LexCapabilities::asTextOrNull,
+                        (in, okNode) -> typeRefFromJson(okNode).format()
+                )
         ));
-        map.put(LEX_DEF_POSITION, new CaseRunner.RoundtripCheck(
-                LexCapabilities::asTextOrNull,
-                (in, okNode) -> defPositionFromJson(okNode).format()
+        builder.register(new RegisteredCapability(
+                CapabilityLayer.LEX,
+                LEX_DEF_POSITION,
+                "定义位置",
+                InputFormat.TEXT,
+                "见 docs/tests/README.md 三、1 词法能力（返回 type 与可选 member，或 DEF_POSITION_INVALID）",
+                List.of("TC-NAME"),
+                (in, ctx) -> runDefPosition(in),
+                new RoundtripCheck(
+                        LexCapabilities::asTextOrNull,
+                        (in, okNode) -> defPositionFromJson(okNode).format()
+                )
         ));
-        map.put(LEX_INSTANCE_POSITION, new CaseRunner.RoundtripCheck(
-                LexCapabilities::asTextOrNull,
-                (in, okNode) -> instancePositionFromJson(okNode).format()
+        builder.register(new RegisteredCapability(
+                CapabilityLayer.LEX,
+                LEX_INSTANCE_POSITION,
+                "实例位置",
+                InputFormat.TEXT,
+                "见 docs/tests/README.md 三、1 词法能力（返回 stage、root、path，或 INSTANCE_POSITION_INVALID）",
+                List.of("TC-NAME"),
+                (in, ctx) -> runInstancePosition(in),
+                new RoundtripCheck(
+                        LexCapabilities::asTextOrNull,
+                        (in, okNode) -> instancePositionFromJson(okNode).format()
+                )
         ));
-        map.put(LEX_MATERIAL_POSITION, new CaseRunner.RoundtripCheck(
-                LexCapabilities::asTextOrNull,
-                (in, okNode) -> materialPositionFromJson(okNode).format()
+        builder.register(new RegisteredCapability(
+                CapabilityLayer.LEX,
+                LEX_MATERIAL_POSITION,
+                "素材位置",
+                InputFormat.TEXT,
+                "见 docs/tests/README.md 三、1 词法能力（返回 doc 与可选 start/end，或 MATERIAL_POSITION_INVALID）",
+                List.of("TC-NAME"),
+                (in, ctx) -> runMaterialPosition(in),
+                new RoundtripCheck(
+                        LexCapabilities::asTextOrNull,
+                        (in, okNode) -> materialPositionFromJson(okNode).format()
+                )
         ));
-        map.put(LEX_LITERAL, new CaseRunner.RoundtripCheck(
-                in -> asTextOrNull(in == null ? null : in.get("text")),
-                (in, okNode) -> {
-                    LiteralKind kind = LiteralKind.fromWireName(asTextOrNull(in.get("kind")));
-                    return literalFromJson(kind, okNode).format();
-                }
+        builder.register(new RegisteredCapability(
+                CapabilityLayer.LEX,
+                LEX_LITERAL,
+                "字面量",
+                InputFormat.JSON,
+                "见 docs/tests/README.md 三、1 词法能力 · 字面量（{\"kind\", \"text\"} → 七类字面量结构或 <种类>_INVALID）",
+                List.of("TC-LIT"),
+                (in, ctx) -> runLiteral(in),
+                new RoundtripCheck(
+                        in -> asTextOrNull(in == null ? null : in.get("text")),
+                        (in, okNode) -> {
+                            LiteralKind kind = LiteralKind.fromWireName(asTextOrNull(in.get("kind")));
+                            return literalFromJson(kind, okNode).format();
+                        }
+                )
         ));
-        return Collections.unmodifiableMap(map);
     }
 
     private static String asTextOrNull(JsonNode node) {
         return node != null && node.isTextual() ? node.textValue() : null;
+    }
+
+    private static String requireTextInput(String capabilityName, JsonNode input) {
+        if (input == null || !input.isTextual()) {
+            throw new CapabilityInputException(capabilityName + " 的输入必须是文本字符串");
+        }
+        return input.textValue();
     }
 
     private static ObjectNode okEnvelope(JsonNode payload) {
@@ -116,8 +157,9 @@ public final class LexCapabilities {
     }
 
     private static JsonNode runIdentifier(JsonNode input) {
+        String text = requireTextInput(LEX_IDENTIFIER, input);
         try {
-            Identifier id = Identifier.parse(asTextOrNull(input));
+            Identifier id = Identifier.parse(text);
             ObjectNode res = NF.objectNode();
             res.put("identifier", id.value());
             return okEnvelope(res);
@@ -127,8 +169,9 @@ public final class LexCapabilities {
     }
 
     private static JsonNode runType(JsonNode input) {
+        String text = requireTextInput(LEX_TYPE, input);
         try {
-            TypeRef ref = TypeRef.parse(asTextOrNull(input));
+            TypeRef ref = TypeRef.parse(text);
             return okEnvelope(typeRefToJson(ref));
         } catch (LexException ex) {
             return errorEnvelope(ex.code());
@@ -136,8 +179,9 @@ public final class LexCapabilities {
     }
 
     private static JsonNode runDefPosition(JsonNode input) {
+        String text = requireTextInput(LEX_DEF_POSITION, input);
         try {
-            DefPosition pos = DefPosition.parse(asTextOrNull(input));
+            DefPosition pos = DefPosition.parse(text);
             ObjectNode res = NF.objectNode();
             res.set("type", defTargetTypeToJson(pos.type()));
             if (pos.member() != null) {
@@ -150,8 +194,9 @@ public final class LexCapabilities {
     }
 
     private static JsonNode runInstancePosition(JsonNode input) {
+        String text = requireTextInput(LEX_INSTANCE_POSITION, input);
         try {
-            InstancePosition pos = InstancePosition.parse(asTextOrNull(input));
+            InstancePosition pos = InstancePosition.parse(text);
             ObjectNode res = NF.objectNode();
             res.put("stage", pos.stage());
             res.put("root", pos.root());
@@ -163,8 +208,9 @@ public final class LexCapabilities {
     }
 
     private static JsonNode runMaterialPosition(JsonNode input) {
+        String text = requireTextInput(LEX_MATERIAL_POSITION, input);
         try {
-            MaterialPosition pos = MaterialPosition.parse(asTextOrNull(input));
+            MaterialPosition pos = MaterialPosition.parse(text);
             ObjectNode res = NF.objectNode();
             res.put("doc", pos.doc());
             if (pos.hasRange()) {
@@ -178,11 +224,35 @@ public final class LexCapabilities {
     }
 
     private static JsonNode runLiteral(JsonNode input) {
-        String kindName = input != null && input.isObject() ? asTextOrNull(input.get("kind")) : null;
-        String text = input != null && input.isObject() ? asTextOrNull(input.get("text")) : null;
-        LiteralKind kind = LiteralKind.fromWireName(kindName);
+        if (input == null || !input.isObject()) {
+            throw new CapabilityInputException("lex.literal 的输入必须是包含字符串字段 kind 与 text 的 JSON 对象");
+        }
+        Iterator<String> fieldNames = input.fieldNames();
+        while (fieldNames.hasNext()) {
+            String key = fieldNames.next();
+            if (!"kind".equals(key) && !"text".equals(key)) {
+                throw new CapabilityInputException("lex.literal 输入包含未知字段: " + key + "（仅允许 kind 与 text）");
+            }
+        }
+        JsonNode kindNode = input.get("kind");
+        if (kindNode == null || !kindNode.isTextual()) {
+            throw new CapabilityInputException("lex.literal 输入缺少字符串字段 kind");
+        }
+        JsonNode textNode = input.get("text");
+        if (textNode == null || !textNode.isTextual()) {
+            throw new CapabilityInputException("lex.literal 输入缺少字符串字段 text");
+        }
+        LiteralKind kind;
         try {
-            LiteralValue val = Literals.parse(kind, text);
+            kind = LiteralKind.fromWireName(kindNode.textValue());
+        } catch (IllegalArgumentException ex) {
+            throw new CapabilityInputException(
+                    ex.getMessage() + "（允许取值: time_point, time_span, relative_time, number, boolean, text, set）",
+                    ex
+            );
+        }
+        try {
+            LiteralValue val = Literals.parse(kind, textNode.textValue());
             return okEnvelope(literalToJson(val));
         } catch (LexException ex) {
             return errorEnvelope(ex.code());

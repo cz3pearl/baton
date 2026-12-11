@@ -12,6 +12,7 @@ import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.PlaywrightException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
@@ -24,6 +25,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import me.mzj.baton.lang.cases.CaseFileReader;
+import me.mzj.baton.lang.cases.CaseGroupFile;
+import me.mzj.baton.lang.cases.DefaultCapabilities;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
@@ -417,6 +421,73 @@ class ConsoleSmokeTest {
                 throw failWithScreenshot(page, tracker, "concept-import-flow", t);
             }
         }
+    }
+
+    @Test
+    @Order(4)
+    void workbenchRootRegressionRunsAllCasesFromFilesWithZeroFailures() throws Exception {
+        int expectedTotal = countRegisteredCasesFromFiles();
+        assertThat(expectedTotal).as("已注册用例组的总用例数应大于 0").isGreaterThan(0);
+
+        String baseUrl = "http://127.0.0.1:" + port;
+        try (BrowserContext context = browser.newContext();
+             Page page = context.newPage()) {
+            SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+
+            try {
+                tracker.setContext("初始加载", "document");
+                page.navigate(baseUrl + "/index.html");
+                tracker.waitForSettled();
+                tracker.assertHealthy();
+
+                // 1. 切换到「验证台」页签
+                tracker.setContext("顶部导航", "button.tab-btn[data-tab=\"workbench\"] (验证台)");
+                Locator wbTabBtn = page.locator("header .tab-nav button[data-tab='workbench']");
+                clickAndRequireReaction(page, tracker, wbTabBtn);
+                assertThat(page.locator("#tab-workbench").isVisible())
+                        .as("点击「验证台」后 #tab-workbench 面板应可见")
+                        .isTrue();
+
+                // 2. 在能力树根节点点击「全部运行」
+                tracker.setContext("验证台 / 能力树根节点", "button#btn-wb-run-root (全部运行)");
+                Locator runRootBtn = page.locator("#btn-wb-run-root");
+                assertThat(runRootBtn.isVisible()).isTrue();
+                clickAndRequireReaction(page, tracker, runRootBtn);
+
+                // 3. 断言汇总显示通过数等于文件读出的总用例数、失败为 0
+                String statsText = page.locator("#wb-node-stats").innerText();
+                assertThat(statsText)
+                        .contains("共 " + expectedTotal + " 个用例")
+                        .contains(expectedTotal + " 个通过")
+                        .contains("0 个失败");
+
+                String bannerText = page.locator("#wb-batch-banner").innerText();
+                assertThat(bannerText)
+                        .contains(expectedTotal + " 个通过")
+                        .contains("0 个失败");
+
+                String rootBadgeText = page.locator("#wb-tree-container button[data-key='root']").innerText();
+                assertThat(rootBadgeText)
+                        .contains("通过 " + expectedTotal + "/" + expectedTotal);
+
+                tracker.assertHealthy();
+            } catch (Throwable t) {
+                throw failWithScreenshot(page, tracker, "workbench-root-regression", t);
+            }
+        }
+    }
+
+    private static int countRegisteredCasesFromFiles() throws IOException {
+        int total = 0;
+        for (String group : DefaultCapabilities.registry().registeredCaseGroups()) {
+            String resourcePath = "/lang/" + group + ".json";
+            try (InputStream in = ConsoleSmokeTest.class.getResourceAsStream(resourcePath)) {
+                assertThat(in).as("应能找到已注册用例组资源: " + resourcePath).isNotNull();
+                CaseGroupFile file = CaseFileReader.read(in);
+                total += file.cases().size();
+            }
+        }
+        return total;
     }
 
     private static int crawlPanelElements(

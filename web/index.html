@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Baton · 需求管理与模型调用控制台</title>
   <link rel="icon" href="data:," />
-  <link rel="stylesheet" href="./styles.css?v=20261207-10" />
+  <link rel="stylesheet" href="./styles.css?v=20261211-12" />
 </head>
 <body>
   <header class="topbar">
@@ -18,6 +18,7 @@
         <button type="button" class="tab-btn active" data-tab="requirements">需求管理</button>
         <button type="button" class="tab-btn" data-tab="concepts">概念定义</button>
         <button type="button" class="tab-btn" data-tab="ai-models">AI模型</button>
+        <button type="button" class="tab-btn" data-tab="workbench">验证台</button>
       </nav>
     </div>
     <div class="topbar-actions">
@@ -320,6 +321,118 @@
         </div>
       </section>
     </div>
+
+    <!-- 页签四：验证台（分层能力树、手动试验、用例运行与调用链展开） -->
+    <div id="tab-workbench" class="tab-pane hidden">
+      <div id="wb-repo-error" class="alert hidden"></div>
+
+      <div id="wb-main-layout" class="wb-layout">
+        <!-- 左栏：能力树 -->
+        <aside class="panel wb-tree-panel" id="wb-tree-panel">
+          <div class="panel-header wb-tree-header">
+            <div>
+              <h2>能力树</h2>
+              <p class="panel-desc">按“层 → 能力”组织；与 <code>mvn test</code> 共用同一注册表与用例文件。</p>
+            </div>
+            <div class="panel-controls">
+              <button type="button" id="btn-wb-run-root" class="btn btn-primary btn-sm">全部运行</button>
+            </div>
+          </div>
+          <div id="wb-cases-dir-note" class="wb-dir-note mono"></div>
+          <div id="wb-tree-container" class="wb-tree-list"></div>
+        </aside>
+
+        <!-- 右栏：节点回归汇总 + 手动试验 + 用例列表 -->
+        <div class="wb-content-col">
+          <!-- 1. 节点概览与层级回归 -->
+          <section class="panel" id="wb-node-summary-panel">
+            <div class="panel-header wb-summary-header">
+              <div>
+                <div class="req-title-row">
+                  <h2 id="wb-node-title">-</h2>
+                  <span id="wb-node-badge-id" class="req-code mono">-</span>
+                </div>
+                <div id="wb-node-meta" class="wb-node-meta"></div>
+              </div>
+              <div class="panel-controls">
+                <div id="wb-node-stats" class="wb-stats-bar"></div>
+                <button type="button" id="btn-wb-run-selected" class="btn btn-primary">运行本节点全部用例</button>
+              </div>
+            </div>
+            <div id="wb-batch-banner" class="wb-batch-banner hidden"></div>
+          </section>
+
+          <!-- 2. 手动试验（选中具体能力节点时显示） -->
+          <section class="panel hidden" id="wb-trial-panel">
+            <div class="panel-header">
+              <div>
+                <h2>手动试验</h2>
+                <p id="wb-trial-desc" class="panel-desc">输入测试内容或从下方用例一键带入，查看解析结果、往返一致性与调用链。</p>
+              </div>
+              <div class="panel-controls">
+                <span id="wb-trial-source-note" class="muted-note">默认示例输入</span>
+                <button type="button" id="btn-wb-trial-sample" class="btn btn-sm" disabled>恢复示例输入</button>
+                <button type="button" id="btn-wb-trial-run" class="btn btn-primary btn-sm">运行试验</button>
+              </div>
+            </div>
+
+            <div id="wb-trial-text-wrap" class="form-row">
+              <label for="wb-trial-text-input">输入文本（能力输入格式：文本）</label>
+              <input type="text" id="wb-trial-text-input" class="mono" placeholder="输入待验证的字符串..." />
+            </div>
+
+            <div id="wb-trial-json-wrap" class="form-row hidden">
+              <label for="wb-trial-json-input">输入 JSON（能力输入格式：JSON）</label>
+              <textarea id="wb-trial-json-input" class="mono" rows="5" placeholder='例如：{"kind": "time_point", "text": "2026-12-31"}'></textarea>
+            </div>
+
+            <div id="wb-trial-result-box" class="wb-trial-result hidden"></div>
+          </section>
+
+          <!-- 3. 用例列表与期望/实际对比 -->
+          <section class="panel" id="wb-cases-panel">
+            <div class="panel-header">
+              <div>
+                <h2>用例列表</h2>
+                <p id="wb-cases-subtitle" class="panel-desc">可单个运行或带入上方试验区；失败用例自动并排展示期望与实际。</p>
+              </div>
+              <div class="panel-controls">
+                <label for="wb-case-filter" class="inline-field-label">状态筛选</label>
+                <select id="wb-case-filter" class="filter-select">
+                  <option value="ALL">全部状态</option>
+                  <option value="FAILED">仅看失败</option>
+                  <option value="PASSED">仅看通过</option>
+                  <option value="UNRUN">仅看未运行</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="table-wrap">
+              <table class="wb-cases-table">
+                <thead>
+                  <tr>
+                    <th class="wb-col-id">编号</th>
+                    <th class="wb-col-covers">覆盖格子</th>
+                    <th>说明</th>
+                    <th class="wb-col-status">运行状态</th>
+                    <th class="wb-col-actions">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="wb-cases-tbody"></tbody>
+              </table>
+            </div>
+
+            <div id="wb-cases-pager" class="pager-bar hidden">
+              <span id="wb-cases-page-info" class="muted-note"></span>
+              <div class="pager-actions">
+                <button type="button" id="btn-wb-prev" class="btn btn-sm">上一页</button>
+                <button type="button" id="btn-wb-next" class="btn btn-sm">下一页</button>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
   </main>
 
   <!-- 需求新增/编辑弹窗 -->
@@ -561,7 +674,8 @@
     </div>
   </div>
 
-  <script src="./concepts.js?v=20261207-10"></script>
-  <script src="./app.js?v=20261207-10"></script>
+  <script src="./concepts.js?v=20261211-12"></script>
+  <script src="./workbench.js?v=20261211-12"></script>
+  <script src="./app.js?v=20261211-12"></script>
 </body>
 </html>

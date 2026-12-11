@@ -1,0 +1,390 @@
+package me.mzj.baton.lang.capability;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import me.mzj.baton.lang.cases.CaseGroupFile;
+import me.mzj.baton.lang.cases.CaseRunner;
+import me.mzj.baton.lang.cases.DefaultCapabilities;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.NoSuchElementException;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * 验证台内核单元测试：能力注册表同源元数据、假能力嵌套调用链与深拷贝隔离、并发无串扰、CaseRunner 异常捕获。
+ * 测试中构造的假能力只存在于局部 CapabilityRegistry，不进入产品默认注册表。
+ */
+class WorkbenchCoreTest {
+
+    private static final JsonNodeFactory NF = JsonNodeFactory.instance;
+
+    @Test
+    void defaultRegistryContainsSixLexCapabilitiesAndDeduplicatedCaseGroups() {
+        CapabilityRegistry reg = DefaultCapabilities.registry();
+
+        assertThat(reg.activeLayers()).containsExactly(CapabilityLayer.LEX);
+        assertThat(reg.registeredCaseGroups()).containsExactly("TC-NAME", "TC-LIT");
+        assertThat(reg.all())
+                .extracting(RegisteredCapability::name)
+                .containsExactly(
+                        "lex.identifier",
+                        "lex.type",
+                        "lex.def_position",
+                        "lex.instance_position",
+                        "lex.material_position",
+                        "lex.literal"
+                );
+        // 确认产品默认注册表中不含任何测试假能力
+        assertThat(reg.all()).noneMatch(c -> c.name().startsWith("fake."));
+        assertThatThrownBy(() -> reg.getRequired("fake.nonexistent"))
+                .isInstanceOf(NoSuchElementException.class);
+    }
+
+    @Test
+    void builderRejectsDuplicateCapabilityName() {
+        CapabilityRegistry.Builder builder = CapabilityRegistry.builder();
+        RegisteredCapability cap = new RegisteredCapability(
+                CapabilityLayer.LEX,
+                "fake.dup",
+                "假能力",
+                InputFormat.TEXT,
+                "测试输出说明",
+                List.of("TC-FAKE"),
+                (in, ctx) -> in,
+                null
+        );
+        builder.register(cap);
+        assertThatThrownBy(() -> builder.register(cap))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("fake.dup");
+    }
+
+    @Test
+    void callContextRecordsNestedHierarchySiblingOrderAndDeepCopiesInputAndOutput() {
+        ObjectNode leakedLeafOut = NF.objectNode();
+        leakedLeafOut.put("ok", "leaf-v1");
+
+        CapabilityRegistry fakeRegistry = CapabilityRegistry.builder()
+                .register(new RegisteredCapability(
+                        CapabilityLayer.LEX,
+                        "fake.leaf",
+                        "叶子假能力",
+                        InputFormat.JSON,
+                        "测试说明",
+                        List.of("TC-FAKE"),
+                        (in, ctx) -> {
+                            // 故意在能力内部原地修改传入的 ObjectNode，检验进入前快照是否深拷贝
+                            if (in instanceof ObjectNode obj) {
+                                obj.put("mutatedInsideCallee", true);
+                            }
+                            return leakedLeafOut;
+                        },
+                        null
+                ))
+                .register(new RegisteredCapability(
+                        CapabilityLayer.SYNTAX,
+                        "fake.mid_a",
+                        "中层甲",
+                        InputFormat.JSON,
+                        "测试说明",
+                        List.of("TC-FAKE"),
+                        (in, ctx) -> {
+                            ObjectNode subIn = NF.objectNode();
+                            subIn.put("step", "from-mid-a");
+                            JsonNode leafRes = ctx.call("fake.leaf", subIn);
+                            // 调用返回后故意篡改 subIn 与返回对象，检验已记录的快照不被破坏
+                            subIn.put("step", "tampered-after-call");
+                            if (leafRes instanceof ObjectNode obj) {
+                                obj.put("ok", "tampered-by-parent");
+                            }
+                            ObjectNode out = NF.objectNode();
+                            out.put("midA", true);
+                            return out;
+                        },
+                        null
+                ))
+                .register(new RegisteredCapability(
+                        CapabilityLayer.SYNTAX,
+                        "fake.mid_b",
+                        "中层乙",
+                        InputFormat.TEXT,
+                        "测试说明",
+                        List.of("TC-FAKE"),
+                        (in, ctx) -> {
+                            ObjectNode out = NF.objectNode();
+                            out.put("echo", in.asText());
+                            return out;
+                        },
+                        null
+                ))
+                .register(new RegisteredCapability(
+                        CapabilityLayer.MODEL_AND_CHECK,
+                        "fake.top",
+                        "顶层假能力",
+                        InputFormat.JSON,
+                        "测试说明",
+                        List.of("TC-FAKE"),
+                        (in, ctx) -> {
+                            JsonNode a = ctx.call("fake.mid_a", in);
+                            JsonNode b = ctx.call("fake.mid_b", NF.textNode("second-call"));
+                            ObjectNode combined = NF.objectNode();
+                            combined.set("first", a);
+                            combined.set("second", b);
+                            return combined;
+                        },
+                        null
+                ))
+                .build();
+
+        ObjectNode callerInput = NF.objectNode();
+        callerInput.put("seed", 42);
+
+        CallContext ctx = fakeRegistry.newCallContext();
+        JsonNode result = ctx.call("fake.top", callerInput);
+        // 调用结束后继续原地修改外部输入与输出引用
+        callerInput.put("seed", 999);
+        ((ObjectNode) result).put("postTamper", true);
+
+        CallTraceNode root = ctx.rootTrace();
+        assertThat(root).isNotNull();
+        assertThat(root.capability()).isEqualTo("fake.top");
+        assertThat(root.exception()).isNull();
+        assertThat(root.input().get("seed").asInt()).isEqualTo(42);
+        assertThat(root.output().has("postTamper")).isFalse();
+
+        // 兄弟节点严格保持实际调用顺序：fake.mid_a 在前，fake.mid_b 在后
+        assertThat(root.children())
+                .extracting(CallTraceNode::capability)
+                .containsExactly("fake.mid_a", "fake.mid_b");
+
+        CallTraceNode midA = root.children().get(0);
+        assertThat(midA.children()).hasSize(1);
+        CallTraceNode leaf = midA.children().get(0);
+        assertThat(leaf.capability()).isEqualTo("fake.leaf");
+        assertThat(leaf.input().get("step").asText()).isEqualTo("from-mid-a");
+        assertThat(leaf.input().has("mutatedInsideCallee")).isFalse();
+        assertThat(leaf.output().get("ok").asText()).isEqualTo("leaf-v1");
+    }
+
+    @Test
+    void callContextRecordsExceptionOnPropagatedAndCaughtLowerFailures() {
+        CapabilityRegistry fakeRegistry = CapabilityRegistry.builder()
+                .register(new RegisteredCapability(
+                        CapabilityLayer.LEX,
+                        "fake.ok_sibling",
+                        "正常兄弟",
+                        InputFormat.TEXT,
+                        "测试说明",
+                        List.of("TC-FAKE"),
+                        (in, ctx) -> NF.objectNode().put("ok", in.asText()),
+                        null
+                ))
+                .register(new RegisteredCapability(
+                        CapabilityLayer.LEX,
+                        "fake.boom",
+                        "抛异常底层",
+                        InputFormat.TEXT,
+                        "测试说明",
+                        List.of("TC-FAKE"),
+                        (in, ctx) -> {
+                            throw new IllegalStateException("底层模拟故障");
+                        },
+                        null
+                ))
+                .register(new RegisteredCapability(
+                        CapabilityLayer.SYNTAX,
+                        "fake.propagate",
+                        "不捕获直抛",
+                        InputFormat.TEXT,
+                        "测试说明",
+                        List.of("TC-FAKE"),
+                        (in, ctx) -> {
+                            ctx.call("fake.ok_sibling", NF.textNode("before-boom"));
+                            return ctx.call("fake.boom", in);
+                        },
+                        null
+                ))
+                .register(new RegisteredCapability(
+                        CapabilityLayer.SYNTAX,
+                        "fake.recover",
+                        "捕获并降级",
+                        InputFormat.TEXT,
+                        "测试说明",
+                        List.of("TC-FAKE"),
+                        (in, ctx) -> {
+                            try {
+                                return ctx.call("fake.boom", in);
+                            } catch (IllegalStateException ex) {
+                                return NF.objectNode().put("ok", "fallback");
+                            }
+                        },
+                        null
+                ))
+                .build();
+
+        // 1. 未捕获直抛：整条已发生调用链保留，抛异常路径各层均记录异常
+        CallContext ctx1 = fakeRegistry.newCallContext();
+        assertThatThrownBy(() -> ctx1.call("fake.propagate", NF.textNode("trigger")))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("底层模拟故障");
+
+        CallTraceNode root1 = ctx1.rootTrace();
+        assertThat(root1.capability()).isEqualTo("fake.propagate");
+        assertThat(root1.output()).isNull();
+        assertThat(root1.exception()).isEqualTo("IllegalStateException: 底层模拟故障");
+        assertThat(root1.children()).hasSize(2);
+        assertThat(root1.children().get(0).capability()).isEqualTo("fake.ok_sibling");
+        assertThat(root1.children().get(0).exception()).isNull();
+        assertThat(root1.children().get(0).output().get("ok").asText()).isEqualTo("before-boom");
+        assertThat(root1.children().get(1).capability()).isEqualTo("fake.boom");
+        assertThat(root1.children().get(1).output()).isNull();
+        assertThat(root1.children().get(1).exception()).isEqualTo("IllegalStateException: 底层模拟故障");
+
+        // 2. 上层捕获降级：子节点记异常，父节点记正常输出
+        CallContext ctx2 = fakeRegistry.newCallContext();
+        JsonNode out2 = ctx2.call("fake.recover", NF.textNode("trigger-2"));
+        assertThat(out2.get("ok").asText()).isEqualTo("fallback");
+        CallTraceNode root2 = ctx2.rootTrace();
+        assertThat(root2.exception()).isNull();
+        assertThat(root2.output().get("ok").asText()).isEqualTo("fallback");
+        assertThat(root2.children()).hasSize(1);
+        assertThat(root2.children().get(0).exception()).isEqualTo("IllegalStateException: 底层模拟故障");
+    }
+
+    @Test
+    void concurrentCallContextsDoNotInterfere() throws Exception {
+        CapabilityRegistry fakeRegistry = CapabilityRegistry.builder()
+                .register(new RegisteredCapability(
+                        CapabilityLayer.LEX,
+                        "fake.child",
+                        "并发子能力",
+                        InputFormat.TEXT,
+                        "测试说明",
+                        List.of("TC-FAKE"),
+                        (in, ctx) -> NF.objectNode().put("val", "child:" + in.asText()),
+                        null
+                ))
+                .register(new RegisteredCapability(
+                        CapabilityLayer.SYNTAX,
+                        "fake.parent",
+                        "并发父能力",
+                        InputFormat.TEXT,
+                        "测试说明",
+                        List.of("TC-FAKE"),
+                        (in, ctx) -> {
+                            JsonNode c1 = ctx.call("fake.child", NF.textNode(in.asText() + "#1"));
+                            JsonNode c2 = ctx.call("fake.child", NF.textNode(in.asText() + "#2"));
+                            ObjectNode res = NF.objectNode();
+                            res.put("p", c1.get("val").asText() + "|" + c2.get("val").asText());
+                            return res;
+                        },
+                        null
+                ))
+                .build();
+
+        ExecutorService pool = Executors.newFixedThreadPool(12);
+        try {
+            List<Callable<Void>> tasks = new ArrayList<>();
+            for (int i = 0; i < 240; i++) {
+                final String tag = "run-" + i;
+                tasks.add(() -> {
+                    CallContext ctx = fakeRegistry.newCallContext();
+                    JsonNode out = ctx.call("fake.parent", NF.textNode(tag));
+                    assertThat(out.get("p").asText())
+                            .isEqualTo("child:" + tag + "#1|child:" + tag + "#2");
+                    CallTraceNode trace = ctx.rootTrace();
+                    assertThat(trace.input().asText()).isEqualTo(tag);
+                    assertThat(trace.children()).hasSize(2);
+                    assertThat(trace.children().get(0).input().asText()).isEqualTo(tag + "#1");
+                    assertThat(trace.children().get(1).input().asText()).isEqualTo(tag + "#2");
+                    return null;
+                });
+            }
+            for (Future<Void> f : pool.invokeAll(tasks)) {
+                f.get();
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void caseRunnerCatchesCapabilityAndRoundtripExceptionsAndContinuesBatch() {
+        CapabilityRegistry reg = CapabilityRegistry.builder()
+                .register(new RegisteredCapability(
+                        CapabilityLayer.LEX,
+                        "fake.handler_crash",
+                        "运行崩溃",
+                        InputFormat.TEXT,
+                        "测试说明",
+                        List.of("TC-FAKE"),
+                        (in, ctx) -> {
+                            throw new IllegalStateException("执行炸了");
+                        },
+                        null
+                ))
+                .register(new RegisteredCapability(
+                        CapabilityLayer.LEX,
+                        "fake.roundtrip_crash",
+                        "往返崩溃",
+                        InputFormat.TEXT,
+                        "测试说明",
+                        List.of("TC-FAKE"),
+                        (in, ctx) -> NF.objectNode().set("ok", NF.objectNode().put("v", in.asText())),
+                        new RoundtripCheck(
+                                JsonNode::asText,
+                                (in, ok) -> {
+                                    throw new ArithmeticException("重生成器炸了");
+                                }
+                        )
+                ))
+                .register(new RegisteredCapability(
+                        CapabilityLayer.LEX,
+                        "fake.good",
+                        "正常能力",
+                        InputFormat.TEXT,
+                        "测试说明",
+                        List.of("TC-FAKE"),
+                        (in, ctx) -> NF.objectNode().set("ok", NF.objectNode().put("v", in.asText())),
+                        new RoundtripCheck(JsonNode::asText, (in, ok) -> ok.get("v").asText())
+                ))
+                .build();
+
+        CaseRunner runner = new CaseRunner(reg);
+        ObjectNode expectAbc = NF.objectNode();
+        expectAbc.set("ok", NF.objectNode().put("v", "abc"));
+
+        List<CaseGroupFile.CaseItem> batch = List.of(
+                new CaseGroupFile.CaseItem("TC-FAKE-001", "fake.handler_crash", List.of("R/c1"), "能力抛异常", NF.textNode("abc"), expectAbc),
+                new CaseGroupFile.CaseItem("TC-FAKE-002", "fake.roundtrip_crash", List.of("R/c2"), "往返抛异常", NF.textNode("abc"), expectAbc),
+                new CaseGroupFile.CaseItem("TC-FAKE-003", "fake.unregistered", List.of("R/c3"), "未注册能力", NF.textNode("abc"), expectAbc),
+                new CaseGroupFile.CaseItem("TC-FAKE-004", "fake.good", List.of("R/c4"), "后续正常用例", NF.textNode("abc"), expectAbc)
+        );
+
+        List<CaseRunner.CaseRunResult> results = batch.stream().map(runner::runCase).toList();
+
+        assertThat(results.get(0).passed()).isFalse();
+        assertThat(results.get(0).failureReason()).isEqualTo("运行异常：IllegalStateException: 执行炸了");
+        assertThat(results.get(0).trace()).isNotNull();
+        assertThat(results.get(0).trace().exception()).isEqualTo("IllegalStateException: 执行炸了");
+
+        assertThat(results.get(1).passed()).isFalse();
+        assertThat(results.get(1).failureReason()).isEqualTo("运行异常：ArithmeticException: 重生成器炸了");
+
+        assertThat(results.get(2).passed()).isFalse();
+        assertThat(results.get(2).failureReason()).isEqualTo("未实现的能力: fake.unregistered");
+
+        assertThat(results.get(3).passed()).isTrue();
+        assertThat(results.get(3).regeneratedText()).isEqualTo("abc");
+        assertThat(results.get(3).roundtripMatched()).isTrue();
+    }
+}

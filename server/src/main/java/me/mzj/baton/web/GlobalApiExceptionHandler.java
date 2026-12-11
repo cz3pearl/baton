@@ -5,6 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import me.mzj.baton.ai.AiException;
+import me.mzj.baton.workbench.CaseRepositoryException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -141,6 +142,15 @@ public class GlobalApiExceptionHandler {
                     request.getMethod(), request.getRequestURI(), status.value(), message);
         }
         return buildErrorResponse(status, message, request);
+    }
+
+    @ExceptionHandler(CaseRepositoryException.class)
+    public ResponseEntity<Map<String, Object>> handleCaseRepositoryFailure(
+            CaseRepositoryException ex,
+            HttpServletRequest request) {
+        log.error("Workbench case repository failure on {} {}: {}",
+                request.getMethod(), request.getRequestURI(), ex.getMessage());
+        return buildErrorResponse(HttpStatus.INTERNAL_SERVER_ERROR, ex.getMessage(), request);
     }
 
     @ExceptionHandler(AiException.class)

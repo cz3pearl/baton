@@ -145,6 +145,8 @@
       activeTab = "ai-models";
     } else if (tabName === "concepts") {
       activeTab = "concepts";
+    } else if (tabName === "workbench") {
+      activeTab = "workbench";
     } else {
       activeTab = "requirements";
     }
@@ -158,12 +160,21 @@
       conceptsTabEl.classList.toggle("hidden", activeTab !== "concepts");
     }
     document.getElementById("tab-ai-models").classList.toggle("hidden", activeTab !== "ai-models");
+    const workbenchTabEl = document.getElementById("tab-workbench");
+    if (workbenchTabEl) {
+      workbenchTabEl.classList.toggle("hidden", activeTab !== "workbench");
+    }
 
     if (activeTab === "ai-models") {
       switchAiSubtab(subtabName || activeAiSubtab, true);
     } else if (activeTab === "concepts") {
       if (window.BatonConcepts && typeof window.BatonConcepts.activate === "function") {
         window.BatonConcepts.activate(subtabName);
+      }
+    } else if (activeTab === "workbench") {
+      window.location.hash = "workbench";
+      if (window.BatonWorkbench && typeof window.BatonWorkbench.activate === "function") {
+        window.BatonWorkbench.activate();
       }
     } else {
       window.location.hash = "requirements";
@@ -235,6 +246,9 @@
       const tasks = [loadRequirements(false), loadModels()];
       if (activeTab === "concepts" && window.BatonConcepts && typeof window.BatonConcepts.refresh === "function") {
         tasks.push(window.BatonConcepts.refresh());
+      }
+      if (activeTab === "workbench" && window.BatonWorkbench && typeof window.BatonWorkbench.refresh === "function") {
+        tasks.push(window.BatonWorkbench.refresh());
       }
       await Promise.all(tasks);
     } catch (err) {
@@ -936,6 +950,8 @@
     switchTab("concepts", "list");
   } else if (initialHash.startsWith("concepts/")) {
     switchTab("concepts", initialHash.slice("concepts/".length));
+  } else if (initialHash === "workbench" || initialHash.startsWith("workbench/")) {
+    switchTab("workbench");
   } else {
     switchTab("requirements");
   }
