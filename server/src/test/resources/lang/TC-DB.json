@@ -106,7 +106,10 @@
         "错误.已定稿版本deprecated或重复下层原因取值非法",
         "错误.已定稿版本causes指向本版本自身",
         "错误.已定稿版本含不带版本的静态类型引用",
-        "错误.已定稿版本号超过2147483647"
+        "错误.已定稿版本号超过2147483647",
+        "错误.往返输入含未知顶层键",
+        "错误.往返输入同时给出多种包来源",
+        "错误.内置包往返附带finalized"
       ]
     },
     {
@@ -3726,6 +3729,91 @@
       },
       "expect": {
         "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-DB-061",
+      "capability": "db.roundtrip",
+      "covers": [
+        "STORE_ERR/错误.往返输入含未知顶层键"
+      ],
+      "title": "包往返顶层输入含未知键：报 FORMAT_KEY_UNKNOWN",
+      "input": {
+        "sample": "goal.json",
+        "extra": 1
+      },
+      "expect": {
+        "error": "FORMAT_KEY_UNKNOWN"
+      }
+    },
+    {
+      "id": "TC-DB-062",
+      "capability": "db.roundtrip",
+      "covers": [
+        "STORE_ERR/错误.往返输入同时给出多种包来源"
+      ],
+      "title": "包往返顶层同时给出 sample 与 package：报 FORMAT_STRUCTURE_INVALID",
+      "input": {
+        "sample": "goal.json",
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "双来源测试"
+          },
+          "types": [
+            {
+              "identifier": "def/db/dual_src",
+              "name": "双来源",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-DB-063",
+      "capability": "db.roundtrip",
+      "covers": [
+        "STORE_ERR/错误.内置包往返附带finalized"
+      ],
+      "title": "内置包往返附带 finalized（finalized 只能随设计包出现）：报 FORMAT_STRUCTURE_INVALID",
+      "input": {
+        "sample": "builtin.json",
+        "finalized": [
+          {
+            "identifier": "def/db/ext_item",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "外部项",
+            "sentence": "{x}。",
+            "fields": [
+              {
+                "identifier": "x",
+                "name": "值",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "说明"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
       }
     }
   ]

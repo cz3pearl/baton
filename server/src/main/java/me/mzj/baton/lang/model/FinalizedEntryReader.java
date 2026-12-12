@@ -39,6 +39,18 @@ public final class FinalizedEntryReader {
             )
     );
 
+    private static final ObjectSpec FINALIZED_REQUIRED_REASON_SPEC = new ObjectSpec(
+            List.of("identifier", "version", "upgrade_reason", "name", "sentence", "fields"),
+            Set.of("description", "params", "type_checks", "deprecated"),
+            Set.of("causes"),
+            Map.of(
+                    "params", ContainerKind.ARRAY,
+                    "fields", ContainerKind.ARRAY,
+                    "type_checks", ContainerKind.ARRAY,
+                    "causes", ContainerKind.ARRAY
+            )
+    );
+
     public record FinalizedEntrySpec(
             CatalogEntry.FinalizedEntry entry,
             String upgradeReason,
@@ -55,16 +67,21 @@ public final class FinalizedEntryReader {
     }
 
     public static FinalizedEntrySpec readEntry(String jsonText) {
+        return readEntry(jsonText, false);
+    }
+
+    public static FinalizedEntrySpec readEntry(String jsonText, boolean requireUpgradeReason) {
         if (jsonText == null || jsonText.isEmpty() || jsonText.charAt(0) == '\uFEFF') {
             throw TypePackageReader.structureInvalid("已定稿条目原文为空或包含 BOM");
         }
         RawJsonValue root = TypePackageReader.parseStrictJson(jsonText);
-        return readFromRaw(root);
+        return readFromRaw(root, requireUpgradeReason);
     }
 
-    private static FinalizedEntrySpec readFromRaw(RawJsonValue node) {
+    private static FinalizedEntrySpec readFromRaw(RawJsonValue node, boolean requireUpgradeReason) {
         // 第 1、2 步：外层结构与无条件键
-        RawObject obj = TypePackageReader.validateSteps1And2(node, FINALIZED_OPTIONAL_REASON_SPEC);
+        ObjectSpec spec = requireUpgradeReason ? FINALIZED_REQUIRED_REASON_SPEC : FINALIZED_OPTIONAL_REASON_SPEC;
+        RawObject obj = TypePackageReader.validateSteps1And2(node, spec);
 
         // 第 3 步：决定条件键 upgrade_reason 的取值，再核对 causes 出现条件
         String upgradeReason = UPGRADE_SELF;
@@ -160,13 +177,11 @@ public final class FinalizedEntryReader {
                 fields,
                 typeChecks
         );
-        validateStorageConstraints(def);
-
         CatalogEntry.FinalizedEntry finalizedEntry = new CatalogEntry.FinalizedEntry(version, deprecated, def);
         return new FinalizedEntrySpec(finalizedEntry, upgradeReason, causes);
     }
 
-    private static void validateStorageConstraints(CompositeTypeDef def) {
+    public static void validateStorageConstraints(CompositeTypeDef def) {
         Set<String> seenParamIds = new HashSet<>();
         Set<String> seenParamNames = new HashSet<>();
         for (ParamDef p : def.params()) {

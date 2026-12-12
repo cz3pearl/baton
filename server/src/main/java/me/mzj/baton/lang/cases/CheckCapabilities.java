@@ -212,6 +212,7 @@ public final class CheckCapabilities {
             FinalizedEntrySpec spec;
             try {
                 spec = FinalizedEntryReader.readEntry(elemText);
+                FinalizedEntryReader.validateStorageConstraints(spec.entry().definition());
             } catch (ModelFormatException ex) {
                 throw new CapabilityInputException(
                         "finalized[" + idx + "] 条目格式不合法 (" + ex.code().name() + "): " + ex.getMessage(),

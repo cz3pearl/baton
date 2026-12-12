@@ -3,6 +3,7 @@ package me.mzj.baton.lang.db;
 import me.mzj.baton.lang.db.TypeLibraryRows.MappedRowBatch;
 import me.mzj.baton.lang.model.TypePackage;
 import me.mzj.baton.lang.model.TypePackageReader;
+import me.mzj.baton.lang.model.TypePackageWriter;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -10,13 +11,16 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
 
+import javax.sql.DataSource;
 import java.io.InputStream;
+import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -43,6 +47,9 @@ class TypeLibraryMigrationTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private DataSource dataSource;
 
     @Test
     void v5SchemaMigrationIsByteForByteIdenticalToDesignSql() throws Exception {
@@ -266,6 +273,41 @@ class TypeLibraryMigrationTest {
                 ) VALUES (?, 99, 'bad_list', '违规列表', 'LIST', NULL, NULL, 'TYPE', 'VERSION', ?, '缺少min_items')
                 """, draftVersionId, textVersionId))
                 .isInstanceOf(DataAccessException.class);
+    }
+
+    @Test
+    void v6SeedReadBackViaJdbcTypeCatalogIsByteForByteIdenticalToBuiltinJson() throws Exception {
+        Path repoRoot = BuiltinSeedSqlGenerator.locateRepoRoot();
+        byte[] expectedBytes = Files.readAllBytes(repoRoot.resolve(BuiltinSeedSqlGenerator.DEFAULT_BUILTIN_REL));
+
+        JdbcTypeCatalog catalog = new JdbcTypeCatalog(dataSource);
+        TypePackage restored = catalog.readBuiltinPackage();
+        byte[] actualBytes = TypePackageWriter.write(restored).getBytes(StandardCharsets.UTF_8);
+
+        assertThat(actualBytes)
+                .as("从 Flyway V5+V6 迁移后的数据库经 JdbcTypeCatalog 读出写出的内置包，必须与 builtin.json 逐字节相同")
+                .isEqualTo(expectedBytes);
+    }
+
+    @Test
+    void mainApplicationPropertiesFixesMySqlDriverAndDefaultMysqlJdbcUrl() throws Exception {
+        Path repoRoot = BuiltinSeedSqlGenerator.locateRepoRoot();
+        Path mainPropsPath = repoRoot.resolve("server/src/main/resources/application.properties");
+        Properties props = new Properties();
+        try (Reader reader = Files.newBufferedReader(mainPropsPath, StandardCharsets.UTF_8)) {
+            props.load(reader);
+        }
+
+        assertThat(props.getProperty("spring.datasource.driver-class-name"))
+                .isEqualTo("com.mysql.cj.jdbc.Driver");
+
+        String rawUrlProp = props.getProperty("spring.datasource.url");
+        assertThat(rawUrlProp).isNotNull();
+        // 形如 ${BATON_DB_URL:jdbc:mysql://...} 或直接 jdbc:mysql://...
+        String defaultUrl = rawUrlProp.startsWith("${") && rawUrlProp.contains(":")
+                ? rawUrlProp.substring(rawUrlProp.indexOf(':') + 1, rawUrlProp.length() - 1)
+                : rawUrlProp;
+        assertThat(defaultUrl).startsWith("jdbc:mysql:");
     }
 
     private int countRows(String table) {

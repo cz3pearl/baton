@@ -383,11 +383,25 @@ def _precheck_finalized_and_pkg(validated_fin, pkg_types, builtin_names):
 def db_roundtrip(inp):
     try:
         M.need(isinstance(inp, dict) and inp, "FORMAT_STRUCTURE_INVALID")
-        has_pkg = any(k in inp for k in ("sample", "package", "text"))
-        if has_pkg:
+        for v in inp.values():
+            M.need(v is not None and v != [] and v != {}, "FORMAT_STRUCTURE_INVALID")
+        if "package" in inp:
+            M.need(isinstance(inp["package"], dict), "FORMAT_STRUCTURE_INVALID")
+        if "finalized" in inp:
+            M.need(isinstance(inp["finalized"], list), "FORMAT_STRUCTURE_INVALID")
+        for k in inp:
+            M.need(k in ("sample", "package", "text", "finalized"), "FORMAT_KEY_UNKNOWN")
+        pkg_keys = [k for k in ("sample", "package", "text") if k in inp]
+        M.need(len(pkg_keys) <= 1, "FORMAT_STRUCTURE_INVALID")
+        if pkg_keys:
+            if "sample" in inp:
+                M.need(isinstance(inp["sample"], str), "FORMAT_VALUE_INVALID")
+            if "text" in inp:
+                M.need(isinstance(inp["text"], str), "FORMAT_VALUE_INVALID")
             pkg = M.parse(M.input_text(inp))
             M.read(pkg)
             if pkg["package"] == "内置":
+                M.need("finalized" not in inp, "FORMAT_STRUCTURE_INVALID")
                 b_names = {v["identifier"] for v in pkg["value_types"]} | {t["identifier"] for t in pkg["types"]}
                 for t in pkg["types"]:
                     check_entry_refs(t, b_names, set(), allow_unversioned_static=False)
@@ -399,7 +413,6 @@ def db_roundtrip(inp):
                 return {"ok": {"text": RT.text(out_pkg)}}
             validated_fin = []
             if "finalized" in inp:
-                M.need(isinstance(inp["finalized"], list) and len(inp["finalized"]) > 0, "FORMAT_STRUCTURE_INVALID")
                 validated_fin = [validate_finalized_entry(e, require_upgrade_reason=False) for e in inp["finalized"]]
             _precheck_finalized_and_pkg(validated_fin, pkg["types"], load_builtin_names())
             conn = _open_with_builtin()
@@ -408,7 +421,6 @@ def db_roundtrip(inp):
             did = store_design_db(conn, pkg)
             out_pkg = RT.load_design(conn, did)
             return {"ok": {"text": RT.text(out_pkg)}}
-        M.obj(inp, ["finalized"], [], containers={"finalized": list})
         fin = inp["finalized"]
         validated = [validate_finalized_entry(e, require_upgrade_reason=True) for e in fin]
         _precheck_finalized_and_pkg(validated, [], load_builtin_names())

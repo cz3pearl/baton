@@ -39,7 +39,8 @@ class WorkbenchCoreTest {
         assertThat(reg.activeLayers()).containsExactly(
                 CapabilityLayer.LEX,
                 CapabilityLayer.SYNTAX,
-                CapabilityLayer.MODEL_AND_CHECK
+                CapabilityLayer.MODEL_AND_CHECK,
+                CapabilityLayer.TYPE_LIBRARY
         );
         assertThat(reg.registeredCaseGroups()).containsExactly(
                 "TC-NAME",
@@ -51,7 +52,8 @@ class WorkbenchCoreTest {
                 "TC-S-STRUCT",
                 "TC-S-ARG",
                 "TC-S-EXPR",
-                "TC-X"
+                "TC-X",
+                "TC-DB"
         );
         assertThat(reg.all())
                 .extracting(RegisteredCapability::name)
@@ -69,7 +71,9 @@ class WorkbenchCoreTest {
                         "syntax.template_display",
                         "model.roundtrip",
                         "model.catalog_lookup",
-                        "check.design"
+                        "check.design",
+                        "db.roundtrip",
+                        "db.lookup"
                 );
         // 确认产品默认注册表中不含任何测试假能力
         assertThat(reg.all()).noneMatch(c -> c.name().startsWith("fake."));

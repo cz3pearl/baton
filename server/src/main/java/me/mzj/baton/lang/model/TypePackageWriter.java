@@ -55,6 +55,11 @@ public final class TypePackageWriter {
         }
         w.beginObject();
         w.key("identifier").stringValue(type.identifier().format());
+        writeCompositeTypeBodyAfterIdentifier(w, type);
+        w.endObject();
+    }
+
+    static void writeCompositeTypeBodyAfterIdentifier(CanonicalJsonPrinter.Writer w, CompositeTypeDef type) {
         w.key("name").stringValue(type.name());
         if (type.description() != null) {
             w.key("description").stringValue(type.description());
@@ -84,7 +89,6 @@ public final class TypePackageWriter {
             }
             w.endArray();
         }
-        w.endObject();
     }
 
     private static void writeField(CanonicalJsonPrinter.Writer w, FieldDef f) {

@@ -22,6 +22,7 @@ public final class DefaultCapabilities {
         SyntaxCapabilities.registerAll(builder);
         ModelCapabilities.registerAll(builder);
         CheckCapabilities.registerAll(builder);
+        DbCapabilities.registerAll(builder);
         return builder.build();
     }
 }

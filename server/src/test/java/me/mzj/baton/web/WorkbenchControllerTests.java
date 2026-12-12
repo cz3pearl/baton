@@ -684,4 +684,153 @@ class WorkbenchControllerTests {
         assertThat(sampleResp.path("diagnostics").path("inputTree").path("format").asText())
                 .isEqualTo("baton-types/2");
     }
+
+    @Test
+    void manualTrialExercisesTypeLibraryCapabilitiesAndValidatesLookupPreStateBoundaries() throws Exception {
+        // 1. db.roundtrip 正常往返 -> OK
+        String rtOkJson = mockMvc.perform(post("/api/workbench/try")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "capability", "db.roundtrip",
+                                "rawInput", "{\"sample\": \"goal.json\"}"
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+        JsonNode rtOk = objectMapper.readTree(rtOkJson);
+        assertThat(rtOk.path("outcome").asText()).isEqualTo("OK");
+        assertThat(rtOk.path("output").path("ok").path("text").asText()).contains("\"baton-types/2\"");
+
+        // 2. db.roundtrip 业务错误码（未知顶层键 -> FORMAT_KEY_UNKNOWN；sample 路径越界 -> INVALID_INPUT）
+        String rtKeyErrJson = mockMvc.perform(post("/api/workbench/try")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "capability", "db.roundtrip",
+                                "rawInput", "{\"sample\": \"goal.json\", \"extra\": 1}"
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+        JsonNode rtKeyErr = objectMapper.readTree(rtKeyErrJson);
+        assertThat(rtKeyErr.path("outcome").asText()).isEqualTo("CAPABILITY_ERROR");
+        assertThat(rtKeyErr.path("errorCode").asText()).isEqualTo("FORMAT_KEY_UNKNOWN");
+
+        String rtBadSampleJson = mockMvc.perform(post("/api/workbench/try")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "capability", "db.roundtrip",
+                                "rawInput", "{\"sample\": \"../goal.json\"}"
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+        assertThat(objectMapper.readTree(rtBadSampleJson).path("outcome").asText()).isEqualTo("INVALID_INPUT");
+
+        // 3. db.lookup 正常查找内置类型与业务错误码 TYPE_INVALID
+        String lookupOkJson = mockMvc.perform(post("/api/workbench/try")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "capability", "db.lookup",
+                                "rawInput", "{\"name\": \"def/core/number\"}"
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+        JsonNode lookupOk = objectMapper.readTree(lookupOkJson);
+        assertThat(lookupOk.path("outcome").asText()).isEqualTo("OK");
+        assertThat(lookupOk.path("output").path("ok").path("name").asText()).isEqualTo("数值");
+
+        String lookupErrJson = mockMvc.perform(post("/api/workbench/try")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "capability", "db.lookup",
+                                "rawInput", "{\"name\": \"def/core/number@1\"}"
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+        JsonNode lookupErr = objectMapper.readTree(lookupErrJson);
+        assertThat(lookupErr.path("outcome").asText()).isEqualTo("CAPABILITY_ERROR");
+        assertThat(lookupErr.path("errorCode").asText()).isEqualTo("TYPE_INVALID");
+
+        // 4. db.lookup 输入本身不合法（参数类型错误、预置 designs 两个设计重名违反 uk_type_design_name、两个设计包含同一类型草稿违反 uk_type_version_unversioned、预置引用不存在）
+        String dupDesignInput = """
+                {
+                  "name": "def/core/text",
+                  "designs": [
+                    {
+                      "format": "baton-types/2", "language_version": "9.15", "package": "设计",
+                      "design": { "name": "重名设计" },
+                      "types": [
+                        { "identifier": "def/l/a", "name": "甲", "sentence": "{x}。", "fields": [
+                          { "identifier": "x", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "说明" }
+                        ]}
+                      ]
+                    },
+                    {
+                      "format": "baton-types/2", "language_version": "9.15", "package": "设计",
+                      "design": { "name": "重名设计" },
+                      "types": [
+                        { "identifier": "def/l/b", "name": "乙", "sentence": "{x}。", "fields": [
+                          { "identifier": "x", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "说明" }
+                        ]}
+                      ]
+                    }
+                  ]
+                }
+                """;
+        String dupDraftInput = """
+                {
+                  "name": "def/core/text",
+                  "designs": [
+                    {
+                      "format": "baton-types/2", "language_version": "9.15", "package": "设计",
+                      "design": { "name": "设计一" },
+                      "types": [
+                        { "identifier": "def/l/same", "name": "甲", "sentence": "{x}。", "fields": [
+                          { "identifier": "x", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "说明" }
+                        ]}
+                      ]
+                    },
+                    {
+                      "format": "baton-types/2", "language_version": "9.15", "package": "设计",
+                      "design": { "name": "设计二" },
+                      "types": [
+                        { "identifier": "def/l/same", "name": "乙", "sentence": "{x}。", "fields": [
+                          { "identifier": "x", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "说明" }
+                        ]}
+                      ]
+                    }
+                  ]
+                }
+                """;
+
+        for (String badLookupRaw : List.of(
+                "{\"name\": \"def/core/text\", \"design\": 123}",
+                "{\"name\": \"def/core/text\", \"designs\": \"not_array\"}",
+                "{\"name\": \"def/core/text\", \"finalized\": {}}",
+                dupDesignInput,
+                dupDraftInput
+        )) {
+            String respText = mockMvc.perform(post("/api/workbench/try")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of(
+                                    "capability", "db.lookup",
+                                    "rawInput", badLookupRaw
+                            ))))
+                    .andExpect(status().isOk())
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsString();
+            JsonNode resp = objectMapper.readTree(respText);
+            assertThat(resp.path("outcome").asText())
+                    .as("db.lookup 非法协议或非法预置状态应归为 INVALID_INPUT")
+                    .isEqualTo("INVALID_INPUT");
+        }
+    }
 }

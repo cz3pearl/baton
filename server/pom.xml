@@ -20,7 +20,7 @@
     <properties>
         <java.version>21</java.version>
         <playwright.version>1.51.0</playwright.version>
-        <surefire.excludedGroups>ui-smoke</surefire.excludedGroups>
+        <surefire.excludedGroups>ui-smoke,mysql</surefire.excludedGroups>
     </properties>
 
     <dependencies>
@@ -53,7 +53,7 @@
         <dependency>
             <groupId>com.h2database</groupId>
             <artifactId>h2</artifactId>
-            <scope>test</scope>
+            <scope>runtime</scope>
         </dependency>
 
         <dependency>
