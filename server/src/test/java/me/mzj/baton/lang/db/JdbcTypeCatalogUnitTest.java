@@ -125,6 +125,21 @@ class JdbcTypeCatalogUnitTest {
                 assertThat(rs.next()).isTrue();
                 assertThat(rs.getInt(1)).isZero();
             }
+
+            // 单独存入合法首项后，核对 type_version.finalized_at 为写入时的当前时间（不写死历史日期）
+            long beforeMillis = System.currentTimeMillis() - 5_000L;
+            List<Long> ids = catalog.storeFinalizedEntries(List.of(validFirst), "9.15");
+            long afterMillis = System.currentTimeMillis() + 5_000L;
+            try (Connection conn = sandbox.dataSource().getConnection();
+                 PreparedStatement ps = conn.prepareStatement(
+                         "SELECT finalized_at FROM type_version WHERE id = ?")) {
+                ps.setLong(1, ids.get(0));
+                try (ResultSet rs = ps.executeQuery()) {
+                    assertThat(rs.next()).isTrue();
+                    long storedMillis = rs.getTimestamp(1).getTime();
+                    assertThat(storedMillis).isBetween(beforeMillis, afterMillis);
+                }
+            }
         }
     }
 

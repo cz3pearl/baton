@@ -1,7 +1,5 @@
 package me.mzj.baton.lang.db;
 
-import me.mzj.baton.lang.cases.TypeLibrarySchemaRunner;
-
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -29,7 +27,7 @@ public final class ConstraintReverseVerification {
 
     public static String verifyAll(DataSource dataSource, String engineLabel) throws SQLException {
         try (Connection conn = dataSource.getConnection()) {
-            TypeLibrarySchemaRunner.clearAllTypeTables(conn);
+            TypeLibraryTestCleaner.clearAllTypeTables(conn);
 
             // 1. 白名单外唯一键 uk_type_design_name（且设计名故意取白名单内的约束名 "uk_type_field_name"）
             long design1 = insertReturningId(conn,
@@ -121,7 +119,7 @@ public final class ConstraintReverseVerification {
                     .isEqualTo(Optional.of("uk_type_field_name"));
             assertThat(DbConstraintClassifier.isStorageConflict(dupFieldNameEx)).isTrue();
 
-            TypeLibrarySchemaRunner.clearAllTypeTables(conn);
+            TypeLibraryTestCleaner.clearAllTypeTables(conn);
             return engineLabel + " 反向约束核对全部通过：名单外 4 项（uk_type_design_name、uk_type_version_unversioned、"
                     + "chk_type_field_value_mode、fk_type_version_type）均未归为 STORAGE_CONFLICT；"
                     + "冲突值内嵌其他约束名的 2 项均准确提取出真实违反约束（uk_type_field_identifier、uk_type_field_name）";

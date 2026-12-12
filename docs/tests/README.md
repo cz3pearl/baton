@@ -323,3 +323,19 @@ python3 docs/tests/tools/library_fuzz.py
 路径覆盖：因写了非最新版本被V3拒绝 850（其中直接写旧版本 661，写成后下层又出新版本 189），已有草稿 1928，等待 761，检查不通过 287，本设计刚定稿而跳过 1500，已升级且causes不止一条 1299，草稿删除或设计放弃时该类型正处于落后 352，以落后类型的最新版本为底稿新建草稿 355
 全部场景通过
 ```
+
+全仓库合法格式类型包存储往返预期清单核对（对照 `reference_db.py` 核对三份样例、`TC-MODEL` 读入成功包及四个静态检查用例组的设计包与 `finalized`）：
+
+```
+python3 docs/tests/tools/db_corpus_manifest.py server/src/test/resources/lang docs/design/types --check server/src/test/resources/lang/db-corpus-expected.tsv
+```
+
+最后一行应输出“预期清单核对通过”。改了 `TC-MODEL` 或四个静态检查用例组（`TC-S-STRUCT`、`TC-S-ARG`、`TC-S-EXPR`、`TC-X`）之后，把 `--check` 换成 `--write` 重新生成 `db-corpus-expected.tsv`。
+
+真实临时 MySQL 库上的存储与版本核对测试（`@Tag("mysql")`，默认在常规 `mvn test` 中排除；2.2–2.5 共用）：先在本机 MySQL 上新建一个名称以 `baton_check_` 开头的临时库（护栏拒绝连接非 `baton_check_` 前缀的数据库，防止误操作正式库），通过 `-Dbaton.mysql.test.url`（或环境变量 `BATON_MYSQL_TEST_URL`，可选配 `baton.mysql.test.username`、`baton.mysql.test.password`）指定数据源运行，跑完后删除该临时库：
+
+```
+mysql -h 127.0.0.1 -P 3306 -u root -e "CREATE DATABASE baton_check_22 DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;"
+mvn -f server/pom.xml test -Dgroups=mysql -Dsurefire.excludedGroups=ui-smoke -Dbaton.mysql.test.url="jdbc:mysql://127.0.0.1:3306/baton_check_22?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai"
+mysql -h 127.0.0.1 -P 3306 -u root -e "DROP DATABASE baton_check_22;"
+```

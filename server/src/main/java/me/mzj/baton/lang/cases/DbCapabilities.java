@@ -6,7 +6,6 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import me.mzj.baton.lang.capability.CapabilityInputException;
 import me.mzj.baton.lang.capability.CapabilityLayer;
 import me.mzj.baton.lang.capability.CapabilityRegistry;
-import me.mzj.baton.lang.capability.ExpectationResolver;
 import me.mzj.baton.lang.capability.InputFormat;
 import me.mzj.baton.lang.capability.RegisteredCapability;
 import me.mzj.baton.lang.db.DbAccessException;
@@ -36,7 +35,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.function.Function;
 
 /**
  * 类型库第 4 层存储与查找能力的 JSON 适配（对应 {@code docs/tests/README.md} 第三节第 5 小节）：
@@ -86,7 +84,7 @@ public final class DbCapabilities {
                 List.of("TC-DB"),
                 (in, ctx) -> runRoundtrip(in, sandboxProvider),
                 null,
-                DbCapabilities::resolveRoundtripExpectation
+                TextOfExpectationResolvers.forInputTextExtractor(DbCapabilities::extractExpectedRoundtripText)
         ));
 
         builder.register(new RegisteredCapability(
@@ -370,55 +368,6 @@ public final class DbCapabilities {
             boolean seedBuiltins
     ) throws SQLException {
         return provider.open(seedBuiltins);
-    }
-
-    private static ExpectationResolver.ResolvedExpectation resolveRoundtripExpectation(
-            String currentCaseId,
-            JsonNode currentInput,
-            JsonNode rawExpect,
-            Function<String, Optional<JsonNode>> siblingInputLookup
-    ) {
-        if (rawExpect == null || !rawExpect.isObject()) {
-            return new ExpectationResolver.ResolvedExpectation(
-                    rawExpect == null ? NF.nullNode() : rawExpect,
-                    null,
-                    null
-            );
-        }
-        JsonNode okNode = rawExpect.get("ok");
-        if (okNode == null || !okNode.isObject() || okNode.size() != 1 || !okNode.has("text_of")) {
-            return new ExpectationResolver.ResolvedExpectation(rawExpect, null, null);
-        }
-        JsonNode refNode = okNode.get("text_of");
-        if (refNode == null || !refNode.isTextual() || refNode.textValue().isBlank()) {
-            throw new IllegalArgumentException("用例 " + currentCaseId + " 的 text_of 必须是非空字符串");
-        }
-        String targetRef = refNode.textValue();
-        JsonNode targetInput;
-        if ("input".equals(targetRef)) {
-            targetInput = currentInput;
-        } else {
-            targetInput = siblingInputLookup.apply(targetRef)
-                    .orElseThrow(() -> new IllegalStateException(
-                            "用例 " + currentCaseId + " 的 text_of 引用了同一用例组中不存在的用例编号: " + targetRef
-                    ));
-        }
-
-        String expectedText = extractExpectedRoundtripText(targetInput);
-        ObjectNode expectedResponse = okEnvelope(NF.objectNode().put("text", expectedText));
-        Function<JsonNode, String> actualFormatter = actual -> {
-            if (actual != null
-                    && actual.isObject()
-                    && actual.size() == 1
-                    && actual.has("ok")
-                    && actual.get("ok").isObject()
-                    && actual.get("ok").has("text")
-                    && actual.get("ok").get("text").isTextual()) {
-                return actual.get("ok").get("text").textValue();
-            }
-            return JsonResultComparator.formatJson(actual);
-        };
-        return new ExpectationResolver.ResolvedExpectation(expectedResponse, expectedText, actualFormatter);
     }
 
     private static String extractExpectedRoundtripText(JsonNode input) {

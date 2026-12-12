@@ -148,7 +148,7 @@ public class MySqlTypeCatalogTest {
 
     private static DbCapabilities.SandboxSession openCleanMySqlSession(boolean seedBuiltins) throws SQLException {
         try (Connection conn = mysqlDataSource.getConnection()) {
-            TypeLibrarySchemaRunner.clearAllTypeTables(conn);
+            TypeLibraryTestCleaner.clearAllTypeTables(conn);
         }
         if (seedBuiltins) {
             new JdbcTypeCatalog(mysqlDataSource).storeBuiltinPackage(BuiltinTypes.packageDef());

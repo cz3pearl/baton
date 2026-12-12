@@ -43,6 +43,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
 import java.sql.Types;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -61,8 +62,6 @@ import java.util.Set;
  * </ul>
  */
 public final class JdbcTypeCatalog implements TypeCatalog {
-
-    private static final Timestamp DEFAULT_FINALIZED_AT = Timestamp.valueOf("2026-12-11 00:00:00");
 
     private final DataSource dataSource;
 
@@ -293,6 +292,7 @@ public final class JdbcTypeCatalog implements TypeCatalog {
     ) throws SQLException {
         Map<DesignKey, Long> designIds = new HashMap<>();
         Long firstDesignId = null;
+        Timestamp finalizedAtNow = Timestamp.from(Instant.now());
 
         // 1. type_design
         if (!batch.designs().isEmpty()) {
@@ -303,7 +303,7 @@ public final class JdbcTypeCatalog implements TypeCatalog {
                     setNullableString(ps, 2, d.description());
                     ps.setString(3, d.status());
                     if (d.hasFinalizedAt()) {
-                        ps.setTimestamp(4, DEFAULT_FINALIZED_AT);
+                        ps.setTimestamp(4, finalizedAtNow);
                     } else {
                         ps.setNull(4, Types.TIMESTAMP);
                     }
@@ -361,7 +361,7 @@ public final class JdbcTypeCatalog implements TypeCatalog {
                     setNullableString(ps, 13, v.upgradeReason());
                     ps.setInt(14, v.deprecated());
                     if (v.hasFinalizedAt()) {
-                        ps.setTimestamp(15, DEFAULT_FINALIZED_AT);
+                        ps.setTimestamp(15, finalizedAtNow);
                     } else {
                         ps.setNull(15, Types.TIMESTAMP);
                     }
