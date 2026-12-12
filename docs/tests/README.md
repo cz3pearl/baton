@@ -203,7 +203,7 @@
 | `db.roundtrip` | 包往返：`{"sample": 文件名}`、`{"package": 一个包}` 或 `{"text": 包原文}`（设计包可另加 `"finalized": [已定稿版本…]` 作为库中已有的定稿依赖）；<br>已定稿版本往返：`{"finalized": [已定稿版本…]}` | `{"text_of": "input"}`（从数据库还原并按规范写法写出的文本，与输入逐字相同） | `FORMAT_*`（同 `model.roundtrip`）、`REFERENCE_UNRESOLVED`、`STORAGE_CONFLICT` |
 | `db.lookup` | `{"name": 类型名, "design"?: 设计名称, "designs"?: [设计包…], "finalized"?: [已定稿版本…]}` | 内置：`{"status": "内置", "name": 名称}`；<br>草稿：`{"status": "草稿", "design": 设计名称, "name": 名称}`；<br>已定稿：`{"status": "已定稿", "version": 版本号, "name": 名称, "deprecated": 布尔}` | `TYPE_INVALID`、`TYPE_NOT_FOUND` |
 
-**已定稿版本条目**（在 `check.design` 的 `finalized` 之上扩充，`TC-DB` 与 `TC-VER` 共用）：在交换格式第四节类型条目的 `identifier` 之后、其余键（`name`、`description`、`params`、`sentence`、`fields`、`type_checks`）之前，依次写版本属性：
+**已定稿版本条目**（在 `check.design` 的 `finalized` 之上扩充，`TC-DB` 与 `TC-V-DRAFT`、`TC-V-FINAL`、`TC-V-CASCADE` 共用）：在交换格式第四节类型条目的 `identifier` 之后、其余键（`name`、`description`、`params`、`sentence`、`fields`、`type_checks`）之前，依次写版本属性：
 
 | 键 | 内容 |
 |---|---|
@@ -220,6 +220,8 @@
 - **错误码与检查先后**：与第 6 小节统一按“格式（`FORMAT_*`，含第 4 步 `identifier` 的 `TYPE_BUILTIN`）→ 设计与草稿状态（`DESIGN_*`、`DRAFT_*`、`TYPE_NOT_FOUND`、`TYPE_ALREADY_EXISTS`；`db.roundtrip` 无此步）→ 引用（`REFERENCE_UNRESOLVED`）→ 库表约束（`STORAGE_CONFLICT`）”的顺序检查，每一步对整个输入查完再进入下一步。`db.roundtrip` 的顶层输入同样按格式检查：顶层不是非空对象、`sample`/`package`/`text` 同时给出多于一个、`finalized` 不是非空数组或随内置包出现报 `FORMAT_STRUCTURE_INVALID`，含未知顶层键报 `FORMAT_KEY_UNKNOWN`。`REFERENCE_UNRESOLVED` 指库表外键存不下的引用：带版本的已定稿版本不存在、内置类型不存在、`ref_target` 在本类型内不存在（本类型没有这个参数或字段；目标字段在本类型内存在但排在后面、或指向本字段自己时照样存入并原样还原，由定稿时的 S9 检查）、表达式或传参句法树中的类型字面量（带版本的或内置的）不存在、`causes` 中的原因版本不存在，或 `finalized`（已定稿版本）中出现不带版本的静态类型引用；不带版本的静态类型一律放行（库中还没有 `type_def` 就登记一个，照样存入并原样还原，它是不是本设计的草稿只在定稿时由 V3 检查）**只适用于设计包中的草稿**。`STORAGE_CONFLICT` 指违反 `type-library.sql` 的唯一键或 CHECK 约束：列表字段的 `list_spec` 不满足 `max_items >= min_items` 且 `max_items >= 1`（`chk_type_field_quantity`）；同一类型内参数的标识符或名称重复（`uk_type_param_identifier`、`uk_type_param_name`）；同一类型内字段的标识符或名称重复（`uk_type_field_identifier`、`uk_type_field_name`；参数与字段分属两张表，标识符相同照样存入，定稿时由 S20 检查）；同一字段重复传同一参数（`uk_type_field_arg_param`）；`finalized` 中同一 `(identifier, version)` 重复（`uk_type_version_no`）。`TYPE_INVALID` 指 `name` 不是合法的内置或静态类型名（含 `def/core/…@版本`、动态类型 `{…}` 或 `dyn/…`）。
 
 ### 6. 版本（计划 2.3–2.5）
+
+本小节的用例按实现步骤分为三组，一个用例组只属于一步：计划 2.3 对应 `TC-V-DRAFT`（设计与草稿），2.4 对应 `TC-V-FINAL`（定稿与版本保留），2.5 对应 `TC-V-CASCADE`（级联升级与预演）。
 
 每个用例是“给定类型库的状态 `state` + 做一个操作 → 期望结果”，一个用例只测一件事。内置类型（`builtin.json`）总是预置在类型库中。
 
@@ -298,7 +300,7 @@
 | 0.5.2 句法与定义模型 | TC-EXPR、TC-TMPL、TC-ARG、TC-MODEL；句法和模型的参考实现 | 1.3、1.4、1.9 |
 | 0.5.3 静态语义（一） | 报错清单的格式；TC-S-STRUCT、TC-S-ARG；静态检查的参考实现 | 1.5、1.6 |
 | 0.5.4 静态语义（二） | TC-S-EXPR、TC-X | 1.7、1.8 |
-| 0.5.5 存储与版本 | TC-DB、TC-VER | 2.2–2.5 |
+| 0.5.5 存储与版本 | TC-DB、TC-VER（2.3 前拆为三组，编号对照见 `tc-ver-split.tsv`） | 2.2–2.5 |
 
 ## 七、核对工具
 
@@ -308,7 +310,7 @@
 python3 docs/tests/tools/casecheck.py server/src/test/resources/lang --coverage docs/tests/coverage.md --reference --samples docs/design/types
 ```
 
-最后一行应输出“全部通过”。加 `--reference` 时还会核对：交换格式样例中的每一个表达式、定义句、传参的值都能解析，并且往返不变；`TC-VER` 每个用例的前置状态本身合乎约定，执行后的类型库状态与返回结果一致（预演和未通过的用例状态不变）。改了用例之后，加 `--write` 重新生成 `coverage.md`。
+最后一行应输出“全部通过”。加 `--reference` 时还会核对：交换格式样例中的每一个表达式、定义句、传参的值都能解析，并且往返不变；`TC-V-DRAFT`、`TC-V-FINAL`、`TC-V-CASCADE` 每个用例的前置状态本身合乎约定，执行后的类型库状态与返回结果一致（预演和未通过的用例状态不变）。改了用例之后，加 `--write` 重新生成 `coverage.md`。
 
 版本与级联的随机推演（固定随机种子，生成 3–8 个类型的小规模类型库跑 3000 个场景，独立提取依赖并逐步核对定稿与级联不变式 `a`–`f`、`g1`–`g5` 及 8 条关键路径覆盖）：
 

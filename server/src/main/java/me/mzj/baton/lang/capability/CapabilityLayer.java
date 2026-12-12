@@ -3,7 +3,7 @@ package me.mzj.baton.lang.capability;
 import java.util.Optional;
 
 /**
- * 验证台能力层级（对应 docs/implementation-plan-v10.md 第六节第 1 小节）。
+ * 验证台能力层级（对应 docs/implementation-plan-v11.md 第六节第 1 小节）。
  */
 public enum CapabilityLayer {
     LEX(1, "lex", "词法"),
