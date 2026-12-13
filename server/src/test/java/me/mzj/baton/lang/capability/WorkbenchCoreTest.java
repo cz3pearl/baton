@@ -55,7 +55,8 @@ class WorkbenchCoreTest {
                 "TC-X",
                 "TC-DB",
                 "TC-V-DRAFT",
-                "TC-V-FINAL"
+                "TC-V-FINAL",
+                "TC-V-CASCADE"
         );
         assertThat(reg.all())
                 .extracting(RegisteredCapability::name)
@@ -82,6 +83,7 @@ class WorkbenchCoreTest {
                         "library.save_draft",
                         "library.delete_draft",
                         "library.finalize",
+                        "library.preview",
                         "library.deprecate",
                         "library.delete_version"
                 );

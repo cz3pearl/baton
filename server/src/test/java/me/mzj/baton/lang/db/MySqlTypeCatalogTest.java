@@ -38,7 +38,7 @@ import static org.junit.jupiter.api.Assertions.fail;
  * <ul>
  *   <li>数据源通过 {@code -Dbaton.mysql.test.url} 或 {@code BATON_MYSQL_TEST_URL} 指定；</li>
  *   <li>白名单护栏：目标库名必须以 {@code baton_check_} 开头，防止误连或清空正式库；</li>
- *   <li>与 H2 共用同一条 {@link DbCapabilities} + {@link CaseRunner} 路径跑全量 {@code TC-DB}（每个用例前清空 {@code type_*} 表并按预置规则重建）；</li>
+ *   <li>与 H2 共用同一条 {@link CaseRunner} 路径跑全量 {@code TC-DB}、{@code TC-V-DRAFT}、{@code TC-V-FINAL}、{@code TC-V-CASCADE}（含类型库后状态核对，每个用例前清空 {@code type_*} 表并按预置规则重建）；</li>
  *   <li>在真实 MySQL 上执行与 H2 完全相同的 {@link ConstraintReverseVerification} 反向约束与抗冲突值注入核对。</li>
  * </ul>
  */
@@ -120,6 +120,16 @@ public class MySqlTypeCatalogTest {
         CapabilityRegistry.Builder builder = CapabilityRegistry.builder();
         LibraryCapabilities.registerAll(builder, MySqlTypeCatalogTest::openCleanMySqlSession);
         runGroupOnMySql(builder, "TC-V-FINAL");
+    }
+
+    /**
+     * 级联升级与预演（计划 2.5）：与 H2 走同一条 CaseRunner 路径（含运行器的类型库后状态核对），只换数据库。
+     */
+    @Test
+    void tcVCascadeAllCasesPassOnRealMySqlViaSharedCaseRunner() throws Exception {
+        CapabilityRegistry.Builder builder = CapabilityRegistry.builder();
+        LibraryCapabilities.registerAll(builder, MySqlTypeCatalogTest::openCleanMySqlSession);
+        runGroupOnMySql(builder, "TC-V-CASCADE");
     }
 
     private static void runGroupOnMySql(CapabilityRegistry.Builder builder, String group) throws Exception {

@@ -6,6 +6,7 @@ import me.mzj.baton.lang.capability.CapabilityInputException;
 import me.mzj.baton.lang.capability.CapabilityRegistry;
 import me.mzj.baton.lang.cases.H2SandboxDatabase;
 import me.mzj.baton.lang.cases.LibraryCapabilities;
+import me.mzj.baton.lang.db.DbAccessException;
 import me.mzj.baton.lang.db.JdbcTransactions;
 import me.mzj.baton.lang.db.JdbcTypeCatalog;
 import me.mzj.baton.lang.lex.StaticTypeRef;
@@ -25,13 +26,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * 计划 2.4 定稿底座单元测试：
+ * 计划 2.4、2.5 定稿、级联升级与预演底座单元测试：
  * <ul>
  *   <li>{@link VersionLocker} 纯函数的 V2 改写与其余文字逐字保留；</li>
- *   <li>{@link CascadeScopeCalculator} 的拓扑排序、级联范围计算与历史版本不回追；</li>
+ *   <li>{@link CascadeScopeCalculator} 的拓扑排序；</li>
  *   <li>{@link JdbcTypeCatalog#onConnection} 与 {@link JdbcTypeCatalog#withoutDrafts()} 在未提交事务内的可见性与草稿隐藏；</li>
- *   <li>定稿不触碰其他设计中的同名草稿引用、触及 2.5 级联边界时整事务回滚；</li>
- *   <li>{@code finalize}、{@code deprecate}、{@code delete_version} 的输入边界约定。</li>
+ *   <li>预演与正式定稿结果完全一致且无条件回滚、手工预置同名“级联：&lt;设计名&gt;”触发唯一键冲突时整事务回滚；</li>
+ *   <li>{@code finalize}、{@code preview}、{@code deprecate}、{@code delete_version} 的输入边界约定。</li>
  * </ul>
  */
 class VersionLockerTest {
@@ -130,16 +131,17 @@ class VersionLockerTest {
     }
 
     @Test
-    void cascadeScopeUsesLatestFinalizedVersionAndRollsBackEntireTransactionWhenNonEmpty() throws Exception {
+    void previewMatchesFinalizeResultWithoutMutatingDatabaseState() throws Exception {
         String lowV1 = """
                 {"identifier":"def/a/low","version":1,"upgrade_reason":"自身修改","name":"低","sentence":"{x}。",
-                 "fields":[{"identifier":"x","name":"x名","quantity":"必填","type":"def/core/text","description":"说明"}]}""";
+                 "fields":[{"identifier":"x","name":"x名","quantity":"必填","type":"def/core/number","description":"初"}]}""";
         String upV1 = """
                 {"identifier":"def/a/up","version":1,"upgrade_reason":"自身修改","name":"上","sentence":"{l}。",
-                 "fields":[{"identifier":"l","name":"l名","quantity":"必填","type":"def/a/low@1","description":"说明"}]}""";
+                 "fields":[{"identifier":"l","name":"l名","quantity":"必填","type":"def/a/low@1"}],
+                 "type_checks":[{"scope":"本身","form":"表达式","content":"{l.x} 不高于 100"}]}""";
         String lowDraftV2 = """
                 {"identifier":"def/a/low","name":"低改","sentence":"{x}。",
-                 "fields":[{"identifier":"x","name":"x名","quantity":"必填","type":"def/core/number","description":"改"}]}""";
+                 "fields":[{"identifier":"x","name":"x名","quantity":"必填","type":"def/core/text","description":"改为文本"}]}""";
 
         try (var session = H2SandboxDatabase.open(true)) {
             DataSource ds = session.dataSource();
@@ -148,12 +150,47 @@ class VersionLockerTest {
             JsonNode before = LibraryStateSeeder.seed(ds, json(stateText));
 
             DesignLibrary library = new DesignLibrary(ds);
-            assertThatThrownBy(() -> library.finalizeDesign("升底层"))
-                    .isInstanceOf(CascadeNotImplementedException.class)
-                    .hasMessageContaining("2.5")
-                    .hasMessageContaining("def/a/up");
+            FinalizeResult previewRes = library.previewDesign("升底层");
+            assertThat(previewRes.finalized()).isTrue();
+            assertThat(previewRes.cascadeDesign()).isEqualTo("级联：升底层");
+            // 预演无条件回滚：库状态与操作前完全相同
+            assertThat(LibraryStateExporter.read(ds)).isEqualTo(before);
 
-            // 事务必须整体回滚：type_version、type_design 与前后快照完全一致
+            FinalizeResult finalizeRes = library.finalizeDesign("升底层");
+            assertThat(finalizeRes).isEqualTo(previewRes);
+            JsonNode after = LibraryStateExporter.read(ds);
+            assertThat(after.get("designs")).hasSize(2);
+            assertThat(after.get("designs").get(1).get("name").textValue()).isEqualTo("级联：升底层");
+        }
+    }
+
+    @Test
+    void duplicateCascadeDesignNameInPresetStateThrowsDbAccessExceptionAndRollsBackEntireTransaction() throws Exception {
+        String lowV1 = """
+                {"identifier":"def/a/low","version":1,"upgrade_reason":"自身修改","name":"低","sentence":"{x}。",
+                 "fields":[{"identifier":"x","name":"x名","quantity":"必填","type":"def/core/number","description":"初"}]}""";
+        String upV1 = """
+                {"identifier":"def/a/up","version":1,"upgrade_reason":"自身修改","name":"上","sentence":"{l}。",
+                 "fields":[{"identifier":"l","name":"l名","quantity":"必填","type":"def/a/low@1"}],
+                 "type_checks":[{"scope":"本身","form":"表达式","content":"{l.x} 不高于 100"}]}""";
+        String lowDraftV2 = """
+                {"identifier":"def/a/low","name":"低改","sentence":"{x}。",
+                 "fields":[{"identifier":"x","name":"x名","quantity":"必填","type":"def/core/text","description":"改为文本"}]}""";
+
+        try (var session = H2SandboxDatabase.open(true)) {
+            DataSource ds = session.dataSource();
+            String stateText = "{\"finalized\":[" + lowV1.replace("\n", "") + "," + upV1.replace("\n", "") + "],"
+                    + "\"designs\":["
+                    + "{\"name\":\"级联：升底层\",\"status\":\"已放弃\"},"
+                    + "{\"name\":\"升底层\",\"types\":[" + lowDraftV2.replace("\n", "") + "]}"
+                    + "]}";
+            JsonNode before = LibraryStateSeeder.seed(ds, json(stateText));
+
+            DesignLibrary library = new DesignLibrary(ds);
+            assertThatThrownBy(() -> library.finalizeDesign("升底层"))
+                    .isInstanceOf(DbAccessException.class);
+
+            // uk_type_design_name 冲突使整个定稿与级联事务回滚，不翻译成业务错误码，库状态保持原样
             assertThat(LibraryStateExporter.read(ds)).isEqualTo(before);
         }
     }
@@ -195,18 +232,20 @@ class VersionLockerTest {
     }
 
     @Test
-    void finalizeDeprecateAndDeleteVersionFollowInputRules() {
+    void finalizePreviewDeprecateAndDeleteVersionFollowInputRules() {
         CapabilityRegistry.Builder builder = CapabilityRegistry.builder();
         LibraryCapabilities.registerAll(builder);
         CapabilityRegistry reg = builder.build();
 
-        for (String raw : List.of("{}", "{\"design\":null}", "{\"design\":123}")) {
-            assertThat(reg.newCallContext().call(LibraryCapabilities.FINALIZE, json(raw)))
-                    .isEqualTo(json("{\"error\":\"DESIGN_NOT_FOUND\"}"));
+        for (String cap : List.of(LibraryCapabilities.FINALIZE, LibraryCapabilities.PREVIEW)) {
+            for (String raw : List.of("{}", "{\"design\":null}", "{\"design\":123}")) {
+                assertThat(reg.newCallContext().call(cap, json(raw)))
+                        .isEqualTo(json("{\"error\":\"DESIGN_NOT_FOUND\"}"));
+            }
+            assertThatThrownBy(() -> reg.newCallContext().call(
+                    cap, json("{\"design\":\"甲\",\"extra\":1}")))
+                    .isInstanceOf(CapabilityInputException.class);
         }
-        assertThatThrownBy(() -> reg.newCallContext().call(
-                LibraryCapabilities.FINALIZE, json("{\"design\":\"甲\",\"extra\":1}")))
-                .isInstanceOf(CapabilityInputException.class);
 
         for (String cap : List.of(LibraryCapabilities.DEPRECATE, LibraryCapabilities.DELETE_VERSION)) {
             for (String raw : List.of("{}", "{\"name\":null}", "{\"name\":123}")) {

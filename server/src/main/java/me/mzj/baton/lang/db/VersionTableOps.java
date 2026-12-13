@@ -1,9 +1,12 @@
 package me.mzj.baton.lang.db;
 
+import me.mzj.baton.lang.db.TypeLibraryRows.MappedRowBatch;
+import me.mzj.baton.lang.lex.StaticTypeRef;
 import me.mzj.baton.lang.model.CheckDef;
 import me.mzj.baton.lang.model.CheckForm;
 import me.mzj.baton.lang.model.CompositeTypeDef;
 import me.mzj.baton.lang.model.FieldDef;
+import me.mzj.baton.lang.model.FinalizedEntryReader.FinalizedEntrySpec;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -13,14 +16,16 @@ import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
- * 定稿与标为不再推荐的表操作原语（计划 2.4）：与 {@link DraftTableOps} 并列，只在调用方给定的
+ * 定稿、级联升级与标为不再推荐的表操作原语（计划 2.4、2.5）：与 {@link DraftTableOps} 并列，只在调用方给定的
  * {@link Connection} 上执行 SQL，事务与业务规则由 {@code lang.library} 掌控；
- * 读出查询统一复用绑定在同一事务连接上的 {@link JdbcTypeCatalog}，不另写重复查询。
+ * 读出查询统一复用绑定在同一事务连接上的 {@link JdbcTypeCatalog} 与同包 {@link TypeLibraryRowReader}，不另写重复查询。
  */
 public final class VersionTableOps {
 
@@ -47,6 +52,15 @@ public final class VersionTableOps {
             long targetTypeDefId,
             long newVersionId,
             String lockedLiteralText
+    ) {
+    }
+
+    /**
+     * 级联检查不通过生成草稿落库后从库表读回的草稿定义与升级原因版本。
+     */
+    public record CascadeDraftReadBack(
+            CompositeTypeDef entry,
+            List<StaticTypeRef> causes
     ) {
     }
 
@@ -80,6 +94,67 @@ public final class VersionTableOps {
             }
         }
         return List.copyOf(out);
+    }
+
+    /**
+     * 查询当前所有进行中设计里已持有草稿的类型全名集合（供级联升级 3.1 步判断“已有草稿”）。
+     */
+    public static Set<String> findOpenDraftTypes(Connection conn) throws SQLException {
+        String sql = "SELECT d.full_name FROM type_version v "
+                + "JOIN type_def d ON d.id = v.type_id "
+                + "JOIN type_design g ON g.id = v.design_id "
+                + "WHERE v.status = ? AND g.status = ?";
+        Set<String> out = new HashSet<>();
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, DbCodes.STATUS_DRAFT);
+            ps.setString(2, DbCodes.DESIGN_OPEN);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(rs.getString(1));
+                }
+            }
+        }
+        return Set.copyOf(out);
+    }
+
+    /**
+     * 写入级联自动升版通过的新已定稿版本行（含 {@code type_version_cause} 与全部下属行），返回新版本主键。
+     * 复用 {@link TypeLibraryRowMapper#mapFinalizedEntry} 与 {@link JdbcTypeCatalog#insertWithFreshIndex}。
+     */
+    public static long insertCascadeFinalizedVersion(
+            Connection conn,
+            FinalizedEntrySpec spec,
+            String languageVersion
+    ) throws SQLException {
+        Objects.requireNonNull(spec, "spec");
+        Objects.requireNonNull(languageVersion, "languageVersion");
+        MappedRowBatch batch = TypeLibraryRowMapper.mapFinalizedEntry(
+                spec, languageVersion, JdbcTypeCatalog.loadTypeDefNames(conn));
+        Long versionId = JdbcTypeCatalog.insertWithFreshIndex(conn, batch);
+        if (versionId == null) {
+            throw new IllegalStateException("级联定稿版本写入未产生版本行");
+        }
+        return versionId;
+    }
+
+    /**
+     * 写入级联检查不通过的一份级联草稿（含 {@code upgrade_reason = 'CASCADE'} 与 {@code type_version_cause}），
+     * 并复用 {@link TypeLibraryRowReader} 从库中读回草稿定义与原因版本。
+     */
+    public static CascadeDraftReadBack insertCascadeFailedDraft(
+            Connection conn,
+            String cascadeDesignName,
+            int packageSeq,
+            CompositeTypeDef candidate,
+            String languageVersion,
+            List<StaticTypeRef> causes
+    ) throws SQLException {
+        long versionId = DraftTableOps.insertDraft(
+                conn, cascadeDesignName, packageSeq, candidate, languageVersion, causes);
+        CompositeTypeDef entry = TypeLibraryRowReader.readDraftDefinition(
+                conn, versionId, candidate.identifier().format());
+        List<StaticTypeRef> readBackCauses = TypeLibraryRowReader.readVersionCauses(conn, versionId);
+        return new CascadeDraftReadBack(entry, readBackCauses);
     }
 
     /**

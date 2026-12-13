@@ -6,7 +6,7 @@
   python3 docs/tests/tools/library_fuzz.py --scenarios 35 --export-ops server/src/test/resources/lang/library-ops-replay.jsonl
   python3 docs/tests/tools/library_fuzz.py --check server/src/test/resources/lang/library-ops-replay.jsonl
 
-导出模式（--export-ops）：在同一随机推演里，把设计与草稿五种操作、定稿（仅 cascade 为空或不定稿）与标为不再推荐中
+导出模式（--export-ops）：在同一随机推演里，把全部九种类型库操作中
 返回 ok 的每一次调用，连同完整的前置 state 和参考实现的结果，写成紧凑的 JSON Lines（每行 {id, capability, input, expect}），
 供 Java 实现逐条回放（结果与操作后的库状态都要一致）。导出不检查关键路径是否都走到；默认输出与行为不变。
 核对模式（--check）：用参考实现重算回放文件里的每一条，结果与 expect 一致、后状态核对通过。
@@ -466,7 +466,9 @@ REPLAY_CAPABILITIES = (
     "library.save_draft",
     "library.delete_draft",
     "library.finalize",
+    "library.preview",
     "library.deprecate",
+    "library.delete_version",
 )
 
 
@@ -507,13 +509,12 @@ def run_fuzz(seed=20261211, num_scenarios=3000, export_ops=None):
             violations.append(("f", sc, rd, f"{cap} verify_post_state 失败：{post_err}", inp, res))
             return None, None, None
         if export_ops is not None and cap in REPLAY_CAPABILITIES and "ok" in res:
-            if cap != "library.finalize" or (not res["ok"]["finalized"]) or (not res["ok"]["cascade"]):
-                export_ops.append(OrderedDict([
-                    ("id", f"REPLAY-{len(export_ops) + 1:04d}"),
-                    ("capability", cap),
-                    ("input", copy.deepcopy(inp)),
-                    ("expect", copy.deepcopy(res)),
-                ]))
+            export_ops.append(OrderedDict([
+                ("id", f"REPLAY-{len(export_ops) + 1:04d}"),
+                ("capability", cap),
+                ("input", copy.deepcopy(inp)),
+                ("expect", copy.deepcopy(res)),
+            ]))
         lag_after = lagging_types(after)
         blocked = set()
         if cap == "library.finalize" and "ok" in res and res["ok"]["finalized"]:
@@ -923,7 +924,7 @@ def main():
     ap = argparse.ArgumentParser(description="类型库定稿与级联随机推演核对工具")
     ap.add_argument("--seed", type=int, default=20261211)
     ap.add_argument("--scenarios", type=int, default=3000)
-    ap.add_argument("--export-ops", metavar="FILE", help="导出设计与草稿操作的回放文件（JSON Lines）")
+    ap.add_argument("--export-ops", metavar="FILE", help="导出全部九种类型库操作成功调用的回放文件（JSON Lines）")
     ap.add_argument("--check", metavar="FILE", help="用参考实现核对回放文件")
     args = ap.parse_args()
 

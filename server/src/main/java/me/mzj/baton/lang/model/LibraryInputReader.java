@@ -16,10 +16,10 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 类型库操作的输入读入器（计划 2.3、2.4），只做“第 1 步：格式”（含 {@code TYPE_BUILTIN}、{@code TYPE_INVALID}），
+ * 类型库操作的输入读入器（计划 2.3–2.5），只做“第 1 步：格式”（含 {@code TYPE_BUILTIN}、{@code TYPE_INVALID}），
  * 对应 docs/tests/README.md 第三节第 6 小节。传入的文本是去掉 {@code state} 之后的操作输入原文。
  * <p>
- * {@code abandon_design}、{@code delete_draft}、{@code finalize}、{@code deprecate}、{@code delete_version}
+ * {@code abandon_design}、{@code delete_draft}、{@code finalize}、{@code preview}、{@code deprecate}、{@code delete_version}
  * 不报 {@code FORMAT_*} 错误：缺少 {@code design} 或不是字符串读成 {@code null}（由状态检查报 {@code DESIGN_NOT_FOUND}）；
  * {@code identifier} 或 {@code name} 缺失、不是字符串、写法不合或是动态类型报 {@code TYPE_INVALID}，内置类型报 {@code TYPE_BUILTIN}。
  */

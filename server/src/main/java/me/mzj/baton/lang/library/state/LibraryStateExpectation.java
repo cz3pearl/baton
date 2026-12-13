@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import me.mzj.baton.lang.lex.StaticTypeRef;
 import me.mzj.baton.lang.lex.TypeRef;
+import me.mzj.baton.lang.library.CascadeItem;
 import me.mzj.baton.lang.library.DesignView;
 
 import java.util.ArrayList;
@@ -17,10 +18,10 @@ import java.util.TreeSet;
 
 /**
  * 类型库操作的后状态核对（docs/tests/README.md 三、6）：由操作前状态和返回结果机械构造完整的期望后状态，
- * 再与实际后状态整体比较。报错或定稿未通过时，期望后状态就是操作前状态（全有或全无）。
+ * 再与实际后状态整体比较。预演、报错或定稿未通过时，期望后状态就是操作前状态（全有或全无）。
  * <p>
  * 比较时，两边的 {@code finalized} 都先按（类型全名，版本号）排序；{@code designs} 与设计内草稿按原顺序比较。
- * 本步（2.4）覆盖设计与草稿五种操作，以及定稿（空级联与未通过）、标为不再推荐、删除版本；级联升级与预演的分支到 2.5 再补。
+ * 完整覆盖全部九种类型库操作（设计与草稿五种操作、定稿及级联升级、预演、标为不再推荐、删除版本）。
  */
 public final class LibraryStateExpectation {
 
@@ -33,6 +34,15 @@ public final class LibraryStateExpectation {
             "upgrade_reason",
             "causes",
             "deprecated",
+            "name",
+            "description",
+            "params",
+            "sentence",
+            "fields",
+            "type_checks"
+    );
+
+    private static final List<String> PURE_ENTRY_BODY_KEYS = List.of(
             "name",
             "description",
             "params",
@@ -55,6 +65,9 @@ public final class LibraryStateExpectation {
             JsonNode before,
             JsonNode after
     ) {
+        if ("library.preview".equals(capability)) {
+            return compare("预演后类型库状态发生了变化", before, after);
+        }
         if (response == null || response.has("error")) {
             return compare("报错后类型库状态发生了变化（违反全有或全无）", before, after);
         }
@@ -148,11 +161,27 @@ public final class LibraryStateExpectation {
                         finalized.add(v.deepCopy());
                     }
                 }
+                ArrayNode failedTypes = NF.arrayNode();
+                ObjectNode failedCauses = NF.objectNode();
                 JsonNode cascade = ok.get("cascade");
-                if (cascade != null && !cascade.isEmpty()) {
-                    throw new UnsupportedOperationException("级联非空的后状态核对在 2.5 实现");
+                if (cascade != null) {
+                    for (JsonNode c : cascade) {
+                        String resultKind = c.path("result").asText();
+                        if (CascadeItem.RESULT_UPGRADED.equals(resultKind)) {
+                            finalized.add(upgradedCascadeFinalizedNode(c));
+                        } else if (CascadeItem.RESULT_CHECK_FAILED.equals(resultKind)) {
+                            failedTypes.add(c.get("entry").deepCopy());
+                            failedCauses.set(c.get("identifier").textValue(), c.get("causes").deepCopy());
+                        }
+                    }
                 }
-                if (ok.has("cascade_design")) {
+                if (!failedTypes.isEmpty()) {
+                    if (!ok.has("cascade_design") || !ok.get("cascade_design").isTextual()) {
+                        return Optional.of(missing("存在检查不通过的上层但返回结果缺少 cascade_design", expected, after));
+                    }
+                    designs.add(designNode(ok.get("cascade_design").textValue(), null,
+                            DesignView.STATUS_OPEN, failedTypes, failedCauses));
+                } else if (ok.has("cascade_design")) {
                     return Optional.of(missing("没有检查不通过的上层但返回结果多出了 cascade_design", expected, after));
                 }
             }
@@ -169,6 +198,24 @@ public final class LibraryStateExpectation {
             default -> throw new UnsupportedOperationException("后状态核对尚未支持: " + capability);
         }
         return compare("执行后从类型库读出的完整状态与机械构造的期望后状态不一致", expected, after);
+    }
+
+    private static ObjectNode upgradedCascadeFinalizedNode(JsonNode cascadeItem) {
+        ObjectNode out = NF.objectNode();
+        out.put("identifier", cascadeItem.get("identifier").textValue());
+        out.put("version", cascadeItem.get("version").intValue());
+        out.put("upgrade_reason", cascadeItem.get("upgrade_reason").textValue());
+        out.set("causes", cascadeItem.get("causes").deepCopy());
+        if (cascadeItem.path("deprecated").asBoolean()) {
+            out.put("deprecated", true);
+        }
+        JsonNode entry = cascadeItem.get("entry");
+        for (String key : PURE_ENTRY_BODY_KEYS) {
+            if (entry.has(key)) {
+                out.set(key, entry.get(key).deepCopy());
+            }
+        }
+        return out;
     }
 
     private static Optional<Mismatch> compare(String summary, JsonNode expected, JsonNode actual) {
