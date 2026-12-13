@@ -531,7 +531,14 @@ final class TypeLibraryRowReader {
         return List.copyOf(checks);
     }
 
-    private static List<StaticTypeRef> readVersionCauses(Connection conn, long versionId) throws SQLException {
+    /**
+     * 按版本主键读出一份草稿的定义（2.3：保存、创建草稿后读回，以及状态快照）。
+     */
+    static CompositeTypeDef readDraftDefinition(Connection conn, long versionId, String fullName) throws SQLException {
+        return readCompositeTypeDef(conn, versionId, expectUnversionedStaticRef(fullName));
+    }
+
+    static List<StaticTypeRef> readVersionCauses(Connection conn, long versionId) throws SQLException {
         String sql = "SELECT cd.full_name, cv.version_no "
                 + "FROM type_version_cause c "
                 + "JOIN type_version cv ON cv.id = c.cause_version_id "

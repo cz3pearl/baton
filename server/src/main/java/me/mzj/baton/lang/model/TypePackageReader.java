@@ -209,7 +209,7 @@ public final class TypePackageReader {
         RawArray typesArr = (RawArray) pkg.get("types");
         List<CompositeTypeDef> parsedTypes = new ArrayList<>(typesArr.elements().size());
         for (RawJsonValue elem : typesArr.elements()) {
-            CompositeTypeDef typeDef = readCompositeTypeEntry(elem, isBuiltin);
+            CompositeTypeDef typeDef = readCompositeTypeEntry(elem, isBuiltin, false);
             parsedTypes.add(typeDef);
             allTypeNames.add(typeDef.identifier().format());
         }
@@ -242,11 +242,22 @@ public final class TypePackageReader {
         return new ValueTypeEntry(builtinRef, name, description);
     }
 
-    private static CompositeTypeDef readCompositeTypeEntry(RawJsonValue node, boolean isBuiltin) {
+    /**
+     * 读取一个类型条目。{@code rejectBuiltinIdentifier} 为真（草稿的新建与保存）时，
+     * 第 4 步检查 identifier 取值若是 {@code def/core/…} 报 {@code TYPE_BUILTIN}（V10），其余取值错误仍报 {@code FORMAT_VALUE_INVALID}。
+     */
+    static CompositeTypeDef readCompositeTypeEntry(
+            RawJsonValue node,
+            boolean isBuiltin,
+            boolean rejectBuiltinIdentifier
+    ) {
         RawObject obj = validateSteps1And2(node, TYPE_ENTRY_SPEC);
 
         // 第 4 步上半段：先查类型条目自身的标量值
         TypeRef idRef = requireTypeRef(obj.get("identifier"));
+        if (rejectBuiltinIdentifier && idRef instanceof BuiltinTypeRef) {
+            throw new ModelFormatException(ModelErrorCode.TYPE_BUILTIN, "内置类型不能建草稿、保存或删除草稿");
+        }
         DefTargetType targetId;
         if (isBuiltin) {
             if (!(idRef instanceof BuiltinTypeRef b)) {

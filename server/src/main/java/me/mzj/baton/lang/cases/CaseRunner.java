@@ -5,6 +5,7 @@ import me.mzj.baton.lang.capability.CallContext;
 import me.mzj.baton.lang.capability.CallTraceNode;
 import me.mzj.baton.lang.capability.CapabilityRegistry;
 import me.mzj.baton.lang.capability.ExpectationResolver;
+import me.mzj.baton.lang.capability.PostStateVerifier;
 import me.mzj.baton.lang.capability.RegisteredCapability;
 import me.mzj.baton.lang.capability.RoundtripCheck;
 
@@ -107,6 +108,28 @@ public final class CaseRunner {
                         null,
                         ctx.rootTrace()
                 );
+            }
+
+            PostStateVerifier postStateVerifier = registered.postStateVerifier();
+            if (postStateVerifier != null) {
+                Optional<PostStateVerifier.PostStateMismatch> mismatch =
+                        postStateVerifier.verify(item.input(), actual, ctx.attachments());
+                if (mismatch.isPresent()) {
+                    PostStateVerifier.PostStateMismatch m = mismatch.get();
+                    return new CaseRunResult(
+                            item.id(),
+                            cap,
+                            item.title(),
+                            false,
+                            "类型库后状态核对失败：" + m.summary(),
+                            m.expectedDisplay(),
+                            m.actualDisplay(),
+                            actual,
+                            null,
+                            null,
+                            ctx.rootTrace()
+                    );
+                }
             }
 
             String regeneratedText = null;

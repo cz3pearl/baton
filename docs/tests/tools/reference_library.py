@@ -820,7 +820,11 @@ def verify_post_state(capability, inp, res, before, after):
         elif "cascade_design" in ok:
             return "没有检查不通过的上层但返回结果多出了 cascade_design"
 
-    if after != expected:
+    exp_cmp = copy.deepcopy(expected)
+    after_cmp = copy.deepcopy(after)
+    exp_cmp["finalized"].sort(key=lambda e: (e["identifier"], e["version"]))
+    after_cmp["finalized"].sort(key=lambda e: (e["identifier"], e["version"]))
+    if after_cmp != exp_cmp:
         return "执行后从类型库读出的完整状态与机械构造的期望后状态不一致"
     return None
 

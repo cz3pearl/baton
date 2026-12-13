@@ -833,4 +833,45 @@ class WorkbenchControllerTests {
                     .isEqualTo("INVALID_INPUT");
         }
     }
+
+    @Test
+    void manualTrialExercisesDesignAndDraftOperationsInIsolatedSandbox() throws Exception {
+        // 1. 新建设计成功：结果里是设计的名称、说明、状态
+        JsonNode created = tryCapability("library.create_design", "{\"name\": \"试验设计\", \"description\": \"说明\"}");
+        assertThat(created.path("outcome").asText()).isEqualTo("OK");
+        assertThat(created.path("output").path("ok").path("design").path("status").asText()).isEqualTo("进行中");
+
+        // 2. 带 state 预置：重名新建 -> 能力错误码 DESIGN_NAME_EXISTS（前置 state 由沙盒库预置，不碰正式库）
+        JsonNode exists = tryCapability("library.create_design",
+                "{\"state\": {\"designs\": [{\"name\": \"已有设计\"}]}, \"name\": \"已有设计\"}");
+        assertThat(exists.path("outcome").asText()).isEqualTo("CAPABILITY_ERROR");
+        assertThat(exists.path("errorCode").asText()).isEqualTo("DESIGN_NAME_EXISTS");
+
+        // 3. 放弃设计：返回被删草稿列表
+        JsonNode abandoned = tryCapability("library.abandon_design",
+                "{\"state\": {\"designs\": [{\"name\": \"待弃\"}]}, \"design\": \"待弃\"}");
+        assertThat(abandoned.path("outcome").asText()).isEqualTo("OK");
+        assertThat(abandoned.path("output").path("ok").path("status").asText()).isEqualTo("已放弃");
+
+        // 4. 输入本身不合法：state 不合规、abandon_design 多余键，都不是能力错误码
+        JsonNode badState = tryCapability("library.create_design",
+                "{\"state\": {\"designs\": [{\"name\": \"甲\"}, {\"name\": \"甲\"}]}, \"name\": \"新\"}");
+        assertThat(badState.path("outcome").asText()).isEqualTo("INVALID_INPUT");
+        JsonNode extraKey = tryCapability("library.abandon_design", "{\"design\": \"x\", \"extra\": 1}");
+        assertThat(extraKey.path("outcome").asText()).isEqualTo("INVALID_INPUT");
+    }
+
+    private JsonNode tryCapability(String capability, String rawInput) throws Exception {
+        String body = mockMvc.perform(post("/api/workbench/try")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "capability", capability,
+                                "rawInput", rawInput
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+        return objectMapper.readTree(body);
+    }
 }

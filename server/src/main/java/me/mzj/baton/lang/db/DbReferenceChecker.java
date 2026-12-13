@@ -80,6 +80,13 @@ final class DbReferenceChecker {
         }
     }
 
+    /**
+     * 单份草稿的引用检查（2.3）：不带版本的静态类型一律放行，带版本的必须是库中已定稿版本。
+     */
+    static void checkDraft(Connection conn, CompositeTypeDef draft) throws SQLException {
+        checkCompositeTypeRefs(draft, queryBuiltinTypeNames(conn), queryFinalizedVersionKeys(conn), true);
+    }
+
     private static void checkCompositeTypeRefs(
             CompositeTypeDef ct,
             Set<String> builtinNames,

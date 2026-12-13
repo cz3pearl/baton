@@ -270,7 +270,23 @@ public final class JdbcTypeCatalog implements TypeCatalog {
         }
     }
 
-    private BatchInsertResult insertBatch(Connection conn, MappedRowBatch batch, IdIndex idx) throws SQLException {
+    /**
+     * 2.3 草稿写入用：按库中现状重新加载主键索引，再插入一批行；返回第一条版本行的主键（无版本行时为 {@code null}）。
+     * 约束冲突翻译与整库存入同一份实现。
+     */
+    static Long insertWithFreshIndex(Connection conn, MappedRowBatch batch) throws SQLException {
+        IdIndex idx = loadExistingIds(conn);
+        return insertBatch(conn, batch, idx).firstVersionId();
+    }
+
+    /**
+     * 库中已登记的 {@code type_def} 全名（草稿映射时补登缺失的静态类型用）。
+     */
+    static Set<String> loadTypeDefNames(Connection conn) throws SQLException {
+        return Set.copyOf(loadExistingIds(conn).typeDefIds.keySet());
+    }
+
+    private static BatchInsertResult insertBatch(Connection conn, MappedRowBatch batch, IdIndex idx) throws SQLException {
         try {
             return doInsertBatch(conn, batch, idx);
         } catch (SQLException ex) {
@@ -290,7 +306,7 @@ public final class JdbcTypeCatalog implements TypeCatalog {
             MappedRowBatch batch,
             IdIndex idx
     ) throws SQLException {
-        Map<DesignKey, Long> designIds = new HashMap<>();
+        Map<DesignKey, Long> designIds = new HashMap<>(idx.designIds);
         Long firstDesignId = null;
         Timestamp finalizedAtNow = Timestamp.from(Instant.now());
 
@@ -622,6 +638,13 @@ public final class JdbcTypeCatalog implements TypeCatalog {
             }
         }
 
+        try (PreparedStatement ps = conn.prepareStatement("SELECT id, name FROM type_design");
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                idx.designIds.put(new DesignKey(rs.getString(2)), rs.getLong(1));
+            }
+        }
+
         String vSql = "SELECT v.id, d.full_name, v.status, v.version_no "
                 + "FROM type_version v JOIN type_def d ON d.id = v.type_id";
         try (PreparedStatement ps = conn.prepareStatement(vSql);
@@ -683,53 +706,16 @@ public final class JdbcTypeCatalog implements TypeCatalog {
         }
     }
 
-    @FunctionalInterface
-    private interface SqlFunction<T> {
-        T apply(Connection conn) throws SQLException;
+    private <T> T withReadConnection(JdbcTransactions.SqlFunction<T> action) {
+        return JdbcTransactions.read(dataSource, action);
     }
 
-    private <T> T withReadConnection(SqlFunction<T> action) {
-        try (Connection conn = dataSource.getConnection()) {
-            return action.apply(conn);
-        } catch (SQLException ex) {
-            throw new DbAccessException("读取类型库失败: " + ex.getMessage(), ex);
-        }
-    }
-
-    private <T> T withWriteTransaction(SqlFunction<T> action) {
-        try (Connection conn = dataSource.getConnection()) {
-            boolean origAutoCommit = conn.getAutoCommit();
-            conn.setAutoCommit(false);
-            try {
-                T result = action.apply(conn);
-                conn.commit();
-                return result;
-            } catch (RuntimeException | Error ex) {
-                rollbackAndSuppress(conn, ex);
-                throw ex;
-            } catch (SQLException sqlEx) {
-                rollbackAndSuppress(conn, sqlEx);
-                throw new DbAccessException("写入类型库失败: " + sqlEx.getMessage(), sqlEx);
-            } finally {
-                try {
-                    conn.setAutoCommit(origAutoCommit);
-                } catch (SQLException ignored) {
-                }
-            }
-        } catch (SQLException ex) {
-            throw new DbAccessException("管理类型库事务失败: " + ex.getMessage(), ex);
-        }
-    }
-
-    private static void rollbackAndSuppress(Connection conn, Throwable primary) {
-        try {
-            conn.rollback();
-        } catch (SQLException rollbackEx) {
-            primary.addSuppressed(rollbackEx);
-        }
+    private <T> T withWriteTransaction(JdbcTransactions.SqlFunction<T> action) {
+        return JdbcTransactions.write(dataSource, action);
     }
 
     private static final class IdIndex {
+        final Map<DesignKey, Long> designIds = new HashMap<>();
         final Map<String, Long> typeDefIds = new HashMap<>();
         final Map<String, String> typeDefKinds = new HashMap<>();
         final Map<TypeVersionKey, Long> versionIds = new HashMap<>();

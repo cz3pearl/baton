@@ -23,6 +23,7 @@ public final class DefaultCapabilities {
         ModelCapabilities.registerAll(builder);
         CheckCapabilities.registerAll(builder);
         DbCapabilities.registerAll(builder);
+        LibraryCapabilities.registerAll(builder);
         return builder.build();
     }
 }

@@ -3,6 +3,13 @@
 
 用法：
   python3 docs/tests/tools/library_fuzz.py [--seed 20261211] [--scenarios 3000]
+  python3 docs/tests/tools/library_fuzz.py --scenarios 35 --export-ops server/src/test/resources/lang/library-ops-replay.jsonl
+  python3 docs/tests/tools/library_fuzz.py --check server/src/test/resources/lang/library-ops-replay.jsonl
+
+导出模式（--export-ops）：在同一随机推演里，把设计与草稿五种操作（新建设计、放弃设计、新建草稿、保存草稿、删除草稿）中
+返回 ok 的每一次调用，连同完整的前置 state 和参考实现的结果，写成紧凑的 JSON Lines（每行 {id, capability, input, expect}），
+供 Java 实现逐条回放（结果与操作后的库状态都要一致）。导出不检查关键路径是否都走到；默认输出与行为不变。
+核对模式（--check）：用参考实现重算回放文件里的每一条，结果与 expect 一致、后状态核对通过。
 
 固定随机种子，生成 3–8 个类型的小规模类型库（覆盖菱形依赖、跨层设计、直接写旧版本的草稿、
 写成后下层又出新版本的草稿、其他设计持有草稿、级联设计及修复/删除/放弃、以落后类型最新版本为底稿新建草稿、
@@ -452,7 +459,16 @@ def build_type_entry(ident, tag, val_type, field_deps, param_dep=None, expr_lit=
     return entry
 
 
-def run_fuzz(seed=20261211, num_scenarios=3000):
+REPLAY_CAPABILITIES = (
+    "library.create_design",
+    "library.abandon_design",
+    "library.create_draft",
+    "library.save_draft",
+    "library.delete_draft",
+)
+
+
+def run_fuzz(seed=20261211, num_scenarios=3000, export_ops=None):
     rng = random.Random(seed)
     stats = {
         "scenarios": num_scenarios,
@@ -488,6 +504,13 @@ def run_fuzz(seed=20261211, num_scenarios=3000):
         if post_err:
             violations.append(("f", sc, rd, f"{cap} verify_post_state 失败：{post_err}", inp, res))
             return None, None, None
+        if export_ops is not None and cap in REPLAY_CAPABILITIES and "ok" in res:
+            export_ops.append(OrderedDict([
+                ("id", f"REPLAY-{len(export_ops) + 1:04d}"),
+                ("capability", cap),
+                ("input", copy.deepcopy(inp)),
+                ("expect", copy.deepcopy(res)),
+            ]))
         lag_after = lagging_types(after)
         blocked = set()
         if cap == "library.finalize" and "ok" in res and res["ok"]["finalized"]:
@@ -873,13 +896,47 @@ def run_fuzz(seed=20261211, num_scenarios=3000):
     return stats, path_counts, v3_sub_counts, violations
 
 
+def check_replay_file(path):
+    """用参考实现重算回放文件的每一条：结果与 expect 一致，且后状态核对通过。返回 (条数, 不一致说明列表)。"""
+    total = 0
+    problems = []
+    with open(path, encoding="utf-8") as fh:
+        for line_no, line in enumerate(fh, 1):
+            if not line.strip():
+                continue
+            total += 1
+            rec = json.loads(line)
+            res, before, after = LIB.execute_with_state(rec["capability"], copy.deepcopy(rec["input"]))
+            if res != rec["expect"]:
+                problems.append(f"第 {line_no} 行 {rec['id']}：结果与 expect 不一致")
+                continue
+            post_err = LIB.verify_post_state(rec["capability"], rec["input"], res, before, after)
+            if post_err:
+                problems.append(f"第 {line_no} 行 {rec['id']}：后状态核对失败：{post_err}")
+    return total, problems
+
+
 def main():
     ap = argparse.ArgumentParser(description="类型库定稿与级联随机推演核对工具")
     ap.add_argument("--seed", type=int, default=20261211)
     ap.add_argument("--scenarios", type=int, default=3000)
+    ap.add_argument("--export-ops", metavar="FILE", help="导出设计与草稿操作的回放文件（JSON Lines）")
+    ap.add_argument("--check", metavar="FILE", help="用参考实现核对回放文件")
     args = ap.parse_args()
 
-    stats, path_counts, v3_sub_counts, violations = run_fuzz(seed=args.seed, num_scenarios=args.scenarios)
+    if args.check:
+        total, problems = check_replay_file(args.check)
+        if problems:
+            for p in problems[:10]:
+                print(p, file=sys.stderr)
+            print(f"回放核对：{total} 条，不一致 {len(problems)} 条", file=sys.stderr)
+            sys.exit(1)
+        print(f"回放核对：{total} 条，与参考实现全部一致")
+        return
+
+    export_ops = [] if args.export_ops else None
+    stats, path_counts, v3_sub_counts, violations = run_fuzz(
+        seed=args.seed, num_scenarios=args.scenarios, export_ops=export_ops)
     print(
         f"随机推演：种子 {args.seed}，场景 {stats['scenarios']} 个，操作 {stats['ops']} 次，"
         f"定稿与预演 {stats['finalize_calls']} 组（定稿通过 {stats['finalized_true']}，未通过 {stats['finalized_false']}）"
@@ -902,6 +959,18 @@ def main():
         if res is not None:
             print("执行结果：", json.dumps(res, ensure_ascii=False, indent=2), file=sys.stderr)
         sys.exit(1)
+
+    if export_ops is not None:
+        with open(args.export_ops, "w", encoding="utf-8", newline="\n") as fh:
+            for rec in export_ops:
+                fh.write(json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n")
+        size = os.path.getsize(args.export_ops)
+        counts = OrderedDict((c, 0) for c in REPLAY_CAPABILITIES)
+        for rec in export_ops:
+            counts[rec["capability"]] += 1
+        print(f"导出回放：{len(export_ops)} 条，{size} 字节 -> {args.export_ops}；"
+              + "，".join(f"{c} {n}" for c, n in counts.items()))
+        return
 
     zero_paths = [k for k, v in path_counts.items() if v == 0]
     zero_sub = [k for k, v in v3_sub_counts.items() if v == 0]

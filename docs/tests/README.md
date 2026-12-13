@@ -269,6 +269,7 @@
 - 用例给的前置状态 `state` 本身不合规时（同一类型两份草稿、设计重名、已定稿或已放弃的设计含草稿、不是 `"级联："` 开头的设计带 `cascade_causes`、`cascade_causes` 指向不存在的版本或不是该设计的草稿、`state.finalized` 中已定稿类型之间成环或出现不带版本的静态类型引用或版本号不从 1 连续递增、条目违反上述库表约束），参考实现直接报“用例写法错误”，不作为期望结果；`casecheck.py` 照此核对。
 - `ok` 的结果按第二节规则做 JSON 精确比较（键、取值、数组顺序都一致）。
 - 测试代码（含 `casecheck.py --reference` 和实现阶段的测试运行器）同时核对执行后从类型库读出的状态：由执行前的状态和返回结果机械构造完整的期望后状态（全部已定稿版本、全部设计及其草稿和 `cascade_causes`），直接与执行后的状态整体比较；预演、报错、`"finalized": false` 的用例，执行前后状态完全相同。
+- 比较状态时，两边的 `finalized` 都先按（类型全名，版本号）排序（定稿是把草稿原地改为定稿，新版本在库里的先后与追加到期望状态末尾的先后不同）；`designs` 按设计创建先后，设计内草稿按设计内顺序（保存草稿保持原位置，删除草稿留下的空缺不重排，新建草稿排在最后），`cascade_causes` 的值按原因记下的先后（预置时按下层类型全名字典序）。已放弃、已定稿的设计不应留有任何草稿。
 
 ## 四、覆盖矩阵
 
@@ -312,6 +313,15 @@ python3 docs/tests/tools/casecheck.py server/src/test/resources/lang --coverage 
 
 最后一行应输出“全部通过”。加 `--reference` 时还会核对：交换格式样例中的每一个表达式、定义句、传参的值都能解析，并且往返不变；`TC-V-DRAFT`、`TC-V-FINAL`、`TC-V-CASCADE` 每个用例的前置状态本身合乎约定，执行后的类型库状态与返回结果一致（预演和未通过的用例状态不变）。改了用例之后，加 `--write` 重新生成 `coverage.md`。
 
+设计与草稿的随机回放（计划 2.3 起，Java 逐条回放参考实现随机推演里五种设计与草稿操作的成功调用，结果与操作后的库状态都要一致；回放文件固定种子，条数以文件为准）。生成与核对：
+
+```
+python3 docs/tests/tools/library_fuzz.py --scenarios 35 --export-ops server/src/test/resources/lang/library-ops-replay.jsonl
+python3 docs/tests/tools/library_fuzz.py --check server/src/test/resources/lang/library-ops-replay.jsonl
+```
+
+`--check` 用参考实现重算文件中的每一条（结果与 `expect` 一致、后状态核对通过），最后一行应输出“回放核对：N 条，与参考实现全部一致”。改了参考实现或随机推演的生成器之后，用 `--export-ops` 重新生成回放文件；Java 侧由 `LibraryReplayTest` 回放，随 `mvn test` 运行。
+
 版本与级联的随机推演（固定随机种子，生成 3–8 个类型的小规模类型库跑 3000 个场景，独立提取依赖并逐步核对定稿与级联不变式 `a`–`f`、`g1`–`g5` 及 8 条关键路径覆盖）：
 
 ```
@@ -334,7 +344,7 @@ python3 docs/tests/tools/db_corpus_manifest.py server/src/test/resources/lang do
 
 最后一行应输出“预期清单核对通过”。改了 `TC-MODEL` 或四个静态检查用例组（`TC-S-STRUCT`、`TC-S-ARG`、`TC-S-EXPR`、`TC-X`）之后，把 `--check` 换成 `--write` 重新生成 `db-corpus-expected.tsv`。
 
-真实临时 MySQL 库上的存储与版本核对测试（`@Tag("mysql")`，默认在常规 `mvn test` 中排除；2.2–2.5 共用）：先在本机 MySQL 上新建一个名称以 `baton_check_` 开头的临时库（护栏拒绝连接非 `baton_check_` 前缀的数据库，防止误操作正式库），通过 `-Dbaton.mysql.test.url`（或环境变量 `BATON_MYSQL_TEST_URL`，可选配 `baton.mysql.test.username`、`baton.mysql.test.password`）指定数据源运行，跑完后删除该临时库：
+真实临时 MySQL 库上的存储与版本核对测试（`@Tag("mysql")`，默认在常规 `mvn test` 中排除；2.2–2.5 共用；目前跑 `TC-DB` 与 `TC-V-DRAFT`，走与 H2 相同的运行器路径，含类型库后状态核对）：先在本机 MySQL 上新建一个名称以 `baton_check_` 开头的临时库（护栏拒绝连接非 `baton_check_` 前缀的数据库，防止误操作正式库），通过 `-Dbaton.mysql.test.url`（或环境变量 `BATON_MYSQL_TEST_URL`，可选配 `baton.mysql.test.username`、`baton.mysql.test.password`）指定数据源运行，跑完后删除该临时库：
 
 ```
 mysql -h 127.0.0.1 -P 3306 -u root -e "CREATE DATABASE baton_check_22 DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;"

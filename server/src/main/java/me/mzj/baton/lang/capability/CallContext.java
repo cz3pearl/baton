@@ -5,7 +5,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -15,6 +18,7 @@ public final class CallContext {
 
     private final CapabilityRegistry registry;
     private final Deque<MutableTraceNode> stack = new ArrayDeque<>();
+    private final Map<String, JsonNode> attachments = new LinkedHashMap<>();
     private MutableTraceNode root;
 
     CallContext(CapabilityRegistry registry) {
@@ -60,6 +64,19 @@ public final class CallContext {
         } finally {
             stack.pop();
         }
+    }
+
+    /**
+     * 能力在本次运行中挂上一份附件（深拷贝；同名覆盖），供运行器在结果比对后做进一步核对，如类型库操作前后的状态。
+     */
+    public void attach(String name, JsonNode value) {
+        Objects.requireNonNull(name, "name");
+        Objects.requireNonNull(value, "value");
+        attachments.put(name, value.deepCopy());
+    }
+
+    public Map<String, JsonNode> attachments() {
+        return Collections.unmodifiableMap(new LinkedHashMap<>(attachments));
     }
 
     /**

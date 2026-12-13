@@ -1,0 +1,238 @@
+package me.mzj.baton.lang.library.state;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import me.mzj.baton.lang.library.DesignView;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.TreeSet;
+
+/**
+ * 类型库操作的后状态核对（docs/tests/README.md 三、6）：由操作前状态和返回结果机械构造完整的期望后状态，
+ * 再与实际后状态整体比较。报错时，期望后状态就是操作前状态（全有或全无）。
+ * <p>
+ * 比较时，两边的 {@code finalized} 都先按（类型全名，版本号）排序；{@code designs} 与设计内草稿按原顺序比较。
+ * 本步（2.3）覆盖设计与草稿五种操作；定稿、预演、不再推荐、删除版本到 2.4、2.5 再加。
+ */
+public final class LibraryStateExpectation {
+
+    private static final JsonNodeFactory NF = JsonNodeFactory.instance;
+    private static final int MAX_DIFFS = 5;
+
+    /** 核对不一致的结果。 */
+    public record Mismatch(String summary, JsonNode expectedState, JsonNode actualState) {
+    }
+
+    private LibraryStateExpectation() {
+    }
+
+    public static Optional<Mismatch> verify(
+            String capability,
+            JsonNode input,
+            JsonNode response,
+            JsonNode before,
+            JsonNode after
+    ) {
+        if (response == null || response.has("error")) {
+            return compare("报错后类型库状态发生了变化（违反全有或全无）", before, after);
+        }
+        JsonNode ok = response.get("ok");
+        ObjectNode expected = before.deepCopy();
+        ArrayNode designs = (ArrayNode) expected.get("designs");
+        switch (capability) {
+            case "library.create_design" -> designs.add(designNode(
+                    ok.get("design").get("name").textValue(),
+                    text(ok.get("design"), "description"),
+                    ok.get("design").get("status").textValue(),
+                    null,
+                    null));
+            case "library.abandon_design" -> {
+                int idx = indexOfDesign(designs, ok.get("design").textValue());
+                if (idx < 0) {
+                    return Optional.of(missing("放弃的设计在原状态中不存在", expected, after));
+                }
+                JsonNode d = designs.get(idx);
+                designs.set(idx, designNode(d.get("name").textValue(), text(d, "description"),
+                        DesignView.STATUS_ABANDONED, null, null));
+            }
+            case "library.create_draft" -> {
+                int idx = indexOfDesign(designs, ok.get("design").textValue());
+                if (idx < 0) {
+                    return Optional.of(missing("新建草稿的目标设计不存在", expected, after));
+                }
+                JsonNode d = designs.get(idx);
+                ArrayNode types = copyArray(d.get("types"));
+                types.add(ok.get("entry").deepCopy());
+                designs.set(idx, rebuild(d, types, d.get("cascade_causes")));
+            }
+            case "library.save_draft" -> {
+                int idx = indexOfDesign(designs, ok.get("design").textValue());
+                if (idx < 0) {
+                    return Optional.of(missing("保存草稿的目标设计不存在", expected, after));
+                }
+                JsonNode d = designs.get(idx);
+                String identifier = ok.get("entry").get("identifier").textValue();
+                ArrayNode types = NF.arrayNode();
+                if (d.has("types")) {
+                    for (JsonNode t : d.get("types")) {
+                        types.add(identifier.equals(t.get("identifier").textValue())
+                                ? ok.get("entry").deepCopy() : t.deepCopy());
+                    }
+                }
+                designs.set(idx, rebuild(d, types, d.get("cascade_causes")));
+            }
+            case "library.delete_draft" -> {
+                int idx = indexOfDesign(designs, ok.get("design").textValue());
+                if (idx < 0) {
+                    return Optional.of(missing("删除草稿的目标设计不存在", expected, after));
+                }
+                JsonNode d = designs.get(idx);
+                String deleted = ok.get("deleted").textValue();
+                ArrayNode types = NF.arrayNode();
+                if (d.has("types")) {
+                    for (JsonNode t : d.get("types")) {
+                        if (!deleted.equals(t.get("identifier").textValue())) {
+                            types.add(t.deepCopy());
+                        }
+                    }
+                }
+                ObjectNode causes = NF.objectNode();
+                if (d.has("cascade_causes")) {
+                    for (Map.Entry<String, JsonNode> e : d.get("cascade_causes").properties()) {
+                        if (!e.getKey().equals(deleted)) {
+                            causes.set(e.getKey(), e.getValue().deepCopy());
+                        }
+                    }
+                }
+                designs.set(idx, rebuild(d, types, causes));
+            }
+            default -> throw new UnsupportedOperationException("后状态核对尚未支持: " + capability);
+        }
+        return compare("执行后从类型库读出的完整状态与机械构造的期望后状态不一致", expected, after);
+    }
+
+    private static Optional<Mismatch> compare(String summary, JsonNode expected, JsonNode actual) {
+        JsonNode normExpected = sortFinalized(expected);
+        JsonNode normActual = sortFinalized(actual);
+        if (normExpected.equals(normActual)) {
+            return Optional.empty();
+        }
+        List<String> diffs = new ArrayList<>();
+        diff("", normExpected, normActual, diffs);
+        String detail = diffs.isEmpty() ? "" : "（差异位置：" + String.join("；", diffs) + "）";
+        return Optional.of(new Mismatch(summary + detail, normExpected, normActual));
+    }
+
+    private static JsonNode sortFinalized(JsonNode state) {
+        if (state == null || !state.isObject() || !state.has("finalized") || !state.get("finalized").isArray()) {
+            return state;
+        }
+        ObjectNode copy = ((ObjectNode) state).deepCopy();
+        List<JsonNode> items = new ArrayList<>(copy.get("finalized").size());
+        copy.get("finalized").forEach(items::add);
+        items.sort(Comparator.comparing((JsonNode n) -> n.path("identifier").asText())
+                .thenComparingInt(n -> n.path("version").asInt()));
+        ArrayNode sorted = copy.putArray("finalized");
+        items.forEach(sorted::add);
+        return copy;
+    }
+
+    private static Mismatch missing(String summary, JsonNode expected, JsonNode actual) {
+        return new Mismatch(summary, expected, actual);
+    }
+
+    private static void diff(String path, JsonNode expected, JsonNode actual, List<String> out) {
+        if (out.size() >= MAX_DIFFS || expected.equals(actual)) {
+            return;
+        }
+        if (expected.isObject() && actual.isObject()) {
+            TreeSet<String> keys = new TreeSet<>();
+            expected.fieldNames().forEachRemaining(keys::add);
+            actual.fieldNames().forEachRemaining(keys::add);
+            for (String key : keys) {
+                String child = path.isEmpty() ? key : path + "." + key;
+                if (!expected.has(key)) {
+                    add(out, child + "（实际多出）");
+                } else if (!actual.has(key)) {
+                    add(out, child + "（实际缺少）");
+                } else {
+                    diff(child, expected.get(key), actual.get(key), out);
+                }
+            }
+        } else if (expected.isArray() && actual.isArray()) {
+            int n = Math.max(expected.size(), actual.size());
+            for (int i = 0; i < n; i++) {
+                String child = path + "[" + i + "]";
+                if (i >= expected.size()) {
+                    add(out, child + "（实际多出）");
+                } else if (i >= actual.size()) {
+                    add(out, child + "（实际缺少）");
+                } else {
+                    diff(child, expected.get(i), actual.get(i), out);
+                }
+            }
+        } else {
+            add(out, path.isEmpty() ? "整体" : path);
+        }
+    }
+
+    private static void add(List<String> out, String path) {
+        if (out.size() < MAX_DIFFS) {
+            out.add(path);
+        }
+    }
+
+    private static int indexOfDesign(ArrayNode designs, String name) {
+        for (int i = 0; i < designs.size(); i++) {
+            if (name.equals(designs.get(i).get("name").textValue())) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static String text(JsonNode node, String key) {
+        return node.has(key) ? node.get(key).textValue() : null;
+    }
+
+    private static ArrayNode copyArray(JsonNode node) {
+        ArrayNode out = NF.arrayNode();
+        if (node != null) {
+            for (JsonNode e : node) {
+                out.add(e.deepCopy());
+            }
+        }
+        return out;
+    }
+
+    /** 保持设计的名称、说明、状态，换上新的草稿列表与级联原因。 */
+    private static ObjectNode rebuild(JsonNode design, ArrayNode types, JsonNode causes) {
+        return designNode(design.get("name").textValue(), text(design, "description"),
+                design.get("status").textValue(), types, causes);
+    }
+
+    /** 按状态快照的规范：只有进行中的设计才有 types；types、cascade_causes 为空时不写。 */
+    private static ObjectNode designNode(String name, String description, String status, JsonNode types,
+                                         JsonNode causes) {
+        ObjectNode node = NF.objectNode();
+        node.put("name", name);
+        if (description != null) {
+            node.put("description", description);
+        }
+        node.put("status", status);
+        boolean open = DesignView.STATUS_OPEN.equals(status);
+        if (open && types != null && !types.isEmpty()) {
+            node.set("types", types);
+        }
+        if (open && causes != null && !causes.isEmpty()) {
+            node.set("cascade_causes", causes);
+        }
+        return node;
+    }
+}

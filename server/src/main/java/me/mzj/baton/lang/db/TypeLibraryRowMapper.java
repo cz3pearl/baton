@@ -212,6 +212,115 @@ public final class TypeLibraryRowMapper {
     }
 
     /**
+     * 将设计内的一份草稿映射为表行批次（2.3：新建草稿，以及预置状态中的草稿；级联草稿另带原因版本）。
+     * 版本行 {@code package_seq} 由调用方给定；{@code cascadeCauses} 非空时版本行升级原因记 {@code CASCADE}，
+     * 并按给定顺序记原因行（原因版本必须已在库中作为已定稿版本存在）。
+     * 草稿登记的 {@code type_def}（本类型自己，以及不带版本引用的未登记静态类型）按出现顺序补齐。
+     */
+    public static MappedRowBatch mapDraft(
+            String designName,
+            int packageSeq,
+            CompositeTypeDef ct,
+            String languageVersion,
+            List<StaticTypeRef> cascadeCauses,
+            Set<String> knownTypeDefNames
+    ) {
+        Objects.requireNonNull(designName, "designName");
+        Objects.requireNonNull(ct, "ct");
+        Objects.requireNonNull(languageVersion, "languageVersion");
+        if (ct.identifier() == null) {
+            throw new IllegalArgumentException("草稿条目必须带有 identifier");
+        }
+        Set<String> registeredDefs = new HashSet<>(knownTypeDefNames == null ? Set.of() : knownTypeDefNames);
+        Set<String> newStaticDefsOrdered = new LinkedHashSet<>();
+        Consumer<String> ensureStaticTypeDef = fullName -> {
+            if (registeredDefs.add(fullName)) {
+                newStaticDefsOrdered.add(fullName);
+            }
+        };
+
+        String fullName = ct.identifier().format();
+        ensureStaticTypeDef.accept(fullName);
+        TypeDefKey defKey = new TypeDefKey(fullName);
+        boolean cascade = cascadeCauses != null && !cascadeCauses.isEmpty();
+        TypeVersionRow vRow = new TypeVersionRow(
+                defKey,
+                DbCodes.STATUS_DRAFT,
+                null,
+                1,
+                DbCodes.CATEGORY_COMPOSITE,
+                new DesignKey(designName),
+                packageSeq,
+                ct.name(),
+                ct.description(),
+                ct.sentence(),
+                languageVersion,
+                null,
+                cascade ? DbCodes.UPGRADE_CASCADE : null,
+                0,
+                false
+        );
+
+        List<VersionCauseRow> causes = new ArrayList<>();
+        if (cascade) {
+            int seq = 0;
+            for (StaticTypeRef cause : cascadeCauses) {
+                seq++;
+                causes.add(new VersionCauseRow(
+                        vRow.key(),
+                        seq,
+                        TypeVersionKey.finalized(cause.name(), cause.version())
+                ));
+            }
+        }
+
+        VersionChildrenRows children = mapCompositeChildren(vRow.key(), defKey, ct, ensureStaticTypeDef);
+        return new MappedRowBatch(
+                List.of(),
+                toStaticTypeDefRows(newStaticDefsOrdered),
+                List.of(vRow),
+                causes,
+                List.of(children)
+        );
+    }
+
+    /**
+     * 只映射一份已存在草稿的下属行（保存草稿时重写下属表用；版本行本身已存在，不再映射）。
+     */
+    public static MappedRowBatch mapDraftBody(CompositeTypeDef ct, Set<String> knownTypeDefNames) {
+        Objects.requireNonNull(ct, "ct");
+        if (ct.identifier() == null) {
+            throw new IllegalArgumentException("草稿条目必须带有 identifier");
+        }
+        Set<String> registeredDefs = new HashSet<>(knownTypeDefNames == null ? Set.of() : knownTypeDefNames);
+        Set<String> newStaticDefsOrdered = new LinkedHashSet<>();
+        Consumer<String> ensureStaticTypeDef = fullName -> {
+            if (registeredDefs.add(fullName)) {
+                newStaticDefsOrdered.add(fullName);
+            }
+        };
+        String fullName = ct.identifier().format();
+        TypeDefKey defKey = new TypeDefKey(fullName);
+        VersionChildrenRows children = mapCompositeChildren(
+                TypeVersionKey.draft(fullName), defKey, ct, ensureStaticTypeDef);
+        return new MappedRowBatch(
+                List.of(),
+                toStaticTypeDefRows(newStaticDefsOrdered),
+                List.of(),
+                List.of(),
+                List.of(children)
+        );
+    }
+
+    private static List<TypeDefRow> toStaticTypeDefRows(Set<String> fullNames) {
+        List<TypeDefRow> rows = new ArrayList<>(fullNames.size());
+        for (String name : fullNames) {
+            rows.add(new TypeDefRow(name, DbCodes.KIND_STATIC));
+        }
+        return rows;
+    }
+
+    /**
      * 将单条已定稿版本条目映射为表行批次（供 2.2 存储层与单元测试复用）。
      */
     public static MappedRowBatch mapFinalizedEntry(

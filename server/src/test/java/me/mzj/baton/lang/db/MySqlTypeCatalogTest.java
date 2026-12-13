@@ -6,6 +6,7 @@ import me.mzj.baton.lang.cases.CaseGroupFile;
 import me.mzj.baton.lang.cases.CaseRunner;
 import me.mzj.baton.lang.cases.CaseRunner.CaseRunResult;
 import me.mzj.baton.lang.cases.DbCapabilities;
+import me.mzj.baton.lang.cases.LibraryCapabilities;
 import me.mzj.baton.lang.cases.TypeLibrarySchemaRunner;
 import me.mzj.baton.lang.model.BuiltinTypes;
 import org.junit.jupiter.api.BeforeAll;
@@ -98,22 +99,36 @@ public class MySqlTypeCatalogTest {
     void tcDbAllCasesPassOnRealMySqlViaSharedCaseRunner() throws Exception {
         CapabilityRegistry.Builder builder = CapabilityRegistry.builder();
         DbCapabilities.registerAll(builder, MySqlTypeCatalogTest::openCleanMySqlSession);
+        runGroupOnMySql(builder, "TC-DB");
+    }
+
+    /**
+     * 设计与草稿五种操作（计划 2.3）：与 H2 走同一条 CaseRunner 路径（含运行器的类型库后状态核对），只换数据库。
+     */
+    @Test
+    void tcVDraftAllCasesPassOnRealMySqlViaSharedCaseRunner() throws Exception {
+        CapabilityRegistry.Builder builder = CapabilityRegistry.builder();
+        LibraryCapabilities.registerAll(builder, MySqlTypeCatalogTest::openCleanMySqlSession);
+        runGroupOnMySql(builder, "TC-V-DRAFT");
+    }
+
+    private static void runGroupOnMySql(CapabilityRegistry.Builder builder, String group) throws Exception {
         CaseRunner runner = new CaseRunner(builder.build());
 
-        CaseGroupFile tcDb;
-        try (InputStream in = MySqlTypeCatalogTest.class.getResourceAsStream("/lang/TC-DB.json")) {
+        CaseGroupFile cases;
+        try (InputStream in = MySqlTypeCatalogTest.class.getResourceAsStream("/lang/" + group + ".json")) {
             assertThat(in).isNotNull();
-            tcDb = CaseFileReader.read(in);
+            cases = CaseFileReader.read(in);
         }
 
         Map<String, CaseGroupFile.CaseItem> byId = new LinkedHashMap<>();
-        for (CaseGroupFile.CaseItem item : tcDb.cases()) {
+        for (CaseGroupFile.CaseItem item : cases.cases()) {
             byId.put(item.id(), item);
         }
 
         List<CaseRunResult> failures = new ArrayList<>();
         int passed = 0;
-        for (CaseGroupFile.CaseItem item : tcDb.cases()) {
+        for (CaseGroupFile.CaseItem item : cases.cases()) {
             CaseRunResult result = runner.runCase(item, byId);
             if (result.passed()) {
                 passed++;
@@ -124,8 +139,8 @@ public class MySqlTypeCatalogTest {
 
         if (!failures.isEmpty()) {
             StringBuilder sb = new StringBuilder();
-            sb.append("MySQL (").append(targetDbName).append(") 上 TC-DB 共有 ")
-                    .append(failures.size()).append('/').append(tcDb.cases().size())
+            sb.append("MySQL (").append(targetDbName).append(") 上 ").append(group).append(" 共有 ")
+                    .append(failures.size()).append('/').append(cases.cases().size())
                     .append(" 个用例未通过:\n");
             for (CaseRunResult f : failures) {
                 sb.append("  - [").append(f.caseId()).append("] ").append(f.title())
@@ -134,9 +149,9 @@ public class MySqlTypeCatalogTest {
             fail(sb.toString());
         }
 
-        assertThat(passed).isEqualTo(tcDb.cases().size());
-        System.out.printf("[MySqlTypeCatalogTest] TC-DB 在 MySQL (%s) 上运行完成：%d 个通过，0 个失败%n",
-                targetDbName, passed);
+        assertThat(passed).isEqualTo(cases.cases().size());
+        System.out.printf("[MySqlTypeCatalogTest] %s 在 MySQL (%s) 上运行完成：%d 个通过，0 个失败%n",
+                group, targetDbName, passed);
     }
 
     @Test

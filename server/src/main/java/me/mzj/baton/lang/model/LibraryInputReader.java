@@ -1,0 +1,151 @@
+package me.mzj.baton.lang.model;
+
+import me.mzj.baton.lang.lex.BuiltinTypeRef;
+import me.mzj.baton.lang.lex.LexException;
+import me.mzj.baton.lang.lex.StaticTypeRef;
+import me.mzj.baton.lang.lex.TypeRef;
+import me.mzj.baton.lang.model.TypePackageReader.ContainerKind;
+import me.mzj.baton.lang.model.TypePackageReader.ObjectSpec;
+import me.mzj.baton.lang.model.TypePackageReader.RawJsonValue;
+import me.mzj.baton.lang.model.TypePackageReader.RawObject;
+import me.mzj.baton.lang.model.TypePackageReader.RawString;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * 设计与草稿五种操作（library.create_design、abandon_design、create_draft、save_draft、delete_draft）的输入读入器，
+ * 只做“第 1 步：格式”（含第 4 步 identifier 取值的 {@code TYPE_BUILTIN}、{@code TYPE_INVALID}），
+ * 对应 docs/tests/README.md 第三节第 6 小节。传入的文本是去掉 {@code state} 之后的操作输入原文。
+ * <p>
+ * {@code abandon_design}、{@code delete_draft} 不报格式错误：缺少 design 或它不是字符串，读成 {@code null}
+ * （由状态检查报 {@code DESIGN_NOT_FOUND}）；delete_draft 的 identifier 缺失或不是字符串报 {@code TYPE_INVALID}。
+ */
+public final class LibraryInputReader {
+
+    private static final ObjectSpec CREATE_DESIGN_SPEC = new ObjectSpec(
+            List.of("name"),
+            Set.of("description"),
+            Set.of(),
+            Map.of()
+    );
+
+    private static final ObjectSpec CREATE_DRAFT_SPEC = new ObjectSpec(
+            List.of("design"),
+            Set.of(),
+            Set.of("identifier", "entry"),
+            Map.of("entry", ContainerKind.OBJECT)
+    );
+
+    private static final ObjectSpec SAVE_DRAFT_SPEC = new ObjectSpec(
+            List.of("design", "entry"),
+            Set.of(),
+            Set.of(),
+            Map.of("entry", ContainerKind.OBJECT)
+    );
+
+    public record CreateDesign(String name, String description) {
+    }
+
+    /**
+     * {@code identifier} 与 {@code entry} 恰有一个非空。
+     */
+    public record CreateDraft(String design, StaticTypeRef identifier, CompositeTypeDef entry) {
+    }
+
+    public record SaveDraft(String design, CompositeTypeDef entry) {
+    }
+
+    public record AbandonDesign(String design) {
+    }
+
+    public record DeleteDraft(String design, StaticTypeRef identifier) {
+    }
+
+    private LibraryInputReader() {
+    }
+
+    public static CreateDesign readCreateDesign(String jsonText) {
+        RawObject obj = TypePackageReader.validateSteps1And2(TypePackageReader.parseStrictJson(jsonText), CREATE_DESIGN_SPEC);
+        String name = TypePackageReader.requirePureText(obj.get("name"));
+        String description = obj.has("description") ? TypePackageReader.requirePureText(obj.get("description")) : null;
+        return new CreateDesign(name, description);
+    }
+
+    public static CreateDraft readCreateDraft(String jsonText) {
+        RawObject obj = TypePackageReader.validateSteps1And2(TypePackageReader.parseStrictJson(jsonText), CREATE_DRAFT_SPEC);
+        if (obj.has("identifier") == obj.has("entry")) {
+            throw TypePackageReader.structureInvalid("identifier 与 entry 必须且只能写一个");
+        }
+        String design = requireDesignName(obj);
+        if (obj.has("identifier")) {
+            return new CreateDraft(design, readTypeIdentifier(obj.get("identifier")), null);
+        }
+        return new CreateDraft(design, null, TypePackageReader.readCompositeTypeEntry(obj.get("entry"), false, true));
+    }
+
+    public static SaveDraft readSaveDraft(String jsonText) {
+        RawObject obj = TypePackageReader.validateSteps1And2(TypePackageReader.parseStrictJson(jsonText), SAVE_DRAFT_SPEC);
+        String design = requireDesignName(obj);
+        return new SaveDraft(design, TypePackageReader.readCompositeTypeEntry(obj.get("entry"), false, true));
+    }
+
+    public static AbandonDesign readAbandonDesign(String jsonText) {
+        return new AbandonDesign(optionalDesign(objectOf(jsonText)));
+    }
+
+    public static DeleteDraft readDeleteDraft(String jsonText) {
+        RawObject obj = objectOf(jsonText);
+        StaticTypeRef identifier = readTypeIdentifier(obj.get("identifier"));
+        return new DeleteDraft(optionalDesign(obj), identifier);
+    }
+
+    /**
+     * 读入一份草稿条目（预置状态里设计内的草稿用）：四步格式检查，identifier 须是不带版本的静态类型全名。
+     */
+    public static CompositeTypeDef readDraftEntry(String jsonText) {
+        return TypePackageReader.readCompositeTypeEntry(TypePackageReader.parseStrictJson(jsonText), false, true);
+    }
+
+    /**
+     * 类型全名（不带版本）：缺失、不是字符串、写法不合、带版本号或是动态类型报 {@code TYPE_INVALID}；内置类型报 {@code TYPE_BUILTIN}。
+     */
+    static StaticTypeRef readTypeIdentifier(RawJsonValue node) {
+        if (!(node instanceof RawString s)) {
+            throw new ModelFormatException(ModelErrorCode.TYPE_INVALID, "类型全名必须是字符串");
+        }
+        TypeRef ref;
+        try {
+            ref = TypeRef.parse(s.value());
+        } catch (LexException ex) {
+            throw new ModelFormatException(ModelErrorCode.TYPE_INVALID, "非法的类型全名: " + s.value(), ex);
+        }
+        if (ref instanceof BuiltinTypeRef) {
+            throw new ModelFormatException(ModelErrorCode.TYPE_BUILTIN, "内置类型不能建草稿、保存或删除草稿: " + s.value());
+        }
+        if (ref instanceof StaticTypeRef st && st.version() == null) {
+            return st;
+        }
+        throw new ModelFormatException(ModelErrorCode.TYPE_INVALID, "只接受不带版本号的静态类型全名: " + s.value());
+    }
+
+    private static String requireDesignName(RawObject obj) {
+        if (!(obj.get("design") instanceof RawString s)) {
+            throw TypePackageReader.valueInvalid("design 必须是字符串");
+        }
+        return s.value();
+    }
+
+    private static String optionalDesign(RawObject obj) {
+        return obj.get("design") instanceof RawString s ? s.value() : null;
+    }
+
+    private static RawObject objectOf(String jsonText) {
+        RawJsonValue root = TypePackageReader.parseStrictJson(jsonText);
+        if (!(root instanceof RawObject obj)) {
+            throw TypePackageReader.structureInvalid("操作输入必须是 JSON 对象");
+        }
+        return obj;
+    }
+}

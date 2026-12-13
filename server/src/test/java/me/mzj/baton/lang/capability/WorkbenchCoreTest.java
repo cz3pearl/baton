@@ -53,7 +53,8 @@ class WorkbenchCoreTest {
                 "TC-S-ARG",
                 "TC-S-EXPR",
                 "TC-X",
-                "TC-DB"
+                "TC-DB",
+                "TC-V-DRAFT"
         );
         assertThat(reg.all())
                 .extracting(RegisteredCapability::name)
@@ -73,7 +74,12 @@ class WorkbenchCoreTest {
                         "model.catalog_lookup",
                         "check.design",
                         "db.roundtrip",
-                        "db.lookup"
+                        "db.lookup",
+                        "library.create_design",
+                        "library.abandon_design",
+                        "library.create_draft",
+                        "library.save_draft",
+                        "library.delete_draft"
                 );
         // 确认产品默认注册表中不含任何测试假能力
         assertThat(reg.all()).noneMatch(c -> c.name().startsWith("fake."));

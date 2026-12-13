@@ -49,6 +49,16 @@ public final class TypePackageWriter {
         return w.finishWithNewline();
     }
 
+    /**
+     * 把单个类型条目写成规范写法的 JSON 文本（键序同包内的类型条目；草稿条目、状态快照用）。
+     */
+    public static String writeTypeEntry(CompositeTypeDef type) {
+        Objects.requireNonNull(type, "type");
+        CanonicalJsonPrinter.Writer w = CanonicalJsonPrinter.newWriter();
+        writeCompositeType(w, type);
+        return w.finishWithNewline();
+    }
+
     private static void writeCompositeType(CanonicalJsonPrinter.Writer w, CompositeTypeDef type) {
         if (type.identifier() == null) {
             throw new IllegalArgumentException("写出交换格式包时类型条目必须带有 identifier");

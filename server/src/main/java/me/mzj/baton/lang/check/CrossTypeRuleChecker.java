@@ -5,17 +5,12 @@ import me.mzj.baton.lang.lex.DefTargetType;
 import me.mzj.baton.lang.lex.DynamicFieldTypeRef;
 import me.mzj.baton.lang.lex.LiteralKind;
 import me.mzj.baton.lang.lex.StaticTypeRef;
-import me.mzj.baton.lang.lex.TypeRef;
 import me.mzj.baton.lang.model.ArgumentDef;
 import me.mzj.baton.lang.model.CatalogEntry;
-import me.mzj.baton.lang.model.CheckDef;
-import me.mzj.baton.lang.model.CheckForm;
 import me.mzj.baton.lang.model.CompositeTypeDef;
 import me.mzj.baton.lang.model.FieldDef;
 import me.mzj.baton.lang.model.Quantity;
 import me.mzj.baton.lang.model.RefTarget;
-import me.mzj.baton.lang.syntax.ExprNode;
-import me.mzj.baton.lang.syntax.ExpressionParser;
 import me.mzj.baton.lang.syntax.SyntaxException;
 import me.mzj.baton.lang.syntax.ValueNode;
 import me.mzj.baton.lang.syntax.ValueParser;
@@ -43,13 +38,6 @@ final class CrossTypeRuleChecker {
             CompositeTypeDef definition,
             DefTargetType targetType,
             String typePathPrefix
-    ) {
-    }
-
-    private record MemberTypeUsage(
-            DefMember member,
-            TypeRef typeRef,
-            String sourcePath
     ) {
     }
 
@@ -86,8 +74,8 @@ final class CrossTypeRuleChecker {
                 continue;
             }
             String a = draft.identifier().format();
-            List<MemberTypeUsage> usages = extractReferencedTypes(draft, "types." + ti);
-            for (MemberTypeUsage usage : usages) {
+            List<TypeDependencies.TypeUsage> usages = TypeDependencies.extractReferencedTypes(draft, "types." + ti);
+            for (TypeDependencies.TypeUsage usage : usages) {
                 if (usage.typeRef() instanceof StaticTypeRef s) {
                     String b = s.name();
                     draftEdges.add(new DraftEdge(draft.identifier(), a, usage.member(), b, usage.sourcePath()));
@@ -105,7 +93,7 @@ final class CrossTypeRuleChecker {
         for (String extName : externalFinalizedNames) {
             Optional<CatalogEntry.FinalizedEntry> latest = ctx.catalog().findLatestFinalized(extName);
             if (latest.isPresent()) {
-                for (MemberTypeUsage usage : extractReferencedTypes(latest.get().definition(), "")) {
+                for (TypeDependencies.TypeUsage usage : TypeDependencies.extractReferencedTypes(latest.get().definition(), "")) {
                     if (usage.typeRef() instanceof StaticTypeRef s) {
                         adj.computeIfAbsent(extName, k -> new LinkedHashSet<>()).add(s.name());
                     }
@@ -346,118 +334,12 @@ final class CrossTypeRuleChecker {
             boolean fromDraft,
             Set<ResolvedType.TypeKey> visited
     ) {
-        for (MemberTypeUsage usage : extractReferencedTypes(entry, "")) {
+        for (TypeDependencies.TypeUsage usage : TypeDependencies.extractReferencedTypes(entry, "")) {
             ResolvedType resolved = ctx.resolveTypeRef(usage.typeRef(), fromDraft);
             if (resolved instanceof ResolvedType.StaticComposite sc
                     && ("draft".equals(sc.key().kind()) || "final".equals(sc.key().kind()))) {
                 if (visited.add(sc.key())) {
                     collectDependencyTree(ctx, sc.definition(), sc.isDraft(), visited);
-                }
-            }
-        }
-    }
-
-    private static List<MemberTypeUsage> extractReferencedTypes(
-            CompositeTypeDef entry,
-            String typePathPrefix
-    ) {
-        List<MemberTypeUsage> out = new ArrayList<>();
-        MemberIndex index = MemberIndex.buildReadOnly(entry);
-
-        for (MemberIndex.IndexedParam ip : index.firstParams()) {
-            out.add(new MemberTypeUsage(
-                    new DefMember.Param(ip.param().identifier().value()),
-                    ip.param().type(),
-                    CheckContext.joinPath(typePathPrefix, "params." + ip.rawIndex())
-            ));
-        }
-
-        for (MemberIndex.IndexedField ifld : index.firstFields()) {
-            FieldDef f = ifld.field();
-            if (f.type() != null && !(f.type() instanceof DynamicFieldTypeRef)) {
-                out.add(new MemberTypeUsage(
-                        new DefMember.Field(f.identifier().value()),
-                        f.type(),
-                        CheckContext.joinPath(typePathPrefix, "fields." + ifld.rawIndex())
-                ));
-            }
-        }
-
-        List<CheckDef> typeChecks = entry.typeChecks();
-        for (int ci = 0; ci < typeChecks.size(); ci++) {
-            CheckDef chk = typeChecks.get(ci);
-            if (chk.form() == CheckForm.EXPRESSION) {
-                DefMember member = new DefMember.TypeCheck(ci + 1);
-                String path = CheckContext.joinPath(typePathPrefix, "type_checks." + ci);
-                collectTypeLiteralsFromExprText(chk.content(), member, path, out);
-            }
-        }
-
-        for (MemberIndex.IndexedField ifld : index.firstFields()) {
-            FieldDef f = ifld.field();
-            String fid = f.identifier().value();
-            int fi = ifld.rawIndex();
-            List<CheckDef> fieldChecks = f.fieldChecks();
-            for (int ci = 0; ci < fieldChecks.size(); ci++) {
-                CheckDef chk = fieldChecks.get(ci);
-                if (chk.form() == CheckForm.EXPRESSION) {
-                    DefMember member = new DefMember.FieldCheck(fid, ci + 1);
-                    String path = CheckContext.joinPath(
-                            typePathPrefix,
-                            "fields." + fi + ".field_checks." + ci
-                    );
-                    collectTypeLiteralsFromExprText(chk.content(), member, path, out);
-                }
-            }
-        }
-
-        return out;
-    }
-
-    private static void collectTypeLiteralsFromExprText(
-            String exprText,
-            DefMember member,
-            String sourcePath,
-            List<MemberTypeUsage> out
-    ) {
-        ExprNode ast;
-        try {
-            ast = ExpressionParser.parse(exprText);
-        } catch (SyntaxException ex) {
-            return;
-        }
-        walkExprForTypeLiterals(ast, member, sourcePath, out);
-    }
-
-    private static void walkExprForTypeLiterals(
-            ExprNode node,
-            DefMember member,
-            String sourcePath,
-            List<MemberTypeUsage> out
-    ) {
-        switch (node) {
-            case ExprNode.OrExpr orExpr -> {
-                for (ExprNode sub : orExpr.operands()) {
-                    walkExprForTypeLiterals(sub, member, sourcePath, out);
-                }
-            }
-            case ExprNode.AndExpr andExpr -> {
-                for (ExprNode sub : andExpr.operands()) {
-                    walkExprForTypeLiterals(sub, member, sourcePath, out);
-                }
-            }
-            case ExprNode.NotExpr notExpr ->
-                    walkExprForTypeLiterals(notExpr.operand(), member, sourcePath, out);
-            case ExprNode.GroupExpr groupExpr ->
-                    walkExprForTypeLiterals(groupExpr.inner(), member, sourcePath, out);
-            case ExprNode.EmptyCondition ignored -> {
-            }
-            case ExprNode.BinaryCondition bin -> {
-                if (bin.left() instanceof ValueNode.TypeValue tv) {
-                    out.add(new MemberTypeUsage(member, tv.type(), sourcePath));
-                }
-                if (bin.right() instanceof ValueNode.TypeValue tv) {
-                    out.add(new MemberTypeUsage(member, tv.type(), sourcePath));
                 }
             }
         }
