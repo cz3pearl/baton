@@ -14,18 +14,21 @@ import me.mzj.baton.lang.capability.PostStateVerifier;
 import me.mzj.baton.lang.capability.RegisteredCapability;
 import me.mzj.baton.lang.cases.DbCapabilities.SandboxDatabaseProvider;
 import me.mzj.baton.lang.cases.DbCapabilities.SandboxSession;
+import me.mzj.baton.lang.check.CheckError;
 import me.mzj.baton.lang.db.DbAccessException;
 import me.mzj.baton.lang.db.DbStorageException;
 import me.mzj.baton.lang.library.AbandonResult;
 import me.mzj.baton.lang.library.DesignLibrary;
 import me.mzj.baton.lang.library.DesignView;
 import me.mzj.baton.lang.library.DraftView;
+import me.mzj.baton.lang.library.FinalizeResult;
 import me.mzj.baton.lang.library.LibraryException;
 import me.mzj.baton.lang.library.state.LibraryStateExpectation;
 import me.mzj.baton.lang.library.state.LibraryStateExporter;
 import me.mzj.baton.lang.library.state.LibraryStateSeeder;
 import me.mzj.baton.lang.library.state.StateRejectedException;
 import me.mzj.baton.lang.model.CanonicalJsonPrinter;
+import me.mzj.baton.lang.model.FinalizedEntryReader.FinalizedEntrySpec;
 import me.mzj.baton.lang.model.LibraryInputReader;
 import me.mzj.baton.lang.model.ModelFormatException;
 
@@ -38,8 +41,9 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * 类型库第 4 层“设计与草稿”五种操作的 JSON 适配（计划 2.3，docs/tests/README.md 三、6）：
- * {@code library.create_design}、{@code abandon_design}、{@code create_draft}、{@code save_draft}、{@code delete_draft}。
+ * 类型库第 4 层设计与版本操作的 JSON 适配（计划 2.3、2.4，docs/tests/README.md 三、6）：
+ * {@code library.create_design}、{@code abandon_design}、{@code create_draft}、{@code save_draft}、{@code delete_draft}、
+ * {@code finalize}、{@code deprecate}、{@code delete_version}。
  * <p>
  * 每次运行在新建的沙盒库里：按输入的 {@code state} 预置 → 读出操作前状态 → 执行操作 → 读出操作后状态；
  * 前后状态作为附件交给运行器的后状态核对（{@link LibraryStateExpectation}），mvn test 与验证台共用。绝不碰正式库。
@@ -51,15 +55,20 @@ public final class LibraryCapabilities {
     public static final String CREATE_DRAFT = "library.create_draft";
     public static final String SAVE_DRAFT = "library.save_draft";
     public static final String DELETE_DRAFT = "library.delete_draft";
+    public static final String FINALIZE = "library.finalize";
+    public static final String DEPRECATE = "library.deprecate";
+    public static final String DELETE_VERSION = "library.delete_version";
 
     /** 附件名：{@code {"before": 状态, "after": 状态}}。 */
     public static final String STATE_ATTACHMENT = "library.state";
 
     private static final JsonNodeFactory NF = JsonNodeFactory.instance;
-    private static final String GROUP = "TC-V-DRAFT";
+    private static final String DRAFT_GROUP = "TC-V-DRAFT";
+    private static final String FINAL_GROUP = "TC-V-FINAL";
 
-    private static final Set<String> ABANDON_KEYS = Set.of("state", "design");
-    private static final Set<String> DELETE_KEYS = Set.of("state", "design", "identifier");
+    private static final Set<String> DESIGN_TARGET_KEYS = Set.of("state", "design");
+    private static final Set<String> DELETE_DRAFT_KEYS = Set.of("state", "design", "identifier");
+    private static final Set<String> VERSION_NAME_KEYS = Set.of("state", "name");
 
     private LibraryCapabilities() {
     }
@@ -71,16 +80,22 @@ public final class LibraryCapabilities {
     public static void registerAll(CapabilityRegistry.Builder builder, SandboxDatabaseProvider provider) {
         Objects.requireNonNull(builder, "builder");
         Objects.requireNonNull(provider, "provider");
-        register(builder, provider, CREATE_DESIGN, "新建设计",
+        register(builder, provider, CREATE_DESIGN, "新建设计", DRAFT_GROUP,
                 "见 docs/tests/README.md 三、6（{\"design\": {name, description?, status}}，或 FORMAT_* / DESIGN_NAME_RESERVED / DESIGN_NAME_EXISTS）");
-        register(builder, provider, ABANDON_DESIGN, "放弃设计",
+        register(builder, provider, ABANDON_DESIGN, "放弃设计", DRAFT_GROUP,
                 "见 docs/tests/README.md 三、6（{design, status, deleted_drafts}，或 DESIGN_NOT_FOUND / DESIGN_NOT_OPEN）");
-        register(builder, provider, CREATE_DRAFT, "新建草稿",
+        register(builder, provider, CREATE_DRAFT, "新建草稿", DRAFT_GROUP,
                 "见 docs/tests/README.md 三、6（{design, entry}，或 FORMAT_* / TYPE_* / DESIGN_* / DRAFT_ALREADY_EXISTS / REFERENCE_UNRESOLVED / STORAGE_CONFLICT）");
-        register(builder, provider, SAVE_DRAFT, "保存草稿",
+        register(builder, provider, SAVE_DRAFT, "保存草稿", DRAFT_GROUP,
                 "见 docs/tests/README.md 三、6（{design, entry}，或 FORMAT_* / DESIGN_* / DRAFT_NOT_FOUND / REFERENCE_UNRESOLVED / STORAGE_CONFLICT）");
-        register(builder, provider, DELETE_DRAFT, "删除草稿",
+        register(builder, provider, DELETE_DRAFT, "删除草稿", DRAFT_GROUP,
                 "见 docs/tests/README.md 三、6（{design, deleted}，或 TYPE_INVALID / TYPE_BUILTIN / DESIGN_* / DRAFT_NOT_FOUND）");
+        register(builder, provider, FINALIZE, "定稿", FINAL_GROUP,
+                "见 docs/tests/README.md 三、6（{finalized, versions, cascade} 或 {finalized: false, errors}，或 DESIGN_NOT_FOUND / DESIGN_NOT_OPEN / DESIGN_EMPTY）");
+        register(builder, provider, DEPRECATE, "标为不再推荐", FINAL_GROUP,
+                "见 docs/tests/README.md 三、6（{name, deprecated}，或 TYPE_INVALID / TYPE_BUILTIN / NOT_FINALIZED / VERSION_NOT_FOUND）");
+        register(builder, provider, DELETE_VERSION, "删除版本", FINAL_GROUP,
+                "见 docs/tests/README.md 三、6（TYPE_INVALID / TYPE_BUILTIN / NOT_FINALIZED / VERSION_NOT_FOUND / VERSION_CANNOT_DELETE）");
     }
 
     private static void register(
@@ -88,6 +103,7 @@ public final class LibraryCapabilities {
             SandboxDatabaseProvider provider,
             String name,
             String title,
+            String group,
             String outputDescription
     ) {
         CapabilityHandler handler = (input, ctx) -> run(name, input, ctx, provider);
@@ -98,7 +114,7 @@ public final class LibraryCapabilities {
                 title,
                 InputFormat.JSON,
                 outputDescription,
-                List.of(GROUP),
+                List.of(group),
                 handler,
                 null,
                 null,
@@ -141,8 +157,9 @@ public final class LibraryCapabilities {
 
     private static void checkExtraKeys(String capability, JsonNode input) {
         Set<String> allowed = switch (capability) {
-            case ABANDON_DESIGN -> ABANDON_KEYS;
-            case DELETE_DRAFT -> DELETE_KEYS;
+            case ABANDON_DESIGN, FINALIZE -> DESIGN_TARGET_KEYS;
+            case DELETE_DRAFT -> DELETE_DRAFT_KEYS;
+            case DEPRECATE, DELETE_VERSION -> VERSION_NAME_KEYS;
             default -> null;
         };
         if (allowed == null) {
@@ -200,6 +217,24 @@ public final class LibraryCapabilities {
                     payload.put("deleted", deleted);
                     yield okObject(payload);
                 }
+                case FINALIZE -> {
+                    LibraryInputReader.FinalizeDesign in = LibraryInputReader.readFinalizeDesign(bodyText);
+                    FinalizeResult result = library.finalizeDesign(in.design());
+                    yield finalizeResult(result);
+                }
+                case DEPRECATE -> {
+                    LibraryInputReader.VersionTarget in = LibraryInputReader.readVersionTarget(bodyText);
+                    library.deprecate(in.target());
+                    ObjectNode payload = NF.objectNode();
+                    payload.put("name", in.rawName());
+                    payload.put("deprecated", true);
+                    yield okObject(payload);
+                }
+                case DELETE_VERSION -> {
+                    LibraryInputReader.VersionTarget in = LibraryInputReader.readVersionTarget(bodyText);
+                    library.deleteVersion(in.target());
+                    throw new IllegalStateException("deleteVersion 按 V9 必须拒绝");
+                }
                 default -> throw new IllegalArgumentException("未知的类型库能力: " + capability);
             };
         } catch (ModelFormatException ex) {
@@ -215,6 +250,27 @@ public final class LibraryCapabilities {
         ObjectNode payload = NF.objectNode();
         payload.put("design", view.design());
         payload.set("entry", LibraryStateExporter.entryJson(view.entry()));
+        return okObject(payload);
+    }
+
+    private static JsonNode finalizeResult(FinalizeResult result) {
+        ObjectNode payload = NF.objectNode();
+        payload.put("finalized", result.finalized());
+        if (result.finalized()) {
+            ArrayNode versions = payload.putArray("versions");
+            for (FinalizedEntrySpec spec : result.versions()) {
+                versions.add(LibraryStateExporter.finalizedEntryJson(spec));
+            }
+            payload.putArray("cascade");
+        } else {
+            ArrayNode errors = payload.putArray("errors");
+            for (CheckError err : result.errors()) {
+                ObjectNode item = NF.objectNode();
+                item.put("rule", err.rule());
+                item.put("at", err.atText());
+                errors.add(item);
+            }
+        }
         return okObject(payload);
     }
 

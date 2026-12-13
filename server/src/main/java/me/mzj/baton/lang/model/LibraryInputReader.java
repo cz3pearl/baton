@@ -1,6 +1,7 @@
 package me.mzj.baton.lang.model;
 
 import me.mzj.baton.lang.lex.BuiltinTypeRef;
+import me.mzj.baton.lang.lex.DynamicFieldTypeRef;
 import me.mzj.baton.lang.lex.LexException;
 import me.mzj.baton.lang.lex.StaticTypeRef;
 import me.mzj.baton.lang.lex.TypeRef;
@@ -15,12 +16,12 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 设计与草稿五种操作（library.create_design、abandon_design、create_draft、save_draft、delete_draft）的输入读入器，
- * 只做“第 1 步：格式”（含第 4 步 identifier 取值的 {@code TYPE_BUILTIN}、{@code TYPE_INVALID}），
+ * 类型库操作的输入读入器（计划 2.3、2.4），只做“第 1 步：格式”（含 {@code TYPE_BUILTIN}、{@code TYPE_INVALID}），
  * 对应 docs/tests/README.md 第三节第 6 小节。传入的文本是去掉 {@code state} 之后的操作输入原文。
  * <p>
- * {@code abandon_design}、{@code delete_draft} 不报格式错误：缺少 design 或它不是字符串，读成 {@code null}
- * （由状态检查报 {@code DESIGN_NOT_FOUND}）；delete_draft 的 identifier 缺失或不是字符串报 {@code TYPE_INVALID}。
+ * {@code abandon_design}、{@code delete_draft}、{@code finalize}、{@code deprecate}、{@code delete_version}
+ * 不报 {@code FORMAT_*} 错误：缺少 {@code design} 或不是字符串读成 {@code null}（由状态检查报 {@code DESIGN_NOT_FOUND}）；
+ * {@code identifier} 或 {@code name} 缺失、不是字符串、写法不合或是动态类型报 {@code TYPE_INVALID}，内置类型报 {@code TYPE_BUILTIN}。
  */
 public final class LibraryInputReader {
 
@@ -63,6 +64,15 @@ public final class LibraryInputReader {
     public record DeleteDraft(String design, StaticTypeRef identifier) {
     }
 
+    public record FinalizeDesign(String design) {
+    }
+
+    /**
+     * {@code deprecate} 与 {@code delete_version} 的目标类型引用，同时保留输入原文 {@code rawName}。
+     */
+    public record VersionTarget(String rawName, StaticTypeRef target) {
+    }
+
     private LibraryInputReader() {
     }
 
@@ -99,6 +109,30 @@ public final class LibraryInputReader {
         RawObject obj = objectOf(jsonText);
         StaticTypeRef identifier = readTypeIdentifier(obj.get("identifier"));
         return new DeleteDraft(optionalDesign(obj), identifier);
+    }
+
+    public static FinalizeDesign readFinalizeDesign(String jsonText) {
+        return new FinalizeDesign(optionalDesign(objectOf(jsonText)));
+    }
+
+    public static VersionTarget readVersionTarget(String jsonText) {
+        RawObject obj = objectOf(jsonText);
+        if (!(obj.get("name") instanceof RawString s)) {
+            throw new ModelFormatException(ModelErrorCode.TYPE_INVALID, "类型版本名称必须是字符串");
+        }
+        TypeRef ref;
+        try {
+            ref = TypeRef.parse(s.value());
+        } catch (LexException ex) {
+            throw new ModelFormatException(ModelErrorCode.TYPE_INVALID, "非法的类型全名: " + s.value(), ex);
+        }
+        return switch (ref) {
+            case DynamicFieldTypeRef ignored ->
+                    throw new ModelFormatException(ModelErrorCode.TYPE_INVALID, "不接受动态类型写法: " + s.value());
+            case BuiltinTypeRef ignored ->
+                    throw new ModelFormatException(ModelErrorCode.TYPE_BUILTIN, "内置类型没有版本: " + s.value());
+            case StaticTypeRef st -> new VersionTarget(s.value(), st);
+        };
     }
 
     /**

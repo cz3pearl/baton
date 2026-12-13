@@ -21,8 +21,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /**
- * 随机回放：把参考实现随机推演里设计与草稿五种操作的成功调用（连同完整前置 state 和参考实现的结果）
- * 逐条交给 Java 实现，结果与操作后的库状态都要一致（经运行器的后状态核对，与 TC-V-DRAFT 同一条路径）。
+ * 随机回放：把参考实现随机推演里类型库操作（2.3 设计与草稿五种操作、2.4 空级联/未通过定稿与标为不再推荐）的成功调用
+ * （连同完整前置 state 和参考实现的结果）逐条交给 Java 实现，结果与操作后的库状态都要一致（经运行器的后状态核对）。
  * 回放文件由 {@code docs/tests/tools/library_fuzz.py --export-ops} 生成，用 {@code --check} 核对；条数不写死。
  */
 class LibraryReplayTest {

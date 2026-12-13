@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import me.mzj.baton.lang.lex.StaticTypeRef;
+import me.mzj.baton.lang.lex.TypeRef;
 import me.mzj.baton.lang.library.DesignView;
 
 import java.util.ArrayList;
@@ -15,15 +17,29 @@ import java.util.TreeSet;
 
 /**
  * 类型库操作的后状态核对（docs/tests/README.md 三、6）：由操作前状态和返回结果机械构造完整的期望后状态，
- * 再与实际后状态整体比较。报错时，期望后状态就是操作前状态（全有或全无）。
+ * 再与实际后状态整体比较。报错或定稿未通过时，期望后状态就是操作前状态（全有或全无）。
  * <p>
  * 比较时，两边的 {@code finalized} 都先按（类型全名，版本号）排序；{@code designs} 与设计内草稿按原顺序比较。
- * 本步（2.3）覆盖设计与草稿五种操作；定稿、预演、不再推荐、删除版本到 2.4、2.5 再加。
+ * 本步（2.4）覆盖设计与草稿五种操作，以及定稿（空级联与未通过）、标为不再推荐、删除版本；级联升级与预演的分支到 2.5 再补。
  */
 public final class LibraryStateExpectation {
 
     private static final JsonNodeFactory NF = JsonNodeFactory.instance;
     private static final int MAX_DIFFS = 5;
+
+    private static final List<String> FINALIZED_ENTRY_KEY_ORDER = List.of(
+            "identifier",
+            "version",
+            "upgrade_reason",
+            "causes",
+            "deprecated",
+            "name",
+            "description",
+            "params",
+            "sentence",
+            "fields",
+            "type_checks"
+    );
 
     /** 核对不一致的结果。 */
     public record Mismatch(String summary, JsonNode expectedState, JsonNode actualState) {
@@ -43,7 +59,12 @@ public final class LibraryStateExpectation {
             return compare("报错后类型库状态发生了变化（违反全有或全无）", before, after);
         }
         JsonNode ok = response.get("ok");
+        if ("library.finalize".equals(capability) && !ok.path("finalized").asBoolean()) {
+            return compare("定稿未通过时类型库状态发生了变化（违反全有或全无）", before, after);
+        }
+
         ObjectNode expected = before.deepCopy();
+        ArrayNode finalized = (ArrayNode) expected.get("finalized");
         ArrayNode designs = (ArrayNode) expected.get("designs");
         switch (capability) {
             case "library.create_design" -> designs.add(designNode(
@@ -112,6 +133,39 @@ public final class LibraryStateExpectation {
                 }
                 designs.set(idx, rebuild(d, types, causes));
             }
+            case "library.finalize" -> {
+                String designName = input != null && input.has("design") ? input.get("design").textValue() : null;
+                int idx = designName == null ? -1 : indexOfDesign(designs, designName);
+                if (idx < 0) {
+                    return Optional.of(missing("定稿的目标设计在原状态中不存在", expected, after));
+                }
+                JsonNode d = designs.get(idx);
+                designs.set(idx, designNode(d.get("name").textValue(), text(d, "description"),
+                        DesignView.STATUS_FINALIZED, null, null));
+                JsonNode versions = ok.get("versions");
+                if (versions != null) {
+                    for (JsonNode v : versions) {
+                        finalized.add(v.deepCopy());
+                    }
+                }
+                JsonNode cascade = ok.get("cascade");
+                if (cascade != null && !cascade.isEmpty()) {
+                    throw new UnsupportedOperationException("级联非空的后状态核对在 2.5 实现");
+                }
+                if (ok.has("cascade_design")) {
+                    return Optional.of(missing("没有检查不通过的上层但返回结果多出了 cascade_design", expected, after));
+                }
+            }
+            case "library.deprecate" -> {
+                StaticTypeRef target = (StaticTypeRef) TypeRef.parse(ok.get("name").textValue());
+                int idx = indexOfFinalized(finalized, target.name(), target.version());
+                if (idx < 0) {
+                    return Optional.of(missing("标为不再推荐的版本在原状态中不存在", expected, after));
+                }
+                finalized.set(idx, withDeprecatedTrue(finalized.get(idx)));
+            }
+            case "library.delete_version" ->
+                    throw new IllegalStateException("library.delete_version 按 V9 必须返回 error");
             default -> throw new UnsupportedOperationException("后状态核对尚未支持: " + capability);
         }
         return compare("执行后从类型库读出的完整状态与机械构造的期望后状态不一致", expected, after);
@@ -195,6 +249,28 @@ public final class LibraryStateExpectation {
             }
         }
         return -1;
+    }
+
+    private static int indexOfFinalized(ArrayNode finalized, String identifier, int version) {
+        for (int i = 0; i < finalized.size(); i++) {
+            JsonNode e = finalized.get(i);
+            if (identifier.equals(e.path("identifier").asText()) && e.path("version").asInt() == version) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static ObjectNode withDeprecatedTrue(JsonNode entry) {
+        ObjectNode out = NF.objectNode();
+        for (String key : FINALIZED_ENTRY_KEY_ORDER) {
+            if ("deprecated".equals(key)) {
+                out.put("deprecated", true);
+            } else if (entry.has(key)) {
+                out.set(key, entry.get(key).deepCopy());
+            }
+        }
+        return out;
     }
 
     private static String text(JsonNode node, String key) {

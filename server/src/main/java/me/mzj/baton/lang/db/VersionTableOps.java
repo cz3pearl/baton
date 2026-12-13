@@ -1,0 +1,292 @@
+package me.mzj.baton.lang.db;
+
+import me.mzj.baton.lang.model.CheckDef;
+import me.mzj.baton.lang.model.CheckForm;
+import me.mzj.baton.lang.model.CompositeTypeDef;
+import me.mzj.baton.lang.model.FieldDef;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+/**
+ * 定稿与标为不再推荐的表操作原语（计划 2.4）：与 {@link DraftTableOps} 并列，只在调用方给定的
+ * {@link Connection} 上执行 SQL，事务与业务规则由 {@code lang.library} 掌控；
+ * 读出查询统一复用绑定在同一事务连接上的 {@link JdbcTypeCatalog}，不另写重复查询。
+ */
+public final class VersionTableOps {
+
+    /**
+     * 设计内待定稿的一份草稿版本行摘要。
+     *
+     * @param cascadeDraft 版本行的 {@code upgrade_reason} 是否预记为 {@code CASCADE}
+     */
+    public record DraftFinalizeRow(
+            long versionId,
+            long typeId,
+            String fullName,
+            int packageSeq,
+            boolean cascadeDraft
+    ) {
+    }
+
+    /**
+     * 本设计刚定稿的一个类型在表里锁定时所需的目标映射：
+     * 把指向 {@code targetTypeDefId} 的 {@code DRAFT} 引用改为指向 {@code newVersionId} 的 {@code VERSION} 引用，
+     * 类型字面量原文同步改为 {@code lockedLiteralText}（{@code fullName@versionNo}）。
+     */
+    public record LockedTarget(
+            long targetTypeDefId,
+            long newVersionId,
+            String lockedLiteralText
+    ) {
+    }
+
+    private VersionTableOps() {
+    }
+
+    /**
+     * 查询设计内的全部草稿版本行，按 {@code package_seq} 升序。
+     */
+    public static List<DraftFinalizeRow> listDraftsForFinalize(Connection conn, long designId) throws SQLException {
+        String sql = "SELECT v.id, v.type_id, d.full_name, v.package_seq, v.upgrade_reason "
+                + "FROM type_version v "
+                + "JOIN type_def d ON d.id = v.type_id "
+                + "WHERE v.design_id = ? AND v.status = ? "
+                + "ORDER BY v.package_seq ASC";
+        List<DraftFinalizeRow> out = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setLong(1, designId);
+            ps.setString(2, DbCodes.STATUS_DRAFT);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    boolean cascade = DbCodes.UPGRADE_CASCADE.equals(rs.getString(5));
+                    out.add(new DraftFinalizeRow(
+                            rs.getLong(1),
+                            rs.getLong(2),
+                            rs.getString(3),
+                            rs.getInt(4),
+                            cascade
+                    ));
+                }
+            }
+        }
+        return List.copyOf(out);
+    }
+
+    /**
+     * 按 docs/design/db-schema.md 二、5 第 1 条：把草稿行原地改为 {@code FINAL}，填版本号、清空
+     * {@code unversioned_marker}、记定稿时间、填升级原因与不再推荐标记（保留原有的 {@code design_id}、
+     * {@code package_seq} 与级联草稿的 {@code type_version_cause} 行）。
+     */
+    public static void finalizeDraftVersion(
+            Connection conn,
+            long versionId,
+            int versionNo,
+            Timestamp finalizedAt,
+            String upgradeReasonCode,
+            boolean deprecated
+    ) throws SQLException {
+        Objects.requireNonNull(finalizedAt, "finalizedAt");
+        Objects.requireNonNull(upgradeReasonCode, "upgradeReasonCode");
+        String sql = "UPDATE type_version "
+                + "SET status = ?, version_no = ?, unversioned_marker = NULL, "
+                + "finalized_at = ?, upgrade_reason = ?, deprecated = ? "
+                + "WHERE id = ?";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, DbCodes.STATUS_FINAL);
+            ps.setInt(2, versionNo);
+            ps.setTimestamp(3, finalizedAt);
+            ps.setString(4, upgradeReasonCode);
+            ps.setInt(5, deprecated ? 1 : 0);
+            ps.setLong(6, versionId);
+            ps.executeUpdate();
+        }
+    }
+
+    /**
+     * 按 docs/design/db-schema.md 二、5 第 2–3 条：把本版本（{@code versionId}）下属的参数、字段、类型字面量中
+     * 指向本设计草稿的 {@code DRAFT} 引用原地改为 {@code VERSION}，并同步更新表达式校验原文。
+     * 所有 UPDATE 均严格限定在 {@code versionId} 及其下属行内，绝不改动其他设计里的草稿引用。
+     */
+    public static void lockVersionReferences(
+            Connection conn,
+            long versionId,
+            CompositeTypeDef lockedDef,
+            Collection<LockedTarget> targets
+    ) throws SQLException {
+        Objects.requireNonNull(lockedDef, "lockedDef");
+        Objects.requireNonNull(targets, "targets");
+
+        // 1. 参数与字段上的 DRAFT 引用改为 VERSION
+        try (PreparedStatement psParam = conn.prepareStatement(
+                "UPDATE type_param SET type_ref_kind = ?, type_version_ref_id = ?, type_def_ref_id = NULL "
+                        + "WHERE version_id = ? AND type_ref_kind = ? AND type_def_ref_id = ?");
+             PreparedStatement psField = conn.prepareStatement(
+                     "UPDATE type_field SET type_ref_kind = ?, type_version_ref_id = ?, type_def_ref_id = NULL "
+                             + "WHERE version_id = ? AND value_mode = ? AND type_ref_kind = ? AND type_def_ref_id = ?");
+             PreparedStatement psTypeLit = conn.prepareStatement(
+                     "UPDATE type_literal_ref SET literal_text = ?, ref_kind = ?, "
+                             + "type_version_ref_id = ?, type_def_ref_id = NULL "
+                             + "WHERE check_id IN (SELECT id FROM type_check WHERE version_id = ?) "
+                             + "AND ref_kind = ? AND type_def_ref_id = ?");
+             PreparedStatement psFieldLit = conn.prepareStatement(
+                     "UPDATE type_literal_ref SET literal_text = ?, ref_kind = ?, "
+                             + "type_version_ref_id = ?, type_def_ref_id = NULL "
+                             + "WHERE field_check_id IN ("
+                             + "SELECT fc.id FROM type_field_check fc "
+                             + "JOIN type_field f ON f.id = fc.field_id "
+                             + "WHERE f.version_id = ?) "
+                             + "AND ref_kind = ? AND type_def_ref_id = ?")) {
+            for (LockedTarget target : targets) {
+                psParam.setString(1, DbCodes.REF_KIND_VERSION);
+                psParam.setLong(2, target.newVersionId());
+                psParam.setLong(3, versionId);
+                psParam.setString(4, DbCodes.REF_KIND_DRAFT);
+                psParam.setLong(5, target.targetTypeDefId());
+                psParam.executeUpdate();
+
+                psField.setString(1, DbCodes.REF_KIND_VERSION);
+                psField.setLong(2, target.newVersionId());
+                psField.setLong(3, versionId);
+                psField.setString(4, DbCodes.VALUE_MODE_TYPE);
+                psField.setString(5, DbCodes.REF_KIND_DRAFT);
+                psField.setLong(6, target.targetTypeDefId());
+                psField.executeUpdate();
+
+                psTypeLit.setString(1, target.lockedLiteralText());
+                psTypeLit.setString(2, DbCodes.REF_KIND_VERSION);
+                psTypeLit.setLong(3, target.newVersionId());
+                psTypeLit.setLong(4, versionId);
+                psTypeLit.setString(5, DbCodes.REF_KIND_DRAFT);
+                psTypeLit.setLong(6, target.targetTypeDefId());
+                psTypeLit.executeUpdate();
+
+                psFieldLit.setString(1, target.lockedLiteralText());
+                psFieldLit.setString(2, DbCodes.REF_KIND_VERSION);
+                psFieldLit.setLong(3, target.newVersionId());
+                psFieldLit.setLong(4, versionId);
+                psFieldLit.setString(5, DbCodes.REF_KIND_DRAFT);
+                psFieldLit.setLong(6, target.targetTypeDefId());
+                psFieldLit.executeUpdate();
+            }
+        }
+
+        // 2. 更新表达式类型校验与表达式字段校验的锁定后原文
+        List<CheckDef> typeChecks = lockedDef.typeChecks();
+        if (!typeChecks.isEmpty()) {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE type_check SET content = ? WHERE version_id = ? AND seq = ? AND form = ?")) {
+                for (int i = 0; i < typeChecks.size(); i++) {
+                    CheckDef chk = typeChecks.get(i);
+                    if (chk.form() == CheckForm.EXPRESSION) {
+                        ps.setString(1, chk.content());
+                        ps.setLong(2, versionId);
+                        ps.setInt(3, i + 1);
+                        ps.setString(4, DbCodes.FORM_EXPRESSION);
+                        ps.executeUpdate();
+                    }
+                }
+            }
+        }
+
+        List<FieldDef> fields = lockedDef.fields();
+        boolean hasFieldExprCheck = false;
+        for (FieldDef f : fields) {
+            for (CheckDef fc : f.fieldChecks()) {
+                if (fc.form() == CheckForm.EXPRESSION) {
+                    hasFieldExprCheck = true;
+                    break;
+                }
+            }
+            if (hasFieldExprCheck) {
+                break;
+            }
+        }
+        if (hasFieldExprCheck) {
+            Map<Integer, Long> fieldIdBySeq = loadFieldIdsBySeq(conn, versionId);
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE type_field_check SET content = ? WHERE field_id = ? AND seq = ? AND form = ?")) {
+                for (int i = 0; i < fields.size(); i++) {
+                    List<CheckDef> fieldChecks = fields.get(i).fieldChecks();
+                    if (fieldChecks.isEmpty()) {
+                        continue;
+                    }
+                    Long fieldId = fieldIdBySeq.get(i + 1);
+                    if (fieldId == null) {
+                        throw new IllegalStateException("未找到 version_id=" + versionId + ", seq=" + (i + 1) + " 的字段行");
+                    }
+                    for (int j = 0; j < fieldChecks.size(); j++) {
+                        CheckDef fc = fieldChecks.get(j);
+                        if (fc.form() == CheckForm.EXPRESSION) {
+                            ps.setString(1, fc.content());
+                            ps.setLong(2, fieldId);
+                            ps.setInt(3, j + 1);
+                            ps.setString(4, DbCodes.FORM_EXPRESSION);
+                            ps.executeUpdate();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * 按 docs/design/db-schema.md 二、5 第 4 条：把设计置为已定稿并记录定稿时间。
+     */
+    public static void markDesignFinalized(Connection conn, long designId, Timestamp finalizedAt) throws SQLException {
+        Objects.requireNonNull(finalizedAt, "finalizedAt");
+        try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE type_design SET status = ?, finalized_at = ? WHERE id = ?")) {
+            ps.setString(1, DbCodes.DESIGN_FINALIZED);
+            ps.setTimestamp(2, finalizedAt);
+            ps.setLong(3, designId);
+            ps.executeUpdate();
+        }
+    }
+
+    /**
+     * 将已定稿版本标为不再推荐（幂等）；按版本主键更新，存在即返回 {@code true}，不存在返回 {@code false}。
+     */
+    public static boolean markVersionDeprecated(Connection conn, String fullName, int versionNo) throws SQLException {
+        String findSql = "SELECT v.id FROM type_version v "
+                + "JOIN type_def d ON d.id = v.type_id "
+                + "WHERE d.full_name = ? AND v.status = ? AND v.version_no = ?";
+        long versionId;
+        try (PreparedStatement ps = conn.prepareStatement(findSql)) {
+            ps.setString(1, fullName);
+            ps.setString(2, DbCodes.STATUS_FINAL);
+            ps.setInt(3, versionNo);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return false;
+                }
+                versionId = rs.getLong(1);
+            }
+        }
+        TableSqlSupport.executeById(conn, "UPDATE type_version SET deprecated = 1 WHERE id = ?", versionId);
+        return true;
+    }
+
+    private static Map<Integer, Long> loadFieldIdsBySeq(Connection conn, long versionId) throws SQLException {
+        Map<Integer, Long> map = new HashMap<>();
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT seq, id FROM type_field WHERE version_id = ?")) {
+            ps.setLong(1, versionId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    map.put(rs.getInt(1), rs.getLong(2));
+                }
+            }
+        }
+        return map;
+    }
+}

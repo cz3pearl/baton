@@ -1,30 +1,48 @@
 package me.mzj.baton.lang.library;
 
+import me.mzj.baton.lang.check.CheckResult;
+import me.mzj.baton.lang.check.StaticChecker;
+import me.mzj.baton.lang.check.TypeDependencies;
+import me.mzj.baton.lang.check.TypeDependencies.TypeUsage;
 import me.mzj.baton.lang.db.DbCodes;
 import me.mzj.baton.lang.db.DraftTableOps;
 import me.mzj.baton.lang.db.DraftTableOps.DesignRecord;
 import me.mzj.baton.lang.db.DraftTableOps.DraftRecord;
 import me.mzj.baton.lang.db.JdbcTransactions;
+import me.mzj.baton.lang.db.JdbcTypeCatalog;
+import me.mzj.baton.lang.db.VersionTableOps;
+import me.mzj.baton.lang.db.VersionTableOps.DraftFinalizeRow;
+import me.mzj.baton.lang.db.VersionTableOps.LockedTarget;
 import me.mzj.baton.lang.lex.StaticTypeRef;
+import me.mzj.baton.lang.model.CatalogEntry;
 import me.mzj.baton.lang.model.CompositeTypeDef;
 import me.mzj.baton.lang.model.LanguageVersion;
+import me.mzj.baton.lang.model.TypePackage;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
 
 /**
- * 设计与草稿的五种操作（计划 2.3）：新建设计、放弃设计、新建草稿、保存草稿、删除草稿。
+ * 类型库设计与版本操作（计划 2.3、2.4）：
+ * 新建设计、放弃设计、新建草稿、保存草稿、删除草稿、定稿（空级联情形）、标为不再推荐、删除版本。
  * <p>
  * 每个 {@code DataSource} 版本的操作是一个事务，全有或全无；{@code Connection} 版本由调用方掌握事务。
  * 本类假定输入已通过格式检查（格式检查在读入输入时完成），依次做：
- * 设计与草稿状态（{@link LibraryException}）→ 引用（{@code REFERENCE_UNRESOLVED}）→ 库表约束（{@code STORAGE_CONFLICT}），
- * 每一步查完再进入下一步。引用与约束由 {@link DraftTableOps} 经存储层抛出，不在此另写一份。
+ * 设计与版本状态（{@link LibraryException}）→ 引用（{@code REFERENCE_UNRESOLVED}）→ 库表约束（{@code STORAGE_CONFLICT}）。
  */
 public final class DesignLibrary {
 
@@ -61,6 +79,24 @@ public final class DesignLibrary {
 
     public String deleteDraft(String design, StaticTypeRef identifier) {
         return JdbcTransactions.write(dataSource, conn -> deleteDraft(conn, design, identifier));
+    }
+
+    public FinalizeResult finalizeDesign(String design) {
+        return JdbcTransactions.write(dataSource, conn -> finalizeDesign(conn, design));
+    }
+
+    public void deprecate(StaticTypeRef versionedType) {
+        JdbcTransactions.write(dataSource, conn -> {
+            deprecate(conn, versionedType);
+            return null;
+        });
+    }
+
+    public void deleteVersion(StaticTypeRef versionedType) {
+        JdbcTransactions.write(dataSource, conn -> {
+            deleteVersion(conn, versionedType);
+            return null;
+        });
     }
 
     // ==================== Connection 版本：调用方掌握事务 ====================
@@ -154,7 +190,154 @@ public final class DesignLibrary {
         return fullName;
     }
 
+    /**
+     * 以设计为单位定稿（计划 2.4）：
+     * 检查 → 自下而上拓扑排序 → V2 改写 → 原地更新库表 → 级联范围检查（2.4 空级联边界）→ 从库读回新版本。
+     * 任一份草稿静态检查不通过则整个设计不定稿（{@code finalized = false}，不写库）；
+     * 若定稿后级联范围中存在需级联处理的类型，抛 {@link CascadeNotImplementedException} 使整个事务回滚。
+     */
+    public static FinalizeResult finalizeDesign(Connection conn, String design) throws SQLException {
+        DesignRecord record = requireOpenDesign(conn, design);
+        List<DraftFinalizeRow> draftRows = VersionTableOps.listDraftsForFinalize(conn, record.id());
+        if (draftRows.isEmpty()) {
+            throw new LibraryException(LibraryErrorCode.DESIGN_EMPTY, "设计内没有草稿: " + record.name());
+        }
+
+        // 绑定在当前事务连接上、隐藏全部草稿的目录：静态检查、版本号计算、级联范围计算与读回共用同一套查询
+        JdbcTypeCatalog catalog = JdbcTypeCatalog.onConnection(conn).withoutDrafts();
+
+        // 1. 静态检查（含 V3、V6 与 S 组规则；别的设计里的草稿因 withoutDrafts 不可见）
+        TypePackage pkg = catalog.readDesignPackage(record.id());
+        CheckResult checkResult = StaticChecker.checkDesignPackage(pkg, catalog);
+        if (!checkResult.errors().isEmpty()) {
+            return FinalizeResult.rejected(checkResult.errors());
+        }
+
+        // 2. 按本设计草稿之间不带版本的引用自下而上拓扑排序，并计算新版本号
+        Map<String, CompositeTypeDef> draftDefsByName = new LinkedHashMap<>();
+        for (CompositeTypeDef def : pkg.types()) {
+            draftDefsByName.put(def.identifier().format(), def);
+        }
+        Map<String, DraftFinalizeRow> draftRowsByName = new LinkedHashMap<>();
+        for (DraftFinalizeRow row : draftRows) {
+            draftRowsByName.put(row.fullName(), row);
+        }
+
+        Map<String, Set<String>> depMap = new HashMap<>();
+        for (Map.Entry<String, CompositeTypeDef> e : draftDefsByName.entrySet()) {
+            Set<String> deps = new HashSet<>();
+            for (TypeUsage usage : TypeDependencies.extractReferencedTypes(e.getValue(), "")) {
+                if (usage.typeRef() instanceof StaticTypeRef s
+                        && s.version() == null
+                        && draftDefsByName.containsKey(s.name())) {
+                    deps.add(s.name());
+                }
+            }
+            depMap.put(e.getKey(), deps);
+        }
+        List<String> order = CascadeScopeCalculator.topoSort(draftDefsByName.keySet(), depMap);
+
+        Map<String, Integer> nextVerMap = new LinkedHashMap<>();
+        Map<String, Boolean> baseDeprecatedByName = new HashMap<>();
+        for (String ident : order) {
+            Optional<CatalogEntry.FinalizedEntry> latest = catalog.findLatestFinalized(ident);
+            nextVerMap.put(ident, latest.map(le -> le.version() + 1).orElse(1));
+            baseDeprecatedByName.put(ident, latest.map(CatalogEntry.FinalizedEntry::deprecated).orElse(false));
+        }
+
+        // 3. V2 内存改写 + 4. 原地更新库表（db-schema.md 二、5）
+        Timestamp finalizedAt = Timestamp.from(Instant.now());
+        List<LockedTarget> targets = new ArrayList<>(order.size());
+        for (String ident : order) {
+            DraftFinalizeRow row = draftRowsByName.get(ident);
+            int verNo = nextVerMap.get(ident);
+            String reasonCode = row.cascadeDraft() ? DbCodes.UPGRADE_CASCADE : DbCodes.UPGRADE_SELF;
+            boolean deprecated = row.cascadeDraft() && Boolean.TRUE.equals(baseDeprecatedByName.get(ident));
+            VersionTableOps.finalizeDraftVersion(conn, row.versionId(), verNo, finalizedAt, reasonCode, deprecated);
+            targets.add(new LockedTarget(row.typeId(), row.versionId(), ident + "@" + verNo));
+        }
+
+        List<Long> orderedVersionIds = new ArrayList<>(order.size());
+        for (String ident : order) {
+            DraftFinalizeRow row = draftRowsByName.get(ident);
+            CompositeTypeDef lockedDef = VersionLocker.lockVersions(draftDefsByName.get(ident), nextVerMap);
+            VersionTableOps.lockVersionReferences(conn, row.versionId(), lockedDef, targets);
+            orderedVersionIds.add(row.versionId());
+        }
+        VersionTableOps.markDesignFinalized(conn, record.id(), finalizedAt);
+
+        // 5. 计算级联范围并校验 2.4 边界（超出边界抛异常回滚整个定稿事务）
+        verifyEmptyCascadeBoundary(catalog, Set.copyOf(order));
+
+        // 6. 从库中读回新定稿的版本
+        return FinalizeResult.succeeded(catalog.readFinalizedEntrySpecs(orderedVersionIds));
+    }
+
+    /**
+     * 将已定稿版本标为不再推荐（V9；重复标记保持幂等）。
+     */
+    public static void deprecate(Connection conn, StaticTypeRef versionedType) throws SQLException {
+        Objects.requireNonNull(versionedType, "versionedType");
+        if (versionedType.version() == null) {
+            throw new LibraryException(LibraryErrorCode.NOT_FINALIZED,
+                    "标为不再推荐须指定已定稿版本号: " + versionedType.format());
+        }
+        boolean found = VersionTableOps.markVersionDeprecated(conn, versionedType.name(), versionedType.version());
+        if (!found) {
+            throw new LibraryException(LibraryErrorCode.VERSION_NOT_FOUND,
+                    "已定稿版本不存在: " + versionedType.format());
+        }
+    }
+
+    /**
+     * 删除已定稿版本：按 V9 一律拒绝，不删任何行。
+     */
+    public static void deleteVersion(Connection conn, StaticTypeRef versionedType) throws SQLException {
+        Objects.requireNonNull(versionedType, "versionedType");
+        if (versionedType.version() == null) {
+            throw new LibraryException(LibraryErrorCode.NOT_FINALIZED,
+                    "删除版本须指定已定稿版本号: " + versionedType.format());
+        }
+        JdbcTypeCatalog catalog = JdbcTypeCatalog.onConnection(conn).withoutDrafts();
+        if (catalog.findFinalized(versionedType.name(), versionedType.version()).isEmpty()) {
+            throw new LibraryException(LibraryErrorCode.VERSION_NOT_FOUND,
+                    "已定稿版本不存在: " + versionedType.format());
+        }
+        throw new LibraryException(LibraryErrorCode.VERSION_CANNOT_DELETE,
+                "已定稿版本不可删除（V9）: " + versionedType.format());
+    }
+
     // ==================== 内部 ====================
+
+    private static void verifyEmptyCascadeBoundary(JdbcTypeCatalog catalog, Set<String> newlyFinalizedIds) {
+        Map<String, CatalogEntry.FinalizedEntry> latestByType = new HashMap<>();
+        for (CatalogEntry.FinalizedEntry entry : catalog.listFinalizedEntries()) {
+            String fullName = entry.fullName();
+            CatalogEntry.FinalizedEntry prev = latestByType.get(fullName);
+            if (prev == null || entry.version() > prev.version()) {
+                latestByType.put(fullName, entry);
+            }
+        }
+        Map<String, CompositeTypeDef> latestDefs = new HashMap<>(latestByType.size());
+        Map<String, Integer> latestVersions = new HashMap<>(latestByType.size());
+        for (Map.Entry<String, CatalogEntry.FinalizedEntry> e : latestByType.entrySet()) {
+            latestDefs.put(e.getKey(), e.getValue().definition());
+            latestVersions.put(e.getKey(), e.getValue().version());
+        }
+
+        Set<String> scope = CascadeScopeCalculator.computeScope(latestDefs, newlyFinalizedIds);
+        Set<String> pending = new TreeSet<>();
+        for (String u : scope) {
+            boolean newlyFinalized = newlyFinalizedIds.contains(u);
+            boolean outdated = CascadeScopeCalculator.hasOutdatedReferences(latestDefs.get(u), latestVersions);
+            if (!newlyFinalized || outdated) {
+                pending.add(u);
+            }
+        }
+        if (!pending.isEmpty()) {
+            throw new CascadeNotImplementedException(pending);
+        }
+    }
 
     private static DesignRecord requireOpenDesign(Connection conn, String design) throws SQLException {
         Optional<DesignRecord> record = design == null ? Optional.empty() : DraftTableOps.findDesign(conn, design);

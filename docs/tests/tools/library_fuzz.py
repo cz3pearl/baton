@@ -6,7 +6,7 @@
   python3 docs/tests/tools/library_fuzz.py --scenarios 35 --export-ops server/src/test/resources/lang/library-ops-replay.jsonl
   python3 docs/tests/tools/library_fuzz.py --check server/src/test/resources/lang/library-ops-replay.jsonl
 
-导出模式（--export-ops）：在同一随机推演里，把设计与草稿五种操作（新建设计、放弃设计、新建草稿、保存草稿、删除草稿）中
+导出模式（--export-ops）：在同一随机推演里，把设计与草稿五种操作、定稿（仅 cascade 为空或不定稿）与标为不再推荐中
 返回 ok 的每一次调用，连同完整的前置 state 和参考实现的结果，写成紧凑的 JSON Lines（每行 {id, capability, input, expect}），
 供 Java 实现逐条回放（结果与操作后的库状态都要一致）。导出不检查关键路径是否都走到；默认输出与行为不变。
 核对模式（--check）：用参考实现重算回放文件里的每一条，结果与 expect 一致、后状态核对通过。
@@ -465,6 +465,8 @@ REPLAY_CAPABILITIES = (
     "library.create_draft",
     "library.save_draft",
     "library.delete_draft",
+    "library.finalize",
+    "library.deprecate",
 )
 
 
@@ -505,12 +507,13 @@ def run_fuzz(seed=20261211, num_scenarios=3000, export_ops=None):
             violations.append(("f", sc, rd, f"{cap} verify_post_state 失败：{post_err}", inp, res))
             return None, None, None
         if export_ops is not None and cap in REPLAY_CAPABILITIES and "ok" in res:
-            export_ops.append(OrderedDict([
-                ("id", f"REPLAY-{len(export_ops) + 1:04d}"),
-                ("capability", cap),
-                ("input", copy.deepcopy(inp)),
-                ("expect", copy.deepcopy(res)),
-            ]))
+            if cap != "library.finalize" or (not res["ok"]["finalized"]) or (not res["ok"]["cascade"]):
+                export_ops.append(OrderedDict([
+                    ("id", f"REPLAY-{len(export_ops) + 1:04d}"),
+                    ("capability", cap),
+                    ("input", copy.deepcopy(inp)),
+                    ("expect", copy.deepcopy(res)),
+                ]))
         lag_after = lagging_types(after)
         blocked = set()
         if cap == "library.finalize" and "ok" in res and res["ok"]["finalized"]:

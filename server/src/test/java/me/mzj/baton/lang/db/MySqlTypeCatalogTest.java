@@ -112,6 +112,16 @@ public class MySqlTypeCatalogTest {
         runGroupOnMySql(builder, "TC-V-DRAFT");
     }
 
+    /**
+     * 定稿、标为不再推荐与删除版本（计划 2.4）：与 H2 走同一条 CaseRunner 路径（含运行器的类型库后状态核对），只换数据库。
+     */
+    @Test
+    void tcVFinalAllCasesPassOnRealMySqlViaSharedCaseRunner() throws Exception {
+        CapabilityRegistry.Builder builder = CapabilityRegistry.builder();
+        LibraryCapabilities.registerAll(builder, MySqlTypeCatalogTest::openCleanMySqlSession);
+        runGroupOnMySql(builder, "TC-V-FINAL");
+    }
+
     private static void runGroupOnMySql(CapabilityRegistry.Builder builder, String group) throws Exception {
         CaseRunner runner = new CaseRunner(builder.build());
 

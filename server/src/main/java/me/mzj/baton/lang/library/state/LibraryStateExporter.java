@@ -49,7 +49,7 @@ public final class LibraryStateExporter {
                 .thenComparingInt(s -> s.entry().version()));
         ArrayNode finalized = root.putArray("finalized");
         for (FinalizedEntrySpec spec : specs) {
-            finalized.add(parse(FinalizedEntryWriter.writeEntry(spec)));
+            finalized.add(finalizedEntryJson(spec));
         }
         ArrayNode designs = root.putArray("designs");
         for (DesignSnapshot design : snapshot.designs()) {
@@ -71,6 +71,11 @@ public final class LibraryStateExporter {
     /** 单份草稿或类型条目的规范 JSON。 */
     public static JsonNode entryJson(CompositeTypeDef def) {
         return parse(TypePackageWriter.writeTypeEntry(def));
+    }
+
+    /** 单条已定稿版本条目的规范 JSON（供状态导出与定稿结果写出共用）。 */
+    public static JsonNode finalizedEntryJson(FinalizedEntrySpec spec) {
+        return parse(FinalizedEntryWriter.writeEntry(spec));
     }
 
     private static ObjectNode exportDesign(DesignSnapshot design) {

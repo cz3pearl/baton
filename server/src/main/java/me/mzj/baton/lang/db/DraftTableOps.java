@@ -9,9 +9,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.sql.Timestamp;
 import java.sql.Types;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -63,14 +61,10 @@ public final class DraftTableOps {
         String sql = "INSERT INTO type_design (name, description, status, finalized_at) VALUES (?, ?, ?, ?)";
         try (PreparedStatement ps = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
             ps.setString(1, name);
-            if (description == null) {
-                ps.setNull(2, Types.VARCHAR);
-            } else {
-                ps.setString(2, description);
-            }
+            TableSqlSupport.setNullableString(ps, 2, description);
             ps.setString(3, status);
             if (DbCodes.DESIGN_FINALIZED.equals(status)) {
-                ps.setTimestamp(4, Timestamp.from(Instant.now()));
+                ps.setTimestamp(4, TableSqlSupport.nowTimestamp());
             } else {
                 ps.setNull(4, Types.TIMESTAMP);
             }
@@ -224,16 +218,8 @@ public final class DraftTableOps {
         try (PreparedStatement ps = conn.prepareStatement(
                 "UPDATE type_version SET name = ?, description = ?, sentence = ?, language_version = ? WHERE id = ?")) {
             ps.setString(1, draft.name());
-            if (draft.description() == null) {
-                ps.setNull(2, Types.VARCHAR);
-            } else {
-                ps.setString(2, draft.description());
-            }
-            if (draft.sentence() == null) {
-                ps.setNull(3, Types.VARCHAR);
-            } else {
-                ps.setString(3, draft.sentence());
-            }
+            TableSqlSupport.setNullableString(ps, 2, draft.description());
+            TableSqlSupport.setNullableString(ps, 3, draft.sentence());
             ps.setString(4, languageVersion);
             ps.setLong(5, versionId);
             ps.executeUpdate();
@@ -248,8 +234,8 @@ public final class DraftTableOps {
      */
     public static void deleteDraft(Connection conn, long versionId) throws SQLException {
         deleteVersionChildren(conn, versionId);
-        execute(conn, "DELETE FROM type_version_cause WHERE version_id = ?", versionId);
-        execute(conn, "DELETE FROM type_version WHERE id = ?", versionId);
+        TableSqlSupport.executeById(conn, "DELETE FROM type_version_cause WHERE version_id = ?", versionId);
+        TableSqlSupport.executeById(conn, "DELETE FROM type_version WHERE id = ?", versionId);
     }
 
     /**
@@ -259,26 +245,19 @@ public final class DraftTableOps {
      */
     private static void deleteVersionChildren(Connection conn, long versionId) throws SQLException {
         String fieldIds = "SELECT id FROM type_field WHERE version_id = ?";
-        execute(conn, "DELETE FROM type_literal_ref WHERE check_id IN "
+        TableSqlSupport.executeById(conn, "DELETE FROM type_literal_ref WHERE check_id IN "
                 + "(SELECT id FROM type_check WHERE version_id = ?)", versionId);
-        execute(conn, "DELETE FROM type_literal_ref WHERE field_check_id IN "
+        TableSqlSupport.executeById(conn, "DELETE FROM type_literal_ref WHERE field_check_id IN "
                 + "(SELECT id FROM type_field_check WHERE field_id IN (" + fieldIds + "))", versionId);
-        execute(conn, "DELETE FROM type_literal_ref WHERE arg_id IN "
+        TableSqlSupport.executeById(conn, "DELETE FROM type_literal_ref WHERE arg_id IN "
                 + "(SELECT id FROM type_field_arg WHERE field_id IN (" + fieldIds + "))", versionId);
-        execute(conn, "DELETE FROM type_field_arg WHERE field_id IN (" + fieldIds + ")", versionId);
-        execute(conn, "DELETE FROM type_field_check WHERE field_id IN (" + fieldIds + ")", versionId);
-        execute(conn, "DELETE FROM type_check WHERE version_id = ?", versionId);
-        execute(conn, "UPDATE type_field SET value_mode = 'TYPE', type_ref_kind = 'DYNAMIC', type_path = '_', "
+        TableSqlSupport.executeById(conn, "DELETE FROM type_field_arg WHERE field_id IN (" + fieldIds + ")", versionId);
+        TableSqlSupport.executeById(conn, "DELETE FROM type_field_check WHERE field_id IN (" + fieldIds + ")", versionId);
+        TableSqlSupport.executeById(conn, "DELETE FROM type_check WHERE version_id = ?", versionId);
+        TableSqlSupport.executeById(conn, "UPDATE type_field SET value_mode = 'TYPE', type_ref_kind = 'DYNAMIC', type_path = '_', "
                 + "type_version_ref_id = NULL, type_def_ref_id = NULL, ref_field_id = NULL, ref_param_id = NULL "
                 + "WHERE version_id = ? AND value_mode = 'REF'", versionId);
-        execute(conn, "DELETE FROM type_field WHERE version_id = ?", versionId);
-        execute(conn, "DELETE FROM type_param WHERE version_id = ?", versionId);
-    }
-
-    private static void execute(Connection conn, String sql, long id) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setLong(1, id);
-            ps.executeUpdate();
-        }
+        TableSqlSupport.executeById(conn, "DELETE FROM type_field WHERE version_id = ?", versionId);
+        TableSqlSupport.executeById(conn, "DELETE FROM type_param WHERE version_id = ?", versionId);
     }
 }

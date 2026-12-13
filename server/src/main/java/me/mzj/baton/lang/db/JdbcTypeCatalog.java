@@ -53,10 +53,12 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * 数据库版类型目录（计划 2.2）：
+ * 数据库版类型目录（计划 2.2，2.4 扩展事务连接绑定与草稿隐藏视图）：
  * <ul>
  *   <li>只依赖纯 JDBC（{@link Connection} / {@link DataSource}）与语言内核，零 Spring 依赖；</li>
  *   <li>存入复用 2.1 的 {@link TypeLibraryRowMapper}，读出由同包 {@link TypeLibraryRowReader} 按外键还原；</li>
+ *   <li>支持通过 {@link #onConnection(Connection)} 绑定在调用方事务连接上运行，并通过 {@link #withoutDrafts()}
+ *       隐藏全部草稿（供定稿静态检查、版本号计算、级联范围计算与结果读回共用同一套 SQL 与读出逻辑）；</li>
  *   <li>严格执行“格式 → 引用（{@code REFERENCE_UNRESOLVED}）→ 真实数据库约束（{@code STORAGE_CONFLICT}）”顺序，
  *       事务要么全部提交，要么全部回滚。</li>
  * </ul>
@@ -64,12 +66,37 @@ import java.util.Set;
 public final class JdbcTypeCatalog implements TypeCatalog {
 
     private final DataSource dataSource;
+    private final Connection boundConnection;
+    private final boolean hideDrafts;
 
     public JdbcTypeCatalog(DataSource dataSource) {
-        this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
+        this(Objects.requireNonNull(dataSource, "dataSource"), null, false);
+    }
+
+    private JdbcTypeCatalog(DataSource dataSource, Connection boundConnection, boolean hideDrafts) {
+        this.dataSource = dataSource;
+        this.boundConnection = boundConnection;
+        this.hideDrafts = hideDrafts;
+    }
+
+    /**
+     * 将目录绑定在调用方给定的事务 {@link Connection} 上运行：所有读操作直接复用该连接，不另开或关闭连接。
+     */
+    public static JdbcTypeCatalog onConnection(Connection conn) {
+        return new JdbcTypeCatalog(null, Objects.requireNonNull(conn, "conn"), false);
+    }
+
+    /**
+     * 返回隐藏全部草稿（{@link #findDraft} 恒返回 {@link Optional#empty()}）的目录视图，保留原有的连接或数据源绑定。
+     */
+    public JdbcTypeCatalog withoutDrafts() {
+        return hideDrafts ? this : new JdbcTypeCatalog(dataSource, boundConnection, true);
     }
 
     public DataSource dataSource() {
+        if (dataSource == null) {
+            throw new IllegalStateException("当前 JdbcTypeCatalog 绑定在外部事务连接上，未持有 DataSource");
+        }
         return dataSource;
     }
 
@@ -106,7 +133,7 @@ public final class JdbcTypeCatalog implements TypeCatalog {
 
     @Override
     public Optional<CatalogEntry.DraftEntry> findDraft(String fullName, String designName) {
-        if (fullName == null || designName == null || designName.isEmpty()) {
+        if (hideDrafts || fullName == null || designName == null || designName.isEmpty()) {
             return Optional.empty();
         }
         return withReadConnection(conn -> TypeLibraryRowReader.findDraft(conn, fullName, designName));
@@ -683,11 +710,7 @@ public final class JdbcTypeCatalog implements TypeCatalog {
     }
 
     private static void setNullableString(PreparedStatement ps, int idx, String val) throws SQLException {
-        if (val == null) {
-            ps.setNull(idx, Types.VARCHAR);
-        } else {
-            ps.setString(idx, val);
-        }
+        TableSqlSupport.setNullableString(ps, idx, val);
     }
 
     private static void setNullableInt(PreparedStatement ps, int idx, Integer val) throws SQLException {
@@ -707,10 +730,20 @@ public final class JdbcTypeCatalog implements TypeCatalog {
     }
 
     private <T> T withReadConnection(JdbcTransactions.SqlFunction<T> action) {
+        if (boundConnection != null) {
+            try {
+                return action.apply(boundConnection);
+            } catch (SQLException ex) {
+                throw new DbAccessException("读取类型库失败: " + ex.getMessage(), ex);
+            }
+        }
         return JdbcTransactions.read(dataSource, action);
     }
 
     private <T> T withWriteTransaction(JdbcTransactions.SqlFunction<T> action) {
+        if (dataSource == null) {
+            throw new IllegalStateException("绑定在外部事务连接上的 JdbcTypeCatalog 不支持自行开启写事务，请调用接受 Connection 的重载");
+        }
         return JdbcTransactions.write(dataSource, action);
     }
 
