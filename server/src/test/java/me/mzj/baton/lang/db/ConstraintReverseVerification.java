@@ -119,10 +119,40 @@ public final class ConstraintReverseVerification {
                     .isEqualTo(Optional.of("uk_type_field_name"));
             assertThat(DbConstraintClassifier.isStorageConflict(dupFieldNameEx)).isTrue();
 
+            // 7. 白名单外数值列越界（MySQL 同样报 SQLState=22001 但 errorCode=1264，H2 报 22004：绝不能误判为文字过长）
+            SQLException numericOverflowEx = expectSqlException(() -> insertReturningId(conn, """
+                    INSERT INTO type_version (
+                        type_id, status, unversioned_marker, category, design_id, package_seq,
+                        name, sentence, language_version, deprecated
+                    ) VALUES (%d, 'DRAFT', 1, 'COMPOSITE', %d, 99, '数值越界', '{a}。', '9.15', 999)
+                    """.formatted(staticDefId, design2)));
+            assertThat(DbConstraintClassifier.isValueTooLong(numericOverflowEx))
+                    .as(engineLabel + ": TINYINT 数值越界不能误判为文字过长")
+                    .isFalse();
+            assertThat(DbConstraintClassifier.isStorageConflict(numericOverflowEx))
+                    .as(engineLabel + ": TINYINT 数值越界不能归为 STORAGE_CONFLICT")
+                    .isFalse();
+
+            // 8. 文字列超过 VARCHAR 列宽（H2 22001/22001，MySQL 22001/1406）应准确识别为值过长并归为 STORAGE_CONFLICT
+            String overlongDesignName = "超".repeat(129);
+            SQLException tooLongEx = expectSqlException(() -> {
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "INSERT INTO type_design (name, status) VALUES (?, 'OPEN')")) {
+                    ps.setString(1, overlongDesignName);
+                    ps.executeUpdate();
+                }
+            });
+            assertThat(DbConstraintClassifier.isValueTooLong(tooLongEx))
+                    .as(engineLabel + ": VARCHAR(128) 写入 129 字符应识别为 isValueTooLong")
+                    .isTrue();
+            assertThat(DbConstraintClassifier.isStorageConflict(tooLongEx))
+                    .as(engineLabel + ": 文字列超过列宽应归为 STORAGE_CONFLICT")
+                    .isTrue();
+
             TypeLibraryTestCleaner.clearAllTypeTables(conn);
-            return engineLabel + " 反向约束核对全部通过：名单外 4 项（uk_type_design_name、uk_type_version_unversioned、"
-                    + "chk_type_field_value_mode、fk_type_version_type）均未归为 STORAGE_CONFLICT；"
-                    + "冲突值内嵌其他约束名的 2 项均准确提取出真实违反约束（uk_type_field_identifier、uk_type_field_name）";
+            return engineLabel + " 反向约束核对全部通过：名单外 5 项（uk_type_design_name、uk_type_version_unversioned、"
+                    + "chk_type_field_value_mode、fk_type_version_type、TINYINT 数值越界）均未归为 STORAGE_CONFLICT；"
+                    + "冲突值内嵌其他约束名的 2 项及 VARCHAR 超长识别均准确命中";
         }
     }
 

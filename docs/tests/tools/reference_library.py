@@ -217,8 +217,9 @@ class Library:
                 M.text_ok(rd["name"])
                 if "description" in rd:
                     M.text_ok(rd["description"])
-            except M.Bad:
-                raise CaseStateError(f"state.designs 名称或说明不合文本规则：{rd['name']}")
+                DB.check_design_storage_constraints(rd["name"], rd.get("description"))
+            except M.Bad as b:
+                raise CaseStateError(f"state.designs 名称或说明不合法：{rd['name']} ({b.code})")
             if rd["name"] in seen_design_names:
                 raise CaseStateError(f"state.designs 设计重名：{rd['name']}")
             seen_design_names.add(rd["name"])
@@ -312,6 +313,7 @@ class Library:
             return {"error": "DESIGN_NAME_RESERVED"}
         if self._find_design(name) is not None:
             return {"error": "DESIGN_NAME_EXISTS"}
+        DB.check_design_storage_constraints(name, body.get("description"))
         d = {
             "name": name,
             "description": body.get("description"),
@@ -455,8 +457,11 @@ class Library:
             return {"ok": {"finalized": False, "errors": chk["ok"]["errors"]}}
 
         # 2. 按自下而上依赖顺序全部定稿，锁定本设计内不带版本的引用（V2）
-        latest_before = self._latest_map()
-        draft_by_id = {t["identifier"]: t for t in d["types"]}
+        # 在工作副本上推进：一旦锁定后条目或级联产物违反列宽等库表约束（STORAGE_CONFLICT），原库状态保持不变
+        work = copy.deepcopy(self)
+        wd = work._find_design(d["name"])
+        latest_before = work._latest_map()
+        draft_by_id = {t["identifier"]: t for t in wd["types"]}
         dep_map = {
             ident: {name for name, ver in _static_deps_of_entry(t) if ver is None and name in draft_by_id}
             for ident, t in draft_by_id.items()
@@ -469,26 +474,30 @@ class Library:
         new_versions_out = []
         for ident in order:
             locked = _rewrite_entry_versions(draft_by_id[ident], next_ver_map)
+            DB.check_entry_storage_constraints(locked)
             entry = dict(locked)
             entry["version"] = next_ver_map[ident]
-            if ident in d["cascade_causes"]:
+            if ident in wd["cascade_causes"]:
                 entry["upgrade_reason"] = "级联"
-                entry["causes"] = list(d["cascade_causes"][ident])
+                entry["causes"] = list(wd["cascade_causes"][ident])
                 if latest_before[ident].get("deprecated"):
                     entry["deprecated"] = True
             else:
                 entry["upgrade_reason"] = "自身修改"
             canon_ver = DB.canon_finalized_entry(entry)
-            self.finalized.append(canon_ver)
+            work.finalized.append(canon_ver)
             new_versions_out.append(copy.deepcopy(canon_ver))
 
-        saved_design_name = d["name"]
-        d["status"] = "已定稿"
-        d["types"] = []
-        d["cascade_causes"] = OrderedDict()
+        saved_design_name = wd["name"]
+        wd["status"] = "已定稿"
+        wd["types"] = []
+        wd["cascade_causes"] = OrderedDict()
 
         # 3. 级联升级（V4、V5、V7）
-        cascade_out, cascade_design_name = self._run_cascade(set(order), saved_design_name)
+        cascade_out, cascade_design_name = work._run_cascade(set(order), saved_design_name)
+        self.finalized = work.finalized
+        self.designs = work.designs
+        self.registered_type_defs = work.registered_type_defs
         res = OrderedDict()
         res["finalized"] = True
         res["versions"] = new_versions_out
@@ -573,6 +582,7 @@ class Library:
             assert "ok" in chk, chk
             errs = chk["ok"]["errors"]
             if not errs:
+                DB.check_entry_storage_constraints(cand)
                 new_v = base["version"] + 1
                 fin_entry = dict(cand)
                 fin_entry["version"] = new_v
@@ -609,6 +619,9 @@ class Library:
         cascade_design_name = None
         if cascade_drafts:
             cascade_design_name = f"{RESERVED_PREFIX}{trigger_design_name}"
+            DB.check_design_storage_constraints(cascade_design_name)
+            for cd in cascade_drafts:
+                DB.check_entry_storage_constraints(cd)
             self.designs.append({
                 "name": cascade_design_name,
                 "description": None,

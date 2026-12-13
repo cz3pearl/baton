@@ -8,6 +8,7 @@
 from collections import OrderedDict
 import json
 import os
+import re
 import sqlite3
 import sys
 
@@ -23,6 +24,59 @@ DDL_PATH = os.path.join(HERE, "..", "..", "design", "db", "type-library.sql")
 FINALIZED_META_KEYS = ("version", "upgrade_reason", "causes", "deprecated")
 UPGRADE_REASONS = {"自身修改": "SELF", "级联": "CASCADE"}
 UPGRADE_REASONS_BACK = {"SELF": "自身修改", "CASCADE": "级联"}
+
+
+def _load_column_widths(ddl_path):
+    """从 type-library.sql 机械读取各表的 VARCHAR(N) 列宽，不在 Python 中另写数字。"""
+    with open(ddl_path, encoding="utf-8") as fh:
+        ddl = fh.read()
+    widths = {}
+    for m in re.finditer(r"CREATE TABLE (\w+)\s*\((.*?)\)\s*ENGINE=", ddl, re.S):
+        tname, body = m.group(1), m.group(2)
+        cols = {
+            cm.group(1): int(cm.group(2))
+            for cm in re.finditer(r"^\s*(\w+)\s+VARCHAR\((\d+)\)", body, re.M)
+        }
+        if cols:
+            widths[tname] = cols
+    assert len(widths) == 9, f"未能从 {ddl_path} 完整解析 9 张含文字列的表：{list(widths)}"
+    return widths
+
+
+COLUMN_WIDTHS = _load_column_widths(DDL_PATH)
+
+
+def _check_col_width(table, col, val):
+    if val is not None and len(val) > COLUMN_WIDTHS[table][col]:
+        raise M.Bad("STORAGE_CONFLICT")
+
+
+def check_design_storage_constraints(name, description=None):
+    """核对 type_design 的文字列宽度（超长报 STORAGE_CONFLICT）。"""
+    _check_col_width("type_design", "name", name)
+    _check_col_width("type_design", "description", description)
+
+
+def check_value_type_storage_constraints(vt):
+    """核对内置值类型条目写入 type_def、type_version 时的文字列宽度。"""
+    _check_col_width("type_def", "full_name", vt["identifier"])
+    _check_col_width("type_version", "name", vt["name"])
+    _check_col_width("type_version", "description", vt.get("description"))
+
+
+def _check_type_ref_widths(text):
+    if text.startswith("{"):
+        _check_col_width("type_field", "type_path", text[1:-1])
+        return
+    r = L.type_ref(text)
+    if "ok" in r:
+        _check_col_width("type_def", "full_name", r["ok"]["name"])
+
+
+def _check_literal_widths(text, is_expr):
+    for lit in RT.extract_type_literals(text, is_expr):
+        _check_col_width("type_literal_ref", "literal_text", lit)
+        _check_col_width("type_def", "full_name", lit.split("@")[0])
 
 
 def canon_finalized_entry(entry):
@@ -98,19 +152,31 @@ def check_entry_refs(entry, builtin_names, finalized_keys, allow_unversioned_sta
 
 
 def check_entry_storage_constraints(entry):
-    """检查 type-library.sql 在单条目上的唯一键与 CHECK 约束（违反时报 STORAGE_CONFLICT）。"""
+    """检查 type-library.sql 在单条目上的唯一键、CHECK 约束与各文字列宽度（违反时报 STORAGE_CONFLICT）。"""
+    _check_col_width("type_def", "full_name", entry["identifier"])
+    _check_col_width("type_version", "name", entry["name"])
+    _check_col_width("type_version", "description", entry.get("description"))
+    _check_col_width("type_version", "sentence", entry["sentence"])
     seen_pid, seen_pname = set(), set()
     for p in entry.get("params", []):
         if p["identifier"] in seen_pid or p["name"] in seen_pname:
             raise M.Bad("STORAGE_CONFLICT")
         seen_pid.add(p["identifier"])
         seen_pname.add(p["name"])
+        _check_col_width("type_param", "identifier", p["identifier"])
+        _check_col_width("type_param", "name", p["name"])
+        _check_type_ref_widths(p["type"])
     seen_fid, seen_fname = set(), set()
     for f in entry["fields"]:
         if f["identifier"] in seen_fid or f["name"] in seen_fname:
             raise M.Bad("STORAGE_CONFLICT")
         seen_fid.add(f["identifier"])
         seen_fname.add(f["name"])
+        _check_col_width("type_field", "identifier", f["identifier"])
+        _check_col_width("type_field", "name", f["name"])
+        _check_col_width("type_field", "description", f.get("description"))
+        if "type" in f:
+            _check_type_ref_widths(f["type"])
         ls = f.get("list_spec")
         if ls and "max_items" in ls and (ls["max_items"] < ls["min_items"] or ls["max_items"] < 1):
             raise M.Bad("STORAGE_CONFLICT")
@@ -119,6 +185,17 @@ def check_entry_storage_constraints(entry):
             if a["param"] in seen_arg:
                 raise M.Bad("STORAGE_CONFLICT")
             seen_arg.add(a["param"])
+            _check_col_width("type_field_arg", "param_identifier", a["param"])
+            _check_col_width("type_field_arg", "value_text", a["value"])
+            _check_literal_widths(a["value"], False)
+        for c in f.get("field_checks", []):
+            _check_col_width("type_field_check", "content", c["content"])
+            if c["form"] == "表达式":
+                _check_literal_widths(c["content"], True)
+    for c in entry.get("type_checks", []):
+        _check_col_width("type_check", "content", c["content"])
+        if c["form"] == "表达式":
+            _check_literal_widths(c["content"], True)
 
 
 def validate_finalized_entry(d, require_upgrade_reason):
@@ -355,8 +432,8 @@ def input_text(inp):
     return json.dumps(inp["finalized"], ensure_ascii=False, indent=2) + "\n"
 
 
-def _precheck_finalized_and_pkg(validated_fin, pkg_types, builtin_names):
-    """严格按“引用（REFERENCE_UNRESOLVED）→ 库表约束（STORAGE_CONFLICT）”顺序预检。"""
+def _precheck_finalized_and_pkg(validated_fin, pkg_types, builtin_names, design_header=None):
+    """严格按“引用（REFERENCE_UNRESOLVED）→ 库表约束与列宽（STORAGE_CONFLICT）”顺序预检。"""
     fin_keys = set()
     for ve in validated_fin:
         if ve["upgrade_reason"] == "级联":
@@ -376,6 +453,8 @@ def _precheck_finalized_and_pkg(validated_fin, pkg_types, builtin_names):
             raise M.Bad("STORAGE_CONFLICT")
         seen_fin.add(key)
         check_entry_storage_constraints(ve)
+    if design_header is not None:
+        check_design_storage_constraints(design_header["name"], design_header.get("description"))
     for t in pkg_types:
         check_entry_storage_constraints(t)
 
@@ -405,6 +484,8 @@ def db_roundtrip(inp):
                 b_names = {v["identifier"] for v in pkg["value_types"]} | {t["identifier"] for t in pkg["types"]}
                 for t in pkg["types"]:
                     check_entry_refs(t, b_names, set(), allow_unversioned_static=False)
+                for v in pkg["value_types"]:
+                    check_value_type_storage_constraints(v)
                 for t in pkg["types"]:
                     check_entry_storage_constraints(t)
                 conn = RT.open_db(DDL_PATH)
@@ -414,7 +495,7 @@ def db_roundtrip(inp):
             validated_fin = []
             if "finalized" in inp:
                 validated_fin = [validate_finalized_entry(e, require_upgrade_reason=False) for e in inp["finalized"]]
-            _precheck_finalized_and_pkg(validated_fin, pkg["types"], load_builtin_names())
+            _precheck_finalized_and_pkg(validated_fin, pkg["types"], load_builtin_names(), design_header=pkg["design"])
             conn = _open_with_builtin()
             for ve in validated_fin:
                 store_finalized_db(conn, ve)
@@ -438,9 +519,13 @@ def db_lookup(inp):
     conn = _open_with_builtin()
     for e in inp.get("finalized", []):
         ve = validate_finalized_entry(e, require_upgrade_reason=False)
+        check_entry_storage_constraints(ve)
         store_finalized_db(conn, ve)
     for dpkg in inp.get("designs", []):
         M.read(dpkg)
+        check_design_storage_constraints(dpkg["design"]["name"], dpkg["design"].get("description"))
+        for t in dpkg["types"]:
+            check_entry_storage_constraints(t)
         store_design_db(conn, dpkg)
     name_text = inp.get("name")
     if not isinstance(name_text, str):

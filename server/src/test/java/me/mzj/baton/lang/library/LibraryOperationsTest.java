@@ -111,6 +111,11 @@ class LibraryOperationsTest {
                 Arguments.of("{\"designs\":[{\"name\":\"甲\",\"types\":["
                         + draft.replace("def/core/text", "def/a/low@1") + "]}]}", "REFERENCE_UNRESOLVED"),
                 Arguments.of("{\"designs\":[{\"name\":\"甲\",\"types\":[" + duplicateField + "]}]}",
+                        "STORAGE_CONFLICT"),
+                Arguments.of("{\"designs\":[{\"name\":\"" + "设".repeat(129) + "\"}]}",
+                        "STORAGE_CONFLICT"),
+                Arguments.of("{\"designs\":[{\"name\":\"甲\",\"types\":["
+                        + draft.replace("\"name\":\"草\"", "\"name\":\"" + "草".repeat(129) + "\"") + "]}]}",
                         "STORAGE_CONFLICT")
         );
     }
@@ -258,12 +263,41 @@ class LibraryOperationsTest {
             LibraryStateSeeder.seed(ds, json("{\"designs\":[{\"name\":\"甲\",\"types\":[" + DRAFT_A.replace("\n", "")
                     + "]},{\"name\":\"乙\"}]}"));
             JsonNode before = LibraryStateExporter.read(ds);
-            CompositeTypeDef second = LibraryInputReader.readDraftEntry(DRAFT_A.replace("\n", ""));
-            // 绕过“一个类型只有一份草稿”的状态检查，直接写第二份：uk_type_version_unversioned 拦住并回滚整个事务
+            // 草稿引用了一个尚未登记的 def/a/unseen_dep（写入草稿时先插 type_def 再插 type_version）
+            String draftWithNewRef = DRAFT_A.replace("\n", "").replace("def/core/text", "def/a/unseen_dep");
+            CompositeTypeDef second = LibraryInputReader.readDraftEntry(draftWithNewRef);
+
+            // 1. 绕过前置状态检查直接走 DesignLibrary.insertNewDraft（连同同一事务里的旁路设计写入）：
+            //    撞上 uk_type_version_unversioned 时报 DRAFT_ALREADY_EXISTS，且同一事务内已插入的设计和 type_def 一并整体回滚
             assertThatThrownBy(() -> JdbcTransactions.write(ds, conn -> {
-                DraftTableOps.insertDraft(conn, "乙", 1, second, "9.15", List.of());
+                DraftTableOps.insertDesign(conn, "同事务旁路设计", null, me.mzj.baton.lang.db.DbCodes.DESIGN_OPEN);
+                DraftTableOps.DesignRecord yi = DraftTableOps.findDesign(conn, "乙").orElseThrow();
+                DesignLibrary.insertNewDraft(conn, yi, second);
                 return null;
-            })).isInstanceOf(DbAccessException.class);
+            })).isInstanceOf(LibraryException.class)
+                    .extracting(ex -> ((LibraryException) ex).code())
+                    .isEqualTo(LibraryErrorCode.DRAFT_ALREADY_EXISTS);
+            assertThat(LibraryStateExporter.read(ds)).isEqualTo(before);
+            int unseenTypeDefCount = JdbcTransactions.read(ds, conn -> {
+                try (var ps = conn.prepareStatement("SELECT COUNT(*) FROM type_def WHERE full_name = ?")) {
+                    ps.setString(1, "def/a/unseen_dep");
+                    try (var rs = ps.executeQuery()) {
+                        rs.next();
+                        return rs.getInt(1);
+                    }
+                }
+            });
+            assertThat(unseenTypeDefCount).isZero();
+
+            // 2. 绕过前置状态检查直接走 DesignLibrary.insertOpenDesign（连同同一事务里的旁路设计写入）：
+            //    撞上 uk_type_design_name 时报 DESIGN_NAME_EXISTS，且同事务前置写入一并整体回滚
+            assertThatThrownBy(() -> JdbcTransactions.write(ds, conn -> {
+                DraftTableOps.insertDesign(conn, "同事务旁路设计二", null, me.mzj.baton.lang.db.DbCodes.DESIGN_OPEN);
+                DesignLibrary.insertOpenDesign(conn, "甲", "并发重名设计");
+                return null;
+            })).isInstanceOf(LibraryException.class)
+                    .extracting(ex -> ((LibraryException) ex).code())
+                    .isEqualTo(LibraryErrorCode.DESIGN_NAME_EXISTS);
             assertThat(LibraryStateExporter.read(ds)).isEqualTo(before);
         }
     }

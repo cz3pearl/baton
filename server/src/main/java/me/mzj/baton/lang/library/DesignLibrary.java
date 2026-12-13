@@ -6,6 +6,7 @@ import me.mzj.baton.lang.check.StaticChecker;
 import me.mzj.baton.lang.check.TypeDependencies;
 import me.mzj.baton.lang.check.TypeDependencies.TypeUsage;
 import me.mzj.baton.lang.db.DbCodes;
+import me.mzj.baton.lang.db.DbConstraintClassifier;
 import me.mzj.baton.lang.db.DraftTableOps;
 import me.mzj.baton.lang.db.DraftTableOps.DesignRecord;
 import me.mzj.baton.lang.db.DraftTableOps.DraftRecord;
@@ -124,7 +125,23 @@ public final class DesignLibrary {
         if (DraftTableOps.findDesign(conn, name).isPresent()) {
             throw new LibraryException(LibraryErrorCode.DESIGN_NAME_EXISTS, "设计名称已存在: " + name);
         }
-        DraftTableOps.insertDesign(conn, name, description, DbCodes.DESIGN_OPEN);
+        return insertOpenDesign(conn, name, description);
+    }
+
+    /**
+     * 写入进行中设计行；并发撞上 {@code uk_type_design_name} 时按 {@code DESIGN_NAME_EXISTS} 兜底。
+     */
+    static DesignView insertOpenDesign(Connection conn, String name, String description) throws SQLException {
+        try {
+            DraftTableOps.insertDesign(conn, name, description, DbCodes.DESIGN_OPEN);
+        } catch (SQLException ex) {
+            if (DbConstraintClassifier.extractConstraintName(ex)
+                    .filter("uk_type_design_name"::equals)
+                    .isPresent()) {
+                throw new LibraryException(LibraryErrorCode.DESIGN_NAME_EXISTS, "设计名称已存在: " + name);
+            }
+            throw ex;
+        }
         return new DesignView(name, description, DesignView.STATUS_OPEN);
     }
 
@@ -522,11 +539,25 @@ public final class DesignLibrary {
         }
     }
 
-    private static DraftView insertNewDraft(Connection conn, DesignRecord record, CompositeTypeDef def)
+    /**
+     * 写入一份新草稿行；并发撞上 {@code uk_type_version_unversioned} 时按 {@code DRAFT_ALREADY_EXISTS} 兜底。
+     */
+    static DraftView insertNewDraft(Connection conn, DesignRecord record, CompositeTypeDef def)
             throws SQLException {
         String fullName = def.identifier().format();
         int seq = DraftTableOps.nextPackageSeq(conn, record.id());
-        long versionId = DraftTableOps.insertDraft(conn, record.name(), seq, def, languageVersion(), List.of());
+        long versionId;
+        try {
+            versionId = DraftTableOps.insertDraft(conn, record.name(), seq, def, languageVersion(), List.of());
+        } catch (SQLException ex) {
+            if (DbConstraintClassifier.extractConstraintName(ex)
+                    .filter("uk_type_version_unversioned"::equals)
+                    .isPresent()) {
+                throw new LibraryException(LibraryErrorCode.DRAFT_ALREADY_EXISTS,
+                        "该类型已有草稿: " + fullName);
+            }
+            throw ex;
+        }
         return new DraftView(record.name(), DraftTableOps.readDraft(conn, versionId, fullName));
     }
 

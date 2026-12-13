@@ -31,6 +31,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /**
@@ -65,6 +66,7 @@ public class MySqlTypeCatalogTest {
         String password = resolveConfig("baton.mysql.test.password", "BATON_MYSQL_TEST_PASSWORD", "");
 
         mysqlDataSource = new SimpleMySqlDataSource(url, username, password);
+        MySqlStrictModeChecker.verifyIfMySql(mysqlDataSource);
         try (Connection conn = mysqlDataSource.getConnection()) {
             try (Statement stmt = conn.createStatement();
                  ResultSet rs = stmt.executeQuery("SELECT VERSION()")) {
@@ -179,6 +181,19 @@ public class MySqlTypeCatalogTest {
         String summary = ConstraintReverseVerification.verifyAll(mysqlDataSource, "MySQL");
         assertThat(summary).contains("MySQL 反向约束核对全部通过");
         System.out.println("[MySqlTypeCatalogTest] " + summary);
+    }
+
+    @Test
+    void strictModeCheckerAcceptsStrictMySqlAndRejectsNonStrictSessionOnRealMySql() throws Exception {
+        MySqlStrictModeChecker.verifyIfMySql(mysqlDataSource);
+        try (Connection conn = mysqlDataSource.getConnection();
+             Statement stmt = conn.createStatement()) {
+            stmt.execute("SET SESSION sql_mode = 'NO_ENGINE_SUBSTITUTION'");
+            assertThatThrownBy(() -> MySqlStrictModeChecker.verifyIfMySql(conn))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("STRICT_TRANS_TABLES")
+                    .hasMessageContaining("STRICT_ALL_TABLES");
+        }
     }
 
     private static DbCapabilities.SandboxSession openCleanMySqlSession(boolean seedBuiltins) throws SQLException {

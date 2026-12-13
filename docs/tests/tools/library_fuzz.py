@@ -4,11 +4,16 @@
 用法：
   python3 docs/tests/tools/library_fuzz.py [--seed 20261211] [--scenarios 3000]
   python3 docs/tests/tools/library_fuzz.py --scenarios 35 --export-ops server/src/test/resources/lang/library-ops-replay.jsonl
+  python3 docs/tests/tools/library_fuzz.py --export-cascade-failed server/src/test/resources/lang/library-ops-replay-cascade-failed.jsonl
   python3 docs/tests/tools/library_fuzz.py --check server/src/test/resources/lang/library-ops-replay.jsonl
 
-导出模式（--export-ops）：在同一随机推演里，把全部九种类型库操作中
-返回 ok 的每一次调用，连同完整的前置 state 和参考实现的结果，写成紧凑的 JSON Lines（每行 {id, capability, input, expect}），
-供 Java 实现逐条回放（结果与操作后的库状态都要一致）。导出不检查关键路径是否都走到；默认输出与行为不变。
+导出模式：
+  - --export-ops：在同一随机推演里，把全部九种类型库操作中
+    返回 ok 的每一次调用，连同完整的前置 state 和参考实现的结果，写成紧凑的 JSON Lines（每行 {id, capability, input, expect}），
+    供 Java 实现逐条回放（结果与操作后的库状态都要一致）。导出小场景子集时不检查关键路径是否都走到。
+  - --export-cascade-failed：从默认 3000 个场景中挑出结果含“检查不通过”的全部定稿（library.finalize）与预演（library.preview）调用，
+    按 REPLAY-CF-0001 起编号单独导出为紧凑 JSON Lines；同时照常检查全部不变式与 8 条关键路径覆盖。
+  默认无导出参数时的输出与行为不变。
 核对模式（--check）：用参考实现重算回放文件里的每一条，结果与 expect 一致、后状态核对通过。
 
 固定随机种子，生成 3–8 个类型的小规模类型库（覆盖菱形依赖、跨层设计、直接写旧版本的草稿、
@@ -472,7 +477,7 @@ REPLAY_CAPABILITIES = (
 )
 
 
-def run_fuzz(seed=20261211, num_scenarios=3000, export_ops=None):
+def run_fuzz(seed=20261211, num_scenarios=3000, export_ops=None, export_cascade_failed=None):
     rng = random.Random(seed)
     stats = {
         "scenarios": num_scenarios,
@@ -511,6 +516,17 @@ def run_fuzz(seed=20261211, num_scenarios=3000, export_ops=None):
         if export_ops is not None and cap in REPLAY_CAPABILITIES and "ok" in res:
             export_ops.append(OrderedDict([
                 ("id", f"REPLAY-{len(export_ops) + 1:04d}"),
+                ("capability", cap),
+                ("input", copy.deepcopy(inp)),
+                ("expect", copy.deepcopy(res)),
+            ]))
+        if (export_cascade_failed is not None
+                and cap in ("library.preview", "library.finalize")
+                and "ok" in res
+                and res["ok"].get("finalized") is True
+                and any(item.get("result") == "检查不通过" for item in res["ok"].get("cascade", []))):
+            export_cascade_failed.append(OrderedDict([
+                ("id", f"REPLAY-CF-{len(export_cascade_failed) + 1:04d}"),
                 ("capability", cap),
                 ("input", copy.deepcopy(inp)),
                 ("expect", copy.deepcopy(res)),
@@ -925,6 +941,8 @@ def main():
     ap.add_argument("--seed", type=int, default=20261211)
     ap.add_argument("--scenarios", type=int, default=3000)
     ap.add_argument("--export-ops", metavar="FILE", help="导出全部九种类型库操作成功调用的回放文件（JSON Lines）")
+    ap.add_argument("--export-cascade-failed", metavar="FILE",
+                    help="导出结果含“检查不通过”的全部定稿与预演调用（JSON Lines）")
     ap.add_argument("--check", metavar="FILE", help="用参考实现核对回放文件")
     args = ap.parse_args()
 
@@ -939,8 +957,9 @@ def main():
         return
 
     export_ops = [] if args.export_ops else None
+    export_cf = [] if args.export_cascade_failed else None
     stats, path_counts, v3_sub_counts, violations = run_fuzz(
-        seed=args.seed, num_scenarios=args.scenarios, export_ops=export_ops)
+        seed=args.seed, num_scenarios=args.scenarios, export_ops=export_ops, export_cascade_failed=export_cf)
     print(
         f"随机推演：种子 {args.seed}，场景 {stats['scenarios']} 个，操作 {stats['ops']} 次，"
         f"定稿与预演 {stats['finalize_calls']} 组（定稿通过 {stats['finalized_true']}，未通过 {stats['finalized_false']}）"
@@ -981,6 +1000,18 @@ def main():
     if zero_paths or zero_sub:
         print(f"存在未走到的路径：{zero_paths + zero_sub}", file=sys.stderr)
         sys.exit(1)
+
+    if export_cf is not None:
+        with open(args.export_cascade_failed, "w", encoding="utf-8", newline="\n") as fh:
+            for rec in export_cf:
+                fh.write(json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n")
+        size = os.path.getsize(args.export_cascade_failed)
+        cf_counts = OrderedDict((c, 0) for c in ("library.preview", "library.finalize"))
+        for rec in export_cf:
+            cf_counts[rec["capability"]] += 1
+        print(f"导出检查不通过回放：{len(export_cf)} 条，{size} 字节 -> {args.export_cascade_failed}；"
+              + "，".join(f"{c} {n}" for c, n in cf_counts.items()))
+        return
 
     print("全部场景通过")
 

@@ -33,4 +33,36 @@ final class TableSqlSupport {
             ps.executeUpdate();
         }
     }
+
+    @FunctionalInterface
+    interface SqlAction<T> {
+        T run() throws SQLException;
+    }
+
+    @FunctionalInterface
+    interface SqlVoidAction {
+        void run() throws SQLException;
+    }
+
+    static <T> T translateStorageConflict(SqlAction<T> action) throws SQLException {
+        try {
+            return action.run();
+        } catch (SQLException ex) {
+            if (DbConstraintClassifier.isStorageConflict(ex)) {
+                throw new DbStorageException(
+                        DbStorageErrorCode.STORAGE_CONFLICT,
+                        "违反类型库内容约束或文字列宽上限: " + ex.getMessage(),
+                        ex
+                );
+            }
+            throw ex;
+        }
+    }
+
+    static void translateStorageConflictVoid(SqlVoidAction action) throws SQLException {
+        translateStorageConflict(() -> {
+            action.run();
+            return null;
+        });
+    }
 }

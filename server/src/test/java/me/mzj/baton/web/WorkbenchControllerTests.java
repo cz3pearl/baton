@@ -810,12 +810,30 @@ class WorkbenchControllerTests {
                 }
                 """;
 
+        String overlongLookupInput = """
+                {
+                  "name": "def/core/text",
+                  "designs": [
+                    {
+                      "format": "baton-types/2", "language_version": "9.15", "package": "设计",
+                      "design": { "name": "%s" },
+                      "types": [
+                        { "identifier": "def/l/over", "name": "超长设计里的草稿", "sentence": "{x}。", "fields": [
+                          { "identifier": "x", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "说明" }
+                        ]}
+                      ]
+                    }
+                  ]
+                }
+                """.formatted("设".repeat(129));
+
         for (String badLookupRaw : List.of(
                 "{\"name\": \"def/core/text\", \"design\": 123}",
                 "{\"name\": \"def/core/text\", \"designs\": \"not_array\"}",
                 "{\"name\": \"def/core/text\", \"finalized\": {}}",
                 dupDesignInput,
-                dupDraftInput
+                dupDraftInput,
+                overlongLookupInput
         )) {
             String respText = mockMvc.perform(post("/api/workbench/try")
                             .contentType(MediaType.APPLICATION_JSON)

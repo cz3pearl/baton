@@ -85,7 +85,7 @@ public final class LibraryCapabilities {
         Objects.requireNonNull(builder, "builder");
         Objects.requireNonNull(provider, "provider");
         register(builder, provider, CREATE_DESIGN, "新建设计", List.of(DRAFT_GROUP),
-                "见 docs/tests/README.md 三、6（{\"design\": {name, description?, status}}，或 FORMAT_* / DESIGN_NAME_RESERVED / DESIGN_NAME_EXISTS）");
+                "见 docs/tests/README.md 三、6（{\"design\": {name, description?, status}}，或 FORMAT_* / DESIGN_NAME_RESERVED / DESIGN_NAME_EXISTS / STORAGE_CONFLICT）");
         register(builder, provider, ABANDON_DESIGN, "放弃设计", List.of(DRAFT_GROUP),
                 "见 docs/tests/README.md 三、6（{design, status, deleted_drafts}，或 DESIGN_NOT_FOUND / DESIGN_NOT_OPEN）");
         register(builder, provider, CREATE_DRAFT, "新建草稿", List.of(DRAFT_GROUP),
@@ -95,7 +95,7 @@ public final class LibraryCapabilities {
         register(builder, provider, DELETE_DRAFT, "删除草稿", List.of(DRAFT_GROUP),
                 "见 docs/tests/README.md 三、6（{design, deleted}，或 TYPE_INVALID / TYPE_BUILTIN / DESIGN_* / DRAFT_NOT_FOUND）");
         register(builder, provider, FINALIZE, "定稿", List.of(FINAL_GROUP, CASCADE_GROUP),
-                "见 docs/tests/README.md 三、6（{finalized, versions, cascade, cascade_design?} 或 {finalized: false, errors}，或 DESIGN_NOT_FOUND / DESIGN_NOT_OPEN / DESIGN_EMPTY）");
+                "见 docs/tests/README.md 三、6（{finalized, versions, cascade, cascade_design?} 或 {finalized: false, errors}，或 DESIGN_NOT_FOUND / DESIGN_NOT_OPEN / DESIGN_EMPTY / STORAGE_CONFLICT）");
         register(builder, provider, PREVIEW, "预演", List.of(CASCADE_GROUP),
                 "见 docs/tests/README.md 三、6（与 library.finalize 相同，但不修改类型库状态）");
         register(builder, provider, DEPRECATE, "标为不再推荐", List.of(FINAL_GROUP),

@@ -58,24 +58,26 @@ public final class DraftTableOps {
             throws SQLException {
         Objects.requireNonNull(name, "name");
         Objects.requireNonNull(status, "status");
-        String sql = "INSERT INTO type_design (name, description, status, finalized_at) VALUES (?, ?, ?, ?)";
-        try (PreparedStatement ps = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
-            ps.setString(1, name);
-            TableSqlSupport.setNullableString(ps, 2, description);
-            ps.setString(3, status);
-            if (DbCodes.DESIGN_FINALIZED.equals(status)) {
-                ps.setTimestamp(4, TableSqlSupport.nowTimestamp());
-            } else {
-                ps.setNull(4, Types.TIMESTAMP);
-            }
-            ps.executeUpdate();
-            try (ResultSet keys = ps.getGeneratedKeys()) {
-                if (!keys.next()) {
-                    throw new SQLException("INSERT 未返回自增主键");
+        return TableSqlSupport.translateStorageConflict(() -> {
+            String sql = "INSERT INTO type_design (name, description, status, finalized_at) VALUES (?, ?, ?, ?)";
+            try (PreparedStatement ps = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+                ps.setString(1, name);
+                TableSqlSupport.setNullableString(ps, 2, description);
+                ps.setString(3, status);
+                if (DbCodes.DESIGN_FINALIZED.equals(status)) {
+                    ps.setTimestamp(4, TableSqlSupport.nowTimestamp());
+                } else {
+                    ps.setNull(4, Types.TIMESTAMP);
                 }
-                return keys.getLong(1);
+                ps.executeUpdate();
+                try (ResultSet keys = ps.getGeneratedKeys()) {
+                    if (!keys.next()) {
+                        throw new SQLException("INSERT 未返回自增主键");
+                    }
+                    return keys.getLong(1);
+                }
             }
-        }
+        });
     }
 
     /**
@@ -215,15 +217,17 @@ public final class DraftTableOps {
             CompositeTypeDef draft,
             String languageVersion
     ) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement(
-                "UPDATE type_version SET name = ?, description = ?, sentence = ?, language_version = ? WHERE id = ?")) {
-            ps.setString(1, draft.name());
-            TableSqlSupport.setNullableString(ps, 2, draft.description());
-            TableSqlSupport.setNullableString(ps, 3, draft.sentence());
-            ps.setString(4, languageVersion);
-            ps.setLong(5, versionId);
-            ps.executeUpdate();
-        }
+        TableSqlSupport.translateStorageConflictVoid(() -> {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE type_version SET name = ?, description = ?, sentence = ?, language_version = ? WHERE id = ?")) {
+                ps.setString(1, draft.name());
+                TableSqlSupport.setNullableString(ps, 2, draft.description());
+                TableSqlSupport.setNullableString(ps, 3, draft.sentence());
+                ps.setString(4, languageVersion);
+                ps.setLong(5, versionId);
+                ps.executeUpdate();
+            }
+        });
         deleteVersionChildren(conn, versionId);
         MappedRowBatch body = TypeLibraryRowMapper.mapDraftBody(draft, JdbcTypeCatalog.loadTypeDefNames(conn));
         JdbcTypeCatalog.insertWithFreshIndex(conn, body);

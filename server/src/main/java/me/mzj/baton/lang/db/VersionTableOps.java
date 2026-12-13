@@ -200,6 +200,15 @@ public final class VersionTableOps {
     ) throws SQLException {
         Objects.requireNonNull(lockedDef, "lockedDef");
         Objects.requireNonNull(targets, "targets");
+        TableSqlSupport.translateStorageConflictVoid(() -> doLockVersionReferences(conn, versionId, lockedDef, targets));
+    }
+
+    private static void doLockVersionReferences(
+            Connection conn,
+            long versionId,
+            CompositeTypeDef lockedDef,
+            Collection<LockedTarget> targets
+    ) throws SQLException {
 
         // 1. 参数与字段上的 DRAFT 引用改为 VERSION
         try (PreparedStatement psParam = conn.prepareStatement(

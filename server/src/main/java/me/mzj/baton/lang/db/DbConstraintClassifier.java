@@ -54,6 +54,19 @@ public final class DbConstraintClassifier {
             Pattern.CASE_INSENSITIVE
     );
 
+    // H2 文字列超长 (SQLState 22001, errorCode 22001): 开头固定格式 Value too long for column "<col> CHARACTER VARYING(<n>)"...
+    private static final Pattern H2_VALUE_TOO_LONG_PATTERN = Pattern.compile(
+            "\\AValue too long for column \"",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    // MySQL 文字列超长 (SQLState 22001, ER_DATA_TOO_LONG = 1406; 排除同样 SQLState=22001 但 errorCode=1264 的数值越界):
+    // 固定格式 Data truncation: Data too long for column '<col>' at row <n>
+    private static final Pattern MYSQL_DATA_TOO_LONG_PATTERN = Pattern.compile(
+            "\\AData truncation: Data too long for column '[^']+' at row \\d+\\s*\\z",
+            Pattern.CASE_INSENSITIVE
+    );
+
     private DbConstraintClassifier() {
     }
 
@@ -74,12 +87,47 @@ public final class DbConstraintClassifier {
     }
 
     /**
-     * 判断异常是否属于应报 {@code STORAGE_CONFLICT} 的 7 条定义内容约束冲突。
+     * 判断异常是否为数据库文字列超过列宽（H2 {@code 22001/22001}，MySQL {@code 22001/1406}）。
+     * 严格要求厂商错误码与固定消息结构同时匹配，不把数值越界（如 MySQL {@code 22001/1264}）等其他异常归入此类。
+     */
+    public static boolean isValueTooLong(SQLException ex) {
+        SQLException cur = ex;
+        while (cur != null) {
+            if (isSingleValueTooLong(cur)) {
+                return true;
+            }
+            cur = cur.getNextException();
+        }
+        return false;
+    }
+
+    /**
+     * 判断异常是否属于应报 {@code STORAGE_CONFLICT} 的 7 条定义内容约束冲突或文字列超过列宽。
      */
     public static boolean isStorageConflict(SQLException ex) {
-        return extractConstraintName(ex)
-                .filter(STORAGE_CONFLICT_CONSTRAINTS::contains)
-                .isPresent();
+        return isValueTooLong(ex)
+                || extractConstraintName(ex)
+                        .filter(STORAGE_CONFLICT_CONSTRAINTS::contains)
+                        .isPresent();
+    }
+
+    private static boolean isSingleValueTooLong(SQLException ex) {
+        String msg = ex.getMessage();
+        if (msg == null || msg.isEmpty()) {
+            return false;
+        }
+        String sqlState = ex.getSQLState();
+        int errorCode = ex.getErrorCode();
+        if (!"22001".equals(sqlState)) {
+            return false;
+        }
+        if (errorCode == 22001) {
+            return H2_VALUE_TOO_LONG_PATTERN.matcher(msg).find();
+        }
+        if (errorCode == 1406) {
+            return MYSQL_DATA_TOO_LONG_PATTERN.matcher(msg).find();
+        }
+        return false;
     }
 
     private static Optional<String> extractSingle(SQLException ex) {

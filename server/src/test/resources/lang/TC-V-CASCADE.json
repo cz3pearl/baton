@@ -25,7 +25,8 @@
         "正例.跨层设计：本设计刚定稿的上层在中间层升级后继续级联升级",
         "结果.跨层定稿中中间层受阻时本设计高层与菱形顶层记等待",
         "边界.causes只记实际发生替换的下层（未变下层不记入）",
-        "结果.检查不通过：替换版本后违反V6放入级联设计"
+        "结果.检查不通过：替换版本后违反V6放入级联设计",
+        "错误.级联替换版本号或拼出级联设计名后超过库表列宽（STORAGE_CONFLICT）"
       ]
     },
     {
@@ -36,7 +37,8 @@
         "正例.预演定稿与多层自动级联：结果与正式定稿一致且不写入",
         "正例.预演含检查不通过、已有草稿与等待：返回预期级联设计名与报错清单但不写入",
         "正例.预演本设计自身检查不通过：返回报错清单且不写入",
-        "错误.预演空设计、非进行中设计或不存在的设计"
+        "错误.预演空设计、非进行中设计或不存在的设计",
+        "错误.预演触发级联或锁定超过库表列宽（STORAGE_CONFLICT）"
       ]
     }
   ],
@@ -3728,6 +3730,366 @@
           ],
           "cascade_design": "级联：升旁支"
         }
+      }
+    },
+    {
+      "id": "TC-V-CASCADE-028",
+      "capability": "library.finalize",
+      "covers": [
+        "CASCADE/错误.级联替换版本号或拼出级联设计名后超过库表列宽（STORAGE_CONFLICT）"
+      ],
+      "title": "级联 3.4 将上层校验中的 @9 替换为 @10 后原文由 2000 变为 2001 字符超过列宽：报 STORAGE_CONFLICT 并整体回滚",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/low",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "项名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "第1版"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/low",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "项名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "第2版"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/low",
+              "version": 3,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "项名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "第3版"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/low",
+              "version": 4,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "项名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "第4版"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/low",
+              "version": 5,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "项名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "第5版"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/low",
+              "version": 6,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "项名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "第6版"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/low",
+              "version": 7,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "项名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "第7版"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/low",
+              "version": 8,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "项名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "第8版"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/low",
+              "version": 9,
+              "upgrade_reason": "自身修改",
+              "name": "底层",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "项名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "第9版"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/up",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "上层",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "项名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{x} 不属于 def/a/low@9 且 {x} 不等于 \"检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检检\""
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "升十版",
+              "types": [
+                {
+                  "identifier": "def/a/low",
+                  "name": "底层",
+                  "sentence": "{x}。",
+                  "fields": [
+                    {
+                      "identifier": "x",
+                      "name": "项名",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "第十版"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "升十版"
+      },
+      "expect": {
+        "error": "STORAGE_CONFLICT"
+      }
+    },
+    {
+      "id": "TC-V-CASCADE-029",
+      "capability": "library.finalize",
+      "covers": [
+        "CASCADE/错误.级联替换版本号或拼出级联设计名后超过库表列宽（STORAGE_CONFLICT）"
+      ],
+      "title": "触发设计名 126 字符（超过 125）且有级联检查不通过，拼出级联设计名 129 字符超过 type_design.name 列宽 128：报 STORAGE_CONFLICT 并整体回滚",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/low",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "数值初版"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/up",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "上",
+              "sentence": "{l}。",
+              "fields": [
+                {
+                  "identifier": "l",
+                  "name": "底",
+                  "quantity": "必填",
+                  "type": "def/a/low@1"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{l.v} 不高于 100"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触",
+              "types": [
+                {
+                  "identifier": "def/a/low",
+                  "name": "底",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "改文本触发上层S12"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触"
+      },
+      "expect": {
+        "error": "STORAGE_CONFLICT"
+      }
+    },
+    {
+      "id": "TC-V-CASCADE-030",
+      "capability": "library.preview",
+      "covers": [
+        "PREVIEW/错误.预演触发级联或锁定超过库表列宽（STORAGE_CONFLICT）"
+      ],
+      "title": "预演触发级联设计名超过 128 字符：与定稿一致报 STORAGE_CONFLICT 且类型库状态不变",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/low",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "数值初版"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/up",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "上",
+              "sentence": "{l}。",
+              "fields": [
+                {
+                  "identifier": "l",
+                  "name": "底",
+                  "quantity": "必填",
+                  "type": "def/a/low@1"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{l.v} 不高于 100"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触",
+              "types": [
+                {
+                  "identifier": "def/a/low",
+                  "name": "底",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "改文本触发上层S12"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触触"
+      },
+      "expect": {
+        "error": "STORAGE_CONFLICT"
       }
     }
   ]
