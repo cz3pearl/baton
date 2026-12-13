@@ -22,7 +22,8 @@
         "错误.放弃已定稿的设计",
         "错误.重复放弃已放弃的设计",
         "正例.放弃级联设计后原类型保持已定稿版本不变",
-        "错误.新建设计输入结构或键不合格式"
+        "错误.新建设计输入结构或键不合格式",
+        "边界.放弃含后向与自指引用字段草稿的设计"
       ]
     },
     {
@@ -56,7 +57,9 @@
         "错误.违反库表唯一或列表项数约束（STORAGE_CONFLICT）",
         "顺序.引用不存在先于库表约束冲突",
         "顺序.格式错误先于内置类型与设计状态检查",
-        "错误.草稿操作传入带版本号的静态类型名或结构键不合格式"
+        "错误.草稿操作传入带版本号的静态类型名或结构键不合格式",
+        "边界.保存含后向与自指引用字段的草稿",
+        "边界.删除含后向与自指引用字段的草稿"
       ]
     },
     {
@@ -2773,6 +2776,317 @@
       },
       "expect": {
         "error": "TYPE_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-V-DRAFT-065",
+      "capability": "library.save_draft",
+      "covers": [
+        "DRAFT/边界.保存含后向与自指引用字段的草稿"
+      ],
+      "title": "保存含后向与自指引用字段的草稿：用同样含后向、自指、指向参数的引用内容覆盖保存（改一个字段名称），引用目标原样还原",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "后向引用设计",
+              "types": [
+                {
+                  "identifier": "def/a/ref_holder",
+                  "name": "后向与自指引用",
+                  "params": [
+                    {
+                      "identifier": "cands",
+                      "name": "候选",
+                      "quantity": "列表",
+                      "type": "def/core/text"
+                    }
+                  ],
+                  "sentence": "{a}，{b}，{c}，{d}。",
+                  "fields": [
+                    {
+                      "identifier": "a",
+                      "name": "引用后置列表",
+                      "quantity": "必填",
+                      "ref_target": "b",
+                      "description": "指向排在后面的字段"
+                    },
+                    {
+                      "identifier": "b",
+                      "name": "列表",
+                      "quantity": "列表",
+                      "list_spec": {
+                        "min_items": 1
+                      },
+                      "type": "def/core/text",
+                      "description": "后置列表"
+                    },
+                    {
+                      "identifier": "c",
+                      "name": "自引用",
+                      "quantity": "可选",
+                      "ref_target": "c",
+                      "description": "指向本字段自己"
+                    },
+                    {
+                      "identifier": "d",
+                      "name": "引用参数",
+                      "quantity": "必填",
+                      "ref_target": "$cands",
+                      "description": "指向列表参数"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "后向引用设计",
+        "entry": {
+          "identifier": "def/a/ref_holder",
+          "name": "后向与自指引用",
+          "params": [
+            {
+              "identifier": "cands",
+              "name": "候选",
+              "quantity": "列表",
+              "type": "def/core/text"
+            }
+          ],
+          "sentence": "{a}，{b}，{c}，{d}。",
+          "fields": [
+            {
+              "identifier": "a",
+              "name": "引用后置列表",
+              "quantity": "必填",
+              "ref_target": "b",
+              "description": "指向排在后面的字段"
+            },
+            {
+              "identifier": "b",
+              "name": "列表项",
+              "quantity": "列表",
+              "list_spec": {
+                "min_items": 1
+              },
+              "type": "def/core/text",
+              "description": "后置列表"
+            },
+            {
+              "identifier": "c",
+              "name": "自引用",
+              "quantity": "可选",
+              "ref_target": "c",
+              "description": "指向本字段自己"
+            },
+            {
+              "identifier": "d",
+              "name": "引用参数",
+              "quantity": "必填",
+              "ref_target": "$cands",
+              "description": "指向列表参数"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "design": "后向引用设计",
+          "entry": {
+            "identifier": "def/a/ref_holder",
+            "name": "后向与自指引用",
+            "params": [
+              {
+                "identifier": "cands",
+                "name": "候选",
+                "quantity": "列表",
+                "type": "def/core/text"
+              }
+            ],
+            "sentence": "{a}，{b}，{c}，{d}。",
+            "fields": [
+              {
+                "identifier": "a",
+                "name": "引用后置列表",
+                "quantity": "必填",
+                "ref_target": "b",
+                "description": "指向排在后面的字段"
+              },
+              {
+                "identifier": "b",
+                "name": "列表项",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 1
+                },
+                "type": "def/core/text",
+                "description": "后置列表"
+              },
+              {
+                "identifier": "c",
+                "name": "自引用",
+                "quantity": "可选",
+                "ref_target": "c",
+                "description": "指向本字段自己"
+              },
+              {
+                "identifier": "d",
+                "name": "引用参数",
+                "quantity": "必填",
+                "ref_target": "$cands",
+                "description": "指向列表参数"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-V-DRAFT-066",
+      "capability": "library.delete_draft",
+      "covers": [
+        "DRAFT/边界.删除含后向与自指引用字段的草稿"
+      ],
+      "title": "删除含后向与自指引用字段的草稿：字段整批删除不被自引用外键阻止",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "后向引用设计",
+              "types": [
+                {
+                  "identifier": "def/a/ref_holder",
+                  "name": "后向与自指引用",
+                  "params": [
+                    {
+                      "identifier": "cands",
+                      "name": "候选",
+                      "quantity": "列表",
+                      "type": "def/core/text"
+                    }
+                  ],
+                  "sentence": "{a}，{b}，{c}，{d}。",
+                  "fields": [
+                    {
+                      "identifier": "a",
+                      "name": "引用后置列表",
+                      "quantity": "必填",
+                      "ref_target": "b",
+                      "description": "指向排在后面的字段"
+                    },
+                    {
+                      "identifier": "b",
+                      "name": "列表",
+                      "quantity": "列表",
+                      "list_spec": {
+                        "min_items": 1
+                      },
+                      "type": "def/core/text",
+                      "description": "后置列表"
+                    },
+                    {
+                      "identifier": "c",
+                      "name": "自引用",
+                      "quantity": "可选",
+                      "ref_target": "c",
+                      "description": "指向本字段自己"
+                    },
+                    {
+                      "identifier": "d",
+                      "name": "引用参数",
+                      "quantity": "必填",
+                      "ref_target": "$cands",
+                      "description": "指向列表参数"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "后向引用设计",
+        "identifier": "def/a/ref_holder"
+      },
+      "expect": {
+        "ok": {
+          "design": "后向引用设计",
+          "deleted": "def/a/ref_holder"
+        }
+      }
+    },
+    {
+      "id": "TC-V-DRAFT-067",
+      "capability": "library.abandon_design",
+      "covers": [
+        "DESIGN/边界.放弃含后向与自指引用字段草稿的设计"
+      ],
+      "title": "放弃含后向与自指引用字段草稿的设计：草稿连同字段整批删除，设计置为已放弃",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "后向引用设计",
+              "types": [
+                {
+                  "identifier": "def/a/ref_holder",
+                  "name": "后向与自指引用",
+                  "params": [
+                    {
+                      "identifier": "cands",
+                      "name": "候选",
+                      "quantity": "列表",
+                      "type": "def/core/text"
+                    }
+                  ],
+                  "sentence": "{a}，{b}，{c}，{d}。",
+                  "fields": [
+                    {
+                      "identifier": "a",
+                      "name": "引用后置列表",
+                      "quantity": "必填",
+                      "ref_target": "b",
+                      "description": "指向排在后面的字段"
+                    },
+                    {
+                      "identifier": "b",
+                      "name": "列表",
+                      "quantity": "列表",
+                      "list_spec": {
+                        "min_items": 1
+                      },
+                      "type": "def/core/text",
+                      "description": "后置列表"
+                    },
+                    {
+                      "identifier": "c",
+                      "name": "自引用",
+                      "quantity": "可选",
+                      "ref_target": "c",
+                      "description": "指向本字段自己"
+                    },
+                    {
+                      "identifier": "d",
+                      "name": "引用参数",
+                      "quantity": "必填",
+                      "ref_target": "$cands",
+                      "description": "指向列表参数"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "后向引用设计"
+      },
+      "expect": {
+        "ok": {
+          "design": "后向引用设计",
+          "status": "已放弃",
+          "deleted_drafts": [
+            "def/a/ref_holder"
+          ]
+        }
       }
     }
   ]
