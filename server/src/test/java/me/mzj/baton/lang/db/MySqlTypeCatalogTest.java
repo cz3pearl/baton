@@ -445,6 +445,216 @@ public class MySqlTypeCatalogTest {
         }
     }
 
+    @Test
+    void verifyDraftCreateAndSaveRollBackCleanlyAndCatchStorageConflictOnRealMySql() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        try (var ignored = openCleanMySqlSession(true)) {
+            String seedJson = """
+                    {
+                      "finalized": [
+                        {
+                          "identifier": "def/m/base",
+                          "version": 1,
+                          "upgrade_reason": "自身修改",
+                          "name": "底座",
+                          "sentence": "{v}。",
+                          "fields": [
+                            { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "值" }
+                          ]
+                        }
+                      ],
+                      "designs": [
+                        {
+                          "name": "MySQL核验设计",
+                          "status": "进行中",
+                          "types": [
+                            {
+                              "identifier": "def/m/draft_one",
+                              "name": "已有草稿",
+                              "sentence": "{v}。",
+                              "fields": [
+                                { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "原说明" }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                    """;
+            JsonNode before = LibraryStateSeeder.seed(mysqlDataSource, mapper.readTree(seedJson));
+            TypeLibraryService service = new TypeLibraryService(mysqlDataSource);
+
+            // 1) create from latest finalized
+            ObjectNode createBaseBody = service.verifyDraft(
+                    "{\"mode\":\"create\",\"design\":\"MySQL核验设计\",\"identifier\":\"def/m/base\"}"
+                            .getBytes(StandardCharsets.UTF_8));
+            assertThat(createBaseBody.has("saved_canonical_text")).isFalse();
+            assertThat(createBaseBody.path("check_result").path("passed").asBoolean()).isTrue();
+            assertThat(me.mzj.baton.lang.cases.JsonResultComparator.equalsStrict(
+                    before, LibraryStateExporter.read(mysqlDataSource))).isTrue();
+
+            // 2) create brand-new entry (verifying type_def auto-increment row rolls back too)
+            ObjectNode createNewBody = service.verifyDraft("""
+                    {
+                      "mode": "create",
+                      "design": "MySQL核验设计",
+                      "entry": {
+                        "identifier": "def/m/new_item",
+                        "name": "新项",
+                        "sentence": "{b}。",
+                        "fields": [
+                          { "identifier": "b", "name": "底座", "quantity": "必填", "type": "def/m/base@1" }
+                        ]
+                      }
+                    }
+                    """.getBytes(StandardCharsets.UTF_8));
+            assertThat(createNewBody.path("canonical_text").asText()).contains("def/m/new_item");
+            assertThat(me.mzj.baton.lang.cases.JsonResultComparator.equalsStrict(
+                    before, LibraryStateExporter.read(mysqlDataSource))).isTrue();
+
+            // 3) save existing draft
+            ObjectNode saveBody = service.verifyDraft("""
+                    {
+                      "mode": "save",
+                      "design": "MySQL核验设计",
+                      "entry": {
+                        "identifier": "def/m/draft_one",
+                        "name": "修改后草稿",
+                        "sentence": "{v}。",
+                        "fields": [
+                          { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "新说明" }
+                        ]
+                      }
+                    }
+                    """.getBytes(StandardCharsets.UTF_8));
+            assertThat(saveBody.path("saved_canonical_text").asText()).contains("已有草稿");
+            assertThat(saveBody.path("canonical_text").asText()).contains("修改后草稿");
+            assertThat(me.mzj.baton.lang.cases.JsonResultComparator.equalsStrict(
+                    before, LibraryStateExporter.read(mysqlDataSource))).isTrue();
+
+            // 4) MySQL 真实列宽超限触发 STORAGE_CONFLICT 并回滚
+            String over128 = "超".repeat(129);
+            String tooLongReq = "{\"mode\":\"save\",\"design\":\"MySQL核验设计\",\"entry\":{\"identifier\":\"def/m/draft_one\",\"name\":\""
+                    + over128 + "\",\"sentence\":\"{v}。\",\"fields\":[{\"identifier\":\"v\",\"name\":\"值\",\"quantity\":\"必填\",\"type\":\"def/core/text\"}]}}";
+            assertThatThrownBy(() -> service.verifyDraft(tooLongReq.getBytes(StandardCharsets.UTF_8)))
+                    .isInstanceOf(TypeLibraryApiException.class)
+                    .extracting(e -> ((TypeLibraryApiException) e).errorCode())
+                    .isEqualTo("STORAGE_CONFLICT");
+            assertThat(me.mzj.baton.lang.cases.JsonResultComparator.equalsStrict(
+                    before, LibraryStateExporter.read(mysqlDataSource))).isTrue();
+        }
+    }
+
+    @Test
+    void optimisticConcurrencyOnSaveDeleteAndAbandonWorksOnRealMySql() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        try (var ignored = openCleanMySqlSession(true)) {
+            String seedJson = """
+                    {
+                      "designs": [
+                        {
+                          "name": "MySQL防覆盖设计",
+                          "status": "进行中",
+                          "types": [
+                            {
+                              "identifier": "def/m/d1",
+                              "name": "草稿一",
+                              "sentence": "{v}。",
+                              "fields": [
+                                { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "一" }
+                              ]
+                            },
+                            {
+                              "identifier": "def/m/d2",
+                              "name": "草稿二",
+                              "sentence": "{v}。",
+                              "fields": [
+                                { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "二" }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                    """;
+            LibraryStateSeeder.seed(mysqlDataSource, mapper.readTree(seedJson));
+            TypeLibraryService service = new TypeLibraryService(mysqlDataSource);
+
+            String d1Base = service.getTypeDetail("def/m/d1", "draft").get("canonical_text").textValue();
+
+            // 1) 保存草稿：expected_text 一致 → 成功，读回 canonical_text 逐字相等；旧 expected_text → 409 DRAFT_CHANGED
+            ObjectNode newD1Entry = mapper.readValue("""
+                    {
+                      "identifier": "def/m/d1",
+                      "name": "草稿一改",
+                      "sentence": "{v}。",
+                      "fields": [
+                        { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "一改" }
+                      ]
+                    }
+                    """, ObjectNode.class);
+            String verifiedNewD1 = service.verifyDraft(mapper.writeValueAsBytes(
+                    mapper.createObjectNode()
+                            .put("mode", "save")
+                            .put("design", "MySQL防覆盖设计")
+                            .set("entry", newD1Entry)))
+                    .get("canonical_text").textValue();
+
+            ObjectNode okSave = mapper.createObjectNode();
+            okSave.put("design", "MySQL防覆盖设计");
+            okSave.set("entry", newD1Entry);
+            okSave.put("expected_text", d1Base);
+            service.saveDraft(mapper.writeValueAsBytes(okSave));
+
+            String readBackD1 = service.getTypeDetail("def/m/d1", "draft").get("canonical_text").textValue();
+            assertThat(readBackD1).isEqualTo(verifiedNewD1);
+
+            JsonNode afterSaveState = LibraryStateExporter.read(mysqlDataSource);
+            ObjectNode staleSave = okSave.deepCopy();
+            ((ObjectNode) staleSave.get("entry")).put("name", "试图覆盖");
+            assertThatThrownBy(() -> service.saveDraft(mapper.writeValueAsBytes(staleSave)))
+                    .isInstanceOf(TypeLibraryApiException.class)
+                    .extracting(e -> ((TypeLibraryApiException) e).errorCode())
+                    .isEqualTo("DRAFT_CHANGED");
+            assertThat(me.mzj.baton.lang.cases.JsonResultComparator.equalsStrict(
+                    afterSaveState, LibraryStateExporter.read(mysqlDataSource))).isTrue();
+
+            // 2) 删除草稿：旧 expected_text → 409 DRAFT_CHANGED；最新 readBackD1 → 200 成功
+            ObjectNode badDel = mapper.createObjectNode()
+                    .put("design", "MySQL防覆盖设计")
+                    .put("identifier", "def/m/d1")
+                    .put("expected_text", d1Base);
+            assertThatThrownBy(() -> service.deleteDraft(mapper.writeValueAsBytes(badDel)))
+                    .isInstanceOf(TypeLibraryApiException.class)
+                    .extracting(e -> ((TypeLibraryApiException) e).errorCode())
+                    .isEqualTo("DRAFT_CHANGED");
+            assertThat(me.mzj.baton.lang.cases.JsonResultComparator.equalsStrict(
+                    afterSaveState, LibraryStateExporter.read(mysqlDataSource))).isTrue();
+
+            ObjectNode okDel = mapper.createObjectNode()
+                    .put("design", "MySQL防覆盖设计")
+                    .put("identifier", "def/m/d1")
+                    .put("expected_text", readBackD1);
+            service.deleteDraft(mapper.writeValueAsBytes(okDel));
+
+            // 3) 放弃设计：旧草稿清单 ["def/m/d1", "def/m/d2"] → 409 DESIGN_CHANGED；当前 ["def/m/d2"] → 200 成功
+            JsonNode afterDelState = LibraryStateExporter.read(mysqlDataSource);
+            ObjectNode badAbandon = mapper.createObjectNode().put("design", "MySQL防覆盖设计");
+            badAbandon.putArray("expected_drafts").add("def/m/d1").add("def/m/d2");
+            assertThatThrownBy(() -> service.abandonDesign(mapper.writeValueAsBytes(badAbandon)))
+                    .isInstanceOf(TypeLibraryApiException.class)
+                    .extracting(e -> ((TypeLibraryApiException) e).errorCode())
+                    .isEqualTo("DESIGN_CHANGED");
+            assertThat(me.mzj.baton.lang.cases.JsonResultComparator.equalsStrict(
+                    afterDelState, LibraryStateExporter.read(mysqlDataSource))).isTrue();
+
+            ObjectNode okAbandon = mapper.createObjectNode().put("design", "MySQL防覆盖设计");
+            okAbandon.putArray("expected_drafts").add("def/m/d2");
+            ObjectNode abandonRes = service.abandonDesign(mapper.writeValueAsBytes(okAbandon));
+            assertThat(abandonRes.path("status").asText()).isEqualTo("已放弃");
+        }
+    }
+
     private static DbCapabilities.SandboxSession openCleanMySqlSession(boolean seedBuiltins) throws SQLException {
         try (Connection conn = mysqlDataSource.getConnection()) {
             TypeLibraryTestCleaner.clearAllTypeTables(conn);

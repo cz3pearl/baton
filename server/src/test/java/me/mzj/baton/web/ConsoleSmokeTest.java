@@ -38,6 +38,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 import javax.sql.DataSource;
 import me.mzj.baton.lang.cases.CaseFileReader;
 import me.mzj.baton.lang.cases.CaseGroupFile;
@@ -45,6 +47,10 @@ import me.mzj.baton.lang.cases.DefaultCapabilities;
 import me.mzj.baton.lang.db.JdbcTypeCatalog;
 import me.mzj.baton.lang.db.TypeLibraryTestCleaner;
 import me.mzj.baton.lang.model.BuiltinTypes;
+import me.mzj.baton.lang.model.CanonicalJsonPrinter;
+import me.mzj.baton.lang.model.LibraryInputReader;
+import me.mzj.baton.lang.model.ModelFormatException;
+import me.mzj.baton.lang.model.TypePackageReader;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
@@ -987,6 +993,603 @@ class ConsoleSmokeTest {
         }
     }
 
+    @Test
+    @Order(7)
+    @SuppressWarnings("unchecked")
+    void typeFormModelRoundtripsAllSampleAndTestCaseEntriesInBrowser() throws Exception {
+        Path repoRoot = findRepoRoot();
+        Path samplesDir = repoRoot.resolve("docs/design/types");
+        Path langCasesDir = repoRoot.resolve("server/src/test/resources/lang");
+
+        List<ObjectNode> sampleEntries = new ArrayList<>();
+        int samplesJsonCount = 0;
+        int goalJsonCount = 0;
+        for (String fn : List.of("samples.json", "goal.json")) {
+            JsonNode pkg = JSON.readTree(Files.readString(samplesDir.resolve(fn), StandardCharsets.UTF_8));
+            for (JsonNode t : pkg.get("types")) {
+                assertThat(isFormatValidDesignTypeEntry(t)).as(fn + " 条目应格式合法").isTrue();
+                sampleEntries.add((ObjectNode) t);
+                if ("samples.json".equals(fn)) {
+                    samplesJsonCount++;
+                } else {
+                    goalJsonCount++;
+                }
+            }
+        }
+
+        List<ObjectNode> caseDesignPkgEntries = new ArrayList<>();
+        List<ObjectNode> caseDraftOpEntries = new ArrayList<>();
+        List<Path> caseFiles;
+        try (Stream<Path> s = Files.list(langCasesDir)) {
+            caseFiles = s.filter(p -> p.getFileName().toString().startsWith("TC-")
+                            && p.getFileName().toString().endsWith(".json"))
+                    .sorted()
+                    .toList();
+        }
+        for (Path caseFile : caseFiles) {
+            String groupName = caseFile.getFileName().toString().replace(".json", "");
+            JsonNode root = JSON.readTree(Files.readString(caseFile, StandardCharsets.UTF_8));
+            for (JsonNode caseNode : root.get("cases")) {
+                JsonNode inp = caseNode.get("input");
+                collectValidDesignPackageEntries(inp, caseDesignPkgEntries);
+                if (groupName.startsWith("TC-V-") && inp != null && inp.isObject()) {
+                    JsonNode state = inp.get("state");
+                    if (state != null && state.isObject() && state.has("designs") && state.get("designs").isArray()) {
+                        for (JsonNode des : state.get("designs")) {
+                            if (des.isObject() && des.has("types") && des.get("types").isArray()) {
+                                for (JsonNode t : des.get("types")) {
+                                    if (isFormatValidDesignTypeEntry(t)) {
+                                        caseDraftOpEntries.add((ObjectNode) t);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (inp.has("entry") && isFormatValidDesignTypeEntry(inp.get("entry"))) {
+                        caseDraftOpEntries.add((ObjectNode) inp.get("entry"));
+                    }
+                }
+            }
+        }
+
+        List<ObjectNode> allCorpus = new ArrayList<>(
+                sampleEntries.size() + caseDesignPkgEntries.size() + caseDraftOpEntries.size());
+        allCorpus.addAll(sampleEntries);
+        allCorpus.addAll(caseDesignPkgEntries);
+        allCorpus.addAll(caseDraftOpEntries);
+
+        String baseUrl = "http://127.0.0.1:" + port;
+        try (BrowserContext context = browser.newContext();
+             Page page = context.newPage()) {
+            SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+            page.navigate(baseUrl + "/index.html");
+            tracker.waitForSettled();
+            tracker.assertHealthy();
+
+            String corpusJson = JSON.writeValueAsString(allCorpus);
+            Map<String, Object> report = (Map<String, Object>) page.evaluate("""
+                    (rawJson) => {
+                      const M = window.BatonTypeFormModel;
+                      if (!M) throw new Error('未加载 BatonTypeFormModel');
+                      const items = JSON.parse(rawJson);
+                      const failures = [];
+                      for (let i = 0; i < items.length; i++) {
+                        const orig = items[i];
+                        const st = M.entryToFormState(orig);
+                        const rt = M.formStateToEntry(st);
+                        if (!M.jsonEqualsStrict(orig, rt)) {
+                          failures.push('idx=' + i + ' (' + orig.identifier + ') JSON 值不一致');
+                          if (failures.length >= 5) break;
+                        }
+                      }
+                      // 额外核对非标准枚举值原样保留，以及未知键/条件键冲突被 analyzeCompatibility 拦截
+                      const nonStdEnum = {
+                        identifier: 'def/t/a',
+                        name: 'a',
+                        sentence: '{x}。',
+                        fields: [{ identifier: 'x', name: '甲', quantity: '必填', type: 'def/core/text' }],
+                        type_checks: [{ scope: '本身', form: '内置', content: 'static_rules' }]
+                      };
+                      const nonStdRt = M.formStateToEntry(M.entryToFormState(nonStdEnum));
+                      const enumPreserved = M.jsonEqualsStrict(nonStdEnum, nonStdRt);
+                      const unknownKeyRejected = !M.analyzeCompatibility({ ...nonStdEnum, extra_key: 1 }).compatible;
+                      const badListSpecRejected = !M.analyzeCompatibility({
+                        identifier: 'def/t/b',
+                        name: 'b',
+                        sentence: '{x}。',
+                        fields: [{
+                          identifier: 'x',
+                          name: '甲',
+                          quantity: '必填',
+                          list_spec: { min_items: 1 },
+                          type: 'def/core/text'
+                        }]
+                      }).compatible;
+                      return {
+                        total: items.length,
+                        failures,
+                        enumPreserved,
+                        unknownKeyRejected,
+                        badListSpecRejected
+                      };
+                    }
+                    """, corpusJson);
+
+            log.info("[2.9a 表单往返核对] 样例文件条目={} (samples.json={}, goal.json={}), 用例设计包条目={}, TC-V-*草稿条目={}, 合计={}, 失败={}",
+                    sampleEntries.size(),
+                    samplesJsonCount,
+                    goalJsonCount,
+                    caseDesignPkgEntries.size(),
+                    caseDraftOpEntries.size(),
+                    report.get("total"),
+                    ((List<?>) report.get("failures")).size());
+
+            assertThat(sampleEntries).hasSize(18);
+            assertThat(caseDesignPkgEntries).isNotEmpty();
+            assertThat(caseDraftOpEntries).isNotEmpty();
+            assertThat((List<String>) report.get("failures")).isEmpty();
+            assertThat(report.get("enumPreserved")).isEqualTo(true);
+            assertThat(report.get("unknownKeyRejected")).isEqualTo(true);
+            assertThat(report.get("badListSpecRejected")).isEqualTo(true);
+            tracker.assertHealthy();
+        }
+    }
+
+    @Test
+    @Order(8)
+    void typeLibraryDesignAndDraftEditorCoversBlocksB10ToB15AndConfirmationBasis() throws Exception {
+        verifyIsolatedH2SmokeGuard();
+        String baseUrl = "http://127.0.0.1:" + port;
+        HttpClient http = HttpClient.newHttpClient();
+
+        try {
+            // 1. 预置三态设计：
+            //    (a) 已定稿设计“语言样例集·构件样例”（samples.json）
+            //    (b) 已放弃设计“早期放弃演示设计”
+            //    (c) 进行中的系统级联设计“级联：底层改文本”（同时提供一个单参数已定稿类型 def/smoke_ed/tagged@1 供传参编辑测试）
+            Path samplesDir = findRepoRoot().resolve("docs/design/types");
+            importAndFinalizeDesignFileViaHttp(http, baseUrl, samplesDir.resolve("samples.json"));
+
+            httpPostJson200(http, baseUrl, "/api/type-library/designs", "{\"name\":\"早期放弃演示设计\",\"description\":\"将被放弃\"}");
+            httpPostJson200(http, baseUrl, "/api/type-library/designs/abandon", "{\"design\":\"早期放弃演示设计\"}");
+
+            httpPostJson200(http, baseUrl, "/api/type-library/designs", "{\"name\":\"级联底座初始化\"}");
+            httpPostJson200(http, baseUrl, "/api/type-library/drafts", """
+                    {
+                      "design": "级联底座初始化",
+                      "entry": {
+                        "identifier": "def/smoke_ed/low",
+                        "name": "底层项",
+                        "sentence": "{v}。",
+                        "fields": [
+                          { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/number", "description": "数" }
+                        ]
+                      }
+                    }
+                    """);
+            httpPostJson200(http, baseUrl, "/api/type-library/drafts", """
+                    {
+                      "design": "级联底座初始化",
+                      "entry": {
+                        "identifier": "def/smoke_ed/up",
+                        "name": "上层项",
+                        "sentence": "{sub}。",
+                        "fields": [
+                          {
+                            "identifier": "sub",
+                            "name": "底层引用",
+                            "quantity": "必填",
+                            "type": "def/smoke_ed/low",
+                            "field_checks": [
+                              { "scope": "本身", "form": "表达式", "content": "{sub.v} 等于 1" }
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                    """);
+            httpPostJson200(http, baseUrl, "/api/type-library/drafts", """
+                    {
+                      "design": "级联底座初始化",
+                      "entry": {
+                        "identifier": "def/smoke_ed/tagged",
+                        "name": "带单位数值",
+                        "params": [
+                          { "identifier": "unit", "name": "计量单位", "quantity": "必填", "type": "def/core/text" }
+                        ],
+                        "sentence": "{val}。",
+                        "fields": [
+                          {
+                            "identifier": "val",
+                            "name": "数值",
+                            "quantity": "必填",
+                            "type": "def/core/number",
+                            "description": "数值项",
+                            "field_checks": [
+                              { "scope": "本身", "form": "自然语言", "content": "{val} 按 {$unit} 计量" }
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                    """);
+            JsonNode baseFin = httpPostJson200(http, baseUrl, "/api/type-library/designs/finalize",
+                    "{\"design\":\"级联底座初始化\"}");
+            assertThat(baseFin.path("finalized").asBoolean()).isTrue();
+
+            httpPostJson200(http, baseUrl, "/api/type-library/designs", "{\"name\":\"底层改文本\"}");
+            httpPostJson200(http, baseUrl, "/api/type-library/drafts",
+                    "{\"design\":\"底层改文本\",\"identifier\":\"def/smoke_ed/low\"}");
+            httpPutJson200(http, baseUrl, "/api/type-library/drafts", """
+                    {
+                      "design": "底层改文本",
+                      "entry": {
+                        "identifier": "def/smoke_ed/low",
+                        "name": "底层项",
+                        "sentence": "{v}。",
+                        "fields": [
+                          { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "改为文本" }
+                        ]
+                      }
+                    }
+                    """);
+            JsonNode triggerFin = httpPostJson200(http, baseUrl, "/api/type-library/designs/finalize",
+                    "{\"design\":\"底层改文本\"}");
+            assertThat(triggerFin.path("finalized").asBoolean()).isTrue();
+            assertThat(triggerFin.path("cascade_design").asText()).isEqualTo("级联：底层改文本");
+
+            JsonNode apiDesignsBefore = httpGetJson200(http, baseUrl, "/api/type-library/designs");
+
+            try (BrowserContext context = browser.newContext();
+                 Page page = context.newPage()) {
+                SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+
+                // 拦截页面发出的三类破坏性写请求（保存草稿、删除草稿、放弃设计），核对依据字段
+                AtomicReference<JsonNode> lastSaveDraftReq = new AtomicReference<>();
+                AtomicReference<JsonNode> lastDeleteDraftReq = new AtomicReference<>();
+                AtomicReference<JsonNode> lastAbandonDesignReq = new AtomicReference<>();
+                page.onRequest(req -> {
+                    try {
+                        String url = req.url();
+                        String method = req.method();
+                        if ("PUT".equalsIgnoreCase(method) && url.endsWith("/api/type-library/drafts")) {
+                            lastSaveDraftReq.set(JSON.readTree(req.postData()));
+                        } else if ("POST".equalsIgnoreCase(method) && url.endsWith("/api/type-library/drafts/delete")) {
+                            lastDeleteDraftReq.set(JSON.readTree(req.postData()));
+                        } else if ("POST".equalsIgnoreCase(method) && url.endsWith("/api/type-library/designs/abandon")) {
+                            lastAbandonDesignReq.set(JSON.readTree(req.postData()));
+                        }
+                    } catch (Exception ex) {
+                        throw new RuntimeException("解析页面发出的请求体失败", ex);
+                    }
+                });
+
+                try {
+                    tracker.setContext("初始加载", "document");
+                    page.navigate(baseUrl + "/index.html");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
+
+                    // ==================== B10 设计列表与新建设计（G6） ====================
+                    tracker.setContext("类型库 / 子页签切换", "设计与草稿");
+                    clickAndRequireReaction(page, tracker, page.locator("header .tab-nav button[data-tab='type-library']"));
+                    clickAndRequireReaction(page, tracker,
+                            page.locator("#tab-type-library .subtab-nav button[data-tl-subtab='designs']"));
+                    assertThat(page.locator("#tl-subtab-designs").isVisible()).isTrue();
+                    assertThat(page.locator("#tl-designs-list-panel").isVisible()).isTrue();
+
+                    int expectedDesignCount = apiDesignsBefore.path("designs").size();
+                    assertThat(page.locator("#tl-designs-count").innerText())
+                            .contains("共 " + expectedDesignCount + " 个设计");
+
+                    // 三种状态（已定稿、已放弃、进行中）及“级联设计”单独标记
+                    assertThat(page.locator("#tl-designs-tbody tr[data-design-row='语言样例集·构件样例']").innerText())
+                            .contains("已定稿").contains("0");
+                    assertThat(page.locator("#tl-designs-tbody tr[data-design-row='早期放弃演示设计']").innerText())
+                            .contains("已放弃").contains("0");
+                    String cascadeRowText = page.locator("#tl-designs-tbody tr[data-design-row='级联：底层改文本']").innerText();
+                    assertThat(cascadeRowText)
+                            .contains("级联：底层改文本")
+                            .contains("级联设计")
+                            .contains("进行中")
+                            .contains("1");
+
+                    // 状态筛选核对
+                    page.locator("#tl-design-status-filter").selectOption("进行中");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
+                    assertThat(page.locator("#tl-designs-tbody tr").count()).isEqualTo(1);
+                    page.locator("#tl-design-status-filter").selectOption("");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
+                    assertThat(page.locator("#tl-designs-tbody tr").count()).isEqualTo(expectedDesignCount);
+
+                    // 打开级联设计工作台核对 B11 的级联标记与级联原因，再返回列表
+                    clickAndRequireReaction(page, tracker,
+                            page.locator("#tl-designs-tbody tr[data-design-row='级联：底层改文本'] button[data-action='open-design-row']"));
+                    assertThat(page.locator("#tl-ws-design-meta").innerText()).contains("级联设计");
+                    assertThat(page.locator("#tl-design-drafts-list").innerText())
+                            .contains("def/smoke_ed/up")
+                            .contains("级联草稿")
+                            .contains("def/smoke_ed/low@2");
+                    clickAndRequireReaction(page, tracker, page.locator("#btn-tl-back-to-designs"));
+
+                    // 新建设计 -> 自动进入单设计工作台（B10 -> B11）
+                    clickAndSettle(tracker, page.locator("#btn-tl-open-create-design"));
+                    assertThat(page.locator("#tl-create-design-modal").isVisible()).isTrue();
+                    page.locator("#tl-new-design-name").fill("编辑全流程设计");
+                    page.locator("#tl-new-design-desc").fill("2.9a 端到端冒烟设计");
+                    clickAndSettle(tracker, page.locator("#btn-tl-submit-create-design"));
+                    assertThat(page.locator("#tl-design-workspace-panel").isVisible()).isTrue();
+                    assertThat(page.locator("#tl-ws-design-name").innerText().trim()).isEqualTo("编辑全流程设计");
+                    assertThat(page.locator("#tl-ws-design-desc").innerText()).contains("2.9a 端到端冒烟设计");
+
+                    // ==================== B12 方式二：以已定稿类型最新版为底稿新建草稿（G7） ====================
+                    clickAndSettle(tracker, page.locator("#btn-tl-open-create-draft"));
+                    assertThat(page.locator("#tl-create-draft-modal").isVisible()).isTrue();
+                    clickAndSettle(tracker, page.locator("#btn-tl-create-kind-base"));
+                    page.locator("#tl-base-type-select").selectOption("def/sample/basic/person");
+                    assertThat(page.locator("#btn-tl-confirm-create-base-draft").isDisabled()).isTrue();
+
+                    clickAndSettle(tracker, page.locator("#btn-tl-verify-base-draft"));
+                    assertThat(page.locator("#tl-base-verify-result").isVisible()).isTrue();
+                    assertThat(page.locator("#tl-base-verify-check-box").innerText())
+                            .contains("静态检查：通过")
+                            .contains("不含定稿时才会发现的存储问题（如文字超过列宽）");
+                    assertThat(page.locator("#tl-base-verify-structured-box").innerText()).contains("人");
+                    assertThat(page.locator("#tl-base-verify-canonical-pre").textContent())
+                            .contains("\"identifier\": \"def/sample/basic/person\"");
+                    assertThat(page.locator("#btn-tl-confirm-create-base-draft").isDisabled()).isFalse();
+
+                    clickAndSettle(tracker, page.locator("#btn-tl-confirm-create-base-draft"));
+                    assertThat(page.locator("#tl-editor-save-toast").innerText())
+                            .contains("已以最新定稿版本建立底稿，并经服务端读回逐字核对一致");
+                    assertThat(page.locator("#tl-form-identifier").inputValue()).isEqualTo("def/sample/basic/person");
+                    assertThat((Boolean) page.locator("#tl-form-identifier").evaluate("el => el.readOnly")).isTrue();
+
+                    // ==================== B12 方式一：新建全新类型草稿（G7） ====================
+                    clickAndSettle(tracker, page.locator("#btn-tl-open-create-draft"));
+                    assertThat(page.locator("#tl-create-draft-modal").isVisible()).isTrue();
+                    clickAndSettle(tracker, page.locator("#btn-tl-start-blank-draft"));
+                    assertThat((Boolean) page.locator("#tl-form-identifier").evaluate("el => el.readOnly")).isFalse();
+                    assertThat(page.locator("#btn-tl-delete-draft").isVisible()).isFalse();
+
+                    page.locator("#tl-form-identifier").fill("def/sample/edit/team_card");
+                    page.locator("#tl-form-name").fill("小组卡片");
+                    page.locator("#tl-form-sentence").fill("负责人{lead}。");
+                    page.locator("input[data-field-prop='identifier'][data-field-idx='0']").fill("lead");
+                    page.locator("input[data-field-prop='name'][data-field-idx='0']").fill("负责人");
+                    page.locator("input[data-field-prop='type'][data-field-idx='0']").fill("def/sample/basic/person");
+
+                    // 未核验时确认按钮不可用
+                    assertThat(page.locator("#btn-tl-confirm-save-draft").isDisabled()).isTrue();
+                    clickAndRequireReaction(page, tracker, page.locator("#btn-tl-verify-draft"));
+                    assertThat(page.locator("#tl-draft-verify-panel").isVisible()).isTrue();
+                    assertThat(page.locator("#tl-verify-diff-box .tl-diff-add").count()).isGreaterThan(5);
+                    assertThat(page.locator("#tl-verify-check-box").innerText())
+                            .contains("静态检查：通过")
+                            .contains("不含定稿时才会发现的存储问题（如文字超过列宽）");
+                    assertThat(page.locator("#btn-tl-confirm-save-draft").isDisabled()).isFalse();
+                    assertThat(page.locator("#btn-tl-confirm-save-draft").innerText()).contains("确认新建草稿");
+
+                    clickAndRequireReaction(page, tracker, page.locator("#btn-tl-confirm-save-draft"));
+                    assertThat(page.locator("#tl-editor-save-toast").innerText())
+                            .contains("已保存并经服务端读回逐字核对一致");
+                    assertThat(page.locator("#tl-design-drafts-list button[data-draft-id]").count()).isEqualTo(2);
+
+                    // ==================== B13 & B14 典型结构化修改 + 未核验禁用/重核验启用 + 保存 expected_text 核对 ====================
+                    // 1) 添加参数 $dept
+                    clickAndRequireReaction(page, tracker, page.locator("#btn-tl-add-param"));
+                    page.locator("input[data-param-prop='identifier'][data-param-idx='0']").fill("dept");
+                    page.locator("input[data-param-prop='name'][data-param-idx='0']").fill("所属部门");
+                    page.locator("input[data-param-prop='type'][data-param-idx='0']").fill("def/core/text");
+
+                    // 2) 添加列表字段 tags（验证非列表时隐藏 list_spec，切为列表后显示 list_spec）及字段校验
+                    clickAndRequireReaction(page, tracker, page.locator("#btn-tl-add-field"));
+                    assertThat(page.locator("[data-list-spec-for='1']").isVisible()).isFalse();
+                    page.locator("input[data-field-prop='identifier'][data-field-idx='1']").fill("tags");
+                    page.locator("input[data-field-prop='name'][data-field-idx='1']").fill("标签");
+                    page.locator("select[data-field-prop='quantity'][data-field-idx='1']").selectOption("列表");
+                    assertThat(page.locator("[data-list-spec-for='1']").isVisible()).isTrue();
+                    page.locator("input[data-field-prop='minItemsText'][data-field-idx='1']").fill("1");
+                    page.locator("input[data-field-prop='maxItemsText'][data-field-idx='1']").fill("3");
+                    page.locator("input[data-field-prop='type'][data-field-idx='1']").fill("def/core/text");
+                    page.locator("textarea[data-field-prop='description'][data-field-idx='1']").fill("小组标签清单");
+                    clickAndRequireReaction(page, tracker,
+                            page.locator("button[data-form-action='add-field-check'][data-field-idx='1']"));
+                    page.locator("select[data-fcheck-prop='scope'][data-field-idx='1'][data-check-idx='0']").selectOption("每项");
+                    page.locator("select[data-fcheck-prop='form'][data-field-idx='1'][data-check-idx='0']").selectOption("表达式");
+                    page.locator("textarea[data-fcheck-prop='content'][data-field-idx='1'][data-check-idx='0']")
+                            .fill("{tags} 不等于 \"空\"");
+
+                    // 3) 添加带传参的可选字段 workload，并再增删一个临时字段检验增删字段
+                    clickAndRequireReaction(page, tracker, page.locator("#btn-tl-add-field"));
+                    page.locator("input[data-field-prop='identifier'][data-field-idx='2']").fill("workload");
+                    page.locator("input[data-field-prop='name'][data-field-idx='2']").fill("工作量");
+                    page.locator("select[data-field-prop='quantity'][data-field-idx='2']").selectOption("可选");
+                    page.locator("input[data-field-prop='type'][data-field-idx='2']").fill("def/smoke_ed/tagged@1");
+                    clickAndRequireReaction(page, tracker,
+                            page.locator("button[data-form-action='add-arg'][data-field-idx='2']"));
+                    page.locator("input[data-arg-prop='param'][data-field-idx='2'][data-arg-idx='0']").fill("unit");
+                    page.locator("input[data-arg-prop='value'][data-field-idx='2'][data-arg-idx='0']").fill("{$dept}");
+
+                    clickAndRequireReaction(page, tracker, page.locator("#btn-tl-add-field"));
+                    assertThat(page.locator(".tl-field-card").count()).isEqualTo(4);
+                    clickAndRequireReaction(page, tracker,
+                            page.locator("button[data-form-action='remove-field'][data-field-idx='3']"));
+                    assertThat(page.locator(".tl-field-card").count()).isEqualTo(3);
+
+                    // 4) 添加类型校验并更新定义句
+                    clickAndRequireReaction(page, tracker, page.locator("#btn-tl-add-type-check"));
+                    page.locator("select[data-tcheck-prop='form'][data-check-idx='0']").selectOption("自然语言");
+                    page.locator("textarea[data-tcheck-prop='content'][data-check-idx='0']")
+                            .fill("{lead}归属于{$dept}并管理{tags}");
+                    page.locator("#tl-form-sentence").fill("负责人{lead}，标签{tags}[，工作量{workload} | ，工作量待定]。");
+
+                    // 第一节第 3(b) 项断言：未核验改动时确认保存按钮不可用
+                    assertThat(page.locator("#btn-tl-confirm-save-draft").isDisabled()).isTrue();
+                    assertThat(page.locator("#tl-canonical-status").innerText()).contains("表单有未核验修改");
+
+                    // 点击核验 -> 确认保存按钮可用，B14 四项完整呈现
+                    clickAndRequireReaction(page, tracker, page.locator("#btn-tl-verify-draft"));
+                    assertThat(page.locator("#btn-tl-confirm-save-draft").isDisabled()).isFalse();
+                    assertThat(page.locator("#tl-verify-diff-box .tl-diff-del").count()).isGreaterThan(0);
+                    assertThat(page.locator("#tl-verify-diff-box .tl-diff-add").count()).isGreaterThan(0);
+                    assertThat(page.locator("#tl-verify-check-box").innerText())
+                            .contains("静态检查：通过")
+                            .contains("不含定稿时才会发现的存储问题（如文字超过列宽）");
+                    assertThat(page.locator("#tl-verify-structured-box").innerText())
+                            .contains("负责人{负责人}，标签{标签}[，工作量{工作量} | ，工作量待定]。")
+                            .contains("$dept")
+                            .contains("列表（至少 1 项，最多 3 项）")
+                            .contains("unit = {$dept}")
+                            .contains("类型校验1");
+
+                    // 第一节第 3(b) 项二次断言：核验后再做一次修改 -> 确认保存立即变回不可用；重新核验后恢复可用
+                    page.locator("#tl-form-description").fill("小组卡片完整修订描述");
+                    assertThat(page.locator("#btn-tl-confirm-save-draft").isDisabled()).isTrue();
+                    assertThat(page.locator("#tl-verify-stale-banner").isVisible()).isTrue();
+
+                    clickAndRequireReaction(page, tracker, page.locator("#btn-tl-verify-draft"));
+                    assertThat(page.locator("#btn-tl-confirm-save-draft").isDisabled()).isFalse();
+                    assertThat(page.locator("#tl-verify-stale-banner").isVisible()).isFalse();
+
+                    String displayedLoadedBaseForSave = page.locator("#tl-loaded-base-canonical-pre").textContent();
+                    String verifiedCanonicalBeforeSave = page.locator("#tl-verify-canonical-pre").textContent();
+                    assertThat(displayedLoadedBaseForSave).isNotBlank();
+                    assertThat(verifiedCanonicalBeforeSave).contains("\"description\": \"小组卡片完整修订描述\"");
+
+                    lastSaveDraftReq.set(null);
+                    clickAndRequireReaction(page, tracker, page.locator("#btn-tl-confirm-save-draft"));
+
+                    // 第一节第 3(a) 项断言（保存草稿）：拦截到的请求携带 expected_text 且等于页面当时展示的加载基线
+                    assertThat(lastSaveDraftReq.get()).as("PUT /drafts 请求必须被拦截到").isNotNull();
+                    assertThat(lastSaveDraftReq.get().has("expected_text")).isTrue();
+                    assertThat(lastSaveDraftReq.get().get("expected_text").textValue())
+                            .isEqualTo(displayedLoadedBaseForSave);
+
+                    // 核对保存后的服务端规范文本与预期一致
+                    JsonNode savedCardDetail = httpGetJson200(http, baseUrl,
+                            "/api/type-library/types/detail?name=" + urlEnc("def/sample/edit/team_card") + "&view=draft");
+                    assertThat(savedCardDetail.get("canonical_text").textValue()).isEqualTo(verifiedCanonicalBeforeSave);
+
+                    // ==================== B15 未保存修改离开提醒（切换草稿 & 切换顶层页签） ====================
+                    page.locator("#tl-form-name").fill("未保存临时名称");
+                    clickAndSettle(tracker,
+                            page.locator("#tl-design-drafts-list button[data-draft-id='def/sample/basic/person']"));
+                    assertThat(page.locator("#tl-unsaved-confirm-modal").isVisible()).isTrue();
+                    clickAndSettle(tracker, page.locator("#btn-tl-unsaved-stay"));
+                    assertThat(page.locator("#tl-unsaved-confirm-modal").isVisible()).isFalse();
+                    assertThat(page.locator("#tl-form-name").inputValue()).isEqualTo("未保存临时名称");
+
+                    clickAndSettle(tracker, page.locator("header .tab-nav button[data-tab='requirements']"));
+                    assertThat(page.locator("#tl-unsaved-confirm-modal").isVisible()).isTrue();
+                    clickAndSettle(tracker, page.locator("#btn-tl-unsaved-stay"));
+                    assertThat(page.locator("#tab-type-library").isVisible()).isTrue();
+
+                    clickAndSettle(tracker,
+                            page.locator("#tl-design-drafts-list button[data-draft-id='def/sample/basic/person']"));
+                    assertThat(page.locator("#tl-unsaved-confirm-modal").isVisible()).isTrue();
+                    clickAndSettle(tracker, page.locator("#btn-tl-unsaved-discard"));
+                    assertThat(page.locator("#tl-form-identifier").inputValue()).isEqualTo("def/sample/basic/person");
+
+                    // ==================== B15 删除草稿影响展示 + 第一节第 3(a) 项（删除携带 expected_text） ====================
+                    clickAndSettle(tracker, page.locator("#btn-tl-delete-draft"));
+                    assertThat(page.locator("#tl-delete-draft-modal").isVisible()).isTrue();
+                    assertThat(page.locator("#tl-delete-draft-dependents-box").innerText())
+                            .contains("def/sample/edit/team_card")
+                            .contains("编辑全流程设计");
+                    String displayedDeleteExpectedText = page.locator("#tl-delete-draft-expected-pre").textContent();
+                    assertThat(displayedDeleteExpectedText).contains("\"identifier\": \"def/sample/basic/person\"");
+
+                    lastDeleteDraftReq.set(null);
+                    clickAndSettle(tracker, page.locator("#btn-tl-confirm-delete-draft"));
+                    assertThat(lastDeleteDraftReq.get()).as("POST /drafts/delete 请求必须被拦截到").isNotNull();
+                    assertThat(lastDeleteDraftReq.get().has("expected_text")).isTrue();
+                    assertThat(lastDeleteDraftReq.get().get("expected_text").textValue())
+                            .isEqualTo(displayedDeleteExpectedText);
+                    assertThat(page.locator("#tl-design-drafts-list button[data-draft-id]").count()).isEqualTo(1);
+
+                    // ==================== B15 放弃设计影响展示 + 第一节第 3(a) 项（放弃携带 expected_drafts） ====================
+                    clickAndSettle(tracker, page.locator("#btn-tl-abandon-current-design"));
+                    assertThat(page.locator("#tl-abandon-design-modal").isVisible()).isTrue();
+                    List<String> displayedAbandonDrafts = page.locator("#tl-abandon-drafts-list .tl-abandon-draft-id")
+                            .allInnerTexts();
+                    assertThat(displayedAbandonDrafts).containsExactly("def/sample/edit/team_card");
+
+                    lastAbandonDesignReq.set(null);
+                    clickAndSettle(tracker, page.locator("#btn-tl-confirm-abandon-design"));
+                    assertThat(lastAbandonDesignReq.get()).as("POST /designs/abandon 请求必须被拦截到").isNotNull();
+                    assertThat(lastAbandonDesignReq.get().has("expected_drafts")).isTrue();
+                    List<String> sentExpectedDrafts = new ArrayList<>();
+                    for (JsonNode n : lastAbandonDesignReq.get().get("expected_drafts")) {
+                        sentExpectedDrafts.add(n.textValue());
+                    }
+                    assertThat(sentExpectedDrafts).isEqualTo(displayedAbandonDrafts);
+
+                    assertThat(page.locator("#tl-designs-list-panel").isVisible()).isTrue();
+                    assertThat(page.locator("#tl-designs-tbody tr[data-design-row='编辑全流程设计']").innerText())
+                            .contains("已放弃")
+                            .contains("0");
+
+                    tracker.assertHealthy();
+                } catch (Throwable t) {
+                    throw failWithScreenshot(page, tracker, "type-library-design-editor-flow", t);
+                }
+            }
+        } finally {
+            resetTypeTablesToBuiltinsOnly();
+        }
+    }
+
+    private static boolean isFormatValidDesignTypeEntry(JsonNode node) {
+        if (node == null || !node.isObject()) {
+            return false;
+        }
+        try {
+            LibraryInputReader.readDraftEntry(CanonicalJsonPrinter.printJsonNode(node));
+            return true;
+        } catch (ModelFormatException ex) {
+            return false;
+        }
+    }
+
+    private static void collectValidDesignPackageEntries(JsonNode node, List<ObjectNode> sink) {
+        if (node == null) {
+            return;
+        }
+        if (node.isObject()) {
+            if ("设计".equals(node.path("package").asText(null))
+                    && node.has("types")
+                    && node.get("types").isArray()) {
+                for (JsonNode t : node.get("types")) {
+                    if (isFormatValidDesignTypeEntry(t)) {
+                        sink.add((ObjectNode) t);
+                    }
+                }
+            } else {
+                for (Map.Entry<String, JsonNode> field : node.properties()) {
+                    String k = field.getKey();
+                    JsonNode v = field.getValue();
+                    if (("package".equals(k) || "text".equals(k)) && v.isTextual()) {
+                        try {
+                            TypePackageReader.parseStrictJson(v.textValue());
+                            collectValidDesignPackageEntries(JSON.readTree(v.textValue()), sink);
+                        } catch (Exception ignored) {
+                            // 非合法严格 JSON 的反例输入不收集
+                        }
+                    } else {
+                        collectValidDesignPackageEntries(v, sink);
+                    }
+                }
+            }
+        } else if (node.isArray()) {
+            for (JsonNode elem : node) {
+                collectValidDesignPackageEntries(elem, sink);
+            }
+        }
+    }
+
     private void verifyIsolatedH2SmokeGuard() throws Exception {
         try (Connection conn = dataSource.getConnection()) {
             DatabaseMetaData meta = conn.getMetaData();
@@ -1144,6 +1747,12 @@ class ConsoleSmokeTest {
 
         clearSmokeTargetMarker(page);
         return interactedCount;
+    }
+
+    private static void clickAndSettle(SmokeTracker tracker, Locator locator) {
+        locator.click();
+        tracker.waitForSettled();
+        tracker.assertHealthy();
     }
 
     private static void clickAndRequireReaction(Page page, SmokeTracker tracker, Locator locator) {
@@ -1522,12 +2131,14 @@ class ConsoleSmokeTest {
                     const key = b.getAttribute('data-tab')
                       || b.getAttribute('data-subtab')
                       || b.getAttribute('data-concept-subtab')
+                      || b.getAttribute('data-tl-subtab')
                       || (b.textContent || '').trim();
                     parts.push('nav:' + key + '=' + b.classList.contains('active'));
                   });
                   document.querySelectorAll(
                     '.tab-pane, .subtab-pane, #concept-subtab-list, #concept-subtab-tree, ' +
                     '#concept-list-panel, #concept-detail-panel, #tl-list-panel, #tl-detail-panel, ' +
+                    '#tl-designs-list-panel, #tl-design-workspace-panel, #tl-draft-verify-panel, ' +
                     '#tl-section-check, #global-alert, #call-result-box'
                   ).forEach(el => {
                     parts.push('vis:' + (el.id || el.className) + '=' + !el.classList.contains('hidden'));

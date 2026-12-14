@@ -4,6 +4,7 @@
     : "http://localhost:8080";
 
   let allTypes = [];
+  let activeSubtab = "types"; // "types" | "designs"
   let currentView = "list"; // "list" | "detail"
   let currentDetail = null;
   let currentVersionHistory = [];
@@ -174,8 +175,6 @@
   }
 
   function encodeDetailQuery(targetSpec) {
-    // targetSpec 格式:
-    // { name: "def/goal/effect" | "def/goal/effect@1" | "def/core/text", view?: "draft" }
     const params = new URLSearchParams();
     params.set("name", targetSpec.name);
     if (targetSpec.view) {
@@ -191,17 +190,20 @@
     return `<button type="button" class="link-jump-btn" data-action="jump-type" data-key="${esc(keyAttr)}" data-tl-name="${esc(jumpName)}"${viewAttr}><span class="mono">${esc(targetText)}</span>${suffixHtml}</button>`;
   }
 
-  function renderMemberTypeRefHtml(typeText, dependenciesMap) {
+  function renderMemberTypeRefHtml(typeText, dependenciesMap, allowJump) {
     if (!typeText) {
       return `<span class="muted-note">-</span>`;
     }
     if (typeText.startsWith("{") && typeText.endsWith("}")) {
       return `<code class="tl-dynamic-type">${esc(typeText)}</code> <span class="muted-note">（动态类型）</span>`;
     }
+    if (!allowJump) {
+      return `<code>${esc(typeText)}</code>`;
+    }
     if (typeText.startsWith("def/core/")) {
       return buildJumpButtonHtml(typeText, null, typeText, null);
     }
-    const dep = dependenciesMap.get(typeText);
+    const dep = dependenciesMap ? dependenciesMap.get(typeText) : null;
     if (!dep) {
       return `<code>${esc(typeText)}</code>`;
     }
@@ -213,6 +215,234 @@
     }
     const jumpView = dep.has_draft ? "draft" : null;
     return buildJumpButtonHtml(dep.target, dep.name || null, dep.identifier, jumpView);
+  }
+
+  function buildParamsBlockHtml(params, dependenciesMap, allowJump, tbodyIdAttr) {
+    const list = Array.isArray(params) ? params : [];
+    if (!list.length) {
+      return `<div class="concept-card-box muted-note">无依据参数</div>`;
+    }
+    const rowsHtml = list
+      .map(
+        (p, idx) => `
+          <tr>
+            <td class="mono">${idx + 1}</td>
+            <td>${esc(p.name)}</td>
+            <td class="mono">$${esc(p.identifier)}</td>
+            <td>${esc(p.quantity)}</td>
+            <td>${renderMemberTypeRefHtml(p.type, dependenciesMap, allowJump)}</td>
+          </tr>
+        `
+      )
+      .join("");
+    const idAttr = tbodyIdAttr ? ` id="${esc(tbodyIdAttr)}"` : "";
+    return `
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>名称</th>
+              <th>标识符</th>
+              <th>数量</th>
+              <th>类型</th>
+            </tr>
+          </thead>
+          <tbody${idAttr}>${rowsHtml}</tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  function buildFieldsBlockHtml(fields, dependenciesMap, allowJump, tbodyIdAttr) {
+    const list = Array.isArray(fields) ? fields : [];
+    const fieldRowsHtml = list
+      .map((f, idx) => {
+        let qtyText = esc(f.quantity);
+        if (f.quantity === "列表" && f.list_spec) {
+          const minItems = f.list_spec.min_items;
+          const maxPart =
+            f.list_spec.max_items !== undefined && f.list_spec.max_items !== null
+              ? `最多 ${esc(f.list_spec.max_items)} 项`
+              : "不限最多";
+          qtyText = `列表（至少 ${esc(minItems)} 项，${maxPart}）`;
+        }
+
+        let typeOrRefHtml;
+        if (f.ref_target) {
+          typeOrRefHtml = `<span>引用 <code>{${esc(f.ref_target)}}</code></span>`;
+        } else {
+          typeOrRefHtml = renderMemberTypeRefHtml(f.type, dependenciesMap, allowJump);
+        }
+
+        const args = Array.isArray(f.arguments) ? f.arguments : [];
+        const argsHtml = args.length
+          ? `<ul class="tl-compact-list">${args
+              .map((a) => `<li><code class="mono">${esc(a.param)} = ${esc(a.value)}</code></li>`)
+              .join("")}</ul>`
+          : `<span class="muted-note">-</span>`;
+
+        const descHtml = f.description ? esc(f.description) : `<span class="muted-note">-</span>`;
+
+        const fChecks = Array.isArray(f.field_checks) ? f.field_checks : [];
+        const fChecksHtml = fChecks.length
+          ? `<ul class="tl-compact-list">${fChecks
+              .map(
+                (fc, cIdx) =>
+                  `<li><span class="badge badge-off">字段校验${cIdx + 1} · ${esc(fc.scope)} · ${esc(fc.form)}</span> <code>${esc(fc.content)}</code></li>`
+              )
+              .join("")}</ul>`
+          : `<span class="muted-note">-</span>`;
+
+        return `
+          <tr>
+            <td class="mono">${idx + 1}</td>
+            <td>${esc(f.name)}</td>
+            <td class="mono">${esc(f.identifier)}</td>
+            <td>${qtyText}</td>
+            <td>${typeOrRefHtml}</td>
+            <td>${argsHtml}</td>
+            <td>${descHtml}</td>
+            <td>${fChecksHtml}</td>
+          </tr>
+        `;
+      })
+      .join("");
+    const idAttr = tbodyIdAttr ? ` id="${esc(tbodyIdAttr)}"` : "";
+    return `
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>名称</th>
+              <th>标识符</th>
+              <th>数量 / 列表规格</th>
+              <th>类型 / 引用目标</th>
+              <th>传参</th>
+              <th>描述</th>
+              <th>字段校验</th>
+            </tr>
+          </thead>
+          <tbody${idAttr}>${fieldRowsHtml}</tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  function buildTypeChecksBlockHtml(typeChecks, tbodyIdAttr) {
+    const list = Array.isArray(typeChecks) ? typeChecks : [];
+    if (!list.length) {
+      return `<div class="concept-card-box muted-note">无类型校验</div>`;
+    }
+    const tcRows = list
+      .map(
+        (tc, idx) => `
+          <tr>
+            <td class="mono">类型校验${idx + 1}</td>
+            <td><span class="badge badge-off">${esc(tc.form)}</span></td>
+            <td><code>${esc(tc.content)}</code></td>
+          </tr>
+        `
+      )
+      .join("");
+    const idAttr = tbodyIdAttr ? ` id="${esc(tbodyIdAttr)}"` : "";
+    return `
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>序号</th>
+              <th>写法</th>
+              <th>内容</th>
+            </tr>
+          </thead>
+          <tbody${idAttr}>${tcRows}</tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  /**
+   * 供 2.9a 保存前核验（B14）与底稿核验（B12）复用的 2.8 结构化定义视图（B4 定义句 + B5 依据参数 + B6 字段 + B7 类型校验）。
+   */
+  function buildStructuredDefinitionHtml(def, sentenceDisplay, sentenceDisplayError) {
+    const safeDef = def || {};
+    let sentenceBoxHtml;
+    if (sentenceDisplay !== undefined && sentenceDisplay !== null) {
+      sentenceBoxHtml = `<div class="concept-sentence-box">${esc(sentenceDisplay)}</div>`;
+    } else {
+      sentenceBoxHtml = `<div class="concept-sentence-box tl-sentence-error">无法按字段名显示（${esc(sentenceDisplayError || "定义句不合句法或含未知槽位")}）</div>`;
+    }
+    const descLine = safeDef.description
+      ? `<div class="item-sub">描述：${esc(safeDef.description)}</div>`
+      : `<div class="item-sub muted-note">描述：无描述</div>`;
+
+    return `
+      <div class="tl-reused-structured-view">
+        <div class="tl-reused-header">
+          <strong>${esc(safeDef.name || "-")}</strong>
+          <span class="req-code mono">${esc(safeDef.identifier || "-")}</span>
+          ${descLine}
+        </div>
+        <div class="concept-section">
+          <h4 class="concept-section-title">定义句</h4>
+          ${sentenceBoxHtml}
+          <div class="item-sub">原文：<code>${esc(safeDef.sentence || "")}</code></div>
+        </div>
+        <div class="concept-section">
+          <h4 class="concept-section-title">依据参数</h4>
+          ${buildParamsBlockHtml(safeDef.params, null, false, null)}
+        </div>
+        <div class="concept-section">
+          <h4 class="concept-section-title">字段</h4>
+          ${buildFieldsBlockHtml(safeDef.fields, null, false, null)}
+        </div>
+        <div class="concept-section">
+          <h4 class="concept-section-title">类型校验</h4>
+          ${buildTypeChecksBlockHtml(safeDef.type_checks, null)}
+        </div>
+      </div>
+    `;
+  }
+
+  /**
+   * 供 2.9a 保存前核验（B14）与底稿核验（B12）复用的 2.8 静态检查结果视图（B3 措辞与存储边界说明完全同源）。
+   */
+  function buildStaticCheckBoxHtml(cr) {
+    if (!cr) return "";
+    const ownErrors = Array.isArray(cr.errors) ? cr.errors : [];
+    const otherCount = Number(cr.other_draft_error_count || 0);
+    const totalIssues = ownErrors.length + otherCount;
+    const storageNote = "不含定稿时才会发现的存储问题（如文字超过列宽）";
+
+    if (cr.passed) {
+      return `
+        <div class="tl-check-box tl-check-ok">
+          <div class="tl-check-headline">静态检查：通过</div>
+          <div class="tl-check-storage-note">${esc(storageNote)}</div>
+        </div>
+      `;
+    }
+
+    const itemsHtml =
+      ownErrors.length > 0
+        ? ownErrors
+            .map(
+              (err) =>
+                `<li class="tl-check-error-item"><span class="badge badge-danger mono">${esc(err.rule)}</span> <code class="tl-check-error-at">${esc(err.at)}</code></li>`
+            )
+            .join("")
+        : `<li class="muted-note">本草稿自身无报错，问题位于同一设计的其他草稿中。</li>`;
+
+    return `
+      <div class="tl-check-box tl-check-fail">
+        <div class="tl-check-headline">静态检查：有 ${totalIssues} 处问题</div>
+        <div class="tl-check-storage-note">${esc(storageNote)}</div>
+        <div class="tl-check-breakdown">本草稿 ${ownErrors.length} 处问题；同一设计内其他草稿 ${otherCount} 处问题。</div>
+        <ul class="tl-check-errors-list">${itemsHtml}</ul>
+      </div>
+    `;
   }
 
   function renderDetailHeader(detail) {
@@ -364,150 +594,26 @@
     document.getElementById("tl-sentence-raw").textContent = def.sentence || "";
 
     // B5 依据参数
-    const paramsContainer = document.getElementById("tl-params-container");
-    const params = Array.isArray(def.params) ? def.params : [];
-    if (!params.length) {
-      paramsContainer.innerHTML = `<div class="concept-card-box muted-note">无依据参数</div>`;
-    } else {
-      const rowsHtml = params
-        .map(
-          (p, idx) => `
-            <tr>
-              <td class="mono">${idx + 1}</td>
-              <td>${esc(p.name)}</td>
-              <td class="mono">$${esc(p.identifier)}</td>
-              <td>${esc(p.quantity)}</td>
-              <td>${renderMemberTypeRefHtml(p.type, dependenciesMap)}</td>
-            </tr>
-          `
-        )
-        .join("");
-      paramsContainer.innerHTML = `
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>名称</th>
-                <th>标识符</th>
-                <th>数量</th>
-                <th>类型</th>
-              </tr>
-            </thead>
-            <tbody id="tl-params-tbody">${rowsHtml}</tbody>
-          </table>
-        </div>
-      `;
-    }
+    document.getElementById("tl-params-container").innerHTML = buildParamsBlockHtml(
+      def.params,
+      dependenciesMap,
+      true,
+      "tl-params-tbody"
+    );
 
     // B6 字段
-    const fieldsContainer = document.getElementById("tl-fields-container");
-    const fields = Array.isArray(def.fields) ? def.fields : [];
-    const fieldRowsHtml = fields
-      .map((f, idx) => {
-        let qtyText = esc(f.quantity);
-        if (f.quantity === "列表" && f.list_spec) {
-          const minItems = f.list_spec.min_items;
-          const maxPart =
-            f.list_spec.max_items !== undefined && f.list_spec.max_items !== null
-              ? `最多 ${esc(f.list_spec.max_items)} 项`
-              : "不限最多";
-          qtyText = `列表（至少 ${esc(minItems)} 项，${maxPart}）`;
-        }
-
-        let typeOrRefHtml;
-        if (f.ref_target) {
-          typeOrRefHtml = `<span>引用 <code>{${esc(f.ref_target)}}</code></span>`;
-        } else {
-          typeOrRefHtml = renderMemberTypeRefHtml(f.type, dependenciesMap);
-        }
-
-        const args = Array.isArray(f.arguments) ? f.arguments : [];
-        const argsHtml = args.length
-          ? `<ul class="tl-compact-list">${args
-              .map((a) => `<li><code class="mono">${esc(a.param)} = ${esc(a.value)}</code></li>`)
-              .join("")}</ul>`
-          : `<span class="muted-note">-</span>`;
-
-        const descHtml = f.description ? esc(f.description) : `<span class="muted-note">-</span>`;
-
-        const fChecks = Array.isArray(f.field_checks) ? f.field_checks : [];
-        const fChecksHtml = fChecks.length
-          ? `<ul class="tl-compact-list">${fChecks
-              .map(
-                (fc, cIdx) =>
-                  `<li><span class="badge badge-off">字段校验${cIdx + 1} · ${esc(fc.scope)} · ${esc(fc.form)}</span> <code>${esc(fc.content)}</code></li>`
-              )
-              .join("")}</ul>`
-          : `<span class="muted-note">-</span>`;
-
-        return `
-          <tr>
-            <td class="mono">${idx + 1}</td>
-            <td>${esc(f.name)}</td>
-            <td class="mono">${esc(f.identifier)}</td>
-            <td>${qtyText}</td>
-            <td>${typeOrRefHtml}</td>
-            <td>${argsHtml}</td>
-            <td>${descHtml}</td>
-            <td>${fChecksHtml}</td>
-          </tr>
-        `;
-      })
-      .join("");
-
-    fieldsContainer.innerHTML = `
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>#</th>
-              <th>名称</th>
-              <th>标识符</th>
-              <th>数量 / 列表规格</th>
-              <th>类型 / 引用目标</th>
-              <th>传参</th>
-              <th>描述</th>
-              <th>字段校验</th>
-            </tr>
-          </thead>
-          <tbody id="tl-fields-tbody">${fieldRowsHtml}</tbody>
-        </table>
-      </div>
-    `;
+    document.getElementById("tl-fields-container").innerHTML = buildFieldsBlockHtml(
+      def.fields,
+      dependenciesMap,
+      true,
+      "tl-fields-tbody"
+    );
 
     // B7 类型校验
-    const typeChecksContainer = document.getElementById("tl-type-checks-container");
-    const typeChecks = Array.isArray(def.type_checks) ? def.type_checks : [];
-    if (!typeChecks.length) {
-      typeChecksContainer.innerHTML = `<div class="concept-card-box muted-note">无类型校验</div>`;
-    } else {
-      const tcRows = typeChecks
-        .map(
-          (tc, idx) => `
-            <tr>
-              <td class="mono">类型校验${idx + 1}</td>
-              <td><span class="badge badge-off">${esc(tc.form)}</span></td>
-              <td><code>${esc(tc.content)}</code></td>
-            </tr>
-          `
-        )
-        .join("");
-      typeChecksContainer.innerHTML = `
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>序号</th>
-                <th>写法</th>
-                <th>内容</th>
-              </tr>
-            </thead>
-            <tbody id="tl-type-checks-tbody">${tcRows}</tbody>
-          </table>
-        </div>
-      `;
-    }
+    document.getElementById("tl-type-checks-container").innerHTML = buildTypeChecksBlockHtml(
+      def.type_checks,
+      "tl-type-checks-tbody"
+    );
   }
 
   function renderRelationsSection(detail) {
@@ -676,7 +782,67 @@
     showDetailPanel();
   }
 
+  function applySubtabSwitch(subtabName, updateHash) {
+    activeSubtab = subtabName === "designs" ? "designs" : "types";
+    document.querySelectorAll("#tab-type-library .subtab-nav button[data-tl-subtab]").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-tl-subtab") === activeSubtab);
+    });
+    const typesPane = document.getElementById("tl-subtab-types");
+    const designsPane = document.getElementById("tl-subtab-designs");
+    if (typesPane) {
+      typesPane.classList.toggle("hidden", activeSubtab !== "types");
+    }
+    if (designsPane) {
+      designsPane.classList.toggle("hidden", activeSubtab !== "designs");
+    }
+    if (updateHash) {
+      window.location.hash = activeSubtab === "designs" ? "type-library/designs" : "type-library";
+    }
+    showGlobalError("");
+    if (activeSubtab === "designs") {
+      if (window.BatonTypeLibraryDesigns && typeof window.BatonTypeLibraryDesigns.activate === "function") {
+        window.BatonTypeLibraryDesigns.activate();
+      }
+    } else {
+      loadTypeList().catch((err) => showGlobalError("加载类型库列表失败：" + err.message));
+    }
+  }
+
+  function requestSubtabSwitch(targetSubtab) {
+    const normalized = targetSubtab === "designs" ? "designs" : "types";
+    if (normalized === activeSubtab) {
+      return;
+    }
+    if (
+      activeSubtab === "designs" &&
+      window.BatonTypeLibraryDesigns &&
+      typeof window.BatonTypeLibraryDesigns.confirmBeforeLeave === "function"
+    ) {
+      window.BatonTypeLibraryDesigns.confirmBeforeLeave(() => applySubtabSwitch(normalized, true));
+      return;
+    }
+    applySubtabSwitch(normalized, true);
+  }
+
+  function confirmBeforeLeave(onProceed) {
+    if (
+      activeSubtab === "designs" &&
+      window.BatonTypeLibraryDesigns &&
+      typeof window.BatonTypeLibraryDesigns.confirmBeforeLeave === "function"
+    ) {
+      window.BatonTypeLibraryDesigns.confirmBeforeLeave(onProceed);
+      return;
+    }
+    if (typeof onProceed === "function") {
+      onProceed();
+    }
+  }
+
   function bindEvents() {
+    document.querySelectorAll("#tab-type-library .subtab-nav button[data-tl-subtab]").forEach((btn) => {
+      btn.addEventListener("click", () => requestSubtabSwitch(btn.getAttribute("data-tl-subtab")));
+    });
+
     const catEl = document.getElementById("tl-filter-category");
     const kwEl = document.getElementById("tl-filter-keyword");
     const resetBtn = document.getElementById("btn-tl-filter-reset");
@@ -747,6 +913,12 @@
   }
 
   async function refresh() {
+    if (activeSubtab === "designs") {
+      if (window.BatonTypeLibraryDesigns && typeof window.BatonTypeLibraryDesigns.refresh === "function") {
+        await window.BatonTypeLibraryDesigns.refresh();
+      }
+      return;
+    }
     await loadTypeList();
     if (currentView === "detail" && currentDetail) {
       const sel = currentDetail.selected || {};
@@ -760,15 +932,26 @@
     }
   }
 
-  function activate() {
+  function activate(subtabName) {
     showGlobalError("");
-    loadTypeList().catch((err) => showGlobalError("加载类型库列表失败：" + err.message));
+    if (subtabName === "designs") {
+      applySubtabSwitch("designs", false);
+      return;
+    }
+    if (subtabName === "types") {
+      applySubtabSwitch("types", false);
+      return;
+    }
+    applySubtabSwitch(activeSubtab, false);
   }
 
   bindEvents();
 
   window.BatonTypeLibrary = {
     activate,
-    refresh
+    refresh,
+    confirmBeforeLeave,
+    buildStructuredDefinitionHtml,
+    buildStaticCheckBoxHtml
   };
 })();

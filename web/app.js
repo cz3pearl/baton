@@ -174,9 +174,10 @@
     if (activeTab === "ai-models") {
       switchAiSubtab(subtabName || activeAiSubtab, true);
     } else if (activeTab === "type-library") {
-      window.location.hash = "type-library";
+      const tlSub = subtabName === "designs" ? "designs" : subtabName === "types" ? "types" : undefined;
+      window.location.hash = tlSub === "designs" ? "type-library/designs" : "type-library";
       if (window.BatonTypeLibrary && typeof window.BatonTypeLibrary.activate === "function") {
-        window.BatonTypeLibrary.activate();
+        window.BatonTypeLibrary.activate(tlSub);
       }
     } else if (activeTab === "concepts") {
       if (window.BatonConcepts && typeof window.BatonConcepts.activate === "function") {
@@ -655,7 +656,19 @@
   }
 
   document.querySelectorAll(".tab-btn").forEach((btn) => {
-    btn.addEventListener("click", () => switchTab(btn.getAttribute("data-tab")));
+    btn.addEventListener("click", () => {
+      const targetTab = btn.getAttribute("data-tab");
+      if (
+        activeTab === "type-library" &&
+        targetTab !== "type-library" &&
+        window.BatonTypeLibrary &&
+        typeof window.BatonTypeLibrary.confirmBeforeLeave === "function"
+      ) {
+        window.BatonTypeLibrary.confirmBeforeLeave(() => switchTab(targetTab));
+        return;
+      }
+      switchTab(targetTab);
+    });
   });
 
   document.querySelectorAll("#tab-ai-models .subtab-btn").forEach((btn) => {
@@ -960,8 +973,10 @@
     switchTab("ai-models", "providers");
   } else if (initialHash.startsWith("ai-models/")) {
     switchTab("ai-models", initialHash.slice("ai-models/".length));
-  } else if (initialHash === "type-library" || initialHash.startsWith("type-library/")) {
-    switchTab("type-library");
+  } else if (initialHash === "type-library") {
+    switchTab("type-library", "types");
+  } else if (initialHash.startsWith("type-library/")) {
+    switchTab("type-library", initialHash.slice("type-library/".length));
   } else if (initialHash === "concepts") {
     switchTab("concepts", "list");
   } else if (initialHash.startsWith("concepts/")) {

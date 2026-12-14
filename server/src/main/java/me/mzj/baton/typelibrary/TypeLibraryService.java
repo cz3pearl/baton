@@ -30,6 +30,11 @@ import me.mzj.baton.lang.model.ModelFormatException;
 import me.mzj.baton.lang.model.TypePackageWriter;
 import me.mzj.baton.typelibrary.TypeLibraryJsonFormatter.DesignDetail;
 import me.mzj.baton.typelibrary.TypeLibraryJsonFormatter.DesignSummary;
+import me.mzj.baton.typelibrary.TypeLibraryJsonFormatter.DraftVerifyView;
+import me.mzj.baton.typelibrary.TypeLibraryRequestParser.AbandonDesignRequest;
+import me.mzj.baton.typelibrary.TypeLibraryRequestParser.DeleteDraftRequest;
+import me.mzj.baton.typelibrary.TypeLibraryRequestParser.SaveDraftRequest;
+import me.mzj.baton.typelibrary.TypeLibraryRequestParser.VerifyDraftRequest;
 import org.springframework.stereotype.Service;
 
 import javax.sql.DataSource;
@@ -253,13 +258,28 @@ public class TypeLibraryService {
     }
 
     public ObjectNode abandonDesign(byte[] rawBody) {
-        LibraryInputReader.AbandonDesign in = translateBusinessErrors(() -> {
-            String json = TypeLibraryRequestParser.decodeStrictUtf8(rawBody);
-            TypeLibraryRequestParser.ensureObjectWithAllowedKeys(json, TypeLibraryRequestParser.DESIGN_ONLY_KEYS);
-            return LibraryInputReader.readAbandonDesign(json);
-        });
+        AbandonDesignRequest in = translateBusinessErrors(() ->
+                TypeLibraryRequestParser.readAbandonDesignRequest(rawBody));
         return withLibraryLockAndTranslate(() -> {
-            AbandonResult result = designLibrary.abandonDesign(in.design());
+            AbandonResult result;
+            if (in.expectedDrafts() == null) {
+                result = designLibrary.abandonDesign(in.design());
+            } else {
+                result = JdbcTransactions.write(dataSource, conn -> {
+                    DraftTableOps.DesignRecord rec = requireOpenDesignRow(conn, in.design());
+                    List<String> currentDrafts = DraftTableOps.listDrafts(conn, rec.id())
+                            .stream()
+                            .map(DraftTableOps.DraftRecord::fullName)
+                            .toList();
+                    if (!currentDrafts.equals(in.expectedDrafts())) {
+                        throw TypeLibraryErrorMapper.apiError(
+                                TypeLibraryApiErrorCode.DESIGN_CHANGED,
+                                "该设计内的草稿清单已变化，与确认时的内容不一致: " + rec.name()
+                        );
+                    }
+                    return DesignLibrary.abandonDesign(conn, in.design());
+                });
+            }
             return TypeLibraryJsonFormatter.formatAbandonDesign(result);
         });
     }
@@ -275,21 +295,101 @@ public class TypeLibraryService {
         });
     }
 
+    public ObjectNode verifyDraft(byte[] rawBody) {
+        VerifyDraftRequest in = translateBusinessErrors(() ->
+                TypeLibraryRequestParser.readVerifyDraftRequest(rawBody));
+        return withLibraryLockAndTranslate(() -> {
+            DraftVerifyView view = JdbcTransactions.executeAndRollback(dataSource, conn -> {
+                if (TypeLibraryRequestParser.VERIFY_MODE_SAVE.equals(in.mode())) {
+                    DraftTableOps.DesignRecord rec = requireOpenDesignRow(conn, in.design());
+                    DraftTableOps.DraftRecord existing = requireDraftRow(
+                            conn, rec, in.entry().identifier().format());
+                    String savedCanonical = TypePackageWriter.writeTypeEntry(
+                            DraftTableOps.readDraft(conn, existing.versionId(), existing.fullName()));
+                    DraftView savedView = DesignLibrary.saveDraft(conn, in.design(), in.entry());
+                    TypeLibraryInspector.TypeDetailView detail = TypeLibraryInspector.inspectTypeDetail(
+                            conn, TypeRef.parse(savedView.entry().identifier().format()), true);
+                    return new DraftVerifyView(
+                            in.mode(),
+                            savedView.design(),
+                            savedView.entry(),
+                            TypePackageWriter.writeTypeEntry(savedView.entry()),
+                            savedCanonical,
+                            detail.sentenceDisplay(),
+                            detail.sentenceDisplayError(),
+                            detail.checkResult()
+                    );
+                }
+                DraftView createdView = in.identifier() != null
+                        ? DesignLibrary.createDraftFromLatest(conn, in.design(), in.identifier())
+                        : DesignLibrary.createDraftFromEntry(conn, in.design(), in.entry());
+                TypeLibraryInspector.TypeDetailView detail = TypeLibraryInspector.inspectTypeDetail(
+                        conn, TypeRef.parse(createdView.entry().identifier().format()), true);
+                return new DraftVerifyView(
+                        in.mode(),
+                        createdView.design(),
+                        createdView.entry(),
+                        TypePackageWriter.writeTypeEntry(createdView.entry()),
+                        null,
+                        detail.sentenceDisplay(),
+                        detail.sentenceDisplayError(),
+                        detail.checkResult()
+                );
+            });
+            return TypeLibraryJsonFormatter.formatDraftVerify(view);
+        });
+    }
+
     public ObjectNode saveDraft(byte[] rawBody) {
-        LibraryInputReader.SaveDraft in = translateBusinessErrors(() ->
-                LibraryInputReader.readSaveDraft(TypeLibraryRequestParser.decodeStrictUtf8(rawBody)));
-        return withLibraryLockAndTranslate(() ->
-                TypeLibraryJsonFormatter.formatDraftResult(designLibrary.saveDraft(in.design(), in.entry())));
+        SaveDraftRequest in = translateBusinessErrors(() ->
+                TypeLibraryRequestParser.readSaveDraftRequest(rawBody));
+        return withLibraryLockAndTranslate(() -> {
+            DraftView view;
+            if (in.expectedText() == null) {
+                view = designLibrary.saveDraft(in.design(), in.entry());
+            } else {
+                view = JdbcTransactions.write(dataSource, conn -> {
+                    DraftTableOps.DesignRecord rec = requireOpenDesignRow(conn, in.design());
+                    DraftTableOps.DraftRecord draft = requireDraftRow(
+                            conn, rec, in.entry().identifier().format());
+                    String currentText = TypePackageWriter.writeTypeEntry(
+                            DraftTableOps.readDraft(conn, draft.versionId(), draft.fullName()));
+                    if (!currentText.equals(in.expectedText())) {
+                        throw TypeLibraryErrorMapper.apiError(
+                                TypeLibraryApiErrorCode.DRAFT_CHANGED,
+                                "该草稿已被修改，与加载时的已保存内容不一致: " + draft.fullName()
+                        );
+                    }
+                    return DesignLibrary.saveDraft(conn, in.design(), in.entry());
+                });
+            }
+            return TypeLibraryJsonFormatter.formatDraftResult(view);
+        });
     }
 
     public ObjectNode deleteDraft(byte[] rawBody) {
-        LibraryInputReader.DeleteDraft in = translateBusinessErrors(() -> {
-            String json = TypeLibraryRequestParser.decodeStrictUtf8(rawBody);
-            TypeLibraryRequestParser.ensureObjectWithAllowedKeys(json, TypeLibraryRequestParser.DELETE_DRAFT_KEYS);
-            return LibraryInputReader.readDeleteDraft(json);
-        });
+        DeleteDraftRequest in = translateBusinessErrors(() ->
+                TypeLibraryRequestParser.readDeleteDraftRequest(rawBody));
         return withLibraryLockAndTranslate(() -> {
-            String deleted = designLibrary.deleteDraft(in.design(), in.identifier());
+            String deleted;
+            if (in.expectedText() == null) {
+                deleted = designLibrary.deleteDraft(in.design(), in.identifier());
+            } else {
+                deleted = JdbcTransactions.write(dataSource, conn -> {
+                    DraftTableOps.DesignRecord rec = requireOpenDesignRow(conn, in.design());
+                    DraftTableOps.DraftRecord draft = requireDraftRow(
+                            conn, rec, in.identifier().name());
+                    String currentText = TypePackageWriter.writeTypeEntry(
+                            DraftTableOps.readDraft(conn, draft.versionId(), draft.fullName()));
+                    if (!currentText.equals(in.expectedText())) {
+                        throw TypeLibraryErrorMapper.apiError(
+                                TypeLibraryApiErrorCode.DRAFT_CHANGED,
+                                "该草稿已被修改，与确认删除时的内容不一致: " + draft.fullName()
+                        );
+                    }
+                    return DesignLibrary.deleteDraft(conn, in.design(), in.identifier());
+                });
+            }
             return TypeLibraryJsonFormatter.formatDeleteDraft(in.design(), deleted);
         });
     }
@@ -408,6 +508,37 @@ public class TypeLibraryService {
             );
         }
         return st;
+    }
+
+    private static DraftTableOps.DesignRecord requireOpenDesignRow(Connection conn, String design)
+            throws SQLException {
+        if (design == null || design.isEmpty()) {
+            throw new LibraryException(LibraryErrorCode.DESIGN_NOT_FOUND, "未找到指定的设计");
+        }
+        Optional<DraftTableOps.DesignRecord> found = DraftTableOps.findDesign(conn, design);
+        if (found.isEmpty()) {
+            throw new LibraryException(LibraryErrorCode.DESIGN_NOT_FOUND, "未找到设计: " + design);
+        }
+        DraftTableOps.DesignRecord rec = found.get();
+        if (!DbCodes.DESIGN_OPEN.equals(rec.status())) {
+            throw new LibraryException(LibraryErrorCode.DESIGN_NOT_OPEN, "目标设计不是进行中状态: " + design);
+        }
+        return rec;
+    }
+
+    private static DraftTableOps.DraftRecord requireDraftRow(
+            Connection conn,
+            DraftTableOps.DesignRecord design,
+            String fullName
+    ) throws SQLException {
+        Optional<DraftTableOps.DraftRecord> draft = DraftTableOps.findDraft(conn, design.id(), fullName);
+        if (draft.isEmpty()) {
+            throw new LibraryException(
+                    LibraryErrorCode.DRAFT_NOT_FOUND,
+                    "设计“" + design.name() + "”中没有该类型的草稿: " + fullName
+            );
+        }
+        return draft.get();
     }
 
     private static List<StaticTypeRef> readVersionCauses(Connection conn, long versionId) throws SQLException {

@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import me.mzj.baton.lang.cases.JsonResultComparator;
 import me.mzj.baton.lang.lex.StaticTypeRef;
 import me.mzj.baton.lang.model.BuiltinTypes;
+import me.mzj.baton.lang.model.CanonicalJsonPrinter;
 import me.mzj.baton.lang.model.CompositeTypeDef;
 import me.mzj.baton.lang.model.TypePackage;
 import me.mzj.baton.lang.model.TypePackageWriter;
@@ -544,6 +545,9 @@ public final class TypeLibraryReadCrossVerifier {
 
         ObjectNode expectedDef = stripFinalizedAuditFields(rawAfterEntry);
         expected.set("definition", expectedDef);
+        if (expectDraftSelected) {
+            expected.put("canonical_text", CanonicalJsonPrinter.printJsonNode(expectedDef));
+        }
 
         Map<String, String> fieldNames = new LinkedHashMap<>();
         for (JsonNode f : expectedDef.get("fields")) {

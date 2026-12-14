@@ -61,6 +61,11 @@ public final class TypeLibraryErrorMapper {
         return new TypeLibraryApiException(code.name(), statusOf(code), resolveMessage(message, defaultMessage(code)));
     }
 
+    public static TypeLibraryApiException apiError(TypeLibraryApiErrorCode code, String message) {
+        Objects.requireNonNull(code, "code");
+        return new TypeLibraryApiException(code.name(), statusOf(code), resolveMessage(message, defaultMessage(code)));
+    }
+
     public static HttpStatus statusOf(ModelErrorCode code) {
         return switch (code) {
             case FORMAT_UNSUPPORTED,
@@ -99,6 +104,13 @@ public final class TypeLibraryErrorMapper {
         };
     }
 
+    public static HttpStatus statusOf(TypeLibraryApiErrorCode code) {
+        return switch (code) {
+            case DRAFT_CHANGED,
+                 DESIGN_CHANGED -> HttpStatus.CONFLICT;
+        };
+    }
+
     /**
      * 按字符串错误码反查期望的 HTTP 状态码（供接口测试核对所有业务报错的状态码）。
      */
@@ -115,6 +127,11 @@ public final class TypeLibraryErrorMapper {
             }
         }
         for (DbStorageErrorCode c : DbStorageErrorCode.values()) {
+            if (c.name().equals(errorCode)) {
+                return statusOf(c);
+            }
+        }
+        for (TypeLibraryApiErrorCode c : TypeLibraryApiErrorCode.values()) {
             if (c.name().equals(errorCode)) {
                 return statusOf(c);
             }
@@ -161,6 +178,13 @@ public final class TypeLibraryErrorMapper {
         return switch (code) {
             case REFERENCE_UNRESOLVED -> "定义中存在无法解析的引用";
             case STORAGE_CONFLICT -> "违反类型库约束或文字列宽限制";
+        };
+    }
+
+    private static String defaultMessage(TypeLibraryApiErrorCode code) {
+        return switch (code) {
+            case DRAFT_CHANGED -> "该草稿已被修改，与确认时的内容不一致";
+            case DESIGN_CHANGED -> "该设计内的草稿清单已变化，与确认时的内容不一致";
         };
     }
 }

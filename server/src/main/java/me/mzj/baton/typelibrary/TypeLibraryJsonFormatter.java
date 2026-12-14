@@ -29,6 +29,7 @@ import me.mzj.baton.lang.library.state.LibraryStateExporter;
 import me.mzj.baton.lang.model.CatalogEntry;
 import me.mzj.baton.lang.model.CompositeTypeDef;
 import me.mzj.baton.lang.model.FinalizedEntryReader.FinalizedEntrySpec;
+import me.mzj.baton.lang.model.TypePackageWriter;
 import me.mzj.baton.lang.model.ValueTypeEntry;
 
 import java.util.List;
@@ -51,6 +52,18 @@ final class TypeLibraryJsonFormatter {
             String statusLabel,
             List<CompositeTypeDef> drafts,
             Map<String, List<StaticTypeRef>> cascadeCauses
+    ) {
+    }
+
+    record DraftVerifyView(
+            String mode,
+            String design,
+            CompositeTypeDef entry,
+            String canonicalText,
+            String savedCanonicalText,
+            String sentenceDisplay,
+            String sentenceDisplayError,
+            DraftCheckResult checkResult
     ) {
     }
 
@@ -181,8 +194,12 @@ final class TypeLibraryJsonFormatter {
                 }
                 out.set("definition", defNode);
             }
-            case DetailDefinition.Composite comp ->
-                    out.set("definition", LibraryStateExporter.entryJson(comp.compositeType()));
+            case DetailDefinition.Composite comp -> {
+                out.set("definition", LibraryStateExporter.entryJson(comp.compositeType()));
+                if (view.selected() instanceof SelectedTarget.Draft) {
+                    out.put("canonical_text", TypePackageWriter.writeTypeEntry(comp.compositeType()));
+                }
+            }
         }
 
         if (view.sentenceDisplay() != null) {
@@ -311,6 +328,30 @@ final class TypeLibraryJsonFormatter {
         ObjectNode out = NF.objectNode();
         out.put("design", view.design());
         out.set("entry", LibraryStateExporter.entryJson(view.entry()));
+        return out;
+    }
+
+    static ObjectNode formatDraftVerify(DraftVerifyView view) {
+        ObjectNode out = NF.objectNode();
+        out.put("mode", view.mode());
+        out.put("design", view.design());
+        out.set("entry", LibraryStateExporter.entryJson(view.entry()));
+        out.put("canonical_text", view.canonicalText());
+        if (view.savedCanonicalText() != null) {
+            out.put("saved_canonical_text", view.savedCanonicalText());
+        }
+        if (view.sentenceDisplay() != null) {
+            out.put("sentence_display", view.sentenceDisplay());
+        }
+        if (view.sentenceDisplayError() != null) {
+            out.put("sentence_display_error", view.sentenceDisplayError());
+        }
+        DraftCheckResult cr = view.checkResult();
+        ObjectNode crNode = NF.objectNode();
+        crNode.put("passed", cr.passed());
+        crNode.set("errors", errorsArray(cr.errors()));
+        crNode.put("other_draft_error_count", cr.otherDraftErrorCount());
+        out.set("check_result", crNode);
         return out;
     }
 

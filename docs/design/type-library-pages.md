@@ -1,14 +1,14 @@
-# 类型库只读页面设计
+# 类型库页面设计
 
 > 日期：2026-12-14
-> 依据：《元逻辑》（版本见 `AGENTS.md` 第 5 节）二、5，三，四，七，附录 A；类型库接口设计 `docs/design/type-library-api.md`
-> 对应计划：`docs/implementation-plan-v11.md` 第四节第 2.8 步
+> 依据：《元逻辑》（版本见 `AGENTS.md` 第 5 节）二、5，三，四，七，附录 A；交换格式 `docs/design/exchange-format.md`；类型库接口设计 `docs/design/type-library-api.md`
+> 对应计划：`docs/implementation-plan-v11.md` 第四节第 2.8、2.9a 步
 
 ---
 
-## 一、页面定位与五个目标
+## 一、只读浏览页面定位与五个目标（计划 2.8）
 
-顶层导航新增只读标签页 **`类型库`**（面板 `#tab-type-library`，脚本 `web/type-library.js`）。本步只提供浏览、检索、影响评估、草稿静态检查查看与版本追溯，不包含任何写操作或预演操作（设计列表、草稿编辑、定稿与导入导出界面留到第 2.9 步；“概念定义”入口切换留到第 2.10 步）。
+顶层导航 **`类型库`**（面板 `#tab-type-library`）下设两个二级子页签：**`类型浏览`**（`#tl-subtab-types`，脚本 `web/type-library.js`，只读浏览）与 **`设计与草稿`**（`#tl-subtab-designs`，脚本 `web/type-library-form-model.js`、`web/type-library-designs.js`，计划 2.9a 设计管理与草稿编辑，见第四至六节）。定稿、级联预演、`ai-pack` 与导入界面、标为不再推荐留到第 2.9b 步；“概念定义”入口切换留到第 2.10 步。
 
 只读页面围绕以下五个目标组织区块：
 
@@ -58,4 +58,42 @@
    - **`TC-V-CASCADE-028`**：本设计草稿静态检查通过，但级联自动升级上层类型把 `@9` 替换为 `@10` 后，上层校验原文超过 `VARCHAR(2000)` 上限；
    - **`TC-V-CASCADE-029`、`TC-V-CASCADE-030`**：触发设计名超过 125 字符（静态检查通过），级联中存在上层类型检查不通过需要创建级联设计 `"级联：<触发设计名>"` 时，设计名超过 `type_design.name` 的 `VARCHAR(128)` 上限（`029` 为定稿，`030` 为预演）。
 3. **页面措辞规定**：
-   因此页面绝不笼统写成“检查结果：通过”，而是明确写 **`静态检查：通过`** 或 **`静态检查：有 N 处问题`**，并在下方固定显示说明文字：**`不含定稿时才会发现的存储问题（如文字超过列宽）`**。真正能否完成定稿与级联落库，在 2.9 编辑页由定稿前的级联预演给出最终判定。
+   因此页面绝不笼统写成“检查结果：通过”，而是明确写 **`静态检查：通过`** 或 **`静态检查：有 N 处问题`**，并在下方固定显示说明文字：**`不含定稿时才会发现的存储问题（如文字超过列宽）`**。真正能否完成定稿与级联落库，在 2.9b 编辑页由定稿前的级联预演给出最终判定。
+
+---
+
+## 四、设计与草稿编辑页面目标（计划 2.9a，G6–G7）
+
+二级子页签 **`设计与草稿`**（`button[data-tl-subtab="designs"]` → 面板 `#tl-subtab-designs`）以**可信、易核验、可靠**为首要原则，围绕以下两个目标组织区块：
+
+| 目标编号 | 目标 | 核心回答与解决的问题 |
+|---|---|---|
+| **G6** | **管理设计** | 库里有哪些进行中、已定稿、已放弃的设计？哪些是系统级联产生的设计（名称以 `"级联："` 开头）？每个设计里当前有几份草稿？如何新建设计，以及在看清将被一并删除的草稿清单并携带确认依据防并发变更的前提下安全放弃设计？ |
+| **G7** | **编辑草稿** | 如何在进行中设计里新建草稿（全新类型，或以某个已定稿类型的最新版本为底稿）、逐项结构化修改与删除草稿？如何在保存前看清服务端规范 JSON、与已保存规范文本的逐行差异、改后结构化视图及静态检查结果？如何防止改动未核验误存、多页签/并发修改静默覆盖，并在保存后经服务端读回核实逐字无误？ |
+
+---
+
+## 五、设计与草稿编辑区块划分与接口字段映射（B10–B15）
+
+编辑子页签包含两个互斥主视图：**设计列表视图**（`#tl-designs-list-panel`）与**单设计工作台视图**（`#tl-design-workspace-panel`），配新建设计、新建底稿、删除草稿影响确认、放弃设计影响确认与未保存修改离开提醒弹窗，共划分 6 个具名区块（B10–B15）：
+
+| 区块 | DOM 标识 | 服务目标 | 展示内容与交互 | 数据来源（接口 → 字段） |
+|---|---|---|---|---|
+| **B10 设计列表与新建设计** | `#tl-designs-list-panel`、`#tl-create-design-modal`<br>（含 `#tl-design-status-filter`、`#tl-designs-count`、`#btn-tl-open-create-design`、`#tl-designs-tbody`） | **G6** | 1. **状态筛选与计数**：按全部状态 / 进行中 / 已定稿 / 已放弃筛选设计列表，展示匹配计数。<br>2. **设计表格**：设计名称（名称以 `"级联："` 开头时单独标出 **`级联设计`** 徽章）、设计说明、状态徽章、当前草稿数（`draft_count`）、操作按钮（进入单设计工作台；状态为 `"进行中"` 时另提供带 `data-danger` 的 `放弃设计` 按钮打开 B15 放弃确认弹窗）。<br>3. **`+ 新建设计` 弹窗**：填写设计名称与可选说明，调用新建设计接口；保留前缀、重名、超长等服务端报错在弹窗内原样呈现，创建成功后进入该设计工作台。 | 1. `GET /api/type-library/designs[?status=…]`：<br>• 设计名称与级联判定：`designs[*].name`（`name.startsWith("级联：")`）<br>• 设计说明：`designs[*].description`<br>• 状态：`designs[*].status`<br>• 草稿数：`designs[*].draft_count`<br>2. `POST /api/type-library/designs`：<br>• `design.name`、`design.description`、`design.status` |
+| **B11 单设计工作台与设计内草稿栏** | `#tl-design-workspace-panel`<br>（顶栏 `#tl-design-ws-header`、左侧草稿栏 `#tl-design-drafts-sidebar`） | **G6、G7** | 1. **工作台顶栏**：`← 返回设计列表` 按钮（有未保存修改时弹 B15 提醒）、设计名称（含 `级联设计` 徽章）、状态徽章、设计说明、草稿份数；当 `design.status === "进行中"` 时展示 `+ 新建草稿` 按钮与带 `data-danger` 的 `放弃设计` 按钮（定稿、预演、`ai-pack` 与导入留到 2.9b）。<br>2. **设计内草稿栏**：按设计内顺序（`package_seq`）列出 `design.types[*]`（全名 `identifier`、名称 `name`、若 `design.cascade_causes[identifier]` 非空则标出 `级联草稿` 及触发原因），点击任一草稿加载到右侧编辑区（有未保存修改时弹 B15 提醒）。非进行中设计只读展示当前状态说明。 | `GET /api/type-library/designs/detail?name=…`：<br>• `design.name`、`design.description`、`design.status`<br>• `design.types[*].identifier`、`design.types[*].name`<br>• `design.cascade_causes` |
+| **B12 新建草稿引导（全新类型 / 基于最新定稿版本）** | `#tl-create-draft-modal`（及新建态 B13/B14） | **G7** | 仅在 `"进行中"` 设计内可用，支持两种新建路径：<br>1. **新建全新类型**：关闭引导弹窗并初始化空白结构化表单进入 B13 逐项填写 → 点击 `核验新草稿` 在 B14 调用 `POST /drafts/verify`（`mode: "create"` 带 `entry`）展示服务端规范 JSON、全新增逐行视图、结构化视图与静态检查结果 → 点击 `确认新建草稿` 调用 `POST /drafts`（带 `entry`）落库并执行服务端读回逐字比对。<br>2. **以已定稿类型的最新版本为底稿**：候选下拉列出 `category === "已定稿" && !has_draft` 的静态类型（同时支持自由输入全名）→ 点击 `核验底稿` 调用 `POST /drafts/verify`（`mode: "create"` 带 `identifier`）在弹窗内展示底稿规范 JSON、结构化视图与静态检查结果 → 点击 `确认建立底稿并进入编辑` 调用 `POST /drafts`（带 `identifier`），从服务端读回核对逐字一致后，立即在 B13 结构化表单中打开该草稿供后续编辑与保存。 | 1. 候选类型：`GET /api/type-library/types`：<br>• `types[*].identifier`、`name`、`category`、`latest_version`、`has_draft`、`deprecated`<br>2. 新建前核验：`POST /api/type-library/drafts/verify`（`mode: "create"`）：<br>• `entry`、`canonical_text`、`sentence_display` / `sentence_display_error`、`check_result`<br>3. 新建落库与读回比对：<br>• `POST /api/type-library/drafts` → `design`、`entry`<br>• `GET /api/type-library/types/detail?name=…&view=draft` → `canonical_text` |
+| **B13 草稿结构化表单与旁侧只读服务端规范 JSON** | `#tl-draft-editor-main`<br>（左栏 `#tl-draft-form-pane`；右栏 `#tl-draft-canonical-pane`） | **G7** | 1. **左栏结构化表单**（由无 DOM 耦合的 `web/type-library-form-model.js` 在条目 JSON 与表单状态之间一一对应互转，表单不做任何语义判断）：<br>• 基本信息：`identifier`（全新类型新建态可编辑，已有草稿只读）、`name`、可选 `description`、`sentence`；<br>• 依据参数列表（增删上移下移）：`identifier`、`name`、`quantity`、`type`；<br>• 字段列表（增删上移下移）：`identifier`、`name`、`quantity`、**仅 `quantity === "列表"` 时显示** `list_spec`（`min_items`、可选 `max_items`）、取值方式二选一（`自己存值 type` / `引用 ref_target`）、`arguments` 子列表（`param`、`value`）、可选 `description`、`field_checks` 子列表（`scope`、`form`、`content`）；<br>• 类型校验列表（增删上移下移）：`scope`（固定 `本身`）、`form`、`content`；<br>• 操作栏：`核验`（`#btn-tl-verify-draft`）、`重置`（`#btn-tl-reset-draft`）、已有草稿的 `删除草稿`（`#btn-tl-delete-draft`，带 `data-danger`）。<br>2. **右栏只读服务端规范 JSON（`#tl-canonical-json-pre`）**：展示服务端生成的 `canonical_text`（加载时为当前已保存规范文本；核验通过后更新为将要保存的规范文本；表单发生任何未重新核验的改动时，`#tl-canonical-status` 标明“有未核验修改”并将确认保存按钮置为 `disabled`）。 | 1. 已有草稿加载：`GET /api/type-library/types/detail?name=…&view=draft`：<br>• `definition`、`canonical_text`、`selected.design`、`selected.cascade_causes`<br>2. 核验更新：`POST /api/type-library/drafts/verify`：<br>• `canonical_text` |
+| **B14 保存前核验与确认保存面板** | `#tl-draft-verify-panel`<br>（含 `#tl-verify-error-box`、`#tl-verify-diff-box`、`#tl-verify-check-box`、`#tl-verify-structured-box`、`#tl-verify-canonical-box`、`#btn-tl-confirm-save-draft`） | **G7** | 点击 `#btn-tl-verify-draft` 调用 `POST /api/type-library/drafts/verify`：<br>• 格式或存储层报错（`400`/`404`/`409`）时在 `#tl-verify-error-box` 展示服务端 `{error, message}`，确认保存按钮保持 `disabled`；<br>• `200` 时展示四项服务端回滚事务核验结果并启用 `#btn-tl-confirm-save-draft`（一旦表单再次改动立即重新置为 `disabled`，直至再次核验）：<br>  1) **逐行差异（`#tl-verify-diff-box`）**：`saved_canonical_text`（新建为空）与 `canonical_text` 的逐行差异（只做展示，不做判断）；<br>  2) **改后的结构化视图（`#tl-verify-structured-box`）**：复用 2.8 的 B4（定义句按字段名显示与原文）、B5（参数）、B6（字段）、B7（类型校验）渲染；<br>  3) **静态检查结果（`#tl-verify-check-box`）**：措辞同 2.8 B3（`静态检查：通过` 或 `静态检查：有 N 处问题`，固定附注 `不含定稿时才会发现的存储问题（如文字超过列宽）`，列出本草稿 `errors` 与同设计其他草稿 `other_draft_error_count`）；<br>  4) **服务端规范 JSON（`#tl-verify-canonical-box`）**：`canonical_text`。<br>• 点击确认保存：保存已有草稿调 `PUT /drafts`（必带加载时的 `expected_text`，冲突报 `409 DRAFT_CHANGED`），新建调 `POST /drafts`；成功后立即调 `GET /types/detail?name=…&view=draft` 读回 `canonical_text` 与提交的 `canonical_text` 逐字比对，不一致立即报错。 | 1. `POST /api/type-library/drafts/verify`：<br>• `mode`、`design`、`entry`、`canonical_text`、`saved_canonical_text`<br>• `sentence_display`、`sentence_display_error`<br>• `check_result.passed`、`check_result.errors[*].rule`、`check_result.errors[*].at`、`check_result.other_draft_error_count`<br>2. `PUT /api/type-library/drafts`（必带 `expected_text`）/ `POST /api/type-library/drafts`<br>3. 保存后读回：`GET /api/type-library/types/detail?name=…&view=draft` → `canonical_text`、`selected.design` |
+| **B15 影响确认与未保存离开提醒弹窗** | `#tl-delete-draft-modal`、`#tl-abandon-design-modal`、`#tl-unsaved-confirm-modal` | **G6、G7** | 1. **删除草稿影响确认弹窗（`#tl-delete-draft-modal`）**：实时请求 `GET /types/detail?name=…&view=draft`，在弹窗内展示引用本草稿的其他进行中草稿清单（`dependents.drafts` 排除自身自指项，含 `identifier`、`name`、`design`）及当前草稿规范文本摘要；确认删除时请求 `POST /drafts/delete` **必带当时读到的 `expected_text`**（不一致由服务端报 `409 DRAFT_CHANGED` 拒绝删除）。<br>2. **放弃设计影响确认弹窗（`#tl-abandon-design-modal`）**：实时请求 `GET /designs/detail?name=…`，按设计内顺序列出将被一并删除的全部草稿（`design.types[*].identifier`、`name`）；确认放弃时请求 `POST /designs/abandon` **必带当时列出的草稿全名数组 `expected_drafts`**（不一致由服务端报 `409 DESIGN_CHANGED` 拒绝放弃）。<br>3. **未保存修改离开提醒（`#tl-unsaved-confirm-modal` + `beforeunload`）**：表单存在未保存改动时，切换草稿、新建草稿、返回设计列表、切换子页签或切换顶层页签均弹出 `#tl-unsaved-confirm-modal` 二次确认；关闭或刷新浏览器标签页触发 `beforeunload` 提醒。 | 1. 删除影响与执行：<br>• `GET /api/type-library/types/detail?name=…&view=draft` → `dependents.drafts[*].identifier`、`name`、`design`，以及 `canonical_text`<br>• `POST /api/type-library/drafts/delete`（必带 `expected_text`）→ `design`、`deleted`<br>2. 放弃影响与执行：<br>• `GET /api/type-library/designs/detail?name=…` → `design.name`、`design.types[*].identifier`、`design.types[*].name`<br>• `POST /api/type-library/designs/abandon`（必带 `expected_drafts`）→ `design`、`status`、`deleted_drafts[*]` |
+
+---
+
+## 六、可信、易核验与防覆盖闭环说明（计划 2.9a）
+
+1. **表单与规范 JSON 同源、先核验后保存**：
+   - 结构化表单的数据转换抽离在纯数据模型 `web/type-library-form-model.js`，不耦合 DOM、不做静默 `.trim()`、不把空数字输入静默转成 `0`，所有合法性判断一律交由服务端执行。
+   - 用户修改表单后，`#btn-tl-confirm-save-draft` 立即置为 `disabled`；必须先点击 `核验` 经服务端 `POST /api/type-library/drafts/verify` 在回滚事务内真实跑完落库约束与定稿第 1 步静态检查，拿到服务端产出的 `canonical_text` 后，确认保存按钮才启用，且提交的 `entry` 直接取自该次核验通过的 `canonical_text`。
+2. **破坏性操作统一携带确认依据防覆盖**：
+   - 保存草稿（`PUT /drafts`）携带加载基线 `expected_text`，删除草稿（`POST /drafts/delete`）携带确认弹窗加载时的 `expected_text`，放弃设计（`POST /designs/abandon`）携带确认弹窗列出的有序草稿全名清单 `expected_drafts`；服务端在 `libraryLock` 与事务内比对当前库状态，一旦期间发生外部改动立即返回 `409 DRAFT_CHANGED` 或 `409 DESIGN_CHANGED` 并整体回滚。
+3. **保存后服务端独立读回逐字核对**：
+   - 新建或保存接口返回 `200` 后，页面不信任本地缓存，立即发起独立的 `GET /api/type-library/types/detail?name=…&view=draft`，将服务端从数据库重新还原写出的 `canonical_text` 与提交的 `canonical_text` 做逐字符严格相等（`===`）比对；任何一处字符不符立即阻断并显式报错。

@@ -29,6 +29,7 @@ import me.mzj.baton.lang.model.TypePackage;
 import me.mzj.baton.lang.model.TypePackageReader;
 import me.mzj.baton.security.ApiTokenAuthFilter;
 import me.mzj.baton.security.BatonSecurityProperties;
+import me.mzj.baton.typelibrary.TypeLibraryApiErrorCode;
 import me.mzj.baton.typelibrary.TypeLibraryErrorMapper;
 import me.mzj.baton.typelibrary.TypeLibraryReadCrossVerifier;
 import me.mzj.baton.typelibrary.TypeLibraryReadCrossVerifier.HttpLikeResponse;
@@ -123,7 +124,7 @@ class TypeLibraryControllerCaseTest {
             Map.entry("VERSION_NOT_FOUND", 404),
             Map.entry("DESIGN_NOT_FOUND", 404),
             Map.entry("DRAFT_NOT_FOUND", 404),
-            // 409 与现状冲突（9 项）
+            // 409 与现状冲突（11 项，含接口层 DRAFT_CHANGED、DESIGN_CHANGED）
             Map.entry("DESIGN_NAME_EXISTS", 409),
             Map.entry("DESIGN_NOT_OPEN", 409),
             Map.entry("DESIGN_EMPTY", 409),
@@ -132,7 +133,9 @@ class TypeLibraryControllerCaseTest {
             Map.entry("VERSION_CANNOT_DELETE", 409),
             Map.entry("REFERENCE_UNRESOLVED", 409),
             Map.entry("STORAGE_CONFLICT", 409),
-            Map.entry("IMPORT_PREVIEW_STALE", 409)
+            Map.entry("IMPORT_PREVIEW_STALE", 409),
+            Map.entry("DRAFT_CHANGED", 409),
+            Map.entry("DESIGN_CHANGED", 409)
     );
 
     /** 十二种设计、版本与导入导出操作能力到 HTTP 方法与路径的唯一对照表；用例出现表外能力立即判失败。 */
@@ -208,8 +211,14 @@ class TypeLibraryControllerCaseTest {
                     .as("DbStorageErrorCode." + c.name())
                     .isEqualTo(DOC_ERROR_STATUS_TABLE.get(c.name()));
         }
+        for (TypeLibraryApiErrorCode c : TypeLibraryApiErrorCode.values()) {
+            allEnumCodes.add(c.name());
+            assertThat(TypeLibraryErrorMapper.statusOf(c).value())
+                    .as("TypeLibraryApiErrorCode." + c.name())
+                    .isEqualTo(DOC_ERROR_STATUS_TABLE.get(c.name()));
+        }
 
-        // (a) 字面表恰好覆盖三大错误码枚举的全部取值，不多不少
+        // (a) 字面表恰好覆盖四大错误码枚举（含接口层防覆盖枚举）的全部取值，不多不少
         assertThat(DOC_ERROR_STATUS_TABLE.keySet()).isEqualTo(allEnumCodes);
 
         // (b) TypeLibraryErrorMapper.statusOfCode 与字面表逐条一致
@@ -485,7 +494,9 @@ class TypeLibraryControllerCaseTest {
                 Arguments.of("import_preview", HttpMethod.POST, "/api/type-library/designs/import/preview",
                         "{\"package\": " + validImportPkg + ", " + stateFragment + "}"),
                 Arguments.of("import", HttpMethod.POST, "/api/type-library/designs/import",
-                        "{\"package\": " + validImportPkg + ", \"preview\": {}, " + stateFragment + "}")
+                        "{\"package\": " + validImportPkg + ", \"preview\": {}, " + stateFragment + "}"),
+                Arguments.of("verify_draft", HttpMethod.POST, "/api/type-library/drafts/verify",
+                        "{\"mode\": \"create\", \"design\": \"甲\", \"entry\": " + validEntry + ", " + stateFragment + "}")
         );
     }
 
@@ -1367,6 +1378,531 @@ class TypeLibraryControllerCaseTest {
         toCapabilityEnvelopeAndVerifyHttpContract("draftNotFound", draftNotFound);
         assertThat(MAPPER.readTree(draftNotFound.getResponse().getContentAsString(StandardCharsets.UTF_8))
                 .get("error").textValue()).isEqualTo("DRAFT_NOT_FOUND");
+    }
+
+    // ==================== 2.9a 保存前核验与三项破坏性操作防覆盖专项测试 ====================
+
+    @Test
+    void verifyDraftCreateFromEntryAndFromLatestRollsBackAndReturnsCanonicalAndCheckResult() throws Exception {
+        String seedJson = """
+                {
+                  "finalized": [
+                    {
+                      "identifier": "def/ns/base",
+                      "version": 1,
+                      "upgrade_reason": "自身修改",
+                      "name": "底座",
+                      "description": "初版底座",
+                      "sentence": "底座：{v}。",
+                      "fields": [
+                        { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "值说明" }
+                      ]
+                    }
+                  ],
+                  "designs": [
+                    { "name": "核验新建设计", "status": "进行中" }
+                  ]
+                }
+                """;
+        JsonNode before = LibraryStateSeeder.seed(dataSource, MAPPER.readTree(seedJson));
+
+        // 1) mode=create + entry（全新类型，静态检查通过）
+        String createPassReq = """
+                {
+                  "mode": "create",
+                  "design": "核验新建设计",
+                  "entry": {
+                    "identifier": "def/ns/brand_new",
+                    "name": "新类型",
+                    "sentence": "新：{b}。",
+                    "fields": [
+                      { "identifier": "b", "name": "底座项", "quantity": "必填", "type": "def/ns/base@1" }
+                    ]
+                  }
+                }
+                """;
+        MvcResult res1 = mockMvc.perform(post("/api/type-library/drafts/verify")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(createPassReq))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode body1 = MAPPER.readTree(res1.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(body1.get("mode").textValue()).isEqualTo("create");
+        assertThat(body1.get("design").textValue()).isEqualTo("核验新建设计");
+        assertThat(body1.has("saved_canonical_text")).isFalse();
+        assertThat(body1.get("canonical_text").textValue())
+                .isEqualTo(CanonicalJsonPrinter.printJsonNode(body1.get("entry")));
+        assertThat(body1.get("sentence_display").textValue()).isEqualTo("新：{底座项}。");
+        assertThat(body1.path("check_result").path("passed").asBoolean()).isTrue();
+        assertThat(body1.path("check_result").path("errors")).isEmpty();
+        assertThat(body1.path("check_result").path("other_draft_error_count").asInt()).isZero();
+        assertThat(JsonResultComparator.equalsStrict(before, LibraryStateExporter.read(dataSource))).isTrue();
+
+        // 2) mode=create + entry（含 S12 静态检查报错，照常返回 200 且回滚）
+        String createFailCheckReq = """
+                {
+                  "mode": "create",
+                  "design": "核验新建设计",
+                  "entry": {
+                    "identifier": "def/ns/bad_expr",
+                    "name": "表达式错",
+                    "sentence": "{n}。",
+                    "fields": [
+                      {
+                        "identifier": "n",
+                        "name": "数",
+                        "quantity": "必填",
+                        "type": "def/core/number",
+                        "description": "数说明",
+                        "field_checks": [
+                          { "scope": "本身", "form": "表达式", "content": "{n} 等于 \\"文字\\"" }
+                        ]
+                      }
+                    ]
+                  }
+                }
+                """;
+        MvcResult res2 = mockMvc.perform(post("/api/type-library/drafts/verify")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(createFailCheckReq))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode body2 = MAPPER.readTree(res2.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(body2.path("check_result").path("passed").asBoolean()).isFalse();
+        assertThat(body2.path("check_result").path("errors").get(0).path("rule").asText()).isEqualTo("S12");
+        assertThat(JsonResultComparator.equalsStrict(before, LibraryStateExporter.read(dataSource))).isTrue();
+
+        // 3) mode=create + identifier（以最新已定稿版本为底稿核验，回滚后不建草稿也不增 type_def 行）
+        String createFromBaseReq = """
+                {
+                  "mode": "create",
+                  "design": "核验新建设计",
+                  "identifier": "def/ns/base"
+                }
+                """;
+        MvcResult res3 = mockMvc.perform(post("/api/type-library/drafts/verify")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(createFromBaseReq))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode body3 = MAPPER.readTree(res3.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(body3.has("saved_canonical_text")).isFalse();
+        assertThat(body3.path("entry").path("name").asText()).isEqualTo("底座");
+        assertThat(body3.path("sentence_display").asText()).isEqualTo("底座：{值}。");
+        assertThat(body3.path("check_result").path("passed").asBoolean()).isTrue();
+        assertThat(JsonResultComparator.equalsStrict(before, LibraryStateExporter.read(dataSource))).isTrue();
+
+        try (Connection conn = dataSource.getConnection();
+             Statement stmt = conn.createStatement();
+             var rs = stmt.executeQuery("SELECT COUNT(*) FROM type_def")) {
+            rs.next();
+            assertThat(rs.getInt(1)).as("回滚后不应残留新建核验产生的 type_def 行").isEqualTo(15);
+        }
+    }
+
+    @Test
+    void verifyDraftSaveReturnsSavedCanonicalNewCanonicalAndCrossDraftCheckResultAndRollsBack() throws Exception {
+        String seedJson = """
+                {
+                  "designs": [
+                    {
+                      "name": "核验保存设计",
+                      "status": "进行中",
+                      "types": [
+                        {
+                          "identifier": "def/ns/d1",
+                          "name": "草稿一原名",
+                          "sentence": "{x}。",
+                          "fields": [
+                            { "identifier": "x", "name": "甲", "quantity": "必填", "type": "def/core/text", "description": "甲说明" }
+                          ]
+                        },
+                        {
+                          "identifier": "def/ns/d2",
+                          "name": "草稿二含错",
+                          "sentence": "{y}。",
+                          "fields": [
+                            {
+                              "identifier": "y",
+                              "name": "乙",
+                              "quantity": "必填",
+                              "type": "def/core/number",
+                              "description": "乙说明",
+                              "field_checks": [
+                                { "scope": "本身", "form": "表达式", "content": "{y} 等于 \\"错\\"" }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+                """;
+        JsonNode before = LibraryStateSeeder.seed(dataSource, MAPPER.readTree(seedJson));
+        String expectedSavedCanonical = CanonicalJsonPrinter.printJsonNode(
+                before.path("designs").get(0).path("types").get(0));
+
+        String saveVerifyReq = """
+                {
+                  "mode": "save",
+                  "design": "核验保存设计",
+                  "entry": {
+                    "identifier": "def/ns/d1",
+                    "name": "草稿一新名",
+                    "sentence": "{missing_slot}。",
+                    "fields": [
+                      { "identifier": "x", "name": "甲改", "quantity": "必填", "type": "def/core/text", "description": "甲说明" }
+                    ]
+                  }
+                }
+                """;
+        MvcResult res = mockMvc.perform(post("/api/type-library/drafts/verify")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(saveVerifyReq))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode body = MAPPER.readTree(res.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(body.get("mode").textValue()).isEqualTo("save");
+        assertThat(body.get("saved_canonical_text").textValue()).isEqualTo(expectedSavedCanonical);
+        assertThat(body.get("canonical_text").textValue())
+                .isNotEqualTo(expectedSavedCanonical)
+                .contains("草稿一新名");
+        assertThat(body.has("sentence_display")).isFalse();
+        assertThat(body.get("sentence_display_error").textValue()).isEqualTo("SLOT_UNKNOWN");
+        assertThat(body.path("check_result").path("passed").asBoolean()).isFalse();
+        assertThat(body.path("check_result").path("errors")).isNotEmpty();
+        assertThat(body.path("check_result").path("other_draft_error_count").asInt()).isEqualTo(1);
+
+        // 回滚后库中 d1 仍然是原名
+        assertThat(JsonResultComparator.equalsStrict(before, LibraryStateExporter.read(dataSource))).isTrue();
+    }
+
+    @Test
+    void verifyDraftRejectsFormatStatusReferenceAndStorageErrorsWithExactCodesAndNoSideEffects() throws Exception {
+        String seedJson = """
+                {
+                  "finalized": [
+                    {
+                      "identifier": "def/ns/fin",
+                      "version": 1,
+                      "upgrade_reason": "自身修改",
+                      "name": "已定稿项",
+                      "sentence": "{v}。",
+                      "fields": [
+                        { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "说明" }
+                      ]
+                    }
+                  ],
+                  "designs": [
+                    {
+                      "name": "进行中设计",
+                      "status": "进行中",
+                      "types": [
+                        {
+                          "identifier": "def/ns/existing_draft",
+                          "name": "已有草稿",
+                          "sentence": "{v}。",
+                          "fields": [
+                            { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "说明" }
+                          ]
+                        }
+                      ]
+                    },
+                    { "name": "已放弃设计", "status": "已放弃" }
+                  ]
+                }
+                """;
+        JsonNode before = LibraryStateSeeder.seed(dataSource, MAPPER.readTree(seedJson));
+        String over128Name = "超".repeat(129);
+
+        List<Map.Entry<String, String>> cases = List.of(
+                Map.entry("{\"mode\":\"create\",\"design\":\"进行中设计\",\"identifier\":\"def/ns/fin\",\"state\":{\"designs\":[{\"name\":\"夹带\"}]}}", "FORMAT_KEY_UNKNOWN"),
+                Map.entry("{\"mode\":\"create\",\"design\":\"进行中设计\",\"identifier\":\"def/ns/fin\",\"state\":{}}", "FORMAT_STRUCTURE_INVALID"),
+                Map.entry("{\"design\":\"进行中设计\",\"identifier\":\"def/ns/fin\"}", "FORMAT_KEY_MISSING"),
+                Map.entry("{\"mode\":\"other\",\"design\":\"进行中设计\",\"identifier\":\"def/ns/fin\"}", "FORMAT_VALUE_INVALID"),
+                Map.entry("{\"mode\":\"create\",\"design\":\"进行中设计\"}", "FORMAT_STRUCTURE_INVALID"),
+                Map.entry("{\"mode\":\"save\",\"design\":\"进行中设计\",\"identifier\":\"def/ns/existing_draft\"}", "FORMAT_STRUCTURE_INVALID"),
+                Map.entry("{\"mode\":\"create\",\"design\":\"进行中设计\",\"identifier\":\"def/core/text\"}", "TYPE_BUILTIN"),
+                Map.entry("{\"mode\":\"create\",\"design\":\"不存在设计\",\"identifier\":\"def/ns/fin\"}", "DESIGN_NOT_FOUND"),
+                Map.entry("{\"mode\":\"create\",\"design\":\"已放弃设计\",\"identifier\":\"def/ns/fin\"}", "DESIGN_NOT_OPEN"),
+                Map.entry("{\"mode\":\"create\",\"design\":\"进行中设计\",\"identifier\":\"def/ns/existing_draft\"}", "DRAFT_ALREADY_EXISTS"),
+                Map.entry("{\"mode\":\"create\",\"design\":\"进行中设计\",\"entry\":{\"identifier\":\"def/ns/fin\",\"name\":\"名\",\"sentence\":\"{v}。\",\"fields\":[{\"identifier\":\"v\",\"name\":\"值\",\"quantity\":\"必填\",\"type\":\"def/core/text\"}]}}", "TYPE_ALREADY_EXISTS"),
+                Map.entry("{\"mode\":\"save\",\"design\":\"进行中设计\",\"entry\":{\"identifier\":\"def/ns/no_such\",\"name\":\"名\",\"sentence\":\"{v}。\",\"fields\":[{\"identifier\":\"v\",\"name\":\"值\",\"quantity\":\"必填\",\"type\":\"def/core/text\"}]}}", "DRAFT_NOT_FOUND"),
+                Map.entry("{\"mode\":\"save\",\"design\":\"进行中设计\",\"entry\":{\"identifier\":\"def/ns/existing_draft\",\"name\":\"名\",\"sentence\":\"{v}。\",\"fields\":[{\"identifier\":\"v\",\"name\":\"值\",\"quantity\":\"必填\",\"type\":\"def/ns/missing@1\"}]}}", "REFERENCE_UNRESOLVED"),
+                Map.entry("{\"mode\":\"save\",\"design\":\"进行中设计\",\"entry\":{\"identifier\":\"def/ns/existing_draft\",\"name\":\"" + over128Name + "\",\"sentence\":\"{v}。\",\"fields\":[{\"identifier\":\"v\",\"name\":\"值\",\"quantity\":\"必填\",\"type\":\"def/core/text\"}]}}", "STORAGE_CONFLICT")
+        );
+
+        for (Map.Entry<String, String> c : cases) {
+            MvcResult res = mockMvc.perform(post("/api/type-library/drafts/verify")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(c.getKey()))
+                    .andReturn();
+            ObjectNode env = toCapabilityEnvelopeAndVerifyHttpContract("verify:" + c.getValue(), res);
+            assertThat(env.path("error").asText()).isEqualTo(c.getValue());
+        }
+        assertThat(JsonResultComparator.equalsStrict(before, LibraryStateExporter.read(dataSource))).isTrue();
+    }
+
+    @Test
+    void saveDraftExpectedTextEnforcesOptimisticConcurrencyAndReadBackMatchesVerbatim() throws Exception {
+        String seedJson = """
+                {
+                  "designs": [
+                    {
+                      "name": "防覆盖保存设计",
+                      "status": "进行中",
+                      "types": [
+                        {
+                          "identifier": "def/ns/item",
+                          "name": "初版草稿名",
+                          "sentence": "{x}。",
+                          "fields": [
+                            { "identifier": "x", "name": "字段甲", "quantity": "必填", "type": "def/core/text", "description": "甲" }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+                """;
+        LibraryStateSeeder.seed(dataSource, MAPPER.readTree(seedJson));
+
+        // 1) 从详情读出加载基线 canonical_text
+        JsonNode loadedDetail = MAPPER.readTree(mockMvc.perform(get("/api/type-library/types/detail")
+                        .param("name", "def/ns/item")
+                        .param("view", "draft"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8));
+        String baseCanonical = loadedDetail.get("canonical_text").textValue();
+        assertThat(baseCanonical).contains("初版草稿名");
+
+        // 2) 核验修改并携带匹配的 expected_text 保存成功，随后读回 canonical_text 与核验文本逐字一致
+        ObjectNode modifiedEntry = MAPPER.readValue("""
+                {
+                  "identifier": "def/ns/item",
+                  "name": "二版草稿名",
+                  "description": "新增描述",
+                  "sentence": "{x}。",
+                  "fields": [
+                    { "identifier": "x", "name": "字段甲", "quantity": "必填", "type": "def/core/text", "description": "甲" }
+                  ]
+                }
+                """, ObjectNode.class);
+        ObjectNode verifyReq = NF.objectNode();
+        verifyReq.put("mode", "save");
+        verifyReq.put("design", "防覆盖保存设计");
+        verifyReq.set("entry", modifiedEntry);
+        JsonNode verifyBody = MAPPER.readTree(mockMvc.perform(post("/api/type-library/drafts/verify")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(MAPPER.writeValueAsBytes(verifyReq)))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8));
+        String expectedNewCanonical = verifyBody.get("canonical_text").textValue();
+
+        ObjectNode saveReq = NF.objectNode();
+        saveReq.put("design", "防覆盖保存设计");
+        saveReq.set("entry", modifiedEntry);
+        saveReq.put("expected_text", baseCanonical);
+        mockMvc.perform(put("/api/type-library/drafts")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(MAPPER.writeValueAsBytes(saveReq)))
+                .andExpect(status().isOk());
+
+        JsonNode readBack = MAPPER.readTree(mockMvc.perform(get("/api/type-library/types/detail")
+                        .param("name", "def/ns/item")
+                        .param("view", "draft"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8));
+        assertThat(readBack.get("canonical_text").textValue()).isEqualTo(expectedNewCanonical);
+
+        // 3) 再次携带过期的 baseCanonical 保存另一份改动 → 409 DRAFT_CHANGED，且库状态不变
+        JsonNode stateAfterFirstSave = LibraryStateExporter.read(dataSource);
+        ObjectNode staleEntry = modifiedEntry.deepCopy();
+        staleEntry.put("name", "试图静默覆盖的三版名");
+        ObjectNode staleSaveReq = NF.objectNode();
+        staleSaveReq.put("design", "防覆盖保存设计");
+        staleSaveReq.set("entry", staleEntry);
+        staleSaveReq.put("expected_text", baseCanonical);
+
+        MvcResult conflictRes = mockMvc.perform(put("/api/type-library/drafts")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(MAPPER.writeValueAsBytes(staleSaveReq)))
+                .andExpect(status().isConflict())
+                .andReturn();
+        ObjectNode conflictEnv = toCapabilityEnvelopeAndVerifyHttpContract("save:DRAFT_CHANGED", conflictRes);
+        assertThat(conflictEnv.path("error").asText()).isEqualTo("DRAFT_CHANGED");
+        assertThat(JsonResultComparator.equalsStrict(stateAfterFirstSave, LibraryStateExporter.read(dataSource))).isTrue();
+    }
+
+    @Test
+    void deleteDraftExpectedTextAndAbandonDesignExpectedDraftsEnforceOptimisticConcurrency() throws Exception {
+        String seedJson = """
+                {
+                  "designs": [
+                    {
+                      "name": "防覆盖删除与放弃",
+                      "status": "进行中",
+                      "types": [
+                        {
+                          "identifier": "def/ns/first",
+                          "name": "第一项",
+                          "sentence": "{v}。",
+                          "fields": [
+                            { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "一" }
+                          ]
+                        },
+                        {
+                          "identifier": "def/ns/second",
+                          "name": "第二项",
+                          "sentence": "{v}。",
+                          "fields": [
+                            { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "二" }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "name": "空进行中设计",
+                      "status": "进行中"
+                    }
+                  ]
+                }
+                """;
+        JsonNode initialState = LibraryStateSeeder.seed(dataSource, MAPPER.readTree(seedJson));
+
+        String firstCanonical = MAPPER.readTree(mockMvc.perform(get("/api/type-library/types/detail")
+                        .param("name", "def/ns/first")
+                        .param("view", "draft"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8))
+                .get("canonical_text").textValue();
+
+        // 1) 删除草稿：expected_text 不一致 → 409 DRAFT_CHANGED，库状态不变
+        ObjectNode badDelReq = NF.objectNode();
+        badDelReq.put("design", "防覆盖删除与放弃");
+        badDelReq.put("identifier", "def/ns/first");
+        badDelReq.put("expected_text", firstCanonical.replace("第一项", "旧版名称"));
+        MvcResult badDelRes = mockMvc.perform(post("/api/type-library/drafts/delete")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(MAPPER.writeValueAsBytes(badDelReq)))
+                .andExpect(status().isConflict())
+                .andReturn();
+        assertThat(toCapabilityEnvelopeAndVerifyHttpContract("del:DRAFT_CHANGED", badDelRes).path("error").asText())
+                .isEqualTo("DRAFT_CHANGED");
+        assertThat(JsonResultComparator.equalsStrict(initialState, LibraryStateExporter.read(dataSource))).isTrue();
+
+        // 2) 放弃设计：expected_drafts 顺序不符或数量不符 → 409 DESIGN_CHANGED，库状态不变
+        for (List<String> wrongList : List.of(
+                List.of("def/ns/second", "def/ns/first"),
+                List.of("def/ns/first"),
+                List.<String>of()
+        )) {
+            ObjectNode badAbandon = NF.objectNode();
+            badAbandon.put("design", "防覆盖删除与放弃");
+            ArrayNode arr = badAbandon.putArray("expected_drafts");
+            wrongList.forEach(arr::add);
+            MvcResult badAbRes = mockMvc.perform(post("/api/type-library/designs/abandon")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(MAPPER.writeValueAsBytes(badAbandon)))
+                    .andExpect(status().isConflict())
+                    .andReturn();
+            assertThat(toCapabilityEnvelopeAndVerifyHttpContract("abandon:DESIGN_CHANGED", badAbRes)
+                    .path("error").asText()).isEqualTo("DESIGN_CHANGED");
+            assertThat(JsonResultComparator.equalsStrict(initialState, LibraryStateExporter.read(dataSource))).isTrue();
+        }
+
+        // 3) 删除草稿：expected_text 一致 → 200 成功删除 def/ns/first
+        ObjectNode okDelReq = NF.objectNode();
+        okDelReq.put("design", "防覆盖删除与放弃");
+        okDelReq.put("identifier", "def/ns/first");
+        okDelReq.put("expected_text", firstCanonical);
+        mockMvc.perform(post("/api/type-library/drafts/delete")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(MAPPER.writeValueAsBytes(okDelReq)))
+                .andExpect(status().isOk());
+
+        // 4) 放弃设计：expected_drafts 与删除后的剩余草稿 ["def/ns/second"] 一致 → 200 成功放弃
+        ObjectNode okAbandon = NF.objectNode();
+        okAbandon.put("design", "防覆盖删除与放弃");
+        okAbandon.putArray("expected_drafts").add("def/ns/second");
+        mockMvc.perform(post("/api/type-library/designs/abandon")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(MAPPER.writeValueAsBytes(okAbandon)))
+                .andExpect(status().isOk());
+
+        // 5) 空设计 expected_drafts: [] 一致 → 200 成功放弃
+        ObjectNode emptyAbandon = NF.objectNode();
+        emptyAbandon.put("design", "空进行中设计");
+        emptyAbandon.putArray("expected_drafts");
+        mockMvc.perform(post("/api/type-library/designs/abandon")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(MAPPER.writeValueAsBytes(emptyAbandon)))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void optimisticConcurrencyBasisFieldsRejectInvalidFormatsWithExactErrorCodes() throws Exception {
+        String validEntry = "{\"identifier\":\"def/ns/x\",\"name\":\"名\",\"sentence\":\"{v}。\",\"fields\":[{\"identifier\":\"v\",\"name\":\"值\",\"quantity\":\"必填\",\"type\":\"def/core/text\"}]}";
+
+        // PUT /drafts expected_text 格式校验
+        List<Map.Entry<String, String>> saveCases = List.of(
+                Map.entry("{\"design\":\"甲\",\"entry\":" + validEntry + ",\"expected_text\":null}", "FORMAT_STRUCTURE_INVALID"),
+                Map.entry("{\"design\":\"甲\",\"entry\":" + validEntry + ",\"expected_text\":123}", "FORMAT_VALUE_INVALID"),
+                Map.entry("{\"design\":\"甲\",\"entry\":" + validEntry + ",\"expected_text\":\"   \\n  \"}", "FORMAT_VALUE_INVALID")
+        );
+        for (Map.Entry<String, String> c : saveCases) {
+            MvcResult res = mockMvc.perform(put("/api/type-library/drafts")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(c.getKey()))
+                    .andReturn();
+            assertThat(toCapabilityEnvelopeAndVerifyHttpContract("saveFmt", res).path("error").asText())
+                    .isEqualTo(c.getValue());
+        }
+
+        // POST /drafts/delete expected_text 格式校验
+        List<Map.Entry<String, String>> deleteCases = List.of(
+                Map.entry("{\"design\":\"甲\",\"identifier\":\"def/ns/x\",\"expected_text\":null}", "FORMAT_STRUCTURE_INVALID"),
+                Map.entry("{\"design\":\"甲\",\"identifier\":\"def/ns/x\",\"expected_text\":false}", "FORMAT_VALUE_INVALID"),
+                Map.entry("{\"design\":\"甲\",\"identifier\":\"def/ns/x\",\"expected_text\":\"\"}", "FORMAT_VALUE_INVALID")
+        );
+        for (Map.Entry<String, String> c : deleteCases) {
+            MvcResult res = mockMvc.perform(post("/api/type-library/drafts/delete")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(c.getKey()))
+                    .andReturn();
+            assertThat(toCapabilityEnvelopeAndVerifyHttpContract("delFmt", res).path("error").asText())
+                    .isEqualTo(c.getValue());
+        }
+
+        // POST /designs/abandon expected_drafts 格式校验
+        List<Map.Entry<String, String>> abandonCases = List.of(
+                Map.entry("{\"design\":\"甲\",\"expected_drafts\":null}", "FORMAT_STRUCTURE_INVALID"),
+                Map.entry("{\"design\":\"甲\",\"expected_drafts\":\"not_array\"}", "FORMAT_STRUCTURE_INVALID"),
+                Map.entry("{\"design\":\"甲\",\"expected_drafts\":[null]}", "FORMAT_STRUCTURE_INVALID"),
+                Map.entry("{\"design\":\"甲\",\"expected_drafts\":[123]}", "FORMAT_VALUE_INVALID"),
+                Map.entry("{\"design\":\"甲\",\"expected_drafts\":[\"  \"]}", "FORMAT_VALUE_INVALID"),
+                Map.entry("{\"design\":\"甲\",\"expected_drafts\":[\"def/core/text\"]}", "FORMAT_VALUE_INVALID"),
+                Map.entry("{\"design\":\"甲\",\"expected_drafts\":[\"def/ns/x@1\"]}", "FORMAT_VALUE_INVALID"),
+                Map.entry("{\"design\":\"甲\",\"expected_drafts\":[\"{dyn}\"]}", "FORMAT_VALUE_INVALID"),
+                Map.entry("{\"design\":\"甲\",\"expected_drafts\":[\"def/ns/x\",\"def/ns/x\"]}", "FORMAT_VALUE_INVALID")
+        );
+        for (Map.Entry<String, String> c : abandonCases) {
+            MvcResult res = mockMvc.perform(post("/api/type-library/designs/abandon")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(c.getKey()))
+                    .andReturn();
+            assertThat(toCapabilityEnvelopeAndVerifyHttpContract("abandonFmt", res).path("error").asText())
+                    .isEqualTo(c.getValue());
+        }
     }
 
     private static Path findRepoRoot() {

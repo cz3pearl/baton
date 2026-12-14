@@ -152,6 +152,11 @@ public class TypeLibraryController {
         return typeLibraryService.createDraft(rawBody);
     }
 
+    @PostMapping(value = "/drafts/verify", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
+    public ObjectNode verifyDraft(@RequestBody(required = false) byte[] rawBody) {
+        return typeLibraryService.verifyDraft(rawBody);
+    }
+
     @PutMapping(value = "/drafts", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     public ObjectNode saveDraft(@RequestBody(required = false) byte[] rawBody) {
         return typeLibraryService.saveDraft(rawBody);

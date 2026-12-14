@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Baton · 需求管理与模型调用控制台</title>
   <link rel="icon" href="data:," />
-  <link rel="stylesheet" href="./styles.css?v=20261214-28" />
+  <link rel="stylesheet" href="./styles.css?v=20261214-29a" />
 </head>
 <body>
   <header class="topbar">
@@ -62,8 +62,15 @@
       </section>
     </div>
 
-    <!-- 页签：类型库（只读，计划 2.8） -->
+    <!-- 页签：类型库（二级子页签：类型浏览 / 设计与草稿，计划 2.8、2.9a） -->
     <div id="tab-type-library" class="tab-pane hidden">
+      <nav class="subtab-nav" aria-label="类型库子模块">
+        <button type="button" class="subtab-btn active" data-tl-subtab="types">类型浏览</button>
+        <button type="button" class="subtab-btn" data-tl-subtab="designs">设计与草稿</button>
+      </nav>
+
+      <!-- 子页签 1：类型浏览（只读，计划 2.8） -->
+      <div id="tl-subtab-types" class="subtab-pane">
       <!-- B1 类型总表与筛选栏 -->
       <section class="panel" id="tl-list-panel">
         <div class="panel-header">
@@ -188,6 +195,201 @@
           <div id="tl-versions-container"></div>
         </div>
       </section>
+      </div>
+
+      <!-- 子页签 2：设计与草稿（计划 2.9a，B10–B15） -->
+      <div id="tl-subtab-designs" class="subtab-pane hidden">
+        <datalist id="tl-known-types-datalist"></datalist>
+
+        <!-- B10 设计列表 -->
+        <section class="panel" id="tl-designs-list-panel">
+          <div class="panel-header">
+            <div>
+              <h2>设计管理</h2>
+              <p class="panel-desc">查看进行中、已定稿与已放弃的全部设计（系统级联设计单独标出）；新建设计或在确认草稿清单后放弃进行中设计。</p>
+            </div>
+            <div class="panel-controls">
+              <span id="tl-designs-count" class="muted-note"></span>
+              <select id="tl-design-status-filter" class="filter-select" aria-label="设计状态筛选">
+                <option value="">全部状态</option>
+                <option value="进行中">进行中</option>
+                <option value="已定稿">已定稿</option>
+                <option value="已放弃">已放弃</option>
+              </select>
+              <button type="button" id="btn-tl-open-create-design" class="btn btn-primary">+ 新建设计</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table id="tl-designs-table">
+              <thead>
+                <tr>
+                  <th>设计名称</th>
+                  <th>说明</th>
+                  <th>状态</th>
+                  <th>草稿数</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="tl-designs-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- B11–B14 单设计工作台与草稿结构化编辑 -->
+        <section class="panel hidden" id="tl-design-workspace-panel">
+          <!-- B11 工作台顶栏 -->
+          <div class="panel-header concept-detail-header" id="tl-design-ws-header">
+            <div class="concept-detail-title-group">
+              <button type="button" id="btn-tl-back-to-designs" class="btn">← 返回设计列表</button>
+              <div>
+                <div class="req-title-row">
+                  <h2 id="tl-ws-design-name">-</h2>
+                </div>
+                <div id="tl-ws-design-meta" class="tl-meta-row"></div>
+                <p id="tl-ws-design-desc" class="req-meta"></p>
+              </div>
+            </div>
+            <div class="panel-controls">
+              <button type="button" id="btn-tl-open-create-draft" class="btn btn-primary">+ 新建草稿</button>
+              <button type="button" id="btn-tl-abandon-current-design" class="btn btn-danger" data-danger="true">放弃设计</button>
+            </div>
+          </div>
+
+          <div class="tl-workspace-layout">
+            <!-- B11 左侧设计内草稿栏 -->
+            <aside class="tl-drafts-sidebar" id="tl-design-drafts-sidebar">
+              <div class="tl-sidebar-title">设计内草稿（按顺序）</div>
+              <div id="tl-design-drafts-list" class="tl-drafts-nav-list"></div>
+            </aside>
+
+            <!-- 右侧编辑主区 -->
+            <div class="tl-editor-column" id="tl-design-editor-column">
+              <div id="tl-editor-empty-placeholder" class="concept-card-box muted-note">
+                当前设计内还没有草稿；点击右上角“+ 新建草稿”可创建全新类型或以已定稿类型的最新版本为底稿。
+              </div>
+
+              <div id="tl-draft-editor-container" class="hidden">
+                <div id="tl-editor-save-toast" class="tl-toast-ok hidden"></div>
+
+                <!-- B13 结构化表单 + 旁侧只读服务端规范 JSON -->
+                <div class="tl-editor-split" id="tl-draft-editor-main">
+                  <div class="tl-form-pane" id="tl-draft-form-pane">
+                    <h3 id="tl-editor-mode-heading" class="concept-section-title">编辑草稿</h3>
+                    <form id="tl-draft-structured-form" onsubmit="return false;">
+                      <div class="tl-form-section">
+                        <div class="tl-form-section-head">
+                          <strong>基本信息与定义句</strong>
+                        </div>
+                        <div class="tl-form-grid-2">
+                          <label class="tl-field-item">
+                            <span>类型全名（identifier）</span>
+                            <input type="text" id="tl-form-identifier" class="mono" placeholder="如 def/goal/item" />
+                          </label>
+                          <label class="tl-field-item">
+                            <span>名称（name）</span>
+                            <input type="text" id="tl-form-name" placeholder="如 事项" />
+                          </label>
+                        </div>
+                        <label class="tl-field-item">
+                          <span>描述（description，可选）</span>
+                          <textarea id="tl-form-description" rows="2" placeholder="纯文本说明，留空则不写 description"></textarea>
+                        </label>
+                        <label class="tl-field-item">
+                          <span>定义句（sentence）</span>
+                          <textarea id="tl-form-sentence" class="mono" rows="2" placeholder="如 {x}，[备注{note} | 无备注]。"></textarea>
+                        </label>
+                      </div>
+
+                      <div class="tl-form-section">
+                        <div class="tl-form-section-head">
+                          <strong>依据参数（params）</strong>
+                          <button type="button" id="btn-tl-add-param" class="btn btn-sm">+ 添加参数</button>
+                        </div>
+                        <div id="tl-form-params-list" class="tl-subcards-wrap"></div>
+                      </div>
+
+                      <div class="tl-form-section">
+                        <div class="tl-form-section-head">
+                          <strong>字段（fields，按处理顺序）</strong>
+                          <button type="button" id="btn-tl-add-field" class="btn btn-sm">+ 添加字段</button>
+                        </div>
+                        <div id="tl-form-fields-list" class="tl-subcards-wrap"></div>
+                      </div>
+
+                      <div class="tl-form-section">
+                        <div class="tl-form-section-head">
+                          <strong>类型校验（type_checks）</strong>
+                          <button type="button" id="btn-tl-add-type-check" class="btn btn-sm">+ 添加类型校验</button>
+                        </div>
+                        <div id="tl-form-type-checks-list" class="tl-subcards-wrap"></div>
+                      </div>
+
+                      <div class="tl-form-actions-bar">
+                        <button type="button" id="btn-tl-verify-draft" class="btn btn-primary">核验修改</button>
+                        <button type="button" id="btn-tl-reset-draft" class="btn">重置</button>
+                        <button type="button" id="btn-tl-delete-draft" class="btn btn-danger" data-danger="true">删除草稿</button>
+                      </div>
+                    </form>
+                  </div>
+
+                  <div class="tl-canonical-pane" id="tl-draft-canonical-pane">
+                    <div class="tl-canonical-head">
+                      <h3 class="concept-section-title">服务端规范化 JSON（只读）</h3>
+                      <span id="tl-canonical-status" class="badge badge-info">当前库中已保存的服务端规范 JSON</span>
+                    </div>
+                    <pre id="tl-canonical-json-pre" class="mono tl-canonical-pre"></pre>
+                    <details id="tl-loaded-base-details" class="tl-base-details hidden">
+                      <summary>加载时的已保存规范 JSON（防覆盖依据 expected_text）</summary>
+                      <pre id="tl-loaded-base-canonical-pre" class="mono tl-canonical-pre tl-canonical-pre-sm"></pre>
+                    </details>
+                  </div>
+                </div>
+
+                <!-- B14 保存前核验与确认保存面板 -->
+                <div id="tl-draft-verify-panel" class="tl-verify-panel hidden">
+                  <h3 class="concept-section-title">保存前核验结果（服务端回滚事务）</h3>
+                  <div id="tl-verify-stale-banner" class="tl-warn-banner hidden">
+                    表单内容已发生新的未核验修改，下方核验结果已过期；请重新点击“核验”刷新后再确认保存。
+                  </div>
+                  <div id="tl-verify-error-box" class="alert hidden"></div>
+
+                  <div id="tl-verify-ok-body" class="hidden">
+                    <div id="tl-verify-external-change-warn" class="tl-warn-banner hidden"></div>
+
+                    <div class="tl-verify-grid">
+                      <div class="tl-verify-card">
+                        <h4 class="concept-section-title">1. 两份规范文本的逐行差异</h4>
+                        <div id="tl-verify-diff-box"></div>
+                      </div>
+                      <div class="tl-verify-card">
+                        <h4 class="concept-section-title">2. 静态检查结果</h4>
+                        <div id="tl-verify-check-box"></div>
+                      </div>
+                    </div>
+
+                    <div class="tl-verify-card">
+                      <h4 class="concept-section-title">3. 改后的结构化视图（复用只读详情区块）</h4>
+                      <div id="tl-verify-structured-box"></div>
+                    </div>
+
+                    <div class="tl-verify-card">
+                      <h4 class="concept-section-title">4. 将要保存的服务端规范 JSON</h4>
+                      <div id="tl-verify-canonical-box">
+                        <pre id="tl-verify-canonical-pre" class="mono tl-canonical-pre tl-canonical-pre-sm"></pre>
+                      </div>
+                    </div>
+
+                    <div class="tl-verify-confirm-bar">
+                      <span class="muted-note">核验已通过格式与库表约束检查；保存后将自动从服务端独立读回并逐字比对。</span>
+                      <button type="button" id="btn-tl-confirm-save-draft" class="btn btn-primary" disabled>确认保存草稿</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
     </div>
 
     <!-- 页签二：概念定义（二级子页签：概念列表 / 拆解树） -->
@@ -803,9 +1005,134 @@
     </div>
   </div>
 
-  <script src="./type-library.js?v=20261214-28"></script>
-  <script src="./concepts.js?v=20261214-28"></script>
-  <script src="./workbench.js?v=20261214-28"></script>
-  <script src="./app.js?v=20261214-28"></script>
+  <!-- B10 新建设计弹窗 -->
+  <div id="tl-create-design-modal" class="modal-backdrop hidden">
+    <div class="modal">
+      <h3>新建设计</h3>
+      <div id="tl-create-design-error" class="alert hidden"></div>
+      <div class="form-row">
+        <label for="tl-new-design-name">设计名称（必填，不能以“级联：”开头）</label>
+        <input type="text" id="tl-new-design-name" placeholder="如 目标拆解二期" />
+      </div>
+      <div class="form-row">
+        <label for="tl-new-design-desc">设计说明（可选）</label>
+        <textarea id="tl-new-design-desc" rows="2" placeholder="可选的纯文本说明"></textarea>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-close="tl-create-design-modal">取消</button>
+        <button type="button" id="btn-tl-submit-create-design" class="btn btn-primary">创建设计</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- B12 新建草稿向导弹窗 -->
+  <div id="tl-create-draft-modal" class="modal-backdrop hidden">
+    <div class="modal modal-wide">
+      <h3>新建草稿</h3>
+      <div class="tl-create-kind-tabs">
+        <button type="button" id="btn-tl-create-kind-new" class="btn active">方式一：新建全新类型</button>
+        <button type="button" id="btn-tl-create-kind-base" class="btn">方式二：以已定稿类型的最新版本为底稿</button>
+      </div>
+
+      <div id="tl-create-new-box" class="tl-modal-body-section">
+        <p class="muted-note">适用于库中此前从未定稿过的全新静态类型：进入结构化表单填写定义，经服务端核验后新建保存。</p>
+        <div class="modal-actions">
+          <button type="button" class="btn" data-close="tl-create-draft-modal">取消</button>
+          <button type="button" id="btn-tl-start-blank-draft" class="btn btn-primary">进入空白表单填写</button>
+        </div>
+      </div>
+
+      <div id="tl-create-base-box" class="tl-modal-body-section hidden">
+        <p class="muted-note">适用于已有定稿版本且当前无草稿的类型：先核验最新定稿版本底稿，确认建立草稿并读回核对后自动进入结构化表单修改。</p>
+        <div class="form-row">
+          <label for="tl-base-type-select">选择无草稿的已定稿类型</label>
+          <select id="tl-base-type-select" class="filter-select"></select>
+        </div>
+        <div class="form-row">
+          <label for="tl-base-type-input">目标类型全名（identifier）</label>
+          <div class="tl-inline-input-btn">
+            <input type="text" id="tl-base-type-input" class="mono tl-flex-grow" placeholder="如 def/goal/effect" />
+            <button type="button" id="btn-tl-verify-base-draft" class="btn">核验底稿</button>
+          </div>
+        </div>
+        <div id="tl-base-verify-error" class="alert hidden"></div>
+        <div id="tl-base-verify-result" class="tl-base-verify-result hidden">
+          <div class="tl-verify-card">
+            <h4 class="concept-section-title">底稿静态检查结果</h4>
+            <div id="tl-base-verify-check-box"></div>
+          </div>
+          <div class="tl-verify-card">
+            <h4 class="concept-section-title">底稿结构化视图</h4>
+            <div id="tl-base-verify-structured-box"></div>
+          </div>
+          <div class="tl-verify-card">
+            <h4 class="concept-section-title">底稿服务端规范 JSON</h4>
+            <pre id="tl-base-verify-canonical-pre" class="mono tl-canonical-pre tl-canonical-pre-sm"></pre>
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn" data-close="tl-create-draft-modal">取消</button>
+          <button type="button" id="btn-tl-confirm-create-base-draft" class="btn btn-primary" disabled>确认建立底稿并进入编辑</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- B15 删除草稿影响确认弹窗 -->
+  <div id="tl-delete-draft-modal" class="modal-backdrop hidden">
+    <div class="modal modal-wide">
+      <h3>确认删除草稿</h3>
+      <p>即将删除草稿：<strong id="tl-delete-draft-target-label" class="mono"></strong></p>
+      <div id="tl-delete-draft-error" class="alert hidden"></div>
+      <div class="tl-verify-card">
+        <h4 class="concept-section-title">引用本草稿的其他进行中草稿</h4>
+        <div id="tl-delete-draft-dependents-box"></div>
+      </div>
+      <div class="tl-verify-card">
+        <h4 class="concept-section-title">当前将要删除的草稿规范文本（防覆盖依据 expected_text）</h4>
+        <pre id="tl-delete-draft-expected-pre" class="mono tl-canonical-pre tl-canonical-pre-sm"></pre>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-close="tl-delete-draft-modal">取消</button>
+        <button type="button" id="btn-tl-confirm-delete-draft" class="btn btn-danger" data-danger="true">确认删除草稿</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- B15 放弃设计影响确认弹窗 -->
+  <div id="tl-abandon-design-modal" class="modal-backdrop hidden">
+    <div class="modal modal-wide">
+      <h3>确认放弃设计</h3>
+      <p>即将放弃设计：<strong id="tl-abandon-design-target-label"></strong>（放弃后不可恢复，其中全部草稿将一并删除）</p>
+      <div id="tl-abandon-design-error" class="alert hidden"></div>
+      <div class="tl-verify-card">
+        <h4 class="concept-section-title">将被一并删除的草稿清单（防覆盖依据 expected_drafts）</h4>
+        <div id="tl-abandon-drafts-box"></div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-close="tl-abandon-design-modal">取消</button>
+        <button type="button" id="btn-tl-confirm-abandon-design" class="btn btn-danger" data-danger="true">确认放弃设计</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- B15 未保存修改离开确认弹窗 -->
+  <div id="tl-unsaved-confirm-modal" class="modal-backdrop hidden">
+    <div class="modal">
+      <h3>当前草稿有未保存的修改</h3>
+      <p class="muted-note">离开当前表单将丢弃尚未保存的编辑内容。是否放弃这些修改并继续？</p>
+      <div class="modal-actions">
+        <button type="button" id="btn-tl-unsaved-stay" class="btn" data-close="tl-unsaved-confirm-modal">继续编辑（取消）</button>
+        <button type="button" id="btn-tl-unsaved-discard" class="btn btn-danger" data-danger="true">放弃未保存修改并离开</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./type-library-form-model.js?v=20261214-29a"></script>
+  <script src="./type-library.js?v=20261214-29a"></script>
+  <script src="./type-library-designs.js?v=20261214-29a"></script>
+  <script src="./concepts.js?v=20261214-29a"></script>
+  <script src="./workbench.js?v=20261214-29a"></script>
+  <script src="./app.js?v=20261214-29a"></script>
 </body>
 </html>

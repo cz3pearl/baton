@@ -1,8 +1,8 @@
 # 类型库接口设计
 
 > 日期：2026-12-14
-> 依据：《元逻辑》（版本见 `AGENTS.md` 第 5 节）；测试能力与语义 `docs/tests/README.md` 第三节第 5、6 小节；库表设计 `docs/design/db-schema.md`；导入导出设计 `docs/design/import-export.md`；只读页面设计 `docs/design/type-library-pages.md`
-> 对应计划：`docs/implementation-plan-v11.md` 第四节第 2.6、2.7、2.8 步
+> 依据：《元逻辑》（版本见 `AGENTS.md` 第 5 节）；测试能力与语义 `docs/tests/README.md` 第三节第 5、6 小节；库表设计 `docs/design/db-schema.md`；导入导出设计 `docs/design/import-export.md`；页面设计 `docs/design/type-library-pages.md`
+> 对应计划：`docs/implementation-plan-v11.md` 第四节第 2.6、2.7、2.8、2.9a 步
 
 ---
 
@@ -10,7 +10,7 @@
 
 1. **单实例与全部操作串行**：
    - Baton 服务以**单实例**方式部署运行。
-   - 类型库的 8 个只读查询与导出接口、全部写操作（新建设计、放弃设计、新建草稿、保存草稿、删除草稿、定稿、标为不再推荐、删除版本、导入确认）以及预演（级联预演、导入预览），在服务层共用同一把进程内公平锁（`libraryLock`）串行执行：**写操作与预演拿到锁之后才从数据源获取连接开启数据库事务，数据库事务提交或回滚并关闭连接之后才释放锁；只读查询与导出同样在锁内获取连接执行读取，全部查询语句读完并关闭连接之后才释放锁**（避免跨多条语句读取类型总表、单类型详情、设计详情、导出设计包或版本列表时读到并发改写、删除草稿的中间状态）。
+   - 类型库的 8 个只读查询与导出接口、全部写操作（新建设计、放弃设计、新建草稿、保存草稿、删除草稿、定稿、标为不再推荐、删除版本、导入确认）以及回滚预演/核验（草稿保存前核验、级联预演、导入预览），在服务层共用同一把进程内公平锁（`libraryLock`）串行执行：**写操作与预演/核验拿到锁之后才从数据源获取连接开启数据库事务，数据库事务提交或回滚并关闭连接之后才释放锁；只读查询与导出同样在锁内获取连接执行读取，全部查询语句读完并关闭连接之后才释放锁**（避免跨多条语句读取类型总表、单类型详情、设计详情、导出设计包或版本列表时读到并发改写、删除草稿的中间状态）。
    - 语言与存储内核（`me.mzj.baton.lang.*`）保持纯 Java / JDBC 实现，零 Spring 依赖。
 2. **基础路径与鉴权**：
    - 所有接口统一挂载在 `/api/type-library` 下，与旧概念模块（`/api/concepts`，留到 2.10 改只读、9.1 下线）并行。
@@ -21,12 +21,18 @@
 4. **严格 JSON 与未知键（含测试专用 `state` 键）拦截**：
    - 写操作与预演的请求体直接按严格 UTF-8 解码并经严格 JSON 解析（拒绝空请求体、非法 UTF-8、UTF-8 BOM `U+FEFF`、同一对象内重复键、根元素后多余内容），违反时报 `400 FORMAT_STRUCTURE_INVALID`。
    - **禁止传入测试专用的 `"state"` 键及其他多余键**：
-     - `create_design`、`create_draft`、`save_draft`、`import_preview`、`import` 直接走 `LibraryInputReader` 的四步格式检查：顶层不是非空 JSON 对象或字段值为 `null` / 空对象 `{}` / 空数组 `[]` 报 `400 FORMAT_STRUCTURE_INVALID`（`import` 的 `preview` 例外：只要求是 JSON 对象，允许空对象 `{}` 或任意内部键值）；出现 `"state"` 等未知键报 `400 FORMAT_KEY_UNKNOWN`。
-     - 另外六个操作（`abandon_design`、`delete_draft`、`finalize`、`preview`、`deprecate`、`delete_version`）先在接口层核对请求体：顶层不是 JSON 对象报 `400 FORMAT_STRUCTURE_INVALID`；顶层含有本操作允许键（`design`；`design` 与 `identifier`；`name`）以外的任何键（包括 `"state"`）报 `400 FORMAT_KEY_UNKNOWN`；缺少这些键或值不是字符串时，保持与 `README.md` 三、6 一致的语义（报 `404 DESIGN_NOT_FOUND` 或 `400 TYPE_INVALID`）。
+     - `create_design`、`create_draft`、`save_draft`（另允许可选 `"expected_text"`）、`drafts/verify`、`import_preview`、`import` 按四步格式检查：顶层不是非空 JSON 对象或字段值为 `null` / 空对象 `{}` / 空数组 `[]` 报 `400 FORMAT_STRUCTURE_INVALID`（`import` 的 `preview` 例外：只要求是 JSON 对象，允许空对象 `{}` 或任意内部键值）；出现 `"state"` 等未知键报 `400 FORMAT_KEY_UNKNOWN`。
+     - 另外六个操作（`abandon_design` 允许 `design` 与可选 `expected_drafts`；`delete_draft` 允许 `design`、`identifier` 与可选 `expected_text`；`finalize`、`preview` 允许 `design`；`deprecate`、`delete_version` 允许 `name`）先在接口层核对请求体：顶层不是 JSON 对象报 `400 FORMAT_STRUCTURE_INVALID`；顶层含有本操作允许键以外的任何键（包括 `"state"`）报 `400 FORMAT_KEY_UNKNOWN`；缺少业务目标键或目标键值不是字符串时，保持与 `README.md` 三、6 一致的语义（报 `404 DESIGN_NOT_FOUND` 或 `400 TYPE_INVALID`）。
 5. **成功响应与能力同形**：
    - 成功时一律返回 `HTTP 200`（JSON 接口为 `application/json;charset=UTF-8`，`ai-pack` 为 `text/plain;charset=UTF-8`）。
    - 设计、版本与导入操作的 `200` 响应体与 `docs/tests/README.md` 第三节第 6 小节各能力的 `ok` 结果完全同形（导出默认下载模式直接输出 `ok.package` 的规范写法正文，传 `include_references=true` 时返回完整 `{package, references}`）；`GET /api/type-library/lookup` 的 `200` 响应体与第三节第 5 小节 `db.lookup` 的 `ok` 结果完全同形。
-   - **定稿、级联预演与导入预览的静态检查未通过不算 HTTP 报错**：当草稿存在静态检查错误（S 规则、V3、V6）时，库状态保持不变，定稿与级联预演照常返回 `HTTP 200` 与 `{"finalized": false, "errors": [...]}`，导入预览照常返回 `HTTP 200` 与 `{"valid": false, "errors": [...]}`。
+   - **定稿、级联预演、导入预览与草稿保存前核验的静态检查未通过不算 HTTP 报错**：当草稿存在静态检查错误（S 规则、V3、V6）时，库状态保持不变，定稿与级联预演照常返回 `HTTP 200` 与 `{"finalized": false, "errors": [...]}`，导入预览照常返回 `HTTP 200` 与 `{"valid": false, "errors": [...]}`，草稿保存前核验照常返回 `HTTP 200` 与 `check_result.passed = false`。
+6. **破坏性操作的确认依据防覆盖原则（接口层规则，计划 2.9a）**：
+   - 凡是“用户确认后才执行”的破坏性写操作，请求可携带用户确认时在页面上看到的依据，服务端在 `libraryLock` 与写事务内先与当前库状态核对，不一致即拒绝并回滚，库状态不变：
+     - 保存草稿（`PUT /api/type-library/drafts`）：可选 `expected_text`（加载时的已保存草稿规范文本），不一致报 `409 DRAFT_CHANGED`；
+     - 删除草稿（`POST /api/type-library/drafts/delete`）：可选 `expected_text`（确认删除时看到的该草稿规范文本），不一致报 `409 DRAFT_CHANGED`；
+     - 放弃设计（`POST /api/type-library/designs/abandon`）：可选 `expected_drafts`（确认框列出的草稿全名数组，按设计内顺序），不一致报 `409 DESIGN_CHANGED`。
+   - 为保持与 `docs/tests/README.md` 第三节第 6 小节能力输入同形，这三个字段在接口协议上为可选，但前端编辑页面每次发起这三类操作时**一律必传**；上述规则与错误码属于服务接口层（`me.mzj.baton.typelibrary`），不改动 `me.mzj.baton.lang.*`。
 
 ---
 
@@ -71,6 +77,8 @@
 | `REFERENCE_UNRESOLVED` | `409` | 与现状冲突 | 草稿引用的已定稿版本、内置类型或本类型字段/参数目标在当前库或本条目内无法解析 |
 | `STORAGE_CONFLICT` | `409` | 与现状冲突 | 违反 `type-library.sql` 的唯一键、`chk_type_field_quantity` 或 `VARCHAR` 列宽上限 |
 | `IMPORT_PREVIEW_STALE` | `409` | 与现状冲突 | 导入确认时重算未通过静态检查，或与请求携带的 `preview` 对象不严格相等 |
+| `DRAFT_CHANGED` | `409` | 与现状冲突 | 保存或删除草稿时，库中当前已保存草稿的规范文本与请求携带的 `expected_text` 不一致（接口层防覆盖） |
+| `DESIGN_CHANGED` | `409` | 与现状冲突 | 放弃设计时，设计当前持有的草稿全名清单（按设计内顺序）与请求携带的 `expected_drafts` 不一致（接口层防覆盖） |
 
 非业务异常沿用全局 HTTP 协议处理：未通过令牌校验返回 `401`；HTTP 方法不支持返回 `405`；请求媒体类型不是 `application/json` 返回 `415`；底层数据库连接故障等 `DbAccessException` 记录 `ERROR` 日志并返回 `500`。
 
@@ -307,7 +315,7 @@
     - `name` 为不带版本静态类型且 `view=draft`：选中该类型的进行中草稿。
     - `name` 为带版本静态类型 `def/ns/t@k`：选中已定稿版本 `@k`（不能同时传 `view=draft`）。
     - `name` 为内置类型 `def/core/…`：选中该内置类型（同时支持 7 个内置值类型与 7 个内置复合类型；不能传 `view=draft`）。
-- **200 返回**（顶层字段顺序固定为 `identifier`、`category`、`builtin_kind?`、`latest_version?`、`versions`、`draft?`、`selected`、`definition`、`sentence_display?`、`sentence_display_error?`、`dependencies`、`dependents`、`check_result?`）：
+- **200 返回**（顶层字段顺序固定为 `identifier`、`category`、`builtin_kind?`、`latest_version?`、`versions`、`draft?`、`selected`、`definition`、`canonical_text?`、`sentence_display?`、`sentence_display_error?`、`dependencies`、`dependents`、`check_result?`）：
   ```json
   {
     "identifier": "def/goal/effect",
@@ -329,6 +337,7 @@
       "sentence": "从{current}到{expected}的变化。",
       "fields": [ ... ]
     },
+    "canonical_text": "{\n  \"identifier\": \"def/goal/effect\",\n  \"name\": \"效果\",\n  ...\n}\n",
     "sentence_display": "从{现状}到{期望}的变化。",
     "dependencies": [
       {
@@ -374,6 +383,7 @@
     - 已定稿版本：`{"kind": "已定稿", "version": 1, "finalized_at": "2026-12-14T16:00:00", "upgrade_reason": "自身修改" | "级联", "causes"?: [...], "deprecated": false, "outdated": true}`（`finalized_at` 按库内存储的 `DATETIME` 原样输出 `yyyy-MM-dd'T'HH:mm:ss`，不做时区换算）；
     - 草稿：`{"kind": "草稿", "design": "…", "cascade_causes"?: [...]}`。
   - `definition`：内置值类型为 `{identifier, name, description?}`；内置复合类型、已定稿版本与草稿与 `baton-types/2` 类型条目完全同形。
+  - `canonical_text`：仅 `selected.kind == "草稿"` 时写出，由服务端 `TypePackageWriter.writeTypeEntry` 生成的草稿条目规范 JSON 文本（2 空格缩进、附录 A 键序、末尾单个 LF），供前端编辑页作为加载基线 `expected_text` 以及保存成功后从服务端读回逐字核对。
   - `sentence_display` / `sentence_display_error`：复合类型复用 `syntax.template_display`；草稿定义句不合句法或有未知槽位时照常返回详情，省略 `sentence_display` 并写出 `"sentence_display_error"`（`"TEMPLATE_INVALID"` 或 `"SLOT_UNKNOWN"`）。
   - `dependencies`：所选版本或草稿在 V2 范围内引用的静态类型（不列内置类型与动态类型），按 `(identifier ASC, version ASC NULLS FIRST)` 去重排序；`outdated` 表示写出的版本号低于被引用类型当前最新已定稿版本；`exists` 表示被引用类型是否在总表中存在（`false` 为仅登记了 `type_def` 尚未建草稿）；`has_draft` 表示被引用类型当前是否有进行中草稿。内置类型恒为 `[]`。
   - `dependents`：
@@ -393,7 +403,7 @@
 
 ## 四、设计、版本与导入操作接口
 
-以下 11 个接口全部接收 `Content-Type: application/json` 的 UTF-8 JSON 请求体，禁止夹带 `"state"` 等未知键，与只读查询及导出接口共用同一把进程内公平锁（`libraryLock`）串行执行。
+以下 12 个接口全部接收 `Content-Type: application/json` 的 UTF-8 JSON 请求体，禁止夹带 `"state"` 等未知键，与只读查询及导出接口共用同一把进程内公平锁（`libraryLock`）串行执行。
 
 ### 1. 新建设计
 
@@ -422,13 +432,19 @@
 ### 2. 放弃设计
 
 - **方法与路径**：`POST /api/type-library/designs/abandon`
-- **对应能力**：`library.abandon_design`
+- **对应能力**：`library.abandon_design`（带接口层可选防覆盖依据 `expected_drafts`）
 - **请求体**：
   ```json
   {
-    "design": "目标拆解"
+    "design": "目标拆解",
+    "expected_drafts": ["def/goal/item", "def/goal/effect"]
   }
   ```
+  - `expected_drafts`（接口层可选，前端编辑页**必传**）：用户在放弃确认框里看到的该设计当前草稿全名数组，**顺序与设计内顺序（`package_seq ASC`，即 `GET /api/type-library/designs/detail` 返回的 `design.types[*].identifier` 顺序）一致**；确认放弃无草稿的空设计时传空数组 `[]`。
+  - `expected_drafts` 格式与比对规则：
+    - 值为 `null`、不是 JSON 数组、或数组元素含 `null` → `400 FORMAT_STRUCTURE_INVALID`（允许空数组 `[]`）；
+    - 数组元素不是 JSON 字符串、为空或全为空白、不是不带版本号的合法静态类型全名（如含 `@版本`、`def/core/…` 内置类型、动态类型或非法标识符）、或数组内出现重复全名 → `400 FORMAT_VALUE_INVALID`；
+    - 锁内写事务检查先后：`404 DESIGN_NOT_FOUND` → `409 DESIGN_NOT_OPEN` → 若携带 `expected_drafts`，按 `package_seq ASC` 读取设计当前草稿全名清单与 `expected_drafts` 逐项比较，不一致立即回滚并报 `409 DESIGN_CHANGED`。
 - **200 返回**（`deleted_drafts` 按类型全名字典序排列）：
   ```json
   {
@@ -437,7 +453,7 @@
     "deleted_drafts": ["def/goal/effect", "def/goal/item"]
   }
   ```
-- **可能错误码**：`FORMAT_STRUCTURE_INVALID`（`400`）、`FORMAT_KEY_UNKNOWN`（`400`）、`DESIGN_NOT_FOUND`（`404`）、`DESIGN_NOT_OPEN`（`409`）。
+- **可能错误码**：`FORMAT_STRUCTURE_INVALID`（`400`）、`FORMAT_KEY_UNKNOWN`（`400`）、`FORMAT_VALUE_INVALID`（`400`）、`DESIGN_NOT_FOUND`（`404`）、`DESIGN_NOT_OPEN`（`409`）、`DESIGN_CHANGED`（`409`）。
 
 ### 3. 新建草稿
 
@@ -487,7 +503,7 @@
 ### 4. 保存草稿
 
 - **方法与路径**：`PUT /api/type-library/drafts`
-- **对应能力**：`library.save_draft`
+- **对应能力**：`library.save_draft`（带接口层可选防覆盖依据 `expected_text`）
 - **请求体**：
   ```json
   {
@@ -497,23 +513,34 @@
       "name": "效果（修订）",
       "sentence": "{x}。",
       "fields": [ ... ]
-    }
+    },
+    "expected_text": "{\n  \"identifier\": \"def/goal/effect\",\n  \"name\": \"效果\",\n  ...\n}\n"
   }
   ```
+  - `expected_text`（接口层可选，前端编辑页**必传**）：加载该草稿（或上一次保存读回）时的服务端规范条目文本。
+  - `expected_text` 格式与比对规则：
+    - 值为 `null` → `400 FORMAT_STRUCTURE_INVALID`；
+    - 值不是 JSON 字符串，或为空串 / 全为空白字符 → `400 FORMAT_VALUE_INVALID`（允许包含规范多行 JSON 的换行符 `\n`）；
+    - 锁内写事务检查先后：`404 DESIGN_NOT_FOUND` → `409 DESIGN_NOT_OPEN` → `404 DRAFT_NOT_FOUND` → 若携带 `expected_text`，读出当前库中已保存草稿并用 `TypePackageWriter.writeTypeEntry` 生成规范文本，与 `expected_text` 逐字比较，不一致立即回滚并报 `409 DRAFT_CHANGED` → `409 REFERENCE_UNRESOLVED` → `409 STORAGE_CONFLICT`。
 - **200 返回**：`{"design": "设计一", "entry": { ... }}`（保持该草稿在设计内的原顺序及级联原因）。
-- **可能错误码**：`FORMAT_STRUCTURE_INVALID`（`400`）、`FORMAT_KEY_UNKNOWN`（`400`）、`FORMAT_KEY_MISSING`（`400`）、`FORMAT_VALUE_INVALID`（`400`）、`TYPE_BUILTIN`（`400`）、`DESIGN_NOT_FOUND`（`404`）、`DRAFT_NOT_FOUND`（`404`）、`DESIGN_NOT_OPEN`（`409`）、`REFERENCE_UNRESOLVED`（`409`）、`STORAGE_CONFLICT`（`409`）。
+- **可能错误码**：`FORMAT_STRUCTURE_INVALID`（`400`）、`FORMAT_KEY_UNKNOWN`（`400`）、`FORMAT_KEY_MISSING`（`400`）、`FORMAT_VALUE_INVALID`（`400`）、`TYPE_BUILTIN`（`400`）、`DESIGN_NOT_FOUND`（`404`）、`DRAFT_NOT_FOUND`（`404`）、`DESIGN_NOT_OPEN`（`409`）、`DRAFT_CHANGED`（`409`）、`REFERENCE_UNRESOLVED`（`409`）、`STORAGE_CONFLICT`（`409`）。
 
 ### 5. 删除草稿
 
 - **方法与路径**：`POST /api/type-library/drafts/delete`
-- **对应能力**：`library.delete_draft`
+- **对应能力**：`library.delete_draft`（带接口层可选防覆盖依据 `expected_text`）
 - **请求体**：
   ```json
   {
     "design": "设计一",
-    "identifier": "def/goal/effect"
+    "identifier": "def/goal/effect",
+    "expected_text": "{\n  \"identifier\": \"def/goal/effect\",\n  \"name\": \"效果\",\n  ...\n}\n"
   }
   ```
+  - `expected_text`（接口层可选，前端编辑页**必传**）：用户打开删除确认框时看到的该草稿服务端规范条目文本。
+  - `expected_text` 格式与比对规则：
+    - 值为 `null` → `400 FORMAT_STRUCTURE_INVALID`；接着核对 `identifier`（`400 TYPE_INVALID` / `400 TYPE_BUILTIN`）；再核对 `expected_text` 必须是非空白 JSON 字符串（否则 `400 FORMAT_VALUE_INVALID`）；
+    - 锁内写事务检查先后：`404 DESIGN_NOT_FOUND` → `409 DESIGN_NOT_OPEN` → `404 DRAFT_NOT_FOUND` → 若携带 `expected_text`，读出当前库中已保存草稿的规范文本与 `expected_text` 逐字比较，不一致立即回滚并报 `409 DRAFT_CHANGED`。
 - **200 返回**：
   ```json
   {
@@ -521,9 +548,79 @@
     "deleted": "def/goal/effect"
   }
   ```
-- **可能错误码**：`FORMAT_STRUCTURE_INVALID`（`400`）、`FORMAT_KEY_UNKNOWN`（`400`）、`TYPE_INVALID`（`400`）、`TYPE_BUILTIN`（`400`）、`DESIGN_NOT_FOUND`（`404`）、`DRAFT_NOT_FOUND`（`404`）、`DESIGN_NOT_OPEN`（`409`）。
+- **可能错误码**：`FORMAT_STRUCTURE_INVALID`（`400`）、`FORMAT_KEY_UNKNOWN`（`400`）、`FORMAT_VALUE_INVALID`（`400`）、`TYPE_INVALID`（`400`）、`TYPE_BUILTIN`（`400`）、`DESIGN_NOT_FOUND`（`404`）、`DRAFT_NOT_FOUND`（`404`）、`DESIGN_NOT_OPEN`（`409`）、`DRAFT_CHANGED`（`409`）。
 
-### 6. 定稿（含一律级联升级）
+### 6. 保存前只读核验草稿
+
+- **方法与路径**：`POST /api/type-library/drafts/verify`
+- **用途**：供编辑页面在新建或保存草稿前做无副作用核验。在 `libraryLock` 与回滚事务（`JdbcTransactions.executeAndRollback`）内，按 `POST /api/type-library/drafts` 或 `PUT /api/type-library/drafts` 的同一条路径假设写入一次并读回，再在同一事务连接上跑定稿第 1 步静态检查，最后无条件回滚，数据库状态绝不改变。
+- **请求体**（顶层必填 `"mode"` 与 `"design"`，禁止任何未知键）：
+  - 新建模式（`"mode": "create"`，`identifier` 与 `entry` 必须且只能写一个）：
+    ```json
+    {
+      "mode": "create",
+      "design": "设计一",
+      "entry": {
+        "identifier": "def/goal/new_item",
+        "name": "新条目",
+        "sentence": "{x}。",
+        "fields": [
+          { "identifier": "x", "name": "说明项", "quantity": "必填", "type": "def/core/text" }
+        ]
+      }
+    }
+    ```
+    或以已定稿类型最新版为底稿：
+    ```json
+    {
+      "mode": "create",
+      "design": "设计二",
+      "identifier": "def/goal/effect"
+    }
+    ```
+  - 保存模式（`"mode": "save"`，必须提供 `"entry"` 且不能提供 `"identifier"`）：
+    ```json
+    {
+      "mode": "save",
+      "design": "设计一",
+      "entry": {
+        "identifier": "def/goal/effect",
+        "name": "效果（修订）",
+        "sentence": "{x}。",
+        "fields": [ ... ]
+      }
+    }
+    ```
+- **200 返回**（顶层字段顺序固定为 `mode`、`design`、`entry`、`canonical_text`、`saved_canonical_text?`、`sentence_display?`、`sentence_display_error?`、`check_result`）：
+  ```json
+  {
+    "mode": "save",
+    "design": "设计一",
+    "entry": {
+      "identifier": "def/goal/effect",
+      "name": "效果（修订）",
+      "sentence": "{x}。",
+      "fields": [ ... ]
+    },
+    "canonical_text": "{\n  \"identifier\": \"def/goal/effect\",\n  \"name\": \"效果（修订）\",\n  ...\n}\n",
+    "saved_canonical_text": "{\n  \"identifier\": \"def/goal/effect\",\n  \"name\": \"效果\",\n  ...\n}\n",
+    "sentence_display": "{说明项}。",
+    "check_result": {
+      "passed": true,
+      "errors": [],
+      "other_draft_error_count": 0
+    }
+  }
+  ```
+  - `canonical_text`：假设写入库表再读回后，由 `TypePackageWriter.writeTypeEntry` 写出的服务端规范条目文本。
+  - `saved_canonical_text`：仅 `mode == "save"` 时写出，为假设写入前库中当前已保存草稿的规范条目文本；`mode == "create"` 时省略。
+  - `sentence_display` / `sentence_display_error`：同 `GET /api/type-library/types/detail`。
+  - `check_result`：与 `GET /api/type-library/types/detail` 的 `check_result` 完全同形（`passed`、`errors`、`other_draft_error_count`）。
+- **可能错误码**：
+  - `mode == "create"`：同 `POST /api/type-library/drafts`（另含 `mode` 缺失报 `400 FORMAT_KEY_MISSING`，`mode` 取值非法报 `400 FORMAT_VALUE_INVALID`）；
+  - `mode == "save"`：同不带 `expected_text` 的 `PUT /api/type-library/drafts`（`mode == "save"` 缺 `entry` 或误传 `identifier` 报 `400 FORMAT_STRUCTURE_INVALID`）。
+
+### 7. 定稿（含一律级联升级）
 
 - **方法与路径**：`POST /api/type-library/designs/finalize`
 - **对应能力**：`library.finalize`
@@ -555,7 +652,7 @@
     （`"cascade_design"` 仅在 `cascade` 中至少有一项为 `"检查不通过"` 时写出。）
 - **可能错误码**：`FORMAT_STRUCTURE_INVALID`（`400`）、`FORMAT_KEY_UNKNOWN`（`400`）、`DESIGN_NOT_FOUND`（`404`）、`DESIGN_NOT_OPEN`（`409`）、`DESIGN_EMPTY`（`409`）、`STORAGE_CONFLICT`（`409`）。
 
-### 7. 级联预演
+### 8. 级联预演
 
 - **方法与路径**：`POST /api/type-library/designs/preview`
 - **对应能力**：`library.preview`
@@ -563,7 +660,7 @@
 - **200 返回**：与 `POST /api/type-library/designs/finalize` 完全相同，但在同一把公平锁内的事务末尾无条件回滚，不修改任何库表状态。
 - **可能错误码**：同 `POST /api/type-library/designs/finalize`。
 
-### 8. 标为不再推荐
+### 9. 标为不再推荐
 
 - **方法与路径**：`POST /api/type-library/versions/deprecate`
 - **对应能力**：`library.deprecate`
@@ -582,7 +679,7 @@
   ```
 - **可能错误码**：`FORMAT_STRUCTURE_INVALID`（`400`）、`FORMAT_KEY_UNKNOWN`（`400`）、`TYPE_INVALID`（`400`）、`TYPE_BUILTIN`（`400`）、`NOT_FINALIZED`（`400`）、`VERSION_NOT_FOUND`（`404`）。
 
-### 9. 删除版本（按 V9 一律拒绝）
+### 10. 删除版本（按 V9 一律拒绝）
 
 - **方法与路径**：`POST /api/type-library/versions/delete`
 - **对应能力**：`library.delete_version`
@@ -601,7 +698,7 @@
   ```
 - **可能错误码**：`FORMAT_STRUCTURE_INVALID`（`400`）、`FORMAT_KEY_UNKNOWN`（`400`）、`TYPE_INVALID`（`400`）、`TYPE_BUILTIN`（`400`）、`NOT_FINALIZED`（`400`）、`VERSION_NOT_FOUND`（`404`）、`VERSION_CANNOT_DELETE`（`409`）。
 
-### 10. 导入预览
+### 11. 导入预览
 
 - **方法与路径**：`POST /api/type-library/designs/import/preview`
 - **对应能力**：`library.import_preview`（`docs/design/import-export.md` 第四、五节）
@@ -653,7 +750,7 @@
     （包内未写 `design.description` 时不输出 `"description"` 键。）
 - **可能错误码**：`FORMAT_STRUCTURE_INVALID`（`400`）、`FORMAT_KEY_UNKNOWN`（`400`）、`FORMAT_KEY_MISSING`（`400`）、`FORMAT_VALUE_INVALID`（`400`）、`FORMAT_UNSUPPORTED`（`400`，含导入 `"内置"` 包）、`DESIGN_NAME_RESERVED`（`400`）、`DESIGN_NOT_OPEN`（`409`）、`DRAFT_ALREADY_EXISTS`（`409`）、`REFERENCE_UNRESOLVED`（`409`）、`STORAGE_CONFLICT`（`409`）。
 
-### 11. 导入确认
+### 12. 导入确认
 
 - **方法与路径**：`POST /api/type-library/designs/import`
 - **对应能力**：`library.import`（`docs/design/import-export.md` 第五、六节）
@@ -679,6 +776,8 @@
 ## 五、与后续步骤的边界与衔接
 
 - **计划 2.8（只读页面，已落地）**：
-  - 类型总表 `GET /api/type-library/types`、单类型详情 `GET /api/type-library/types/detail` 与版本历史 `GET /api/type-library/versions`（补 `finalized_at`）均已在本步实现，页面目标与区块映射见 `docs/design/type-library-pages.md`。
-- **计划 2.9（编辑页面）**：复用第四节的设计、草稿、定稿、级联预演与导入导出接口。
+  - 类型总表 `GET /api/type-library/types`、单类型详情 `GET /api/type-library/types/detail` 与版本历史 `GET /api/type-library/versions`（补 `finalized_at`）均已实现，页面目标 G1–G5 与区块 B1–B9 映射见 `docs/design/type-library-pages.md`。
+- **计划 2.9a（设计与草稿编辑页面，已落地）**：
+  - 保存前只读核验 `POST /api/type-library/drafts/verify`、草稿详情 `canonical_text` 以及三项破坏性操作确认依据防覆盖（`PUT /drafts` 与 `POST /drafts/delete` 的 `expected_text` → `409 DRAFT_CHANGED`、`POST /designs/abandon` 的 `expected_drafts` → `409 DESIGN_CHANGED`）均已在本步实现，页面目标 G6–G7 与区块 B10–B15 映射见 `docs/design/type-library-pages.md`。
+- **计划 2.9b（定稿、导入导出与不再推荐界面）**：复用第四节的定稿、级联预演、`ai-pack`/导出、导入预览/确认与标为不再推荐接口。
 - **计划 2.10（切换入口）**：将“概念定义”指向新类型库，旧概念模块（`/api/concepts`）改为只读。
