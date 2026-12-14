@@ -8,10 +8,9 @@
 
 ## 一、运行前提与通用约定
 
-1. **单实例与写操作串行**：
+1. **单实例与全部操作串行**：
    - Baton 服务以**单实例**方式部署运行。
-   - 类型库的全部写操作（新建设计、放弃设计、新建草稿、保存草稿、删除草稿、定稿、标为不再推荐、删除版本）以及级联预演，在服务层共用同一把进程内公平锁串行执行：**拿到锁之后才从数据源获取连接开启数据库事务，数据库事务提交或回滚并关闭连接之后才释放锁**。
-   - 只读查询接口不加写锁，直接开启只读连接读取已提交状态。
+   - 类型库的 4 个只读查询接口、全部写操作（新建设计、放弃设计、新建草稿、保存草稿、删除草稿、定稿、标为不再推荐、删除版本）以及级联预演，在服务层共用同一把进程内公平锁（`libraryLock`）串行执行：**写操作与预演拿到锁之后才从数据源获取连接开启数据库事务，数据库事务提交或回滚并关闭连接之后才释放锁；只读查询同样在锁内获取连接执行读取，全部查询语句读完并关闭连接之后才释放锁**（避免跨多条语句读取设计详情或版本列表时读到并发改写、删除草稿的中间状态）。
    - 语言与存储内核（`me.mzj.baton.lang.*`）保持纯 Java / JDBC 实现，零 Spring 依赖。
 2. **基础路径与鉴权**：
    - 所有接口统一挂载在 `/api/type-library` 下，与旧概念模块（`/api/concepts`，留到 2.10 改只读、9.1 下线）并行。
@@ -20,7 +19,7 @@
    - 类型全名含 `/`（如 `def/goal/effect`、`def/goal/effect@1`），设计名称为任意纯文本（可含 `/`、空格或符号），**一律不放进 URL 路径段**（避免容器拒绝路径中转义过的 `%2F`）。
    - 只读查询使用 `GET` 查询参数；写操作与预演使用 `POST` / `PUT` 的 UTF-8 JSON 请求体（`Content-Type: application/json`）。
 4. **严格 JSON 与未知键（含测试专用 `state` 键）拦截**：
-   - 写操作与预演的请求体直接按严格 UTF-8 解码并经严格 JSON 解析（拒绝空请求体、非法 UTF-8、UTF-8 BOM `U+FEFF`、同一对象内重复键、根元素后多余内容、`-0` 等），违反时报 `400 FORMAT_STRUCTURE_INVALID`。
+   - 写操作与预演的请求体直接按严格 UTF-8 解码并经严格 JSON 解析（拒绝空请求体、非法 UTF-8、UTF-8 BOM `U+FEFF`、同一对象内重复键、根元素后多余内容），违反时报 `400 FORMAT_STRUCTURE_INVALID`。
    - **禁止传入测试专用的 `"state"` 键及其他多余键**：
      - `create_design`、`create_draft`、`save_draft` 直接走 `LibraryInputReader` 的四步格式检查：顶层不是非空 JSON 对象或字段值为 `null` / 空对象 `{}` / 空数组 `[]` 报 `400 FORMAT_STRUCTURE_INVALID`；出现 `"state"` 等未知键报 `400 FORMAT_KEY_UNKNOWN`。
      - 另外六个操作（`abandon_design`、`delete_draft`、`finalize`、`preview`、`deprecate`、`delete_version`）先在接口层核对请求体：顶层不是 JSON 对象报 `400 FORMAT_STRUCTURE_INVALID`；顶层含有本操作允许键（`design`；`design` 与 `identifier`；`name`）以外的任何键（包括 `"state"`）报 `400 FORMAT_KEY_UNKNOWN`；缺少这些键或值不是字符串时，保持与 `README.md` 三、6 一致的语义（报 `404 DESIGN_NOT_FOUND` 或 `400 TYPE_INVALID`）。
@@ -76,7 +75,7 @@
 
 ---
 
-## 三、只读查询接口（不加写锁）
+## 三、只读查询接口
 
 ### 1. 按名称查找类型
 
@@ -203,9 +202,9 @@
 
 ---
 
-## 四、设计与版本操作接口（共用写锁）
+## 四、设计与版本操作接口
 
-以下 9 个接口全部接收 `Content-Type: application/json` 的 UTF-8 JSON 请求体，禁止夹带 `"state"` 等未知键，并在同一把进程内写锁保护下执行。
+以下 9 个接口全部接收 `Content-Type: application/json` 的 UTF-8 JSON 请求体，禁止夹带 `"state"` 等未知键，与只读查询接口共用同一把进程内公平锁（`libraryLock`）串行执行。
 
 ### 1. 新建设计
 
@@ -372,7 +371,7 @@
 - **方法与路径**：`POST /api/type-library/designs/preview`
 - **对应能力**：`library.preview`
 - **请求体**：`{"design": "设计一"}`
-- **200 返回**：与 `POST /api/type-library/designs/finalize` 完全相同，但在同一写锁内的事务末尾无条件回滚，不修改任何库表状态。
+- **200 返回**：与 `POST /api/type-library/designs/finalize` 完全相同，但在同一把公平锁内的事务末尾无条件回滚，不修改任何库表状态。
 - **可能错误码**：同 `POST /api/type-library/designs/finalize`。
 
 ### 8. 标为不再推荐

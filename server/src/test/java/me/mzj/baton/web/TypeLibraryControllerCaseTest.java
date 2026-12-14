@@ -2,6 +2,7 @@ package me.mzj.baton.web;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import me.mzj.baton.lang.cases.CaseFileReader;
@@ -10,8 +11,10 @@ import me.mzj.baton.lang.cases.CaseGroupFile.CaseItem;
 import me.mzj.baton.lang.cases.DbCapabilities;
 import me.mzj.baton.lang.cases.JsonResultComparator;
 import me.mzj.baton.lang.cases.LibraryCapabilities;
+import me.mzj.baton.lang.db.DbStorageErrorCode;
 import me.mzj.baton.lang.db.JdbcTypeCatalog;
 import me.mzj.baton.lang.db.TypeLibraryTestCleaner;
+import me.mzj.baton.lang.library.LibraryErrorCode;
 import me.mzj.baton.lang.library.state.LibraryStateExpectation;
 import me.mzj.baton.lang.library.state.LibraryStateExporter;
 import me.mzj.baton.lang.library.state.LibraryStateSeeder;
@@ -20,6 +23,7 @@ import me.mzj.baton.lang.model.CanonicalJsonPrinter;
 import me.mzj.baton.lang.model.FinalizedEntryReader;
 import me.mzj.baton.lang.model.FinalizedEntryReader.FinalizedEntrySpec;
 import me.mzj.baton.lang.model.LanguageVersion;
+import me.mzj.baton.lang.model.ModelErrorCode;
 import me.mzj.baton.lang.model.TypePackage;
 import me.mzj.baton.lang.model.TypePackageReader;
 import me.mzj.baton.security.ApiTokenAuthFilter;
@@ -48,10 +52,13 @@ import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -67,10 +74,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * 类型库 HTTP 接口测试（计划 2.6）：
  * <ul>
  *   <li>使用专属独立的 H2 内存库 {@code baton_api_test}（由 Flyway 建表，不碰正式库，也不碰其他测试共用的 {@code baton_test}）；</li>
+ *   <li>字面“错误码 → 状态码”表对照 {@code docs/design/type-library-api.md} 第二节逐项核对三大错误码枚举与 {@link TypeLibraryErrorMapper}；</li>
  *   <li>与 {@code TC-V-DRAFT}、{@code TC-V-FINAL}、{@code TC-V-CASCADE} 及 {@code TC-DB}（{@code db.lookup}）同源执行，
- *       核对 HTTP 状态码、统一错误体 {@code {error, message}}、能力同形返回结果及 {@link LibraryStateExpectation} 后状态；</li>
- *   <li>验证全部 9 个写/预演操作拒绝测试专用的 {@code state} 键及其他多余键且库状态不变；</li>
- *   <li>验证查询接口（版本历史、设计列表筛选、设计详情、含 {@code /} 的名称参数）与令牌鉴权。</li>
+ *       每个 {@code TC-V-*} 用例核对完后状态后再用 {@code GET /designs}、{@code GET /designs/detail}、{@code GET /versions} 与 {@code after} 逐项比对；</li>
+ *   <li>验证全部 9 个写/预演操作拒绝测试专用的 {@code state} 键及其他多余键、指数溢出浮点 {@code 1e400} 边界以及查询与令牌鉴权。</li>
  * </ul>
  */
 @SpringBootTest(properties = {
@@ -85,6 +92,37 @@ class TypeLibraryControllerCaseTest {
 
     private record ApiRoute(HttpMethod method, String path) {
     }
+
+    /**
+     * 字面“错误码 → HTTP 状态码”对照表（严格照抄 docs/design/type-library-api.md 第二节第 2 小节）。
+     * 同源用例接口测试直接按此表断言 HTTP 状态码，不再反查产品代码的 statusOfCode。
+     */
+    private static final Map<String, Integer> DOC_ERROR_STATUS_TABLE = Map.ofEntries(
+            // 400 格式与写法不对（9 项）
+            Map.entry("FORMAT_STRUCTURE_INVALID", 400),
+            Map.entry("FORMAT_KEY_MISSING", 400),
+            Map.entry("FORMAT_KEY_UNKNOWN", 400),
+            Map.entry("FORMAT_VALUE_INVALID", 400),
+            Map.entry("FORMAT_UNSUPPORTED", 400),
+            Map.entry("TYPE_INVALID", 400),
+            Map.entry("TYPE_BUILTIN", 400),
+            Map.entry("NOT_FINALIZED", 400),
+            Map.entry("DESIGN_NAME_RESERVED", 400),
+            // 404 找不到（4 项）
+            Map.entry("TYPE_NOT_FOUND", 404),
+            Map.entry("VERSION_NOT_FOUND", 404),
+            Map.entry("DESIGN_NOT_FOUND", 404),
+            Map.entry("DRAFT_NOT_FOUND", 404),
+            // 409 与现状冲突（8 项）
+            Map.entry("DESIGN_NAME_EXISTS", 409),
+            Map.entry("DESIGN_NOT_OPEN", 409),
+            Map.entry("DESIGN_EMPTY", 409),
+            Map.entry("DRAFT_ALREADY_EXISTS", 409),
+            Map.entry("TYPE_ALREADY_EXISTS", 409),
+            Map.entry("VERSION_CANNOT_DELETE", 409),
+            Map.entry("REFERENCE_UNRESOLVED", 409),
+            Map.entry("STORAGE_CONFLICT", 409)
+    );
 
     /** 九种设计与版本操作能力到 HTTP 方法与路径的唯一对照表；用例出现表外能力立即判失败。 */
     private static final Map<String, ApiRoute> LIBRARY_CAPABILITY_ROUTES = Map.of(
@@ -103,6 +141,10 @@ class TypeLibraryControllerCaseTest {
             DbCapabilities.DB_LOOKUP,
             DbCapabilities.DB_ROUNDTRIP
     );
+
+    private static final AtomicInteger TOTAL_GET_DESIGNS_CALLS = new AtomicInteger();
+    private static final AtomicInteger TOTAL_GET_DESIGN_DETAIL_CALLS = new AtomicInteger();
+    private static final AtomicInteger TOTAL_GET_VERSIONS_CALLS = new AtomicInteger();
 
     @Autowired
     private MockMvc mockMvc;
@@ -127,13 +169,52 @@ class TypeLibraryControllerCaseTest {
         new JdbcTypeCatalog(dataSource).storeBuiltinPackage(BuiltinTypes.packageDef());
     }
 
-    // ==================== 同源用例组 HTTP 执行 ====================
+    // ==================== 字面错误码状态码表核对 ====================
+
+    @Test
+    void docErrorStatusTableCoversAllErrorCodeEnumsAndMatchesMapper() {
+        Set<String> allEnumCodes = new LinkedHashSet<>();
+        for (ModelErrorCode c : ModelErrorCode.values()) {
+            allEnumCodes.add(c.name());
+            assertThat(TypeLibraryErrorMapper.statusOf(c).value())
+                    .as("ModelErrorCode." + c.name())
+                    .isEqualTo(DOC_ERROR_STATUS_TABLE.get(c.name()));
+        }
+        for (LibraryErrorCode c : LibraryErrorCode.values()) {
+            allEnumCodes.add(c.name());
+            assertThat(TypeLibraryErrorMapper.statusOf(c).value())
+                    .as("LibraryErrorCode." + c.name())
+                    .isEqualTo(DOC_ERROR_STATUS_TABLE.get(c.name()));
+        }
+        for (DbStorageErrorCode c : DbStorageErrorCode.values()) {
+            allEnumCodes.add(c.name());
+            assertThat(TypeLibraryErrorMapper.statusOf(c).value())
+                    .as("DbStorageErrorCode." + c.name())
+                    .isEqualTo(DOC_ERROR_STATUS_TABLE.get(c.name()));
+        }
+
+        // (a) 字面表恰好覆盖三大错误码枚举的全部取值，不多不少
+        assertThat(DOC_ERROR_STATUS_TABLE.keySet()).isEqualTo(allEnumCodes);
+
+        // (b) TypeLibraryErrorMapper.statusOfCode 与字面表逐条一致
+        for (Map.Entry<String, Integer> entry : DOC_ERROR_STATUS_TABLE.entrySet()) {
+            assertThat(TypeLibraryErrorMapper.statusOfCode(entry.getKey()).value())
+                    .as("statusOfCode(" + entry.getKey() + ")")
+                    .isEqualTo(entry.getValue());
+        }
+    }
+
+    // ==================== 同源用例组 HTTP 执行（含三个查询接口与 after 逐项比对） ====================
 
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {"TC-V-DRAFT", "TC-V-FINAL", "TC-V-CASCADE"})
-    void allLibraryCaseGroupsPassThroughHttpApiAndVerifyPostState(String groupName) throws Exception {
+    void allLibraryCaseGroupsPassThroughHttpApiAndVerifyPostStateAndQueryConsistency(String groupName)
+            throws Exception {
         CaseGroupFile group = loadCaseGroup(groupName);
         int executed = 0;
+        int groupGetDesigns = 0;
+        int groupGetDesignDetail = 0;
+        int groupGetVersions = 0;
         List<String> failures = new ArrayList<>();
 
         for (CaseItem item : group.cases()) {
@@ -169,19 +250,39 @@ class TypeLibraryControllerCaseTest {
             JsonNode after = LibraryStateExporter.read(dataSource);
             Optional<LibraryStateExpectation.Mismatch> mismatch = LibraryStateExpectation.verify(
                     item.capability(), input, wrapped, before, after);
-            mismatch.ifPresent(m -> failures.add(item.id() + " (" + item.capability() + ") 后状态不一致: "
-                    + m.summary()
-                    + "\n期望后状态: " + JsonResultComparator.formatJson(m.expectedState())
-                    + "\n实际后状态: " + JsonResultComparator.formatJson(m.actualState())));
+            if (mismatch.isPresent()) {
+                LibraryStateExpectation.Mismatch m = mismatch.get();
+                failures.add(item.id() + " (" + item.capability() + ") 后状态不一致: "
+                        + m.summary()
+                        + "\n期望后状态: " + JsonResultComparator.formatJson(m.expectedState())
+                        + "\n实际后状态: " + JsonResultComparator.formatJson(m.actualState()));
+                continue;
+            }
+
+            // 用 LibraryStateExporter 读出的 after 状态逐项比对三个查询接口
+            QueryCheckCounts counts = verifyThreeQueryEndpointsAgainstAfterState(item.id(), after, failures);
+            groupGetDesigns += counts.getDesigns();
+            groupGetDesignDetail += counts.getDesignDetail();
+            groupGetVersions += counts.getVersions();
             executed++;
         }
 
         if (!failures.isEmpty()) {
-            fail(groupName + " 经 HTTP 接口执行有 " + failures.size() + "/" + group.cases().size()
-                    + " 个用例失败:\n" + String.join("\n---\n", failures.subList(0, Math.min(5, failures.size()))));
+            fail(groupName + " 经 HTTP 接口执行有 " + failures.size() + " 项失败:\n"
+                    + String.join("\n---\n", failures.subList(0, Math.min(5, failures.size()))));
         }
         assertThat(executed).isEqualTo(group.cases().size()).isGreaterThan(0);
-        System.out.printf("[TypeLibraryControllerCaseTest] %s 经 HTTP 接口执行完成：%d 个全部通过%n", groupName, executed);
+
+        int cumDesigns = TOTAL_GET_DESIGNS_CALLS.addAndGet(groupGetDesigns);
+        int cumDetail = TOTAL_GET_DESIGN_DETAIL_CALLS.addAndGet(groupGetDesignDetail);
+        int cumVersions = TOTAL_GET_VERSIONS_CALLS.addAndGet(groupGetVersions);
+        System.out.printf(
+                "[TypeLibraryControllerCaseTest] %s 经 HTTP 接口执行完成：%d 个全部通过；"
+                        + "本组查询比对调用 GET /designs=%d, GET /designs/detail=%d, GET /versions=%d"
+                        + "（累计 GET /designs=%d, GET /designs/detail=%d, GET /versions=%d）%n",
+                groupName, executed, groupGetDesigns, groupGetDesignDetail, groupGetVersions,
+                cumDesigns, cumDetail, cumVersions
+        );
     }
 
     @Test
@@ -335,7 +436,7 @@ class TypeLibraryControllerCaseTest {
     }
 
     @Test
-    void nonObjectDuplicateKeyBomAndExtraKeyPayloadsAreRejectedCleanly() throws Exception {
+    void nonObjectDuplicateKeyBomExtraKeyAndExponentOverflowPayloadsFollowExactSemantics() throws Exception {
         JsonNode before = LibraryStateExporter.read(dataSource);
 
         // 非 JSON 对象、空体、重复键、UTF-8 BOM -> 400 FORMAT_STRUCTURE_INVALID
@@ -362,7 +463,29 @@ class TypeLibraryControllerCaseTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error").value("FORMAT_KEY_UNKNOWN"));
 
-        // 缺键或值非字符串 -> 保持能力原语义（DESIGN_NOT_FOUND 404 或 TYPE_INVALID 400）
+        // 指数溢出的浮点数 1e400：不算 JSON 结构错误，按各操作自身语义返回
+        // 1) finalize {"design": 1e400} -> 404 DESIGN_NOT_FOUND
+        mockMvc.perform(post("/api/type-library/designs/finalize")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"design\": 1e400}"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error").value("DESIGN_NOT_FOUND"));
+
+        // 2) finalize {"design":"甲","x":1e400} -> 400 FORMAT_KEY_UNKNOWN
+        mockMvc.perform(post("/api/type-library/designs/finalize")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"design\":\"甲\",\"x\":1e400}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("FORMAT_KEY_UNKNOWN"));
+
+        // 3) deprecate {"name": 1e400} -> 400 TYPE_INVALID
+        mockMvc.perform(post("/api/type-library/versions/deprecate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\": 1e400}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("TYPE_INVALID"));
+
+        // 缺键或普通数字非字符串 -> 保持能力原语义
         mockMvc.perform(post("/api/type-library/designs/finalize")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{}"))
@@ -573,6 +696,106 @@ class TypeLibraryControllerCaseTest {
 
     // ==================== 内部辅助 ====================
 
+    private record QueryCheckCounts(int getDesigns, int getDesignDetail, int getVersions) {
+    }
+
+    private QueryCheckCounts verifyThreeQueryEndpointsAgainstAfterState(
+            String caseId,
+            JsonNode after,
+            List<String> failures
+    ) throws Exception {
+        int designsCalls = 0;
+        int detailCalls = 0;
+        int versionsCalls = 0;
+
+        // 1) GET /designs 与 after.designs 逐项及顺序一致
+        MvcResult designsRes = mockMvc.perform(get("/api/type-library/designs"))
+                .andExpect(status().isOk())
+                .andReturn();
+        designsCalls++;
+        JsonNode actualDesigns = MAPPER.readTree(designsRes.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        ObjectNode expectedDesignsRoot = NF.objectNode();
+        ArrayNode expectedDesignsArr = expectedDesignsRoot.putArray("designs");
+        for (JsonNode d : after.get("designs")) {
+            ObjectNode summary = NF.objectNode();
+            summary.set("name", d.get("name"));
+            if (d.has("description")) {
+                summary.set("description", d.get("description"));
+            }
+            summary.set("status", d.get("status"));
+            int draftCount = d.has("types") ? d.get("types").size() : 0;
+            summary.put("draft_count", draftCount);
+            expectedDesignsArr.add(summary);
+        }
+        if (!JsonResultComparator.equalsStrict(expectedDesignsRoot, actualDesigns)) {
+            failures.add(caseId + " GET /designs 与 after.designs 不一致:\n期望: "
+                    + JsonResultComparator.formatJson(expectedDesignsRoot)
+                    + "\n实际: " + JsonResultComparator.formatJson(actualDesigns));
+        }
+
+        // 2) after.designs 里每个设计调用 GET /designs/detail 比对
+        for (JsonNode d : after.get("designs")) {
+            String designName = d.get("name").textValue();
+            MvcResult detailRes = mockMvc.perform(get("/api/type-library/designs/detail")
+                            .param("name", designName))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            detailCalls++;
+            JsonNode actualDetail = MAPPER.readTree(detailRes.getResponse().getContentAsString(StandardCharsets.UTF_8));
+
+            ObjectNode expectedDesignObj = NF.objectNode();
+            expectedDesignObj.set("name", d.get("name"));
+            if (d.has("description")) {
+                expectedDesignObj.set("description", d.get("description"));
+            }
+            expectedDesignObj.set("status", d.get("status"));
+            if (d.has("types")) {
+                expectedDesignObj.set("types", d.get("types").deepCopy());
+            } else {
+                expectedDesignObj.putArray("types");
+            }
+            if (d.has("cascade_causes")) {
+                expectedDesignObj.set("cascade_causes", d.get("cascade_causes").deepCopy());
+            }
+            ObjectNode expectedDetailRoot = NF.objectNode();
+            expectedDetailRoot.set("design", expectedDesignObj);
+
+            if (!JsonResultComparator.equalsStrict(expectedDetailRoot, actualDetail)) {
+                failures.add(caseId + " GET /designs/detail (" + designName + ") 与 after 不一致:\n期望: "
+                        + JsonResultComparator.formatJson(expectedDetailRoot)
+                        + "\n实际: " + JsonResultComparator.formatJson(actualDetail));
+            }
+        }
+
+        // 3) after.finalized 里出现的每个类型全名调用 GET /versions 比对（after.finalized 已按 (identifier, version) 升序）
+        Map<String, ArrayNode> versionsByType = new LinkedHashMap<>();
+        for (JsonNode fin : after.get("finalized")) {
+            String ident = fin.get("identifier").textValue();
+            versionsByType.computeIfAbsent(ident, k -> NF.arrayNode()).add(fin.deepCopy());
+        }
+        for (Map.Entry<String, ArrayNode> entry : versionsByType.entrySet()) {
+            String ident = entry.getKey();
+            MvcResult verRes = mockMvc.perform(get("/api/type-library/versions")
+                            .param("identifier", ident))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            versionsCalls++;
+            JsonNode actualVersions = MAPPER.readTree(verRes.getResponse().getContentAsString(StandardCharsets.UTF_8));
+
+            ObjectNode expectedVersionsRoot = NF.objectNode();
+            expectedVersionsRoot.put("identifier", ident);
+            expectedVersionsRoot.set("versions", entry.getValue());
+
+            if (!JsonResultComparator.equalsStrict(expectedVersionsRoot, actualVersions)) {
+                failures.add(caseId + " GET /versions (" + ident + ") 与 after.finalized 不一致:\n期望: "
+                        + JsonResultComparator.formatJson(expectedVersionsRoot)
+                        + "\n实际: " + JsonResultComparator.formatJson(actualVersions));
+            }
+        }
+
+        return new QueryCheckCounts(designsCalls, detailCalls, versionsCalls);
+    }
+
     private void resetCleanLibraryWithBuiltins() throws SQLException {
         try (Connection conn = dataSource.getConnection()) {
             TypeLibraryTestCleaner.clearAllTypeTables(conn);
@@ -623,10 +846,13 @@ class TypeLibraryControllerCaseTest {
         assertThat(errorCode).as(caseId + " 报错响应 error 字段不能为空").isNotBlank();
         assertThat(message).as(caseId + " 报错响应 message 字段不能为空").isNotBlank();
 
-        HttpStatus expectedStatus = TypeLibraryErrorMapper.statusOfCode(errorCode);
+        Integer expectedStatus = DOC_ERROR_STATUS_TABLE.get(errorCode);
+        assertThat(expectedStatus)
+                .as(caseId + " 出现了文档错误码状态码表之外的错误码: " + errorCode)
+                .isNotNull();
         assertThat(status)
-                .as(caseId + " 错误码 " + errorCode + " 对应的 HTTP 状态码不符")
-                .isEqualTo(expectedStatus.value());
+                .as(caseId + " 错误码 " + errorCode + " 对应的 HTTP 状态码与文档表不符")
+                .isEqualTo(expectedStatus);
 
         ObjectNode err = NF.objectNode();
         err.put("error", errorCode);

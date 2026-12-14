@@ -9,6 +9,7 @@ import me.mzj.baton.lang.cases.DbCapabilities;
 import me.mzj.baton.lang.cases.LibraryCapabilities;
 import me.mzj.baton.lang.cases.TypeLibrarySchemaRunner;
 import me.mzj.baton.lang.model.BuiltinTypes;
+import me.mzj.baton.typelibrary.ConcurrentDraftReadVerifier;
 import me.mzj.baton.typelibrary.ConcurrentFinalizeCascadeVerifier;
 import me.mzj.baton.typelibrary.TypeLibraryService;
 import org.junit.jupiter.api.BeforeAll;
@@ -211,6 +212,20 @@ public class MySqlTypeCatalogTest {
         );
         System.out.println("[MySqlTypeCatalogTest] " + summary);
         assertThat(summary).contains("零约束冲突且与顺序执行结果完全一致");
+    }
+
+    @Test
+    void concurrentSaveDraftAndGetDesignDetailNeverObservesTornDraftOnRealMySql() throws Exception {
+        TypeLibraryService service = new TypeLibraryService(mysqlDataSource);
+        ConcurrentDraftReadVerifier.ReadStats stats = ConcurrentDraftReadVerifier.verify(
+                mysqlDataSource,
+                bodyJson -> service.saveDraft(bodyJson.getBytes(StandardCharsets.UTF_8)),
+                service::getDesignDetail,
+                200,
+                "MySQL(" + targetDbName + ")"
+        );
+        System.out.println("[MySqlTypeCatalogTest] " + stats.summary("MySQL(" + targetDbName + ")", 200));
+        assertThat(stats.failedReads()).isZero();
     }
 
     private static DbCapabilities.SandboxSession openCleanMySqlSession(boolean seedBuiltins) throws SQLException {

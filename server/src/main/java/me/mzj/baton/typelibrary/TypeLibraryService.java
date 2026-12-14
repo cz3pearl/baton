@@ -47,9 +47,9 @@ import java.util.function.Supplier;
  * 类型库服务层（计划 2.6，单实例部署）：
  * <ul>
  *   <li>直接绑定服务主 {@link DataSource}，复用 {@link DesignLibrary}、{@link JdbcTypeCatalog} 与 {@link LibraryInputReader}；</li>
- *   <li>全部写操作与预演共用同一把公平 {@link ReentrantLock}：先在锁外做严格 UTF-8/JSON 与未知键检查，
- *       拿到锁之后才通过 {@link JdbcTransactions} 获取连接开启数据库事务，事务提交或回滚并关闭连接之后才释放锁；</li>
- *   <li>只读查询不加写锁。</li>
+ *   <li>4 个只读查询与全部写操作、预演共用同一把公平 {@link ReentrantLock}（{@code libraryLock}）：
+ *       写操作与预演先在锁外做严格 UTF-8/JSON 与未知键检查，拿到锁之后才获取连接开启数据库事务，事务提交或回滚并关闭连接之后才释放锁；
+ *       只读查询同样在锁内获取连接读取，全部语句读完并关闭连接之后才释放锁，避免跨语句读取遇到并发草稿改写或删除的中间态。</li>
  * </ul>
  */
 @Service
@@ -58,7 +58,7 @@ public class TypeLibraryService {
     private final DataSource dataSource;
     private final DesignLibrary designLibrary;
     private final JdbcTypeCatalog typeCatalog;
-    private final ReentrantLock writeLock = new ReentrantLock(true);
+    private final ReentrantLock libraryLock = new ReentrantLock(true);
 
     public TypeLibraryService(DataSource dataSource) {
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
@@ -66,13 +66,13 @@ public class TypeLibraryService {
         this.typeCatalog = new JdbcTypeCatalog(dataSource);
     }
 
-    // ==================== 只读查询（不加写锁） ====================
+    // ==================== 只读查询（与写操作共用 libraryLock） ====================
 
     public ObjectNode lookup(String name, String design) {
         if (name == null) {
             throw TypeLibraryErrorMapper.modelError(ModelErrorCode.TYPE_INVALID, "查询参数 name 不能为空");
         }
-        return translateBusinessErrors(() -> {
+        return withLibraryLockAndTranslate(() -> {
             Optional<CatalogEntry> found = typeCatalog.findByName(name, design);
             if (found.isEmpty()) {
                 throw TypeLibraryErrorMapper.modelError(ModelErrorCode.TYPE_NOT_FOUND, "未找到类型: " + name);
@@ -84,33 +84,35 @@ public class TypeLibraryService {
     public ObjectNode listVersions(String identifier) {
         StaticTypeRef unversioned = parseUnversionedStaticIdentifier(identifier);
         String fullName = unversioned.name();
-        List<FinalizedEntrySpec> specs = JdbcTransactions.read(dataSource, conn -> {
-            List<Long> versionIds = new ArrayList<>();
-            String sql = "SELECT v.id FROM type_version v "
-                    + "JOIN type_def d ON d.id = v.type_id "
-                    + "WHERE d.full_name = ? AND v.status = ? "
-                    + "ORDER BY v.version_no ASC";
-            try (PreparedStatement ps = conn.prepareStatement(sql)) {
-                ps.setString(1, fullName);
-                ps.setString(2, DbCodes.STATUS_FINAL);
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        versionIds.add(rs.getLong(1));
+        return withLibraryLockAndTranslate(() -> {
+            List<FinalizedEntrySpec> specs = JdbcTransactions.read(dataSource, conn -> {
+                List<Long> versionIds = new ArrayList<>();
+                String sql = "SELECT v.id FROM type_version v "
+                        + "JOIN type_def d ON d.id = v.type_id "
+                        + "WHERE d.full_name = ? AND v.status = ? "
+                        + "ORDER BY v.version_no ASC";
+                try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                    ps.setString(1, fullName);
+                    ps.setString(2, DbCodes.STATUS_FINAL);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            versionIds.add(rs.getLong(1));
+                        }
                     }
                 }
+                if (versionIds.isEmpty()) {
+                    return List.of();
+                }
+                return JdbcTypeCatalog.onConnection(conn).readFinalizedEntrySpecs(versionIds);
+            });
+            if (specs.isEmpty()) {
+                throw TypeLibraryErrorMapper.libraryError(
+                        LibraryErrorCode.TYPE_NOT_FOUND,
+                        "该类型没有任何已定稿版本: " + fullName
+                );
             }
-            if (versionIds.isEmpty()) {
-                return List.of();
-            }
-            return JdbcTypeCatalog.onConnection(conn).readFinalizedEntrySpecs(versionIds);
+            return TypeLibraryJsonFormatter.formatVersionHistory(fullName, specs);
         });
-        if (specs.isEmpty()) {
-            throw TypeLibraryErrorMapper.libraryError(
-                    LibraryErrorCode.TYPE_NOT_FOUND,
-                    "该类型没有任何已定稿版本: " + fullName
-            );
-        }
-        return TypeLibraryJsonFormatter.formatVersionHistory(fullName, specs);
     }
 
     public ObjectNode listDesigns(String statusFilter) {
@@ -127,74 +129,78 @@ public class TypeLibraryService {
             };
         }
         String finalStatus = dbStatusFilter;
-        List<DesignSummary> items = JdbcTransactions.read(dataSource, conn -> {
-            String sql = "SELECT g.name, g.description, g.status, "
-                    + "(SELECT COUNT(*) FROM type_version v WHERE v.design_id = g.id AND v.status = ?) AS draft_count "
-                    + "FROM type_design g"
-                    + (finalStatus != null ? " WHERE g.status = ?" : "")
-                    + " ORDER BY g.id ASC";
-            List<DesignSummary> out = new ArrayList<>();
-            try (PreparedStatement ps = conn.prepareStatement(sql)) {
-                ps.setString(1, DbCodes.STATUS_DRAFT);
-                if (finalStatus != null) {
-                    ps.setString(2, finalStatus);
-                }
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        out.add(new DesignSummary(
-                                rs.getString(1),
-                                rs.getString(2),
-                                LibraryStateExporter.statusLabel(rs.getString(3)),
-                                rs.getInt(4)
-                        ));
+        return withLibraryLockAndTranslate(() -> {
+            List<DesignSummary> items = JdbcTransactions.read(dataSource, conn -> {
+                String sql = "SELECT g.name, g.description, g.status, "
+                        + "(SELECT COUNT(*) FROM type_version v WHERE v.design_id = g.id AND v.status = ?) AS draft_count "
+                        + "FROM type_design g"
+                        + (finalStatus != null ? " WHERE g.status = ?" : "")
+                        + " ORDER BY g.id ASC";
+                List<DesignSummary> out = new ArrayList<>();
+                try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                    ps.setString(1, DbCodes.STATUS_DRAFT);
+                    if (finalStatus != null) {
+                        ps.setString(2, finalStatus);
+                    }
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            out.add(new DesignSummary(
+                                    rs.getString(1),
+                                    rs.getString(2),
+                                    LibraryStateExporter.statusLabel(rs.getString(3)),
+                                    rs.getInt(4)
+                            ));
+                        }
                     }
                 }
-            }
-            return List.copyOf(out);
+                return List.copyOf(out);
+            });
+            return TypeLibraryJsonFormatter.formatDesignList(items);
         });
-        return TypeLibraryJsonFormatter.formatDesignList(items);
     }
 
     public ObjectNode getDesignDetail(String name) {
         if (name == null || name.isEmpty()) {
             throw TypeLibraryErrorMapper.libraryError(LibraryErrorCode.DESIGN_NOT_FOUND, "未找到指定的设计");
         }
-        Optional<DesignDetail> detail = JdbcTransactions.read(dataSource, conn -> {
-            Optional<DraftTableOps.DesignRecord> recOpt = DraftTableOps.findDesign(conn, name);
-            if (recOpt.isEmpty()) {
-                return Optional.empty();
-            }
-            DraftTableOps.DesignRecord rec = recOpt.get();
-            List<DraftTableOps.DraftRecord> draftRecords = DraftTableOps.listDrafts(conn, rec.id());
-            List<CompositeTypeDef> drafts = new ArrayList<>(draftRecords.size());
-            Map<String, List<StaticTypeRef>> cascadeCauses = new LinkedHashMap<>();
-            for (DraftTableOps.DraftRecord dr : draftRecords) {
-                drafts.add(DraftTableOps.readDraft(conn, dr.versionId(), dr.fullName()));
-                List<StaticTypeRef> causes = readVersionCauses(conn, dr.versionId());
-                if (!causes.isEmpty()) {
-                    cascadeCauses.put(dr.fullName(), causes);
+        return withLibraryLockAndTranslate(() -> {
+            Optional<DesignDetail> detail = JdbcTransactions.read(dataSource, conn -> {
+                Optional<DraftTableOps.DesignRecord> recOpt = DraftTableOps.findDesign(conn, name);
+                if (recOpt.isEmpty()) {
+                    return Optional.empty();
                 }
+                DraftTableOps.DesignRecord rec = recOpt.get();
+                List<DraftTableOps.DraftRecord> draftRecords = DraftTableOps.listDrafts(conn, rec.id());
+                List<CompositeTypeDef> drafts = new ArrayList<>(draftRecords.size());
+                Map<String, List<StaticTypeRef>> cascadeCauses = new LinkedHashMap<>();
+                for (DraftTableOps.DraftRecord dr : draftRecords) {
+                    drafts.add(DraftTableOps.readDraft(conn, dr.versionId(), dr.fullName()));
+                    List<StaticTypeRef> causes = readVersionCauses(conn, dr.versionId());
+                    if (!causes.isEmpty()) {
+                        cascadeCauses.put(dr.fullName(), causes);
+                    }
+                }
+                return Optional.of(new DesignDetail(
+                        rec.name(),
+                        rec.description(),
+                        LibraryStateExporter.statusLabel(rec.status()),
+                        List.copyOf(drafts),
+                        Map.copyOf(cascadeCauses)
+                ));
+            });
+            if (detail.isEmpty()) {
+                throw TypeLibraryErrorMapper.libraryError(LibraryErrorCode.DESIGN_NOT_FOUND, "未找到设计: " + name);
             }
-            return Optional.of(new DesignDetail(
-                    rec.name(),
-                    rec.description(),
-                    LibraryStateExporter.statusLabel(rec.status()),
-                    List.copyOf(drafts),
-                    Map.copyOf(cascadeCauses)
-            ));
+            return TypeLibraryJsonFormatter.formatDesignDetail(detail.get());
         });
-        if (detail.isEmpty()) {
-            throw TypeLibraryErrorMapper.libraryError(LibraryErrorCode.DESIGN_NOT_FOUND, "未找到设计: " + name);
-        }
-        return TypeLibraryJsonFormatter.formatDesignDetail(detail.get());
     }
 
-    // ==================== 写操作与预演（共用同一把写锁串行） ====================
+    // ==================== 写操作与预演（与查询共用 libraryLock） ====================
 
     public ObjectNode createDesign(byte[] rawBody) {
         LibraryInputReader.CreateDesign in = translateBusinessErrors(() ->
                 LibraryInputReader.readCreateDesign(TypeLibraryRequestParser.decodeStrictUtf8(rawBody)));
-        return withWriteLockAndTranslate(() -> {
+        return withLibraryLockAndTranslate(() -> {
             DesignView view = designLibrary.createDesign(in.name(), in.description());
             return TypeLibraryJsonFormatter.formatCreateDesign(view);
         });
@@ -206,7 +212,7 @@ public class TypeLibraryService {
             TypeLibraryRequestParser.ensureObjectWithAllowedKeys(json, TypeLibraryRequestParser.DESIGN_ONLY_KEYS);
             return LibraryInputReader.readAbandonDesign(json);
         });
-        return withWriteLockAndTranslate(() -> {
+        return withLibraryLockAndTranslate(() -> {
             AbandonResult result = designLibrary.abandonDesign(in.design());
             return TypeLibraryJsonFormatter.formatAbandonDesign(result);
         });
@@ -215,7 +221,7 @@ public class TypeLibraryService {
     public ObjectNode createDraft(byte[] rawBody) {
         LibraryInputReader.CreateDraft in = translateBusinessErrors(() ->
                 LibraryInputReader.readCreateDraft(TypeLibraryRequestParser.decodeStrictUtf8(rawBody)));
-        return withWriteLockAndTranslate(() -> {
+        return withLibraryLockAndTranslate(() -> {
             DraftView view = in.identifier() != null
                     ? designLibrary.createDraftFromLatest(in.design(), in.identifier())
                     : designLibrary.createDraftFromEntry(in.design(), in.entry());
@@ -226,7 +232,7 @@ public class TypeLibraryService {
     public ObjectNode saveDraft(byte[] rawBody) {
         LibraryInputReader.SaveDraft in = translateBusinessErrors(() ->
                 LibraryInputReader.readSaveDraft(TypeLibraryRequestParser.decodeStrictUtf8(rawBody)));
-        return withWriteLockAndTranslate(() ->
+        return withLibraryLockAndTranslate(() ->
                 TypeLibraryJsonFormatter.formatDraftResult(designLibrary.saveDraft(in.design(), in.entry())));
     }
 
@@ -236,7 +242,7 @@ public class TypeLibraryService {
             TypeLibraryRequestParser.ensureObjectWithAllowedKeys(json, TypeLibraryRequestParser.DELETE_DRAFT_KEYS);
             return LibraryInputReader.readDeleteDraft(json);
         });
-        return withWriteLockAndTranslate(() -> {
+        return withLibraryLockAndTranslate(() -> {
             String deleted = designLibrary.deleteDraft(in.design(), in.identifier());
             return TypeLibraryJsonFormatter.formatDeleteDraft(in.design(), deleted);
         });
@@ -248,7 +254,7 @@ public class TypeLibraryService {
             TypeLibraryRequestParser.ensureObjectWithAllowedKeys(json, TypeLibraryRequestParser.DESIGN_ONLY_KEYS);
             return LibraryInputReader.readFinalizeDesign(json);
         });
-        return withWriteLockAndTranslate(() -> {
+        return withLibraryLockAndTranslate(() -> {
             FinalizeResult result = designLibrary.finalizeDesign(in.design());
             return TypeLibraryJsonFormatter.formatFinalizeResult(result);
         });
@@ -260,7 +266,7 @@ public class TypeLibraryService {
             TypeLibraryRequestParser.ensureObjectWithAllowedKeys(json, TypeLibraryRequestParser.DESIGN_ONLY_KEYS);
             return LibraryInputReader.readFinalizeDesign(json);
         });
-        return withWriteLockAndTranslate(() -> {
+        return withLibraryLockAndTranslate(() -> {
             FinalizeResult result = designLibrary.previewDesign(in.design());
             return TypeLibraryJsonFormatter.formatFinalizeResult(result);
         });
@@ -272,7 +278,7 @@ public class TypeLibraryService {
             TypeLibraryRequestParser.ensureObjectWithAllowedKeys(json, TypeLibraryRequestParser.VERSION_NAME_KEYS);
             return LibraryInputReader.readVersionTarget(json);
         });
-        return withWriteLockAndTranslate(() -> {
+        return withLibraryLockAndTranslate(() -> {
             designLibrary.deprecate(in.target());
             return TypeLibraryJsonFormatter.formatDeprecate(in.rawName());
         });
@@ -284,7 +290,7 @@ public class TypeLibraryService {
             TypeLibraryRequestParser.ensureObjectWithAllowedKeys(json, TypeLibraryRequestParser.VERSION_NAME_KEYS);
             return LibraryInputReader.readVersionTarget(json);
         });
-        return withWriteLockAndTranslate(() -> {
+        return withLibraryLockAndTranslate(() -> {
             designLibrary.deleteVersion(in.target());
             throw new IllegalStateException("deleteVersion 按 V9 必须拒绝");
         });
@@ -292,13 +298,13 @@ public class TypeLibraryService {
 
     // ==================== 内部辅助 ====================
 
-    private <T> T withWriteLockAndTranslate(Supplier<T> action) {
+    private <T> T withLibraryLockAndTranslate(Supplier<T> action) {
         return translateBusinessErrors(() -> {
-            writeLock.lock();
+            libraryLock.lock();
             try {
                 return action.get();
             } finally {
-                writeLock.unlock();
+                libraryLock.unlock();
             }
         });
     }

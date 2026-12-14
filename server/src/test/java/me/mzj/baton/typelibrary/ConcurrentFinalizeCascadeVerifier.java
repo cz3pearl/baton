@@ -13,9 +13,12 @@ import me.mzj.baton.lang.model.BuiltinTypes;
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -118,6 +121,7 @@ public final class ConcurrentFinalizeCascadeVerifier {
         JsonNode preState = MAPPER.readTree(PRE_STATE_JSON);
         int aFirstCount = 0;
         int bFirstCount = 0;
+        List<String> roundFailures = new ArrayList<>();
 
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
@@ -140,24 +144,35 @@ public final class ConcurrentFinalizeCascadeVerifier {
                     futureA = pool.submit(taskA);
                 }
 
-                JsonNode resA = futureA.get(30, TimeUnit.SECONDS);
-                JsonNode resB = futureB.get(30, TimeUnit.SECONDS);
+                JsonNode resA;
+                JsonNode resB;
+                try {
+                    resA = futureA.get(30, TimeUnit.SECONDS);
+                    resB = futureB.get(30, TimeUnit.SECONDS);
+                } catch (ExecutionException ex) {
+                    Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+                    roundFailures.add("第 " + round + " 轮抛异常: " + cause.getClass().getSimpleName()
+                            + ": " + cause.getMessage());
+                    continue;
+                }
                 ObjectNode concurrentState = LibraryStateExporter.read(dataSource);
 
-                assertThat(resA.path("finalized").asBoolean())
-                        .as(engineLabel + " 第 " + round + " 轮 改A 应定稿通过: " + resA)
-                        .isTrue();
-                assertThat(resB.path("finalized").asBoolean())
-                        .as(engineLabel + " 第 " + round + " 轮 改B 应定稿通过: " + resB)
-                        .isTrue();
-                assertThat(resA.path("cascade")).hasSize(1);
-                assertThat(resB.path("cascade")).hasSize(1);
+                if (!resA.path("finalized").asBoolean() || !resB.path("finalized").asBoolean()) {
+                    roundFailures.add("第 " + round + " 轮未全部定稿成功: resA=" + resA + ", resB=" + resB);
+                    continue;
+                }
+                if (resA.path("cascade").size() != 1 || resB.path("cascade").size() != 1) {
+                    roundFailures.add("第 " + round + " 轮 cascade 条数异常: resA=" + resA + ", resB=" + resB);
+                    continue;
+                }
 
                 int topVerA = resA.path("cascade").get(0).path("version").asInt();
                 int topVerB = resB.path("cascade").get(0).path("version").asInt();
-                assertThat(Set.of(topVerA, topVerB))
-                        .as(engineLabel + " 第 " + round + " 轮 两次级联应将 def/c/top 依次升为 @2 和 @3")
-                        .isEqualTo(Set.of(2, 3));
+                if (topVerA == topVerB || !Set.of(topVerA, topVerB).equals(Set.of(2, 3))) {
+                    roundFailures.add("第 " + round + " 轮 def/c/top 版本号冲突或异常: topVerA="
+                            + topVerA + ", topVerB=" + topVerB);
+                    continue;
+                }
 
                 boolean aFirst = (topVerA == 2);
                 if (aFirst) {
@@ -177,19 +192,27 @@ public final class ConcurrentFinalizeCascadeVerifier {
                 JsonNode actualFirst = aFirst ? resA : resB;
                 JsonNode actualSecond = aFirst ? resB : resA;
 
-                assertThat(JsonResultComparator.equalsStrict(expectedFirst, actualFirst))
-                        .as(engineLabel + " 第 " + round + " 轮 先执行方(" + firstDesign + ")返回与顺序执行不一致")
-                        .isTrue();
-                assertThat(JsonResultComparator.equalsStrict(expectedSecond, actualSecond))
-                        .as(engineLabel + " 第 " + round + " 轮 后执行方(" + secondDesign + ")返回与顺序执行不一致")
-                        .isTrue();
-                assertThat(concurrentState)
-                        .as(engineLabel + " 第 " + round + " 轮 并发定稿后库状态与顺序执行不一致")
-                        .isEqualTo(sequentialState);
+                if (!JsonResultComparator.equalsStrict(expectedFirst, actualFirst)) {
+                    roundFailures.add("第 " + round + " 轮 先执行方(" + firstDesign + ")返回与顺序执行不一致");
+                    continue;
+                }
+                if (!JsonResultComparator.equalsStrict(expectedSecond, actualSecond)) {
+                    roundFailures.add("第 " + round + " 轮 后执行方(" + secondDesign + ")返回与顺序执行不一致: 期望 "
+                            + expectedSecond + "，实际 " + actualSecond);
+                    continue;
+                }
+                if (!concurrentState.equals(sequentialState)) {
+                    roundFailures.add("第 " + round + " 轮 并发定稿后库状态与顺序执行不一致");
+                }
             }
         } finally {
             pool.shutdownNow();
         }
+
+        assertThat(roundFailures)
+                .as(engineLabel + " 双线程并发定稿级联测试失败 " + roundFailures.size() + "/" + rounds + " 轮: "
+                        + roundFailures)
+                .isEmpty();
 
         return String.format(
                 "%s 双线程并发定稿级联测试 %d 轮全部通过（改A先执行 %d 次，改B先执行 %d 次），零约束冲突且与顺序执行结果完全一致",

@@ -19,9 +19,10 @@ import java.util.Set;
 /**
  * 类型库接口请求体的严格 UTF-8 解码与顶层 JSON 对象/允许键核对：
  * <ul>
- *   <li>拒绝空体、非法 UTF-8、UTF-8 BOM、重复键、NaN/Infinity 与根元素后多余内容（报 {@code FORMAT_STRUCTURE_INVALID}）；</li>
+ *   <li>拒绝空体、非法 UTF-8、UTF-8 BOM、重复键与根元素后多余内容（报 {@code FORMAT_STRUCTURE_INVALID}）；</li>
  *   <li>为 {@code abandon_design}、{@code delete_draft}、{@code finalize}、{@code preview}、
- *       {@code deprecate}、{@code delete_version} 六种操作拦截 {@code state} 等多余顶层键（报 {@code FORMAT_KEY_UNKNOWN}），
+ *       {@code deprecate}、{@code delete_version} 六种操作只收集顶层键（每个值用 {@link JsonParser#skipChildren()} 跳过，
+ *       不自行做数值类型转换，与 {@code TypePackageReader} 完全一致），拦截 {@code state} 等多余顶层键（报 {@code FORMAT_KEY_UNKNOWN}），
  *       缺键或值非字符串则保持交由 {@code LibraryInputReader} 与 {@code DesignLibrary} 处理。</li>
  * </ul>
  */
@@ -76,10 +77,7 @@ final class TypeLibraryRequestParser {
                 throw new ModelFormatException(ModelErrorCode.FORMAT_STRUCTURE_INVALID, "请求体不包含任何 JSON 元素");
             }
             if (first != JsonToken.START_OBJECT) {
-                validateStrictNode(parser, first);
-                if (parser.nextToken() != null) {
-                    throw new ModelFormatException(ModelErrorCode.FORMAT_STRUCTURE_INVALID, "JSON 根元素之后存在多余内容");
-                }
+                parser.skipChildren();
                 throw new ModelFormatException(ModelErrorCode.FORMAT_STRUCTURE_INVALID, "请求体必须是 JSON 对象");
             }
             while (true) {
@@ -90,10 +88,15 @@ final class TypeLibraryRequestParser {
                 if (fieldToken == JsonToken.END_OBJECT) {
                     break;
                 }
-                String fieldName = parser.currentName();
-                topKeys.add(fieldName);
+                if (fieldToken != JsonToken.FIELD_NAME) {
+                    throw new ModelFormatException(ModelErrorCode.FORMAT_STRUCTURE_INVALID, "JSON 对象缺少字段名");
+                }
+                topKeys.add(parser.currentName());
                 JsonToken valToken = parser.nextToken();
-                validateStrictNode(parser, valToken);
+                if (valToken == null) {
+                    throw new ModelFormatException(ModelErrorCode.FORMAT_STRUCTURE_INVALID, "JSON 对象字段缺少值");
+                }
+                parser.skipChildren();
             }
             if (parser.nextToken() != null) {
                 throw new ModelFormatException(ModelErrorCode.FORMAT_STRUCTURE_INVALID, "JSON 根元素之后存在多余内容");
@@ -110,56 +113,6 @@ final class TypeLibraryRequestParser {
             if (!allowedKeys.contains(key)) {
                 throw new ModelFormatException(ModelErrorCode.FORMAT_KEY_UNKNOWN, "请求体包含未知字段: " + key);
             }
-        }
-    }
-
-    private static void validateStrictNode(JsonParser parser, JsonToken token) throws IOException {
-        if (token == null) {
-            throw new ModelFormatException(ModelErrorCode.FORMAT_STRUCTURE_INVALID, "JSON 结构不完整");
-        }
-        switch (token) {
-            case START_OBJECT -> {
-                while (true) {
-                    JsonToken ft = parser.nextToken();
-                    if (ft == null) {
-                        throw new ModelFormatException(ModelErrorCode.FORMAT_STRUCTURE_INVALID, "JSON 对象未正常闭合");
-                    }
-                    if (ft == JsonToken.END_OBJECT) {
-                        break;
-                    }
-                    validateStrictNode(parser, parser.nextToken());
-                }
-            }
-            case START_ARRAY -> {
-                while (true) {
-                    JsonToken et = parser.nextToken();
-                    if (et == null) {
-                        throw new ModelFormatException(ModelErrorCode.FORMAT_STRUCTURE_INVALID, "JSON 数组未正常闭合");
-                    }
-                    if (et == JsonToken.END_ARRAY) {
-                        break;
-                    }
-                    validateStrictNode(parser, et);
-                }
-            }
-            case VALUE_NUMBER_FLOAT -> {
-                double d = parser.getDoubleValue();
-                if (Double.isNaN(d) || Double.isInfinite(d)) {
-                    throw new ModelFormatException(ModelErrorCode.FORMAT_STRUCTURE_INVALID, "不接受 NaN 或 Infinity");
-                }
-            }
-            case VALUE_STRING, VALUE_NUMBER_INT, VALUE_TRUE, VALUE_FALSE, VALUE_NULL -> {
-                // 合法标量 token（确保数值文本本身合法）
-                if (token == JsonToken.VALUE_NUMBER_INT) {
-                    parser.getNumberValue();
-                } else if (token == JsonToken.VALUE_STRING) {
-                    parser.getText();
-                }
-            }
-            default -> throw new ModelFormatException(
-                    ModelErrorCode.FORMAT_STRUCTURE_INVALID,
-                    "非法的 JSON 元素: " + token
-            );
         }
     }
 }
