@@ -9,6 +9,8 @@ import me.mzj.baton.lang.cases.DbCapabilities;
 import me.mzj.baton.lang.cases.LibraryCapabilities;
 import me.mzj.baton.lang.cases.TypeLibrarySchemaRunner;
 import me.mzj.baton.lang.model.BuiltinTypes;
+import me.mzj.baton.typelibrary.ConcurrentFinalizeCascadeVerifier;
+import me.mzj.baton.typelibrary.TypeLibraryService;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -16,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import javax.sql.DataSource;
 import java.io.InputStream;
 import java.io.PrintWriter;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
@@ -194,6 +197,20 @@ public class MySqlTypeCatalogTest {
                     .hasMessageContaining("STRICT_TRANS_TABLES")
                     .hasMessageContaining("STRICT_ALL_TABLES");
         }
+    }
+
+    @Test
+    void concurrentFinalizeCascadingSameExternalTypeMatchesSequentialOnRealMySql() throws Exception {
+        TypeLibraryService service = new TypeLibraryService(mysqlDataSource);
+        String summary = ConcurrentFinalizeCascadeVerifier.verifyRounds(
+                mysqlDataSource,
+                designName -> service.finalizeDesign(("{\"design\":\"" + designName + "\"}")
+                        .getBytes(StandardCharsets.UTF_8)),
+                10,
+                "MySQL(" + targetDbName + ")"
+        );
+        System.out.println("[MySqlTypeCatalogTest] " + summary);
+        assertThat(summary).contains("零约束冲突且与顺序执行结果完全一致");
     }
 
     private static DbCapabilities.SandboxSession openCleanMySqlSession(boolean seedBuiltins) throws SQLException {

@@ -5,6 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import me.mzj.baton.ai.AiException;
+import me.mzj.baton.typelibrary.TypeLibraryApiException;
 import me.mzj.baton.workbench.CaseRepositoryException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -142,6 +143,18 @@ public class GlobalApiExceptionHandler {
                     request.getMethod(), request.getRequestURI(), status.value(), message);
         }
         return buildErrorResponse(status, message, request);
+    }
+
+    @ExceptionHandler(TypeLibraryApiException.class)
+    public ResponseEntity<Map<String, Object>> handleTypeLibraryApiError(
+            TypeLibraryApiException ex,
+            HttpServletRequest request) {
+        log.warn("Type library business error on {} {}: status={} code={} message={}",
+                request.getMethod(), request.getRequestURI(), ex.status().value(), ex.errorCode(), ex.getMessage());
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", ex.errorCode());
+        body.put("message", ex.getMessage());
+        return ResponseEntity.status(ex.status()).body(body);
     }
 
     @ExceptionHandler(CaseRepositoryException.class)

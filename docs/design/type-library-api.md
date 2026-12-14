@@ -1,0 +1,424 @@
+# 类型库接口设计
+
+> 日期：2026-12-14
+> 依据：《元逻辑》（版本见 `AGENTS.md` 第 5 节）；测试能力与语义 `docs/tests/README.md` 第三节第 5、6 小节；库表设计 `docs/design/db-schema.md`
+> 对应计划：`docs/implementation-plan-v11.md` 第四节第 2.6 步
+
+---
+
+## 一、运行前提与通用约定
+
+1. **单实例与写操作串行**：
+   - Baton 服务以**单实例**方式部署运行。
+   - 类型库的全部写操作（新建设计、放弃设计、新建草稿、保存草稿、删除草稿、定稿、标为不再推荐、删除版本）以及级联预演，在服务层共用同一把进程内公平锁串行执行：**拿到锁之后才从数据源获取连接开启数据库事务，数据库事务提交或回滚并关闭连接之后才释放锁**。
+   - 只读查询接口不加写锁，直接开启只读连接读取已提交状态。
+   - 语言与存储内核（`me.mzj.baton.lang.*`）保持纯 Java / JDBC 实现，零 Spring 依赖。
+2. **基础路径与鉴权**：
+   - 所有接口统一挂载在 `/api/type-library` 下，与旧概念模块（`/api/concepts`，留到 2.10 改只读、9.1 下线）并行。
+   - 沿用 `/api/*` 统一鉴权（配置 `baton.security.api-token` 时须携带 `X-Baton-Token` 或 `Authorization: Bearer <token>`，未通过返回 `401`）与 `X-Request-Id` 请求追踪日志。
+3. **路径与参数位置**：
+   - 类型全名含 `/`（如 `def/goal/effect`、`def/goal/effect@1`），设计名称为任意纯文本（可含 `/`、空格或符号），**一律不放进 URL 路径段**（避免容器拒绝路径中转义过的 `%2F`）。
+   - 只读查询使用 `GET` 查询参数；写操作与预演使用 `POST` / `PUT` 的 UTF-8 JSON 请求体（`Content-Type: application/json`）。
+4. **严格 JSON 与未知键（含测试专用 `state` 键）拦截**：
+   - 写操作与预演的请求体直接按严格 UTF-8 解码并经严格 JSON 解析（拒绝空请求体、非法 UTF-8、UTF-8 BOM `U+FEFF`、同一对象内重复键、根元素后多余内容、`-0` 等），违反时报 `400 FORMAT_STRUCTURE_INVALID`。
+   - **禁止传入测试专用的 `"state"` 键及其他多余键**：
+     - `create_design`、`create_draft`、`save_draft` 直接走 `LibraryInputReader` 的四步格式检查：顶层不是非空 JSON 对象或字段值为 `null` / 空对象 `{}` / 空数组 `[]` 报 `400 FORMAT_STRUCTURE_INVALID`；出现 `"state"` 等未知键报 `400 FORMAT_KEY_UNKNOWN`。
+     - 另外六个操作（`abandon_design`、`delete_draft`、`finalize`、`preview`、`deprecate`、`delete_version`）先在接口层核对请求体：顶层不是 JSON 对象报 `400 FORMAT_STRUCTURE_INVALID`；顶层含有本操作允许键（`design`；`design` 与 `identifier`；`name`）以外的任何键（包括 `"state"`）报 `400 FORMAT_KEY_UNKNOWN`；缺少这些键或值不是字符串时，保持与 `README.md` 三、6 一致的语义（报 `404 DESIGN_NOT_FOUND` 或 `400 TYPE_INVALID`）。
+5. **成功响应与能力同形**：
+   - 成功时一律返回 `HTTP 200`（`application/json;charset=UTF-8`）。
+   - 九种设计与版本操作的 `200` 响应体与 `docs/tests/README.md` 第三节第 6 小节各能力的 `ok` 结果完全同形；`GET /api/type-library/lookup` 的 `200` 响应体与第三节第 5 小节 `db.lookup` 的 `ok` 结果完全同形。
+   - **定稿与预演的静态检查未通过不算 HTTP 报错**：当本设计草稿存在静态检查错误（S 规则、V3、V6）时，整个设计不定稿、库状态不变，接口照常返回 `HTTP 200` 与 `{"finalized": false, "errors": [{"rule": "…", "at": "…"}, …]}`。
+
+---
+
+## 二、报错格式与 HTTP 状态码映射
+
+### 1. 业务错误响应体
+
+所有类型库业务错误统一返回两个字段的 JSON 对象：
+
+```json
+{
+  "error": "DRAFT_ALREADY_EXISTS",
+  "message": "该类型已有草稿: def/a/item"
+}
+```
+
+### 2. 错误码与 HTTP 状态码对照表
+
+按错误性质分为三类：**格式与写法不对为 `400`**，**找不到为 `404`**，**与现状冲突为 `409`**：
+
+| 错误码 | HTTP 状态码 | 分类 | 说明 |
+|---|---:|---|---|
+| `FORMAT_STRUCTURE_INVALID` | `400` | 格式与写法不对 | 请求体不是合法 UTF-8 / 严格 JSON（含空体、BOM、重复键、尾部多余内容），或对象/数组结构不合规范 |
+| `FORMAT_KEY_MISSING` | `400` | 格式与写法不对 | 请求体或类型条目缺少必填键 |
+| `FORMAT_KEY_UNKNOWN` | `400` | 格式与写法不对 | 请求体或类型条目包含未知键（含测试专用的 `"state"` 键） |
+| `FORMAT_VALUE_INVALID` | `400` | 格式与写法不对 | 字段取值或查询筛选参数不合规范 |
+| `FORMAT_UNSUPPORTED` | `400` | 格式与写法不对 | 不支持的交换格式或语言版本（预留供 2.7 导入共用） |
+| `TYPE_INVALID` | `400` | 格式与写法不对 | 类型名缺失、不是字符串、词法不合法、误传动态类型，或在不接受版本号处传了 `@版本` |
+| `TYPE_BUILTIN` | `400` | 格式与写法不对 | 对 `def/core/…` 内置类型建草稿、改/删草稿、查版本列表、标为不再推荐或删版本（V10） |
+| `NOT_FINALIZED` | `400` | 格式与写法不对 | 标为不再推荐或删除版本时传入了不带 `@版本` 的静态类型名 |
+| `DESIGN_NAME_RESERVED` | `400` | 格式与写法不对 | 新建设计的名称以系统保留前缀 `"级联："` 开头 |
+| `TYPE_NOT_FOUND` | `404` | 找不到 | 按名称查不到类型/草稿，或目标静态类型在库中尚无任何已定稿版本（仅有 `type_def` 空壳行不算已存在） |
+| `VERSION_NOT_FOUND` | `404` | 找不到 | 指定的已定稿版本 `def/…@版本` 在库中不存在 |
+| `DESIGN_NOT_FOUND` | `404` | 找不到 | 指定的设计名称在库中不存在（含对应操作缺少 `design` 或不是字符串） |
+| `DRAFT_NOT_FOUND` | `404` | 找不到 | 指定设计内没有该类型的草稿 |
+| `DESIGN_NAME_EXISTS` | `409` | 与现状冲突 | 新建设计与库中进行中、已定稿或已放弃的设计重名 |
+| `DESIGN_NOT_OPEN` | `409` | 与现状冲突 | 目标设计处于 `"已定稿"` 或 `"已放弃"` 状态，不能增删改草稿、放弃或再次定稿/预演 |
+| `DESIGN_EMPTY` | `409` | 与现状冲突 | 目标设计内没有任何草稿，不能定稿或预演 |
+| `DRAFT_ALREADY_EXISTS` | `409` | 与现状冲突 | 同一类型在本设计或别的设计中已有草稿（V1，一个类型同一时间最多一份草稿） |
+| `TYPE_ALREADY_EXISTS` | `409` | 与现状冲突 | 该类型在库中已有已定稿版本，新建草稿不能直接传 `entry`，须传 `identifier` 以最新版为底稿 |
+| `VERSION_CANNOT_DELETE` | `409` | 与现状冲突 | 已定稿版本永久保留，一律不可删除（V9） |
+| `REFERENCE_UNRESOLVED` | `409` | 与现状冲突 | 草稿引用的已定稿版本、内置类型或本类型字段/参数目标在当前库或本条目内无法解析 |
+| `STORAGE_CONFLICT` | `409` | 与现状冲突 | 违反 `type-library.sql` 的唯一键、`chk_type_field_quantity` 或 `VARCHAR` 列宽上限 |
+
+非业务异常沿用全局 HTTP 协议处理：未通过令牌校验返回 `401`；HTTP 方法不支持返回 `405`；请求媒体类型不是 `application/json` 返回 `415`；底层数据库连接故障等 `DbAccessException` 记录 `ERROR` 日志并返回 `500`。
+
+---
+
+## 三、只读查询接口（不加写锁）
+
+### 1. 按名称查找类型
+
+- **方法与路径**：`GET /api/type-library/lookup`
+- **对应能力**：`db.lookup`（`docs/tests/README.md` 第三节第 5 小节）
+- **查询参数**：
+  - `name`（必填）：类型名。支持内置类型（`def/core/text`）、带版本的已定稿静态类型（`def/goal/effect@1`，标为不再推荐的版本照常可见）、不带版本的草稿静态类型全名（`def/goal/effect`，须配合 `design`）。缺失时报 `400 TYPE_INVALID`。
+  - `design`（可选）：设计名称。不带版本的静态类型草稿只在该进行中的设计内可见；未传 `design`、传了别的设计名或非进行中设计名，均返回 `404 TYPE_NOT_FOUND`。
+- **200 返回**：
+  - 内置类型：
+    ```json
+    {
+      "status": "内置",
+      "name": "文本"
+    }
+    ```
+  - 进行中设计内的草稿：
+    ```json
+    {
+      "status": "草稿",
+      "design": "构件样例",
+      "name": "目标"
+    }
+    ```
+  - 已定稿版本：
+    ```json
+    {
+      "status": "已定稿",
+      "version": 1,
+      "name": "目标",
+      "deprecated": false
+    }
+    ```
+- **可能错误码**：`TYPE_INVALID`（`400`）、`TYPE_NOT_FOUND`（`404`）。
+
+### 2. 某个类型的全部已定稿版本
+
+- **方法与路径**：`GET /api/type-library/versions`
+- **查询参数**：
+  - `identifier`（必填）：不带版本号的静态类型全名（如 `def/goal/effect`）。
+- **200 返回**：按 `version` 从 `1` 升序返回该类型的全部已定稿版本条目，每个元素与 `docs/tests/README.md` 第三节第 5 小节“已定稿版本条目”完全同形（含 `version`、`upgrade_reason`、级联时的 `causes`、标为不再推荐时的 `deprecated: true` 及按外键完整还原的定义内容）：
+  ```json
+  {
+    "identifier": "def/goal/effect",
+    "versions": [
+      {
+        "identifier": "def/goal/effect",
+        "version": 1,
+        "upgrade_reason": "自身修改",
+        "name": "效果",
+        "sentence": "{x}。",
+        "fields": [
+          {
+            "identifier": "x",
+            "name": "说明项",
+            "quantity": "必填",
+            "type": "def/core/text"
+          }
+        ]
+      }
+    ]
+  }
+  ```
+- **可能错误码**：
+  - `TYPE_INVALID`（`400`）：缺少 `identifier`，或不是不带版本的合法静态类型全名（含带 `@版本`、动态类型）；
+  - `TYPE_BUILTIN`（`400`）：传入 `def/core/…` 内置类型（内置类型没有版本号，V10）；
+  - `TYPE_NOT_FOUND`（`404`）：库中该静态类型尚无任何已定稿版本（含从未出现、仅有 `type_def` 或仅有未定稿草稿）。
+
+### 3. 设计列表
+
+- **方法与路径**：`GET /api/type-library/designs`
+- **查询参数**：
+  - `status`（可选）：按中文状态筛选，允许值为 `"进行中"`、`"已定稿"`、`"已放弃"`；不传或为空字符串时返回全部设计。设计按创建先后（`type_design.id ASC`）排列。
+- **200 返回**：
+  ```json
+  {
+    "designs": [
+      {
+        "name": "构件样例",
+        "description": "覆盖全部语言构件的样例设计",
+        "status": "进行中",
+        "draft_count": 12
+      }
+    ]
+  }
+  ```
+  （`description` 为空时不写该键；`draft_count` 为该设计当前持有的草稿份数，已定稿与已放弃设计恒为 `0`。）
+- **可能错误码**：`FORMAT_VALUE_INVALID`（`400`，`status` 非空但不是 `"进行中"` / `"已定稿"` / `"已放弃"` 之一）。
+
+### 4. 某个设计的详情（状态和草稿）
+
+- **方法与路径**：`GET /api/type-library/designs/detail`
+- **查询参数**：
+  - `name`（必填）：设计名称。
+- **200 返回**：返回设计的状态、说明、按设计内顺序（`package_seq ASC`）排列的全部草稿定义，以及（若含级联失败生成的草稿）各草稿预记的 `cascade_causes`：
+  ```json
+  {
+    "design": {
+      "name": "级联：甲",
+      "status": "进行中",
+      "types": [
+        {
+          "identifier": "def/a/top",
+          "name": "上层",
+          "sentence": "{x}。",
+          "fields": [
+            {
+              "identifier": "x",
+              "name": "下层",
+              "quantity": "必填",
+              "type": "def/a/low@2"
+            }
+          ]
+        }
+      ],
+      "cascade_causes": {
+        "def/a/top": ["def/a/low@2"]
+      }
+    }
+  }
+  ```
+  （`description` 为空时不写；`types` 无草稿时为空数组 `[]`；`cascade_causes` 仅当存在级联原因时写出。）
+- **可能错误码**：`DESIGN_NOT_FOUND`（`404`，缺少 `name` 或该设计不存在）。
+
+---
+
+## 四、设计与版本操作接口（共用写锁）
+
+以下 9 个接口全部接收 `Content-Type: application/json` 的 UTF-8 JSON 请求体，禁止夹带 `"state"` 等未知键，并在同一把进程内写锁保护下执行。
+
+### 1. 新建设计
+
+- **方法与路径**：`POST /api/type-library/designs`
+- **对应能力**：`library.create_design`
+- **请求体**：
+  ```json
+  {
+    "name": "目标拆解",
+    "description": "可选的设计说明"
+  }
+  ```
+- **200 返回**：
+  ```json
+  {
+    "design": {
+      "name": "目标拆解",
+      "description": "可选的设计说明",
+      "status": "进行中"
+    }
+  }
+  ```
+  （未传 `description` 时返回对象中不写 `"description"`。）
+- **可能错误码**：`FORMAT_STRUCTURE_INVALID`（`400`）、`FORMAT_KEY_UNKNOWN`（`400`）、`FORMAT_KEY_MISSING`（`400`）、`FORMAT_VALUE_INVALID`（`400`）、`DESIGN_NAME_RESERVED`（`400`）、`DESIGN_NAME_EXISTS`（`409`）、`STORAGE_CONFLICT`（`409`）。
+
+### 2. 放弃设计
+
+- **方法与路径**：`POST /api/type-library/designs/abandon`
+- **对应能力**：`library.abandon_design`
+- **请求体**：
+  ```json
+  {
+    "design": "目标拆解"
+  }
+  ```
+- **200 返回**（`deleted_drafts` 按类型全名字典序排列）：
+  ```json
+  {
+    "design": "目标拆解",
+    "status": "已放弃",
+    "deleted_drafts": ["def/goal/effect", "def/goal/item"]
+  }
+  ```
+- **可能错误码**：`FORMAT_STRUCTURE_INVALID`（`400`）、`FORMAT_KEY_UNKNOWN`（`400`）、`DESIGN_NOT_FOUND`（`404`）、`DESIGN_NOT_OPEN`（`409`）。
+
+### 3. 新建草稿
+
+- **方法与路径**：`POST /api/type-library/drafts`
+- **对应能力**：`library.create_draft`
+- **请求体**（`identifier` 与 `entry` 必须且只能写一个）：
+  - 已有已定稿版本的类型（取最新已定稿版本为底稿）：
+    ```json
+    {
+      "design": "设计二",
+      "identifier": "def/goal/effect"
+    }
+    ```
+  - 全新类型（此前没有任何已定稿版本）：
+    ```json
+    {
+      "design": "设计一",
+      "entry": {
+        "identifier": "def/goal/effect",
+        "name": "效果",
+        "sentence": "{x}。",
+        "fields": [
+          {
+            "identifier": "x",
+            "name": "说明项",
+            "quantity": "必填",
+            "type": "def/core/text"
+          }
+        ]
+      }
+    }
+    ```
+- **200 返回**：
+  ```json
+  {
+    "design": "设计一",
+    "entry": {
+      "identifier": "def/goal/effect",
+      "name": "效果",
+      "sentence": "{x}。",
+      "fields": [ ... ]
+    }
+  }
+  ```
+- **可能错误码**：`FORMAT_STRUCTURE_INVALID`（`400`）、`FORMAT_KEY_UNKNOWN`（`400`）、`FORMAT_KEY_MISSING`（`400`）、`FORMAT_VALUE_INVALID`（`400`）、`TYPE_INVALID`（`400`）、`TYPE_BUILTIN`（`400`）、`DESIGN_NOT_FOUND`（`404`）、`TYPE_NOT_FOUND`（`404`）、`DESIGN_NOT_OPEN`（`409`）、`DRAFT_ALREADY_EXISTS`（`409`）、`TYPE_ALREADY_EXISTS`（`409`）、`REFERENCE_UNRESOLVED`（`409`）、`STORAGE_CONFLICT`（`409`）。
+
+### 4. 保存草稿
+
+- **方法与路径**：`PUT /api/type-library/drafts`
+- **对应能力**：`library.save_draft`
+- **请求体**：
+  ```json
+  {
+    "design": "设计一",
+    "entry": {
+      "identifier": "def/goal/effect",
+      "name": "效果（修订）",
+      "sentence": "{x}。",
+      "fields": [ ... ]
+    }
+  }
+  ```
+- **200 返回**：`{"design": "设计一", "entry": { ... }}`（保持该草稿在设计内的原顺序及级联原因）。
+- **可能错误码**：`FORMAT_STRUCTURE_INVALID`（`400`）、`FORMAT_KEY_UNKNOWN`（`400`）、`FORMAT_KEY_MISSING`（`400`）、`FORMAT_VALUE_INVALID`（`400`）、`TYPE_BUILTIN`（`400`）、`DESIGN_NOT_FOUND`（`404`）、`DRAFT_NOT_FOUND`（`404`）、`DESIGN_NOT_OPEN`（`409`）、`REFERENCE_UNRESOLVED`（`409`）、`STORAGE_CONFLICT`（`409`）。
+
+### 5. 删除草稿
+
+- **方法与路径**：`POST /api/type-library/drafts/delete`
+- **对应能力**：`library.delete_draft`
+- **请求体**：
+  ```json
+  {
+    "design": "设计一",
+    "identifier": "def/goal/effect"
+  }
+  ```
+- **200 返回**：
+  ```json
+  {
+    "design": "设计一",
+    "deleted": "def/goal/effect"
+  }
+  ```
+- **可能错误码**：`FORMAT_STRUCTURE_INVALID`（`400`）、`FORMAT_KEY_UNKNOWN`（`400`）、`TYPE_INVALID`（`400`）、`TYPE_BUILTIN`（`400`）、`DESIGN_NOT_FOUND`（`404`）、`DRAFT_NOT_FOUND`（`404`）、`DESIGN_NOT_OPEN`（`409`）。
+
+### 6. 定稿（含一律级联升级）
+
+- **方法与路径**：`POST /api/type-library/designs/finalize`
+- **对应能力**：`library.finalize`
+- **请求体**：
+  ```json
+  {
+    "design": "设计一"
+  }
+  ```
+- **200 返回**：
+  - 本设计静态检查（含 S 规则、V3、V6）不通过（整个设计不定稿，状态不变）：
+    ```json
+    {
+      "finalized": false,
+      "errors": [
+        { "rule": "S12", "at": "def/a/item#x/字段校验1" }
+      ]
+    }
+    ```
+  - 本设计静态检查通过（按依赖顺序锁定版本并同一事务内执行一律级联升级）：
+    ```json
+    {
+      "finalized": true,
+      "versions": [ /* 本次新定稿版本条目 */ ],
+      "cascade": [ /* 已升级 / 检查不通过 / 已有草稿 / 等待 */ ],
+      "cascade_design": "级联：设计一"
+    }
+    ```
+    （`"cascade_design"` 仅在 `cascade` 中至少有一项为 `"检查不通过"` 时写出。）
+- **可能错误码**：`FORMAT_STRUCTURE_INVALID`（`400`）、`FORMAT_KEY_UNKNOWN`（`400`）、`DESIGN_NOT_FOUND`（`404`）、`DESIGN_NOT_OPEN`（`409`）、`DESIGN_EMPTY`（`409`）、`STORAGE_CONFLICT`（`409`）。
+
+### 7. 级联预演
+
+- **方法与路径**：`POST /api/type-library/designs/preview`
+- **对应能力**：`library.preview`
+- **请求体**：`{"design": "设计一"}`
+- **200 返回**：与 `POST /api/type-library/designs/finalize` 完全相同，但在同一写锁内的事务末尾无条件回滚，不修改任何库表状态。
+- **可能错误码**：同 `POST /api/type-library/designs/finalize`。
+
+### 8. 标为不再推荐
+
+- **方法与路径**：`POST /api/type-library/versions/deprecate`
+- **对应能力**：`library.deprecate`
+- **请求体**：
+  ```json
+  {
+    "name": "def/goal/effect@1"
+  }
+  ```
+- **200 返回**：
+  ```json
+  {
+    "name": "def/goal/effect@1",
+    "deprecated": true
+  }
+  ```
+- **可能错误码**：`FORMAT_STRUCTURE_INVALID`（`400`）、`FORMAT_KEY_UNKNOWN`（`400`）、`TYPE_INVALID`（`400`）、`TYPE_BUILTIN`（`400`）、`NOT_FINALIZED`（`400`）、`VERSION_NOT_FOUND`（`404`）。
+
+### 9. 删除版本（按 V9 一律拒绝）
+
+- **方法与路径**：`POST /api/type-library/versions/delete`
+- **对应能力**：`library.delete_version`
+- **请求体**：
+  ```json
+  {
+    "name": "def/goal/effect@1"
+  }
+  ```
+- **返回**：已定稿版本永久保留（规范 V9），目标版本存在时一律返回 `HTTP 409`：
+  ```json
+  {
+    "error": "VERSION_CANNOT_DELETE",
+    "message": "已定稿版本不可删除（V9）: def/goal/effect@1"
+  }
+  ```
+- **可能错误码**：`FORMAT_STRUCTURE_INVALID`（`400`）、`FORMAT_KEY_UNKNOWN`（`400`）、`TYPE_INVALID`（`400`）、`TYPE_BUILTIN`（`400`）、`NOT_FINALIZED`（`400`）、`VERSION_NOT_FOUND`（`404`）、`VERSION_CANNOT_DELETE`（`409`）。
+
+---
+
+## 五、与后续步骤的边界与衔接
+
+- **计划 2.7（导入导出）**：`baton-types/2` 交换格式的导出、导入预览与导入确认在 2.7 新增接口（不对外暴露测试专用的 `db.roundtrip`）。
+- **计划 2.8（只读页面）**：
+  - 版本历史直接复用本步的 `GET /api/type-library/versions?identifier=…`；
+  - 类型库总表（内置类型 + 已有版本或进行中草稿的静态类型摘要，排除仅有 `type_def` 无版本与草稿的空壳全名）预留 `GET /api/type-library/types`；
+  - 单类型详情（完整定义、定义句按字段名显示、直接依赖与被依赖、草稿检查结果）预留 `GET /api/type-library/types/detail?name=…[&design=…]`。留到 2.8 按页面展示粒度实现。
