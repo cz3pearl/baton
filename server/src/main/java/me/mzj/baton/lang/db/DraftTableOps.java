@@ -3,6 +3,10 @@ package me.mzj.baton.lang.db;
 import me.mzj.baton.lang.db.TypeLibraryRows.MappedRowBatch;
 import me.mzj.baton.lang.lex.StaticTypeRef;
 import me.mzj.baton.lang.model.CompositeTypeDef;
+import me.mzj.baton.lang.model.DesignInfo;
+import me.mzj.baton.lang.model.LanguageVersion;
+import me.mzj.baton.lang.model.PackageKind;
+import me.mzj.baton.lang.model.TypePackage;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -91,6 +95,19 @@ public final class DraftTableOps {
         }
     }
 
+    /**
+     * 更新进行中设计的说明（导入替换用；超长报 {@code STORAGE_CONFLICT}）。
+     */
+    public static void updateDesignDescription(Connection conn, long designId, String description) throws SQLException {
+        TableSqlSupport.translateStorageConflictVoid(() -> {
+            try (PreparedStatement ps = conn.prepareStatement("UPDATE type_design SET description = ? WHERE id = ?")) {
+                TableSqlSupport.setNullableString(ps, 1, description);
+                ps.setLong(2, designId);
+                ps.executeUpdate();
+            }
+        });
+    }
+
     // ==================== 草稿查询 ====================
 
     /** 设计内的全部草稿，按 package_seq 升序。 */
@@ -174,6 +191,31 @@ public final class DraftTableOps {
         return TypeLibraryRowReader.readDraftDefinition(conn, versionId, fullName);
     }
 
+    /**
+     * 按设计内草稿顺序（{@code package_seq ASC}）读出全部草稿并组装为当前规范版本（{@link LanguageVersion#CURRENT}）的设计包。
+     * 不检查各草稿行内历史 {@code language_version} 是否一致，供导出、导入套用后检查与定稿第 1 步共用；
+     * {@link JdbcTypeCatalog#readDesignPackage} 保持原样供 {@code db.roundtrip} 单包往返使用。
+     */
+    public static TypePackage readDesignPackageAsCurrentVersion(Connection conn, DesignRecord design)
+            throws SQLException {
+        Objects.requireNonNull(design, "design");
+        List<DraftRecord> draftRecords = listDrafts(conn, design.id());
+        if (draftRecords.isEmpty()) {
+            throw new IllegalStateException("设计 " + design.name() + " 中没有草稿类型记录");
+        }
+        List<CompositeTypeDef> drafts = new ArrayList<>(draftRecords.size());
+        for (DraftRecord dr : draftRecords) {
+            drafts.add(readDraft(conn, dr.versionId(), dr.fullName()));
+        }
+        return new TypePackage(
+                LanguageVersion.CURRENT,
+                PackageKind.DESIGN,
+                new DesignInfo(design.name(), design.description()),
+                List.of(),
+                List.copyOf(drafts)
+        );
+    }
+
     // ==================== 引用检查 ====================
 
     /**
@@ -183,6 +225,14 @@ public final class DraftTableOps {
     public static void checkDraftReferences(Connection conn, CompositeTypeDef draft) throws SQLException {
         Objects.requireNonNull(draft, "draft");
         DbReferenceChecker.checkDraft(conn, draft);
+    }
+
+    /**
+     * 整份设计包全部草稿的外键引用预检（在任何数据库写入前查完整个包，不满足抛 {@code REFERENCE_UNRESOLVED}）。
+     */
+    public static void checkDraftPackageReferences(Connection conn, TypePackage designPkg) throws SQLException {
+        Objects.requireNonNull(designPkg, "designPkg");
+        DbReferenceChecker.checkFinalizedAndDesign(conn, List.of(), designPkg);
     }
 
     // ==================== 草稿写入 ====================
@@ -231,6 +281,24 @@ public final class DraftTableOps {
         deleteVersionChildren(conn, versionId);
         MappedRowBatch body = TypeLibraryRowMapper.mapDraftBody(draft, JdbcTypeCatalog.loadTypeDefNames(conn));
         JdbcTypeCatalog.insertWithFreshIndex(conn, body);
+    }
+
+    /**
+     * 导入替换时对内容“不变”的保留草稿：不动下属子表与级联原因，仅在原行 {@code language_version} 与当前版本不同时同步为当前版本。
+     */
+    public static void syncDraftLanguageVersionIfDifferent(
+            Connection conn,
+            long versionId,
+            String languageVersion
+    ) throws SQLException {
+        Objects.requireNonNull(languageVersion, "languageVersion");
+        try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE type_version SET language_version = ? WHERE id = ? AND language_version <> ?")) {
+            ps.setString(1, languageVersion);
+            ps.setLong(2, versionId);
+            ps.setString(3, languageVersion);
+            ps.executeUpdate();
+        }
     }
 
     /**

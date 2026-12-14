@@ -349,7 +349,7 @@ python3 docs/tests/tools/library_fuzz.py
 全部场景通过
 ```
 
-导入导出的随机推演、往返核对（A1 原位替换往返、A2 真实样例 `samples.json` 与 `goal.json` 往返、A3 放弃后异名新建往返）及导入导出回放文件（第 2.7 步起加入 `LibraryReplayTest`）：
+导入导出的随机推演、往返核对（A1 原位替换往返、A2 真实样例 `samples.json` 与 `goal.json` 往返、A3 放弃后异名新建往返）及导入导出回放文件（已纳入 `LibraryReplayTest`，随 `mvn test` 一并回放）：
 
 ```
 python3 docs/tests/tools/library_fuzz.py --io
@@ -371,7 +371,7 @@ python3 docs/tests/tools/db_corpus_manifest.py server/src/test/resources/lang do
 
 最后一行应输出“预期清单核对通过”。改了 `TC-MODEL` 或四个静态检查用例组（`TC-S-STRUCT`、`TC-S-ARG`、`TC-S-EXPR`、`TC-X`）之后，把 `--check` 换成 `--write` 重新生成 `db-corpus-expected.tsv`。
 
-真实临时 MySQL 库上的存储与版本核对测试（`@Tag("mysql")`，默认在常规 `mvn test` 中排除；2.2–2.5 共用；跑 `TC-DB`、`TC-V-DRAFT`、`TC-V-FINAL`、`TC-V-CASCADE`，走与 H2 相同的运行器路径，含类型库后状态核对）：先在本机 MySQL 上新建一个名称以 `baton_check_` 开头的临时库（护栏拒绝连接非 `baton_check_` 前缀的数据库，防止误操作正式库），通过 `-Dbaton.mysql.test.url`（或环境变量 `BATON_MYSQL_TEST_URL`，可选配 `baton.mysql.test.username`、`baton.mysql.test.password`）指定数据源运行，跑完后删除该临时库：
+真实临时 MySQL 库上的存储与版本核对测试（`@Tag("mysql")`，默认在常规 `mvn test` 中排除；2.2–2.5、2.7 共用；跑 `TC-DB`、`TC-V-DRAFT`、`TC-V-FINAL`、`TC-V-CASCADE`、`TC-V-IO`，走与 H2 相同的运行器路径，含类型库后状态核对）：先在本机 MySQL 上新建一个名称以 `baton_check_` 开头的临时库（护栏拒绝连接非 `baton_check_` 前缀的数据库，防止误操作正式库），通过 `-Dbaton.mysql.test.url`（或环境变量 `BATON_MYSQL_TEST_URL`，可选配 `baton.mysql.test.username`、`baton.mysql.test.password`）指定数据源运行，跑完后删除该临时库：
 
 ```
 mysql -h 127.0.0.1 -P 3306 -u root -e "CREATE DATABASE baton_check_22 DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;"

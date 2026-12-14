@@ -12,9 +12,11 @@ import me.mzj.baton.lang.lex.LexException;
 import me.mzj.baton.lang.lex.StaticTypeRef;
 import me.mzj.baton.lang.lex.TypeRef;
 import me.mzj.baton.lang.library.AbandonResult;
+import me.mzj.baton.lang.library.AiPackBuilder;
 import me.mzj.baton.lang.library.DesignLibrary;
 import me.mzj.baton.lang.library.DesignView;
 import me.mzj.baton.lang.library.DraftView;
+import me.mzj.baton.lang.library.ExportResult;
 import me.mzj.baton.lang.library.FinalizeResult;
 import me.mzj.baton.lang.library.LibraryErrorCode;
 import me.mzj.baton.lang.library.LibraryException;
@@ -25,6 +27,7 @@ import me.mzj.baton.lang.model.FinalizedEntryReader.FinalizedEntrySpec;
 import me.mzj.baton.lang.model.LibraryInputReader;
 import me.mzj.baton.lang.model.ModelErrorCode;
 import me.mzj.baton.lang.model.ModelFormatException;
+import me.mzj.baton.lang.model.TypePackageWriter;
 import me.mzj.baton.typelibrary.TypeLibraryJsonFormatter.DesignDetail;
 import me.mzj.baton.typelibrary.TypeLibraryJsonFormatter.DesignSummary;
 import org.springframework.stereotype.Service;
@@ -54,6 +57,9 @@ import java.util.function.Supplier;
  */
 @Service
 public class TypeLibraryService {
+
+    public record ExportDownload(String designName, String packageJson) {
+    }
 
     private final DataSource dataSource;
     private final DesignLibrary designLibrary;
@@ -195,6 +201,34 @@ public class TypeLibraryService {
         });
     }
 
+    public ExportDownload exportDesignDownload(String name) {
+        if (name == null || name.isEmpty()) {
+            throw TypeLibraryErrorMapper.libraryError(LibraryErrorCode.DESIGN_NOT_FOUND, "未找到指定的设计");
+        }
+        return withLibraryLockAndTranslate(() -> {
+            ExportResult result = designLibrary.exportDesign(name);
+            return new ExportDownload(
+                    result.designPackage().design().name(),
+                    TypePackageWriter.write(result.designPackage())
+            );
+        });
+    }
+
+    public ObjectNode exportDesignWithReferences(String name) {
+        if (name == null || name.isEmpty()) {
+            throw TypeLibraryErrorMapper.libraryError(LibraryErrorCode.DESIGN_NOT_FOUND, "未找到指定的设计");
+        }
+        return withLibraryLockAndTranslate(() ->
+                TypeLibraryJsonFormatter.formatExportWithReferences(designLibrary.exportDesign(name)));
+    }
+
+    public String exportAiPack(String name) {
+        if (name == null || name.isEmpty()) {
+            throw TypeLibraryErrorMapper.libraryError(LibraryErrorCode.DESIGN_NOT_FOUND, "未找到指定的设计");
+        }
+        return withLibraryLockAndTranslate(() -> AiPackBuilder.build(designLibrary.exportDesign(name)));
+    }
+
     // ==================== 写操作与预演（与查询共用 libraryLock） ====================
 
     public ObjectNode createDesign(byte[] rawBody) {
@@ -294,6 +328,21 @@ public class TypeLibraryService {
             designLibrary.deleteVersion(in.target());
             throw new IllegalStateException("deleteVersion 按 V9 必须拒绝");
         });
+    }
+
+    public ObjectNode previewImport(byte[] rawBody) {
+        LibraryInputReader.ImportPreview in = translateBusinessErrors(() ->
+                LibraryInputReader.readImportPreview(TypeLibraryRequestParser.decodeStrictUtf8(rawBody)));
+        return withLibraryLockAndTranslate(() ->
+                TypeLibraryJsonFormatter.formatImportPreviewResult(designLibrary.previewImport(in.designPackage())));
+    }
+
+    public ObjectNode confirmImport(byte[] rawBody) {
+        LibraryInputReader.ImportConfirm in = translateBusinessErrors(() ->
+                LibraryInputReader.readImportConfirm(TypeLibraryRequestParser.decodeStrictUtf8(rawBody)));
+        return withLibraryLockAndTranslate(() ->
+                TypeLibraryJsonFormatter.formatImportPreviewResult(
+                        designLibrary.confirmImport(in.designPackage(), in.preview())));
     }
 
     // ==================== 内部辅助 ====================

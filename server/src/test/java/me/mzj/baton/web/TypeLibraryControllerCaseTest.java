@@ -14,6 +14,7 @@ import me.mzj.baton.lang.cases.LibraryCapabilities;
 import me.mzj.baton.lang.db.DbStorageErrorCode;
 import me.mzj.baton.lang.db.JdbcTypeCatalog;
 import me.mzj.baton.lang.db.TypeLibraryTestCleaner;
+import me.mzj.baton.lang.library.AiPackBuilder;
 import me.mzj.baton.lang.library.LibraryErrorCode;
 import me.mzj.baton.lang.library.state.LibraryStateExpectation;
 import me.mzj.baton.lang.library.state.LibraryStateExporter;
@@ -38,6 +39,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -48,6 +50,8 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import javax.sql.DataSource;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.SQLException;
@@ -113,7 +117,7 @@ class TypeLibraryControllerCaseTest {
             Map.entry("VERSION_NOT_FOUND", 404),
             Map.entry("DESIGN_NOT_FOUND", 404),
             Map.entry("DRAFT_NOT_FOUND", 404),
-            // 409 与现状冲突（8 项）
+            // 409 与现状冲突（9 项）
             Map.entry("DESIGN_NAME_EXISTS", 409),
             Map.entry("DESIGN_NOT_OPEN", 409),
             Map.entry("DESIGN_EMPTY", 409),
@@ -121,20 +125,24 @@ class TypeLibraryControllerCaseTest {
             Map.entry("TYPE_ALREADY_EXISTS", 409),
             Map.entry("VERSION_CANNOT_DELETE", 409),
             Map.entry("REFERENCE_UNRESOLVED", 409),
-            Map.entry("STORAGE_CONFLICT", 409)
+            Map.entry("STORAGE_CONFLICT", 409),
+            Map.entry("IMPORT_PREVIEW_STALE", 409)
     );
 
-    /** 九种设计与版本操作能力到 HTTP 方法与路径的唯一对照表；用例出现表外能力立即判失败。 */
-    private static final Map<String, ApiRoute> LIBRARY_CAPABILITY_ROUTES = Map.of(
-            LibraryCapabilities.CREATE_DESIGN, new ApiRoute(HttpMethod.POST, "/api/type-library/designs"),
-            LibraryCapabilities.ABANDON_DESIGN, new ApiRoute(HttpMethod.POST, "/api/type-library/designs/abandon"),
-            LibraryCapabilities.CREATE_DRAFT, new ApiRoute(HttpMethod.POST, "/api/type-library/drafts"),
-            LibraryCapabilities.SAVE_DRAFT, new ApiRoute(HttpMethod.PUT, "/api/type-library/drafts"),
-            LibraryCapabilities.DELETE_DRAFT, new ApiRoute(HttpMethod.POST, "/api/type-library/drafts/delete"),
-            LibraryCapabilities.FINALIZE, new ApiRoute(HttpMethod.POST, "/api/type-library/designs/finalize"),
-            LibraryCapabilities.PREVIEW, new ApiRoute(HttpMethod.POST, "/api/type-library/designs/preview"),
-            LibraryCapabilities.DEPRECATE, new ApiRoute(HttpMethod.POST, "/api/type-library/versions/deprecate"),
-            LibraryCapabilities.DELETE_VERSION, new ApiRoute(HttpMethod.POST, "/api/type-library/versions/delete")
+    /** 十二种设计、版本与导入导出操作能力到 HTTP 方法与路径的唯一对照表；用例出现表外能力立即判失败。 */
+    private static final Map<String, ApiRoute> LIBRARY_CAPABILITY_ROUTES = Map.ofEntries(
+            Map.entry(LibraryCapabilities.CREATE_DESIGN, new ApiRoute(HttpMethod.POST, "/api/type-library/designs")),
+            Map.entry(LibraryCapabilities.ABANDON_DESIGN, new ApiRoute(HttpMethod.POST, "/api/type-library/designs/abandon")),
+            Map.entry(LibraryCapabilities.CREATE_DRAFT, new ApiRoute(HttpMethod.POST, "/api/type-library/drafts")),
+            Map.entry(LibraryCapabilities.SAVE_DRAFT, new ApiRoute(HttpMethod.PUT, "/api/type-library/drafts")),
+            Map.entry(LibraryCapabilities.DELETE_DRAFT, new ApiRoute(HttpMethod.POST, "/api/type-library/drafts/delete")),
+            Map.entry(LibraryCapabilities.FINALIZE, new ApiRoute(HttpMethod.POST, "/api/type-library/designs/finalize")),
+            Map.entry(LibraryCapabilities.PREVIEW, new ApiRoute(HttpMethod.POST, "/api/type-library/designs/preview")),
+            Map.entry(LibraryCapabilities.DEPRECATE, new ApiRoute(HttpMethod.POST, "/api/type-library/versions/deprecate")),
+            Map.entry(LibraryCapabilities.DELETE_VERSION, new ApiRoute(HttpMethod.POST, "/api/type-library/versions/delete")),
+            Map.entry(LibraryCapabilities.EXPORT, new ApiRoute(HttpMethod.GET, "/api/type-library/designs/export")),
+            Map.entry(LibraryCapabilities.IMPORT_PREVIEW, new ApiRoute(HttpMethod.POST, "/api/type-library/designs/import/preview")),
+            Map.entry(LibraryCapabilities.IMPORT, new ApiRoute(HttpMethod.POST, "/api/type-library/designs/import"))
     );
 
     private static final Set<String> KNOWN_DB_CAPABILITIES = Set.of(
@@ -207,11 +215,13 @@ class TypeLibraryControllerCaseTest {
     // ==================== 同源用例组 HTTP 执行（含三个查询接口与 after 逐项比对） ====================
 
     @ParameterizedTest(name = "{0}")
-    @ValueSource(strings = {"TC-V-DRAFT", "TC-V-FINAL", "TC-V-CASCADE"})
+    @ValueSource(strings = {"TC-V-DRAFT", "TC-V-FINAL", "TC-V-CASCADE", "TC-V-IO"})
     void allLibraryCaseGroupsPassThroughHttpApiAndVerifyPostStateAndQueryConsistency(String groupName)
             throws Exception {
         CaseGroupFile group = loadCaseGroup(groupName);
         int executed = 0;
+        int exportWithRefsChecked = 0;
+        int exportDownloadChecked = 0;
         int groupGetDesigns = 0;
         int groupGetDesignDetail = 0;
         int groupGetVersions = 0;
@@ -230,21 +240,78 @@ class TypeLibraryControllerCaseTest {
                     .isTrue();
             JsonNode before = LibraryStateSeeder.seed(dataSource, input.get("state"));
 
-            ObjectNode bodyNode = ((ObjectNode) input).deepCopy();
-            bodyNode.remove("state");
-            byte[] bodyBytes = CanonicalJsonPrinter.printJsonNode(bodyNode).getBytes(StandardCharsets.UTF_8);
+            ObjectNode wrapped;
+            if (LibraryCapabilities.EXPORT.equals(item.capability())) {
+                // (1) 带外部参考信封模式（include_references=true）：与能力结果 {package, references} 或错误码同源核对
+                MockHttpServletRequestBuilder withRefsReq = get(route.path()).param("include_references", "true");
+                if (input.has("design") && input.get("design").isTextual()) {
+                    withRefsReq = withRefsReq.param("name", input.get("design").textValue());
+                }
+                MvcResult withRefsRes = mockMvc.perform(withRefsReq).andReturn();
+                wrapped = toCapabilityEnvelopeAndVerifyHttpContract(item.id(), withRefsRes);
+                exportWithRefsChecked++;
+                if (!JsonResultComparator.equalsStrict(item.expect(), wrapped)) {
+                    failures.add(item.id() + " (library.export?include_references=true) 返回不一致:\n期望: "
+                            + JsonResultComparator.formatJson(item.expect())
+                            + "\n实际: " + JsonResultComparator.formatJson(wrapped));
+                    continue;
+                }
 
-            MvcResult mvcResult = mockMvc.perform(request(route.method(), route.path())
-                            .contentType(MediaType.APPLICATION_JSON)
-                            .content(bodyBytes))
-                    .andReturn();
+                // (2) 默认文件下载模式（不传 include_references）：ok 时附件正文与 expect.ok.package 的规范写法逐字节相同
+                MockHttpServletRequestBuilder dlReq = get(route.path());
+                if (input.has("design") && input.get("design").isTextual()) {
+                    dlReq = dlReq.param("name", input.get("design").textValue());
+                }
+                MvcResult dlRes = mockMvc.perform(dlReq).andReturn();
+                exportDownloadChecked++;
+                if (item.expect().has("ok")) {
+                    if (dlRes.getResponse().getStatus() != HttpStatus.OK.value()) {
+                        failures.add(item.id() + " (library.export 下载模式) 期望 200，实际 "
+                                + dlRes.getResponse().getStatus());
+                        continue;
+                    }
+                    String disp = dlRes.getResponse().getHeader(HttpHeaders.CONTENT_DISPOSITION);
+                    String ctype = dlRes.getResponse().getContentType();
+                    byte[] actualBytes = dlRes.getResponse().getContentAsByteArray();
+                    byte[] expectedBytes = CanonicalJsonPrinter
+                            .printJsonNode(item.expect().get("ok").get("package"))
+                            .getBytes(StandardCharsets.UTF_8);
+                    if (disp == null || !disp.startsWith("attachment;")) {
+                        failures.add(item.id() + " (library.export 下载模式) 缺少 attachment Content-Disposition: " + disp);
+                        continue;
+                    }
+                    if (ctype == null || !ctype.contains("application/json")) {
+                        failures.add(item.id() + " (library.export 下载模式) Content-Type 不符: " + ctype);
+                        continue;
+                    }
+                    if (!java.util.Arrays.equals(expectedBytes, actualBytes)) {
+                        failures.add(item.id() + " (library.export 下载模式) 下载文件正文与 ok.package 规范写法逐字节不一致");
+                        continue;
+                    }
+                } else {
+                    ObjectNode dlWrapped = toCapabilityEnvelopeAndVerifyHttpContract(item.id() + "(download)", dlRes);
+                    if (!JsonResultComparator.equalsStrict(item.expect(), dlWrapped)) {
+                        failures.add(item.id() + " (library.export 下载模式报错) 与期望不符: " + dlWrapped);
+                        continue;
+                    }
+                }
+            } else {
+                ObjectNode bodyNode = ((ObjectNode) input).deepCopy();
+                bodyNode.remove("state");
+                byte[] bodyBytes = CanonicalJsonPrinter.printJsonNode(bodyNode).getBytes(StandardCharsets.UTF_8);
 
-            ObjectNode wrapped = toCapabilityEnvelopeAndVerifyHttpContract(item.id(), mvcResult);
-            if (!JsonResultComparator.equalsStrict(item.expect(), wrapped)) {
-                failures.add(item.id() + " (" + item.capability() + ") 返回不一致:\n期望: "
-                        + JsonResultComparator.formatJson(item.expect())
-                        + "\n实际: " + JsonResultComparator.formatJson(wrapped));
-                continue;
+                MvcResult mvcResult = mockMvc.perform(request(route.method(), route.path())
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(bodyBytes))
+                        .andReturn();
+
+                wrapped = toCapabilityEnvelopeAndVerifyHttpContract(item.id(), mvcResult);
+                if (!JsonResultComparator.equalsStrict(item.expect(), wrapped)) {
+                    failures.add(item.id() + " (" + item.capability() + ") 返回不一致:\n期望: "
+                            + JsonResultComparator.formatJson(item.expect())
+                            + "\n实际: " + JsonResultComparator.formatJson(wrapped));
+                    continue;
+                }
             }
 
             JsonNode after = LibraryStateExporter.read(dataSource);
@@ -276,11 +343,15 @@ class TypeLibraryControllerCaseTest {
         int cumDesigns = TOTAL_GET_DESIGNS_CALLS.addAndGet(groupGetDesigns);
         int cumDetail = TOTAL_GET_DESIGN_DETAIL_CALLS.addAndGet(groupGetDesignDetail);
         int cumVersions = TOTAL_GET_VERSIONS_CALLS.addAndGet(groupGetVersions);
+        String exportNote = exportWithRefsChecked > 0
+                ? String.format("（其中导出 include_references=true 核对 %d 次，下载文件逐字节核对 %d 次）",
+                exportWithRefsChecked, exportDownloadChecked)
+                : "";
         System.out.printf(
-                "[TypeLibraryControllerCaseTest] %s 经 HTTP 接口执行完成：%d 个全部通过；"
+                "[TypeLibraryControllerCaseTest] %s 经 HTTP 接口执行完成：%d 个全部通过%s；"
                         + "本组查询比对调用 GET /designs=%d, GET /designs/detail=%d, GET /versions=%d"
                         + "（累计 GET /designs=%d, GET /designs/detail=%d, GET /versions=%d）%n",
-                groupName, executed, groupGetDesigns, groupGetDesignDetail, groupGetVersions,
+                groupName, executed, exportNote, groupGetDesigns, groupGetDesignDetail, groupGetVersions,
                 cumDesigns, cumDetail, cumVersions
         );
     }
@@ -335,16 +406,16 @@ class TypeLibraryControllerCaseTest {
                 executedLookup, skippedRoundtrip);
     }
 
-    // ==================== 九个写操作拒绝 state 键与多余键 ====================
+    // ==================== 十一个写/预演操作拒绝 state 键与多余键 ====================
 
-    static Stream<Arguments> nineOperationsWithStateKey() {
+    static Stream<Arguments> elevenOperationsWithStateKey() {
         String validEntry = """
                 {
                   "identifier": "def/a/new_item",
                   "name": "新项",
                   "sentence": "{x}。",
                   "fields": [
-                    { "identifier": "x", "name": "值", "quantity": "必填", "type": "def/core/text" }
+                    { "identifier": "x", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "值说明" }
                   ]
                 }
                 """;
@@ -354,10 +425,19 @@ class TypeLibraryControllerCaseTest {
                   "name": "草稿已改",
                   "sentence": "{x}。",
                   "fields": [
-                    { "identifier": "x", "name": "值", "quantity": "必填", "type": "def/core/text" }
+                    { "identifier": "x", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "值说明" }
                   ]
                 }
                 """;
+        String validImportPkg = """
+                {
+                  "format": "baton-types/2",
+                  "language_version": "9.15",
+                  "package": "设计",
+                  "design": { "name": "导入设计" },
+                  "types": [ %s ]
+                }
+                """.formatted(validEntry);
         String stateFragment = "\"state\": {\"designs\": [{\"name\": \"夹带的测试状态\"}]}";
         return Stream.of(
                 Arguments.of("create_design", HttpMethod.POST, "/api/type-library/designs",
@@ -377,13 +457,17 @@ class TypeLibraryControllerCaseTest {
                 Arguments.of("deprecate", HttpMethod.POST, "/api/type-library/versions/deprecate",
                         "{\"name\": \"def/a/item@1\", " + stateFragment + "}"),
                 Arguments.of("delete_version", HttpMethod.POST, "/api/type-library/versions/delete",
-                        "{\"name\": \"def/a/item@1\", " + stateFragment + "}")
+                        "{\"name\": \"def/a/item@1\", " + stateFragment + "}"),
+                Arguments.of("import_preview", HttpMethod.POST, "/api/type-library/designs/import/preview",
+                        "{\"package\": " + validImportPkg + ", " + stateFragment + "}"),
+                Arguments.of("import", HttpMethod.POST, "/api/type-library/designs/import",
+                        "{\"package\": " + validImportPkg + ", \"preview\": {}, " + stateFragment + "}")
         );
     }
 
     @ParameterizedTest(name = "{0} 带 state 键被拒绝")
-    @MethodSource("nineOperationsWithStateKey")
-    void allNineWriteAndPreviewEndpointsRejectStateKeyAndLeaveDatabaseUnchanged(
+    @MethodSource("elevenOperationsWithStateKey")
+    void allElevenWriteAndPreviewEndpointsRejectStateKeyAndLeaveDatabaseUnchanged(
             String opLabel,
             HttpMethod method,
             String path,
@@ -692,6 +776,175 @@ class TypeLibraryControllerCaseTest {
         } finally {
             securityProperties.setApiToken(previousToken);
         }
+    }
+
+    // ==================== A2 真实样例（samples.json、goal.json）HTTP 导入再导出往返 ====================
+
+    @Test
+    void a2SamplesAndGoalRoundtripThroughHttpImportAndExportDownload() throws Exception {
+        Path samplesDir = findRepoRoot().resolve("docs/design/types");
+        for (String fileName : List.of("samples.json", "goal.json")) {
+            resetCleanLibraryWithBuiltins();
+            String origRaw = Files.readString(samplesDir.resolve(fileName), StandardCharsets.UTF_8);
+
+            ObjectNode previewReq = NF.objectNode();
+            previewReq.put("text", origRaw);
+            MvcResult prevRes = mockMvc.perform(post("/api/type-library/designs/import/preview")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(MAPPER.writeValueAsBytes(previewReq)))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            JsonNode prevJson = MAPPER.readTree(prevRes.getResponse().getContentAsString(StandardCharsets.UTF_8));
+            assertThat(prevJson.path("valid").asBoolean()).as(fileName + " 导入预览应通过").isTrue();
+            String designName = prevJson.path("design").asText();
+
+            ObjectNode confirmReq = NF.objectNode();
+            confirmReq.put("text", origRaw);
+            confirmReq.set("preview", prevJson);
+            mockMvc.perform(post("/api/type-library/designs/import")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(MAPPER.writeValueAsBytes(confirmReq)))
+                    .andExpect(status().isOk());
+
+            MvcResult dlRes = mockMvc.perform(get("/api/type-library/designs/export")
+                            .param("name", designName))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            assertThat(dlRes.getResponse().getHeader(HttpHeaders.CONTENT_DISPOSITION))
+                    .startsWith("attachment;");
+            String exportedRaw = new String(dlRes.getResponse().getContentAsByteArray(), StandardCharsets.UTF_8);
+
+            List<String> origLines = origRaw.lines().toList();
+            List<String> outLines = exportedRaw.lines().toList();
+            assertThat(outLines).as(fileName + " 导出行数应与原文件相同").hasSameSizeAs(origLines);
+
+            List<String> diffPairs = new ArrayList<>();
+            for (int i = 0; i < origLines.size(); i++) {
+                if (!origLines.get(i).equals(outLines.get(i))) {
+                    diffPairs.add("- " + origLines.get(i) + "\n+ " + outLines.get(i));
+                }
+            }
+            assertThat(diffPairs)
+                    .as(fileName + " 导出结果与原文件必须只差 language_version 一行")
+                    .containsExactly("-   \"language_version\": \"9.10\",\n+   \"language_version\": \"9.15\",");
+
+            // 二次往返：将导出的 9.15 文件再经 HTTP 导入并导出，逐字节完全一致
+            ObjectNode prevReq2 = NF.objectNode();
+            prevReq2.put("text", exportedRaw);
+            JsonNode prevJson2 = MAPPER.readTree(mockMvc.perform(post("/api/type-library/designs/import/preview")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(MAPPER.writeValueAsBytes(prevReq2)))
+                    .andExpect(status().isOk())
+                    .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+            assertThat(prevJson2.path("valid").asBoolean()).isTrue();
+            assertThat(prevJson2.path("design_action").asText()).isEqualTo("替换");
+
+            ObjectNode confirmReq2 = NF.objectNode();
+            confirmReq2.put("text", exportedRaw);
+            confirmReq2.set("preview", prevJson2);
+            mockMvc.perform(post("/api/type-library/designs/import")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(MAPPER.writeValueAsBytes(confirmReq2)))
+                    .andExpect(status().isOk());
+
+            byte[] reExportedBytes = mockMvc.perform(get("/api/type-library/designs/export")
+                            .param("name", designName))
+                    .andExpect(status().isOk())
+                    .andReturn().getResponse().getContentAsByteArray();
+            assertThat(reExportedBytes).isEqualTo(exportedRaw.getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
+    void aiPackEndpointAndIncludeReferencesValidationFollowHttpContract() throws Exception {
+        String stateJson = """
+                {
+                  "finalized": [
+                    {
+                      "identifier": "def/ext/dept",
+                      "version": 1,
+                      "upgrade_reason": "自身修改",
+                      "deprecated": true,
+                      "name": "部门",
+                      "sentence": "部门{title}。",
+                      "fields": [
+                        { "identifier": "title", "name": "部门名称", "quantity": "必填", "type": "def/core/text", "description": "部门全称" }
+                      ]
+                    }
+                  ],
+                  "designs": [
+                    {
+                      "name": "人员排班设计",
+                      "description": "引用外部部门类型的小设计",
+                      "status": "进行中",
+                      "types": [
+                        {
+                          "identifier": "def/hr/member",
+                          "name": "排班成员",
+                          "sentence": "{person_name}隶属{dept}。",
+                          "fields": [
+                            { "identifier": "person_name", "name": "姓名", "quantity": "必填", "type": "def/core/text", "description": "成员姓名" },
+                            { "identifier": "dept", "name": "所属部门", "quantity": "必填", "type": "def/ext/dept@1" }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "name": "空草稿设计",
+                      "status": "进行中"
+                    },
+                    {
+                      "name": "已放弃设计",
+                      "status": "已放弃"
+                    }
+                  ]
+                }
+                """;
+        LibraryStateSeeder.seed(dataSource, MAPPER.readTree(stateJson));
+
+        // 1. ai-pack 成功返回 text/plain;charset=UTF-8
+        MvcResult packRes = mockMvc.perform(get("/api/type-library/designs/ai-pack")
+                        .param("name", "人员排班设计"))
+                .andExpect(status().isOk())
+                .andReturn();
+        assertThat(packRes.getResponse().getContentType()).contains("text/plain").containsIgnoringCase("UTF-8");
+        String packText = new String(packRes.getResponse().getContentAsByteArray(), StandardCharsets.UTF_8);
+        assertThat(packText)
+                .startsWith(AiPackBuilder.instructionsText() + "\n\n" + AiPackBuilder.CURRENT_PACKAGE_HEADER)
+                .contains(AiPackBuilder.REFERENCES_HEADER)
+                .contains("\"identifier\": \"def/ext/dept\"")
+                .doesNotContain("upgrade_reason")
+                .doesNotContain("deprecated")
+                .endsWith("\n\n" + AiPackBuilder.USER_REQUEST_LINE + "\n");
+
+        // 2. ai-pack 报错时正常返回 404 / 409 JSON 错误体（不触发 406）
+        mockMvc.perform(get("/api/type-library/designs/ai-pack").param("name", "不存在"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error").value("DESIGN_NOT_FOUND"));
+        mockMvc.perform(get("/api/type-library/designs/ai-pack").param("name", "空草稿设计"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error").value("DESIGN_EMPTY"));
+        mockMvc.perform(get("/api/type-library/designs/ai-pack").param("name", "已放弃设计"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error").value("DESIGN_NOT_OPEN"));
+
+        // 3. export 的 include_references 非法取值 -> 400 FORMAT_VALUE_INVALID
+        mockMvc.perform(get("/api/type-library/designs/export")
+                        .param("name", "人员排班设计")
+                        .param("include_references", "invalid"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("FORMAT_VALUE_INVALID"));
+    }
+
+    private static Path findRepoRoot() {
+        Path cur = Path.of("").toAbsolutePath();
+        while (cur != null) {
+            if (Files.isRegularFile(cur.resolve("docs/design/types/samples.json"))) {
+                return cur;
+            }
+            cur = cur.getParent();
+        }
+        throw new IllegalStateException("未找到仓库根目录");
     }
 
     // ==================== 内部辅助 ====================

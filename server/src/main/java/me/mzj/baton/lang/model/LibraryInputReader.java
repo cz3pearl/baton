@@ -7,7 +7,9 @@ import me.mzj.baton.lang.lex.StaticTypeRef;
 import me.mzj.baton.lang.lex.TypeRef;
 import me.mzj.baton.lang.model.TypePackageReader.ContainerKind;
 import me.mzj.baton.lang.model.TypePackageReader.ObjectSpec;
+import me.mzj.baton.lang.model.TypePackageReader.RawArray;
 import me.mzj.baton.lang.model.TypePackageReader.RawJsonValue;
+import me.mzj.baton.lang.model.TypePackageReader.RawNull;
 import me.mzj.baton.lang.model.TypePackageReader.RawObject;
 import me.mzj.baton.lang.model.TypePackageReader.RawString;
 
@@ -46,6 +48,9 @@ public final class LibraryInputReader {
             Map.of("entry", ContainerKind.OBJECT)
     );
 
+    private static final Set<String> IMPORT_PREVIEW_KEYS = Set.of("package", "text");
+    private static final Set<String> IMPORT_CONFIRM_KEYS = Set.of("package", "text", "preview");
+
     public record CreateDesign(String name, String description) {
     }
 
@@ -71,6 +76,15 @@ public final class LibraryInputReader {
      * {@code deprecate} 与 {@code delete_version} 的目标类型引用，同时保留输入原文 {@code rawName}。
      */
     public record VersionTarget(String rawName, StaticTypeRef target) {
+    }
+
+    public record ExportDesign(String design) {
+    }
+
+    public record ImportPreview(TypePackage designPackage) {
+    }
+
+    public record ImportConfirm(TypePackage designPackage, RawObject preview) {
     }
 
     private LibraryInputReader() {
@@ -113,6 +127,18 @@ public final class LibraryInputReader {
 
     public static FinalizeDesign readFinalizeDesign(String jsonText) {
         return new FinalizeDesign(optionalDesign(objectOf(jsonText)));
+    }
+
+    public static ExportDesign readExportDesign(String jsonText) {
+        return new ExportDesign(optionalDesign(objectOf(jsonText)));
+    }
+
+    public static ImportPreview readImportPreview(String jsonText) {
+        return new ImportPreview(parseImportInput(jsonText, false).designPackage());
+    }
+
+    public static ImportConfirm readImportConfirm(String jsonText) {
+        return parseImportInput(jsonText, true);
     }
 
     public static VersionTarget readVersionTarget(String jsonText) {
@@ -181,5 +207,56 @@ public final class LibraryInputReader {
             throw TypePackageReader.structureInvalid("操作输入必须是 JSON 对象");
         }
         return obj;
+    }
+
+    private static ImportConfirm parseImportInput(String jsonText, boolean requirePreview) {
+        RawJsonValue root = TypePackageReader.parseStrictJson(jsonText);
+        if (!(root instanceof RawObject obj) || obj.fields().isEmpty()) {
+            throw TypePackageReader.structureInvalid("导入请求必须是 JSON 非空对象");
+        }
+        for (Map.Entry<String, RawJsonValue> e : obj.fields().entrySet()) {
+            String key = e.getKey();
+            RawJsonValue val = e.getValue();
+            if (requirePreview && "preview".equals(key)) {
+                if (!(val instanceof RawObject)) {
+                    throw TypePackageReader.structureInvalid("preview 必须是 JSON 对象");
+                }
+            } else {
+                if (val instanceof RawNull
+                        || (val instanceof RawArray arr && arr.elements().isEmpty())
+                        || (val instanceof RawObject sub && sub.fields().isEmpty())) {
+                    throw TypePackageReader.structureInvalid("字段值不能为 null、空数组或空对象: " + key);
+                }
+            }
+        }
+        if (obj.has("package") && !(obj.get("package") instanceof RawObject)) {
+            throw TypePackageReader.structureInvalid("package 必须是 JSON 对象");
+        }
+        Set<String> allowed = requirePreview ? IMPORT_CONFIRM_KEYS : IMPORT_PREVIEW_KEYS;
+        for (String key : obj.fields().keySet()) {
+            if (!allowed.contains(key)) {
+                throw new ModelFormatException(ModelErrorCode.FORMAT_KEY_UNKNOWN, "请求包含未知字段: " + key);
+            }
+        }
+        if (requirePreview && !obj.has("preview")) {
+            throw new ModelFormatException(ModelErrorCode.FORMAT_KEY_MISSING, "导入确认请求缺少必填字段: preview");
+        }
+        if (obj.has("package") == obj.has("text")) {
+            throw TypePackageReader.structureInvalid("package 与 text 必须且只能写一个");
+        }
+        TypePackage pkg;
+        if (obj.has("text")) {
+            if (!(obj.get("text") instanceof RawString s)) {
+                throw TypePackageReader.valueInvalid("text 必须是字符串");
+            }
+            pkg = TypePackageReader.read(s.value());
+        } else {
+            pkg = TypePackageReader.readPackage(obj.get("package"));
+        }
+        if (pkg.packageKind() != PackageKind.DESIGN) {
+            throw new ModelFormatException(ModelErrorCode.FORMAT_UNSUPPORTED, "只能导入设计包，不接受内置包");
+        }
+        RawObject preview = requirePreview ? (RawObject) obj.get("preview") : null;
+        return new ImportConfirm(pkg, preview);
     }
 }

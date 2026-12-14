@@ -87,7 +87,8 @@ public final class TypeLibraryErrorMapper {
                  DESIGN_EMPTY,
                  DRAFT_ALREADY_EXISTS,
                  TYPE_ALREADY_EXISTS,
-                 VERSION_CANNOT_DELETE -> HttpStatus.CONFLICT;
+                 VERSION_CANNOT_DELETE,
+                 IMPORT_PREVIEW_STALE -> HttpStatus.CONFLICT;
         };
     }
 
@@ -152,6 +153,7 @@ public final class TypeLibraryErrorMapper {
             case NOT_FINALIZED -> "目标类型名须带上已定稿版本号";
             case VERSION_NOT_FOUND -> "未找到指定的已定稿版本";
             case VERSION_CANNOT_DELETE -> "已定稿版本永久保留，不可删除（V9）";
+            case IMPORT_PREVIEW_STALE -> "导入预览结果已过期或不匹配，请重新执行导入预览";
         };
     }
 

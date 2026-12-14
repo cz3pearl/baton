@@ -59,6 +59,22 @@ public final class TypePackageWriter {
         return w.finishWithNewline();
     }
 
+    /**
+     * 把导出结果中的单条外部参考（最新已定稿版本，不含审计字段）写入 {@link CanonicalJsonPrinter.Writer}。
+     */
+    public static void writeReferencedTypeObject(CanonicalJsonPrinter.Writer w, int version, CompositeTypeDef type) {
+        Objects.requireNonNull(w, "w");
+        Objects.requireNonNull(type, "type");
+        if (type.identifier() == null) {
+            throw new IllegalArgumentException("外部参考类型条目必须带有 identifier");
+        }
+        w.beginObject();
+        w.key("identifier").stringValue(type.identifier().format());
+        w.key("version").intValue(version);
+        writeCompositeTypeBodyAfterIdentifier(w, type);
+        w.endObject();
+    }
+
     private static void writeCompositeType(CanonicalJsonPrinter.Writer w, CompositeTypeDef type) {
         if (type.identifier() == null) {
             throw new IllegalArgumentException("写出交换格式包时类型条目必须带有 identifier");

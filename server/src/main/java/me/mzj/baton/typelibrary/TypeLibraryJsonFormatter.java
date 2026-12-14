@@ -9,7 +9,10 @@ import me.mzj.baton.lang.library.AbandonResult;
 import me.mzj.baton.lang.library.CascadeItem;
 import me.mzj.baton.lang.library.DesignView;
 import me.mzj.baton.lang.library.DraftView;
+import me.mzj.baton.lang.library.ExportResult;
 import me.mzj.baton.lang.library.FinalizeResult;
+import me.mzj.baton.lang.library.ImportPreviewResult;
+import me.mzj.baton.lang.library.ImportPreviewResult.ImportedTypeChange;
 import me.mzj.baton.lang.library.state.LibraryStateExporter;
 import me.mzj.baton.lang.model.CatalogEntry;
 import me.mzj.baton.lang.model.CompositeTypeDef;
@@ -175,6 +178,43 @@ final class TypeLibraryJsonFormatter {
         ObjectNode out = NF.objectNode();
         out.put("name", rawName);
         out.put("deprecated", true);
+        return out;
+    }
+
+    static ObjectNode formatExportWithReferences(ExportResult result) {
+        ObjectNode out = NF.objectNode();
+        out.set("package", LibraryStateExporter.packageJson(result.designPackage()));
+        out.set("references", LibraryStateExporter.referencedTypesJson(result.references()));
+        return out;
+    }
+
+    static ObjectNode formatImportPreviewResult(ImportPreviewResult result) {
+        ObjectNode out = NF.objectNode();
+        switch (result) {
+            case ImportPreviewResult.Valid valid -> {
+                out.put("valid", true);
+                out.put("design", valid.design());
+                out.put("design_action", valid.designAction());
+                if (valid.description() != null) {
+                    out.put("description", valid.description());
+                }
+                out.put("description_action", valid.descriptionAction());
+                ArrayNode types = out.putArray("types");
+                for (ImportedTypeChange item : valid.types()) {
+                    ObjectNode node = NF.objectNode();
+                    node.put("identifier", item.identifier());
+                    node.put("action", item.action());
+                    if (item.baseVersion() != null) {
+                        node.put("base_version", item.baseVersion());
+                    }
+                    types.add(node);
+                }
+            }
+            case ImportPreviewResult.Invalid invalid -> {
+                out.put("valid", false);
+                out.set("errors", errorsArray(invalid.errors()));
+            }
+        }
         return out;
     }
 

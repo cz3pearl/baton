@@ -13,10 +13,13 @@ import me.mzj.baton.lang.db.LibrarySnapshotReader.DesignSnapshot;
 import me.mzj.baton.lang.db.LibrarySnapshotReader.DraftSnapshot;
 import me.mzj.baton.lang.db.LibrarySnapshotReader.LibrarySnapshot;
 import me.mzj.baton.lang.lex.StaticTypeRef;
+import me.mzj.baton.lang.library.AiPackBuilder;
 import me.mzj.baton.lang.library.DesignView;
+import me.mzj.baton.lang.library.ExportResult.ReferencedTypeVersion;
 import me.mzj.baton.lang.model.CompositeTypeDef;
 import me.mzj.baton.lang.model.FinalizedEntryReader.FinalizedEntrySpec;
 import me.mzj.baton.lang.model.FinalizedEntryWriter;
+import me.mzj.baton.lang.model.TypePackage;
 import me.mzj.baton.lang.model.TypePackageWriter;
 
 import javax.sql.DataSource;
@@ -76,6 +79,16 @@ public final class LibraryStateExporter {
     /** 单条已定稿版本条目的规范 JSON（供状态导出与定稿结果写出共用）。 */
     public static JsonNode finalizedEntryJson(FinalizedEntrySpec spec) {
         return parse(FinalizedEntryWriter.writeEntry(spec));
+    }
+
+    /** 完整设计包的规范 JSON（供导出能力与 HTTP 接口响应共用）。 */
+    public static JsonNode packageJson(TypePackage pkg) {
+        return parse(TypePackageWriter.write(pkg));
+    }
+
+    /** 导出结果中外部类型最新定稿版本数组的规范 JSON（不含审计字段）。 */
+    public static ArrayNode referencedTypesJson(List<ReferencedTypeVersion> refs) {
+        return (ArrayNode) parse(AiPackBuilder.writeReferencesJson(refs));
     }
 
     private static ObjectNode exportDesign(DesignSnapshot design) {

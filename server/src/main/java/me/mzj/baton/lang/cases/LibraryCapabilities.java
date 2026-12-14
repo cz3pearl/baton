@@ -23,7 +23,10 @@ import me.mzj.baton.lang.library.CascadeItem;
 import me.mzj.baton.lang.library.DesignLibrary;
 import me.mzj.baton.lang.library.DesignView;
 import me.mzj.baton.lang.library.DraftView;
+import me.mzj.baton.lang.library.ExportResult;
 import me.mzj.baton.lang.library.FinalizeResult;
+import me.mzj.baton.lang.library.ImportPreviewResult;
+import me.mzj.baton.lang.library.ImportPreviewResult.ImportedTypeChange;
 import me.mzj.baton.lang.library.LibraryException;
 import me.mzj.baton.lang.library.state.LibraryStateExpectation;
 import me.mzj.baton.lang.library.state.LibraryStateExporter;
@@ -61,6 +64,9 @@ public final class LibraryCapabilities {
     public static final String PREVIEW = "library.preview";
     public static final String DEPRECATE = "library.deprecate";
     public static final String DELETE_VERSION = "library.delete_version";
+    public static final String EXPORT = "library.export";
+    public static final String IMPORT_PREVIEW = "library.import_preview";
+    public static final String IMPORT = "library.import";
 
     /** 附件名：{@code {"before": 状态, "after": 状态}}。 */
     public static final String STATE_ATTACHMENT = "library.state";
@@ -69,6 +75,7 @@ public final class LibraryCapabilities {
     private static final String DRAFT_GROUP = "TC-V-DRAFT";
     private static final String FINAL_GROUP = "TC-V-FINAL";
     private static final String CASCADE_GROUP = "TC-V-CASCADE";
+    private static final String IO_GROUP = "TC-V-IO";
 
     private static final Set<String> DESIGN_TARGET_KEYS = Set.of("state", "design");
     private static final Set<String> DELETE_DRAFT_KEYS = Set.of("state", "design", "identifier");
@@ -102,6 +109,12 @@ public final class LibraryCapabilities {
                 "见 docs/tests/README.md 三、6（{name, deprecated}，或 TYPE_INVALID / TYPE_BUILTIN / NOT_FINALIZED / VERSION_NOT_FOUND）");
         register(builder, provider, DELETE_VERSION, "删除版本", List.of(FINAL_GROUP),
                 "见 docs/tests/README.md 三、6（TYPE_INVALID / TYPE_BUILTIN / NOT_FINALIZED / VERSION_NOT_FOUND / VERSION_CANNOT_DELETE）");
+        register(builder, provider, EXPORT, "导出设计包", List.of(IO_GROUP),
+                "见 docs/tests/README.md 三、6（{package, references}，或 DESIGN_NOT_FOUND / DESIGN_NOT_OPEN / DESIGN_EMPTY）");
+        register(builder, provider, IMPORT_PREVIEW, "导入预览", List.of(IO_GROUP),
+                "见 docs/tests/README.md 三、6（{valid: true, design, design_action, description?, description_action, types} 或 {valid: false, errors}，或 FORMAT_* / DESIGN_* / DRAFT_ALREADY_EXISTS / REFERENCE_UNRESOLVED / STORAGE_CONFLICT）");
+        register(builder, provider, IMPORT, "导入确认", List.of(IO_GROUP),
+                "见 docs/tests/README.md 三、6（与通过态导入预览相同并落库，或 FORMAT_* / DESIGN_* / DRAFT_ALREADY_EXISTS / REFERENCE_UNRESOLVED / STORAGE_CONFLICT / IMPORT_PREVIEW_STALE）");
     }
 
     private static void register(
@@ -163,7 +176,7 @@ public final class LibraryCapabilities {
 
     private static void checkExtraKeys(String capability, JsonNode input) {
         Set<String> allowed = switch (capability) {
-            case ABANDON_DESIGN, FINALIZE, PREVIEW -> DESIGN_TARGET_KEYS;
+            case ABANDON_DESIGN, FINALIZE, PREVIEW, EXPORT -> DESIGN_TARGET_KEYS;
             case DELETE_DRAFT -> DELETE_DRAFT_KEYS;
             case DEPRECATE, DELETE_VERSION -> VERSION_NAME_KEYS;
             default -> null;
@@ -246,6 +259,22 @@ public final class LibraryCapabilities {
                     library.deleteVersion(in.target());
                     throw new IllegalStateException("deleteVersion 按 V9 必须拒绝");
                 }
+                case EXPORT -> {
+                    LibraryInputReader.ExportDesign in = LibraryInputReader.readExportDesign(bodyText);
+                    ExportResult result = library.exportDesign(in.design());
+                    ObjectNode payload = NF.objectNode();
+                    payload.set("package", LibraryStateExporter.packageJson(result.designPackage()));
+                    payload.set("references", LibraryStateExporter.referencedTypesJson(result.references()));
+                    yield okObject(payload);
+                }
+                case IMPORT_PREVIEW -> {
+                    LibraryInputReader.ImportPreview in = LibraryInputReader.readImportPreview(bodyText);
+                    yield importPreviewResult(library.previewImport(in.designPackage()));
+                }
+                case IMPORT -> {
+                    LibraryInputReader.ImportConfirm in = LibraryInputReader.readImportConfirm(bodyText);
+                    yield importPreviewResult(library.confirmImport(in.designPackage(), in.preview()));
+                }
                 default -> throw new IllegalArgumentException("未知的类型库能力: " + capability);
             };
         } catch (ModelFormatException ex) {
@@ -261,6 +290,36 @@ public final class LibraryCapabilities {
         ObjectNode payload = NF.objectNode();
         payload.put("design", view.design());
         payload.set("entry", LibraryStateExporter.entryJson(view.entry()));
+        return okObject(payload);
+    }
+
+    private static JsonNode importPreviewResult(ImportPreviewResult result) {
+        ObjectNode payload = NF.objectNode();
+        switch (result) {
+            case ImportPreviewResult.Valid valid -> {
+                payload.put("valid", true);
+                payload.put("design", valid.design());
+                payload.put("design_action", valid.designAction());
+                if (valid.description() != null) {
+                    payload.put("description", valid.description());
+                }
+                payload.put("description_action", valid.descriptionAction());
+                ArrayNode types = payload.putArray("types");
+                for (ImportedTypeChange item : valid.types()) {
+                    ObjectNode node = NF.objectNode();
+                    node.put("identifier", item.identifier());
+                    node.put("action", item.action());
+                    if (item.baseVersion() != null) {
+                        node.put("base_version", item.baseVersion());
+                    }
+                    types.add(node);
+                }
+            }
+            case ImportPreviewResult.Invalid invalid -> {
+                payload.put("valid", false);
+                payload.set("errors", errorsArray(invalid.errors()));
+            }
+        }
         return okObject(payload);
     }
 

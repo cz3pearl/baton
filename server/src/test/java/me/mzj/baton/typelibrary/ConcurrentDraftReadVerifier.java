@@ -220,6 +220,8 @@ public final class ConcurrentDraftReadVerifier {
                     .as(stats.summary(engineLabel, eachSaveCount) + " 失败样例: " + stats.failureSamples())
                     .isZero();
             assertThat(stats.totalReads()).isGreaterThan(0);
+            assertThat(stats.seenP()).as(engineLabel + " 应至少读到过一次版本 P").isGreaterThan(0);
+            assertThat(stats.seenQ()).as(engineLabel + " 应至少读到过一次版本 Q").isGreaterThan(0);
             assertThat(stats.seenP() + stats.seenQ()).isEqualTo(stats.totalReads());
             return stats;
         } finally {

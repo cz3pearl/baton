@@ -36,7 +36,8 @@ class LibraryReplayTest {
     @ParameterizedTest
     @ValueSource(strings = {
             "/lang/library-ops-replay.jsonl",
-            "/lang/library-ops-replay-cascade-failed.jsonl"
+            "/lang/library-ops-replay-cascade-failed.jsonl",
+            "/lang/library-io-replay.jsonl"
     })
     void everyRecordedOperationGivesSameResultAndPostState(String replayResource) throws IOException {
         List<CaseItem> records = readRecords(replayResource);

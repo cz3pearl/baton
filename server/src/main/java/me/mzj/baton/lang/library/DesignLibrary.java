@@ -17,6 +17,8 @@ import me.mzj.baton.lang.db.VersionTableOps.CascadeDraftReadBack;
 import me.mzj.baton.lang.db.VersionTableOps.DraftFinalizeRow;
 import me.mzj.baton.lang.db.VersionTableOps.LockedTarget;
 import me.mzj.baton.lang.lex.StaticTypeRef;
+import me.mzj.baton.lang.library.ExportResult.ReferencedTypeVersion;
+import me.mzj.baton.lang.library.ImportPreviewResult.ImportedTypeChange;
 import me.mzj.baton.lang.model.CatalogEntry;
 import me.mzj.baton.lang.model.CompositeTypeDef;
 import me.mzj.baton.lang.model.DesignInfo;
@@ -24,7 +26,12 @@ import me.mzj.baton.lang.model.FinalizedEntryReader;
 import me.mzj.baton.lang.model.FinalizedEntryReader.FinalizedEntrySpec;
 import me.mzj.baton.lang.model.LanguageVersion;
 import me.mzj.baton.lang.model.PackageKind;
+import me.mzj.baton.lang.model.RawJsonValues;
 import me.mzj.baton.lang.model.TypePackage;
+import me.mzj.baton.lang.model.TypePackageReader;
+import me.mzj.baton.lang.model.TypePackageReader.RawJsonValue;
+import me.mzj.baton.lang.model.TypePackageReader.RawObject;
+import me.mzj.baton.lang.model.TypePackageWriter;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -42,6 +49,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 
 /**
  * 类型库设计与版本操作（计划 2.3、2.4、2.5）：
@@ -112,6 +120,28 @@ public final class DesignLibrary {
             deleteVersion(conn, versionedType);
             return null;
         });
+    }
+
+    public ExportResult exportDesign(String design) {
+        return JdbcTransactions.read(dataSource, conn -> exportDesign(conn, design));
+    }
+
+    /**
+     * 导入预览（计划 2.7）：在事务中真实套用设计包并跑定稿级静态检查，末尾无条件回滚，库状态绝不变化。
+     */
+    public ImportPreviewResult previewImport(TypePackage designPkg) {
+        Objects.requireNonNull(designPkg, "designPkg");
+        return JdbcTransactions.executeAndRollback(dataSource, conn -> applyAndCheckImport(conn, designPkg));
+    }
+
+    /**
+     * 导入确认（计划 2.7）：在写事务中运行与 {@link #previewImport(TypePackage)} 同一条路径，
+     * 仅当重算结果为通过态且与 {@code expectedPreview} 严格相等时才提交事务，其余情况一律抛 {@code IMPORT_PREVIEW_STALE} 并回滚。
+     */
+    public ImportPreviewResult.Valid confirmImport(TypePackage designPkg, RawObject expectedPreview) {
+        Objects.requireNonNull(designPkg, "designPkg");
+        Objects.requireNonNull(expectedPreview, "expectedPreview");
+        return JdbcTransactions.write(dataSource, conn -> confirmImport(conn, designPkg, expectedPreview));
     }
 
     // ==================== Connection 版本：调用方掌握事务 ====================
@@ -236,8 +266,8 @@ public final class DesignLibrary {
         // 绑定在当前事务连接上、隐藏全部草稿的目录：静态检查、版本号计算、级联范围与级联检查、读回共用同一套查询
         JdbcTypeCatalog catalog = JdbcTypeCatalog.onConnection(conn).withoutDrafts();
 
-        // 1. 静态检查（含 V3、V6 与 S 组规则；别的设计里的草稿因 withoutDrafts 不可见）
-        TypePackage pkg = catalog.readDesignPackage(record.id());
+        // 1. 静态检查（含 V3、V6 与 S 组规则；别的设计里的草稿因 withoutDrafts 不可见；不因草稿行内历史 language_version 不一致报错）
+        TypePackage pkg = DraftTableOps.readDesignPackageAsCurrentVersion(conn, record);
         CheckResult checkResult = StaticChecker.checkDesignPackage(pkg, catalog);
         if (!checkResult.errors().isEmpty()) {
             return FinalizeResult.rejected(checkResult.errors());
@@ -336,6 +366,195 @@ public final class DesignLibrary {
         }
         throw new LibraryException(LibraryErrorCode.VERSION_CANNOT_DELETE,
                 "已定稿版本不可删除（V9）: " + versionedType.format());
+    }
+
+    /**
+     * 导出进行中且非空的设计为规范设计包（{@code language_version} 恒为当前规范版本），并附外部直接引用类型的最新已定稿版本列表。
+     */
+    public static ExportResult exportDesign(Connection conn, String design) throws SQLException {
+        DesignRecord record = requireOpenDesign(conn, design);
+        List<DraftRecord> draftRecords = DraftTableOps.listDrafts(conn, record.id());
+        if (draftRecords.isEmpty()) {
+            throw new LibraryException(LibraryErrorCode.DESIGN_EMPTY, "设计内没有草稿: " + record.name());
+        }
+
+        TypePackage pkg = DraftTableOps.readDesignPackageAsCurrentVersion(conn, record);
+        Set<String> draftIds = new HashSet<>(pkg.types().size());
+        for (CompositeTypeDef draft : pkg.types()) {
+            draftIds.add(draft.identifier().format());
+        }
+
+        TreeSet<String> externalNames = new TreeSet<>();
+        for (CompositeTypeDef draft : pkg.types()) {
+            for (TypeUsage usage : TypeDependencies.extractReferencedTypes(draft, "")) {
+                if (usage.typeRef() instanceof StaticTypeRef s && !draftIds.contains(s.name())) {
+                    externalNames.add(s.name());
+                }
+            }
+        }
+
+        JdbcTypeCatalog catalogNoDrafts = JdbcTypeCatalog.onConnection(conn).withoutDrafts();
+        List<ReferencedTypeVersion> references = new ArrayList<>();
+        for (String extName : externalNames) {
+            Optional<CatalogEntry.FinalizedEntry> latestOpt = catalogNoDrafts.findLatestFinalized(extName);
+            if (latestOpt.isPresent()) {
+                CatalogEntry.FinalizedEntry latest = latestOpt.get();
+                references.add(new ReferencedTypeVersion(latest.version(), latest.definition()));
+            }
+        }
+        return new ExportResult(pkg, references);
+    }
+
+    public static ImportPreviewResult.Valid confirmImport(
+            Connection conn,
+            TypePackage designPkg,
+            RawObject expectedPreview
+    ) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        Objects.requireNonNull(designPkg, "designPkg");
+        Objects.requireNonNull(expectedPreview, "expectedPreview");
+        ImportPreviewResult actual = applyAndCheckImport(conn, designPkg);
+        if (!(actual instanceof ImportPreviewResult.Valid valid)) {
+            throw new LibraryException(LibraryErrorCode.IMPORT_PREVIEW_STALE,
+                    "导入确认重算未通过静态检查，请重新执行导入预览查看问题清单");
+        }
+        RawJsonValue actualRaw = TypePackageReader.parseStrictJson(valid.toCanonicalJson());
+        if (!RawJsonValues.equalsStrict(actualRaw, expectedPreview)) {
+            throw new LibraryException(LibraryErrorCode.IMPORT_PREVIEW_STALE,
+                    "导入预览结果已过期或与当前重算结果不一致，请重新执行导入预览");
+        }
+        return valid;
+    }
+
+    static ImportPreviewResult applyAndCheckImport(Connection conn, TypePackage pkg) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        Objects.requireNonNull(pkg, "pkg");
+        if (pkg.packageKind() != PackageKind.DESIGN) {
+            throw new IllegalArgumentException("applyAndCheckImport 仅接受设计包");
+        }
+
+        String dname = pkg.design().name();
+        String newDesc = pkg.design().description();
+        Optional<DesignRecord> existingOpt = DraftTableOps.findDesign(conn, dname);
+
+        // 第 3 步：设计状态与跨设计草稿唯一性（V1）
+        if (existingOpt.isEmpty()) {
+            if (dname.startsWith(RESERVED_DESIGN_PREFIX)) {
+                throw new LibraryException(LibraryErrorCode.DESIGN_NAME_RESERVED,
+                        "新建导入设计的名称不能以“" + RESERVED_DESIGN_PREFIX + "”开头: " + dname);
+            }
+        } else if (!DbCodes.DESIGN_OPEN.equals(existingOpt.get().status())) {
+            throw new LibraryException(LibraryErrorCode.DESIGN_NOT_OPEN, "设计不是进行中: " + dname);
+        }
+
+        for (CompositeTypeDef entry : pkg.types()) {
+            String fullName = entry.identifier().format();
+            Optional<String> owner = DraftTableOps.findDraftOwnerDesign(conn, fullName);
+            if (owner.isPresent() && !owner.get().equals(dname)) {
+                throw new LibraryException(LibraryErrorCode.DRAFT_ALREADY_EXISTS,
+                        "该类型已有草稿，在设计“" + owner.get() + "”中: " + fullName);
+            }
+        }
+
+        // 第 4a 步：整份包的外键引用预检（REFERENCE_UNRESOLVED，在任何写入前完成）
+        DraftTableOps.checkDraftPackageReferences(conn, pkg);
+
+        // 第 4b 步：库表约束与列宽检查（STORAGE_CONFLICT），并在当前事务内原子套用
+        JdbcTypeCatalog catalogNoDrafts = JdbcTypeCatalog.onConnection(conn).withoutDrafts();
+        String designAction;
+        String oldDesc;
+        DesignRecord workDesign;
+        List<DraftRecord> oldDrafts;
+
+        if (existingOpt.isEmpty()) {
+            designAction = ImportPreviewResult.DESIGN_ACTION_CREATE;
+            oldDesc = null;
+            insertOpenDesign(conn, dname, newDesc);
+            workDesign = DraftTableOps.findDesign(conn, dname)
+                    .orElseThrow(() -> new IllegalStateException("新建导入设计后未查到设计记录: " + dname));
+            oldDrafts = List.of();
+        } else {
+            DesignRecord existing = existingOpt.get();
+            designAction = ImportPreviewResult.DESIGN_ACTION_REPLACE;
+            oldDesc = existing.description();
+            if (!Objects.equals(oldDesc, newDesc)) {
+                DraftTableOps.updateDesignDescription(conn, existing.id(), newDesc);
+            }
+            workDesign = new DesignRecord(existing.id(), existing.name(), newDesc, existing.status());
+            oldDrafts = DraftTableOps.listDrafts(conn, existing.id());
+        }
+
+        String descAction;
+        if (Objects.equals(oldDesc, newDesc)) {
+            descAction = ImportPreviewResult.DESC_ACTION_UNCHANGED;
+        } else if (oldDesc == null) {
+            descAction = ImportPreviewResult.DESC_ACTION_ADDED;
+        } else if (newDesc == null) {
+            descAction = ImportPreviewResult.DESC_ACTION_CLEARED;
+        } else {
+            descAction = ImportPreviewResult.DESC_ACTION_UPDATED;
+        }
+
+        Map<String, CompositeTypeDef> incomingById = new LinkedHashMap<>(pkg.types().size());
+        for (CompositeTypeDef entry : pkg.types()) {
+            incomingById.put(entry.identifier().format(), entry);
+        }
+        Set<String> oldIds = new HashSet<>(oldDrafts.size());
+        for (DraftRecord dr : oldDrafts) {
+            oldIds.add(dr.fullName());
+        }
+
+        List<ImportedTypeChange> retainedItems = new ArrayList<>();
+        List<ImportedTypeChange> deletedItems = new ArrayList<>();
+        for (DraftRecord oldDr : oldDrafts) {
+            CompositeTypeDef incoming = incomingById.get(oldDr.fullName());
+            if (incoming == null) {
+                DraftTableOps.deleteDraft(conn, oldDr.versionId());
+                deletedItems.add(new ImportedTypeChange(
+                        oldDr.fullName(), ImportPreviewResult.TYPE_ACTION_DELETED, null));
+            } else {
+                CompositeTypeDef currentDef = DraftTableOps.readDraft(conn, oldDr.versionId(), oldDr.fullName());
+                if (TypePackageWriter.writeTypeEntry(currentDef).equals(TypePackageWriter.writeTypeEntry(incoming))) {
+                    DraftTableOps.syncDraftLanguageVersionIfDifferent(conn, oldDr.versionId(), languageVersion());
+                    retainedItems.add(new ImportedTypeChange(
+                            oldDr.fullName(), ImportPreviewResult.TYPE_ACTION_UNCHANGED, null));
+                } else {
+                    DraftTableOps.replaceDraftBody(conn, oldDr.versionId(), incoming, languageVersion());
+                    retainedItems.add(new ImportedTypeChange(
+                            oldDr.fullName(), ImportPreviewResult.TYPE_ACTION_MODIFIED, null));
+                }
+            }
+        }
+
+        List<ImportedTypeChange> addedItems = new ArrayList<>();
+        for (CompositeTypeDef incoming : pkg.types()) {
+            String fullName = incoming.identifier().format();
+            if (!oldIds.contains(fullName)) {
+                Optional<CatalogEntry.FinalizedEntry> latestOpt = catalogNoDrafts.findLatestFinalized(fullName);
+                insertNewDraft(conn, workDesign, incoming);
+                if (latestOpt.isPresent()) {
+                    addedItems.add(new ImportedTypeChange(
+                            fullName, ImportPreviewResult.TYPE_ACTION_FROM_FINALIZED, latestOpt.get().version()));
+                } else {
+                    addedItems.add(new ImportedTypeChange(
+                            fullName, ImportPreviewResult.TYPE_ACTION_ADDED, null));
+                }
+            }
+        }
+
+        // 第 5 步：套用后运行与定稿第 1 步完全相同的静态检查（全部 S 组规则、V3、V6）
+        TypePackage appliedPkg = DraftTableOps.readDesignPackageAsCurrentVersion(conn, workDesign);
+        CheckResult checkResult = StaticChecker.checkDesignPackage(appliedPkg, catalogNoDrafts);
+        if (!checkResult.errors().isEmpty()) {
+            return new ImportPreviewResult.Invalid(checkResult.errors());
+        }
+
+        List<ImportedTypeChange> allChanges = new ArrayList<>(
+                retainedItems.size() + addedItems.size() + deletedItems.size());
+        allChanges.addAll(retainedItems);
+        allChanges.addAll(addedItems);
+        allChanges.addAll(deletedItems);
+        return new ImportPreviewResult.Valid(dname, designAction, newDesc, descAction, allChanges);
     }
 
     // ==================== 级联升级内部 ====================

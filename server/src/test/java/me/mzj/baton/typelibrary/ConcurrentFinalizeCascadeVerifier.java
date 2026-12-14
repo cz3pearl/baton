@@ -144,15 +144,27 @@ public final class ConcurrentFinalizeCascadeVerifier {
                     futureA = pool.submit(taskA);
                 }
 
-                JsonNode resA;
-                JsonNode resB;
+                JsonNode resA = null;
+                JsonNode resB = null;
+                List<String> threadErrors = new ArrayList<>(2);
                 try {
                     resA = futureA.get(30, TimeUnit.SECONDS);
+                } catch (ExecutionException ex) {
+                    Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+                    threadErrors.add("改A线程抛异常: " + cause.getClass().getSimpleName() + ": " + cause.getMessage());
+                } catch (Exception ex) {
+                    threadErrors.add("改A线程等待异常: " + ex.getClass().getSimpleName() + ": " + ex.getMessage());
+                }
+                try {
                     resB = futureB.get(30, TimeUnit.SECONDS);
                 } catch (ExecutionException ex) {
                     Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
-                    roundFailures.add("第 " + round + " 轮抛异常: " + cause.getClass().getSimpleName()
-                            + ": " + cause.getMessage());
+                    threadErrors.add("改B线程抛异常: " + cause.getClass().getSimpleName() + ": " + cause.getMessage());
+                } catch (Exception ex) {
+                    threadErrors.add("改B线程等待异常: " + ex.getClass().getSimpleName() + ": " + ex.getMessage());
+                }
+                if (!threadErrors.isEmpty()) {
+                    roundFailures.add("第 " + round + " 轮抛异常: " + String.join("；", threadErrors));
                     continue;
                 }
                 ObjectNode concurrentState = LibraryStateExporter.read(dataSource);

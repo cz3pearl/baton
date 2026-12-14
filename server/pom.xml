@@ -79,6 +79,7 @@
                 <directory>${project.basedir}/../docs/design/types</directory>
                 <includes>
                     <include>builtin.json</include>
+                    <include>ai-instructions.txt</include>
                 </includes>
                 <targetPath>baton/types</targetPath>
             </resource>

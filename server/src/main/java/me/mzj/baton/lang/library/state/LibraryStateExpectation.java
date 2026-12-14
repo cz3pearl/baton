@@ -8,12 +8,21 @@ import me.mzj.baton.lang.lex.StaticTypeRef;
 import me.mzj.baton.lang.lex.TypeRef;
 import me.mzj.baton.lang.library.CascadeItem;
 import me.mzj.baton.lang.library.DesignView;
+import me.mzj.baton.lang.library.ImportPreviewResult;
+import me.mzj.baton.lang.model.CanonicalJsonPrinter;
+import me.mzj.baton.lang.model.CompositeTypeDef;
+import me.mzj.baton.lang.model.TypePackage;
+import me.mzj.baton.lang.model.TypePackageReader;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeSet;
 
 /**
@@ -65,8 +74,10 @@ public final class LibraryStateExpectation {
             JsonNode before,
             JsonNode after
     ) {
-        if ("library.preview".equals(capability)) {
-            return compare("预演后类型库状态发生了变化", before, after);
+        if ("library.preview".equals(capability)
+                || "library.export".equals(capability)
+                || "library.import_preview".equals(capability)) {
+            return compare("只读或预演后类型库状态发生了变化", before, after);
         }
         if (response == null || response.has("error")) {
             return compare("报错后类型库状态发生了变化（违反全有或全无）", before, after);
@@ -195,9 +206,78 @@ public final class LibraryStateExpectation {
             }
             case "library.delete_version" ->
                     throw new IllegalStateException("library.delete_version 按 V9 必须返回 error");
+            case "library.import" -> {
+                if (!ok.path("valid").asBoolean()) {
+                    return Optional.of(missing("确认导入成功结果中 valid 必须为 true", expected, after));
+                }
+                TypePackage pkg = parseInputDesignPackage(input);
+                Map<String, JsonNode> pkgById = new LinkedHashMap<>(pkg.types().size());
+                for (CompositeTypeDef t : pkg.types()) {
+                    pkgById.put(t.identifier().format(), LibraryStateExporter.entryJson(t));
+                }
+                List<String> nonDeleted = new ArrayList<>();
+                Set<String> retainedIds = new HashSet<>();
+                for (JsonNode item : ok.path("types")) {
+                    String ident = item.get("identifier").textValue();
+                    String action = item.get("action").textValue();
+                    if (!ImportPreviewResult.TYPE_ACTION_DELETED.equals(action)) {
+                        nonDeleted.add(ident);
+                    }
+                    if (ImportPreviewResult.TYPE_ACTION_UNCHANGED.equals(action)
+                            || ImportPreviewResult.TYPE_ACTION_MODIFIED.equals(action)) {
+                        retainedIds.add(ident);
+                    }
+                }
+                if (nonDeleted.size() != pkgById.size() || !new HashSet<>(nonDeleted).equals(pkgById.keySet())) {
+                    return Optional.of(missing("确认导入结果的保留与新增类型集合与输入设计包不一致", expected, after));
+                }
+                String newDesc = text(ok, "description");
+                if (!Objects.equals(newDesc, pkg.design().description())) {
+                    return Optional.of(missing("确认导入结果的 description 与输入设计包不一致", expected, after));
+                }
+                ArrayNode newTypes = NF.arrayNode();
+                for (String ident : nonDeleted) {
+                    newTypes.add(pkgById.get(ident));
+                }
+                String designName = ok.get("design").textValue();
+                String designAction = ok.get("design_action").textValue();
+                if (ImportPreviewResult.DESIGN_ACTION_CREATE.equals(designAction)) {
+                    if (indexOfDesign(designs, designName) >= 0) {
+                        return Optional.of(missing("design_action 为新建但原状态中已有同名设计", expected, after));
+                    }
+                    designs.add(designNode(designName, newDesc, DesignView.STATUS_OPEN, newTypes, null));
+                } else if (ImportPreviewResult.DESIGN_ACTION_REPLACE.equals(designAction)) {
+                    int idx = indexOfDesign(designs, designName);
+                    if (idx < 0) {
+                        return Optional.of(missing("design_action 为替换但原状态中没有同名设计", expected, after));
+                    }
+                    JsonNode oldDesign = designs.get(idx);
+                    ObjectNode causes = NF.objectNode();
+                    if (oldDesign.has("cascade_causes")) {
+                        for (Map.Entry<String, JsonNode> e : oldDesign.get("cascade_causes").properties()) {
+                            if (retainedIds.contains(e.getKey())) {
+                                causes.set(e.getKey(), e.getValue().deepCopy());
+                            }
+                        }
+                    }
+                    designs.set(idx, designNode(designName, newDesc, DesignView.STATUS_OPEN, newTypes, causes));
+                } else {
+                    return Optional.of(missing("未知的 design_action: " + designAction, expected, after));
+                }
+            }
             default -> throw new UnsupportedOperationException("后状态核对尚未支持: " + capability);
         }
         return compare("执行后从类型库读出的完整状态与机械构造的期望后状态不一致", expected, after);
+    }
+
+    private static TypePackage parseInputDesignPackage(JsonNode input) {
+        if (input != null && input.has("text") && input.get("text").isTextual()) {
+            return TypePackageReader.read(input.get("text").textValue());
+        }
+        if (input != null && input.has("package") && input.get("package").isObject()) {
+            return TypePackageReader.read(CanonicalJsonPrinter.printJsonNode(input.get("package")));
+        }
+        throw new IllegalStateException("library.import 输入缺少合法的 package 或 text");
     }
 
     private static ObjectNode upgradedCascadeFinalizedNode(JsonNode cascadeItem) {

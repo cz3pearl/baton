@@ -171,7 +171,7 @@ public final class TypePackageReader {
         return readPackage(root);
     }
 
-    private static TypePackage readPackage(RawJsonValue rootNode) {
+    static TypePackage readPackage(RawJsonValue rootNode) {
         // 第 1、2 步：外层结构与无条件键
         RawObject pkg = validateSteps1And2(rootNode, ENVELOPE_SPEC);
 
@@ -611,7 +611,10 @@ public final class TypePackageReader {
         }
     }
 
-    static RawJsonValue parseStrictJson(String jsonText) {
+    public static RawJsonValue parseStrictJson(String jsonText) {
+        if (jsonText == null || jsonText.isEmpty() || jsonText.charAt(0) == '\uFEFF') {
+            throw structureInvalid("原文为空或包含 BOM");
+        }
         try (JsonParser parser = STRICT_JSON_FACTORY.createParser(jsonText)) {
             JsonToken first = parser.nextToken();
             if (first == null) {
@@ -690,33 +693,33 @@ public final class TypePackageReader {
         return new ModelFormatException(ModelErrorCode.FORMAT_VALUE_INVALID, message);
     }
 
-    sealed interface RawJsonValue
+    public sealed interface RawJsonValue
             permits RawObject, RawArray, RawString, RawNumber, RawBoolean, RawNull {
     }
 
-    record RawObject(LinkedHashMap<String, RawJsonValue> fields) implements RawJsonValue {
-        RawJsonValue get(String key) {
+    public record RawObject(LinkedHashMap<String, RawJsonValue> fields) implements RawJsonValue {
+        public RawJsonValue get(String key) {
             return fields.get(key);
         }
 
-        boolean has(String key) {
+        public boolean has(String key) {
             return fields.containsKey(key);
         }
     }
 
-    record RawArray(List<RawJsonValue> elements) implements RawJsonValue {
+    public record RawArray(List<RawJsonValue> elements) implements RawJsonValue {
     }
 
-    record RawString(String value) implements RawJsonValue {
+    public record RawString(String value) implements RawJsonValue {
     }
 
-    record RawNumber(boolean integralToken, String rawText) implements RawJsonValue {
+    public record RawNumber(boolean integralToken, String rawText) implements RawJsonValue {
     }
 
-    record RawBoolean(boolean value) implements RawJsonValue {
+    public record RawBoolean(boolean value) implements RawJsonValue {
     }
 
-    enum RawNull implements RawJsonValue {
+    public enum RawNull implements RawJsonValue {
         INSTANCE
     }
 }
