@@ -108,6 +108,52 @@ def _topo_sort(nodes, dep_map):
     return order
 
 
+def _json_strict_equal(a, b):
+    """严格 JSON 值比较（对象忽略键顺序、数组比较顺序、布尔与整数不相等、缺键与 None 不等）。"""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a is b
+    if a is None or b is None:
+        return a is None and b is None
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return a == b
+    if isinstance(a, str) and isinstance(b, str):
+        return a == b
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_json_strict_equal(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return set(a.keys()) == set(b.keys()) and all(_json_strict_equal(a[k], b[k]) for k in a)
+    return False
+
+
+def _parse_import_input(inp, require_preview):
+    """解析并校验 import_preview / import 的外层输入与 baton-types/2 设计包格式。"""
+    body = {k: v for k, v in inp.items() if k != "state"}
+    M.need(isinstance(body, dict) and bool(body), "FORMAT_STRUCTURE_INVALID")
+    for k, v in body.items():
+        if k == "preview" and require_preview:
+            M.need(isinstance(v, dict), "FORMAT_STRUCTURE_INVALID")
+        else:
+            M.need(v is not None and v != [] and v != {}, "FORMAT_STRUCTURE_INVALID")
+    if "package" in body:
+        M.need(isinstance(body["package"], dict), "FORMAT_STRUCTURE_INVALID")
+    allowed = {"package", "text", "preview"} if require_preview else {"package", "text"}
+    for k in body:
+        M.need(k in allowed, "FORMAT_KEY_UNKNOWN")
+    if require_preview:
+        M.need("preview" in body, "FORMAT_KEY_MISSING")
+    M.need(("package" in body) != ("text" in body), "FORMAT_STRUCTURE_INVALID")
+    if "text" in body:
+        M.need(isinstance(body["text"], str), "FORMAT_VALUE_INVALID")
+        raw_text = body["text"]
+    else:
+        raw_text = json.dumps(body["package"], ensure_ascii=False, indent=2) + "\n"
+    pkg = M.parse(raw_text)
+    M.read(pkg)
+    if pkg["package"] != "设计":
+        raise M.Bad("FORMAT_UNSUPPORTED")
+    return pkg, body.get("preview")
+
+
 class Library:
     def __init__(self, state=None):
         self.builtin_names = DB.load_builtin_names()
@@ -673,6 +719,200 @@ class Library:
             return {"error": "VERSION_NOT_FOUND"}
         return {"error": "VERSION_CANNOT_DELETE"}
 
+    # ---------- 导入导出操作（2.7） ----------
+
+    def export_design(self, inp):
+        if not set(inp.keys()) <= {"state", "design"}:
+            raise CaseStateError(f"library.export 含未知键：{set(inp.keys()) - {'state', 'design'}}")
+        dname = inp.get("design")
+        d = self._find_design(dname) if isinstance(dname, str) else None
+        if d is None:
+            return {"error": "DESIGN_NOT_FOUND"}
+        if d["status"] != "进行中":
+            return {"error": "DESIGN_NOT_OPEN"}
+        if not d["types"]:
+            return {"error": "DESIGN_EMPTY"}
+
+        design_obj = OrderedDict([("name", d["name"])])
+        if d.get("description") is not None:
+            design_obj["description"] = d["description"]
+        cur_lang_ver = f"{M.CURRENT_VERSION[0]}.{M.CURRENT_VERSION[1]}"
+        pkg = OrderedDict([
+            ("format", "baton-types/2"),
+            ("language_version", cur_lang_ver),
+            ("package", "设计"),
+            ("design", design_obj),
+            ("types", [convert.canon_type(copy.deepcopy(t)) for t in d["types"]]),
+        ])
+
+        draft_ids = {t["identifier"] for t in d["types"]}
+        latest = self._latest_map()
+        ext_names = set()
+        for t in d["types"]:
+            for dep_name, _ in _static_deps_of_entry(t):
+                if dep_name not in draft_ids and dep_name in latest:
+                    ext_names.add(dep_name)
+
+        refs_out = []
+        for ident in sorted(ext_names):
+            fin = latest[ident]
+            pure = convert.canon_type(
+                {k: copy.deepcopy(v) for k, v in fin.items() if k not in DB.FINALIZED_META_KEYS}
+            )
+            ref_item = OrderedDict([("identifier", pure["identifier"]), ("version", fin["version"])])
+            for k, v in pure.items():
+                if k != "identifier":
+                    ref_item[k] = v
+            refs_out.append(ref_item)
+
+        return {"ok": OrderedDict([("package", pkg), ("references", refs_out)])}
+
+    def _apply_and_check_import(self, pkg):
+        """在当前（工作副本）库状态上套用设计包并运行定稿级静态检查。"""
+        dname = pkg["design"]["name"]
+        new_desc = pkg["design"].get("description")
+        existing_d = self._find_design(dname)
+
+        # 第 3 步：设计状态与跨设计草稿唯一性（V1）
+        if existing_d is None:
+            if dname.startswith(RESERVED_PREFIX):
+                raise M.Bad("DESIGN_NAME_RESERVED")
+        else:
+            if existing_d["status"] != "进行中":
+                raise M.Bad("DESIGN_NOT_OPEN")
+
+        open_owners = self._all_open_draft_owners()
+        for t in pkg["types"]:
+            owner = open_owners.get(t["identifier"])
+            if owner is not None and owner != dname:
+                raise M.Bad("DRAFT_ALREADY_EXISTS")
+
+        # 第 4a 步：整份包的外键引用预检（REFERENCE_UNRESOLVED）
+        fin_keys = self._finalized_keys()
+        for t in pkg["types"]:
+            DB.check_entry_refs(t, self.builtin_names, fin_keys, allow_unversioned_static=True)
+
+        # 第 4b 步：库表约束与列宽检查（STORAGE_CONFLICT），并原子套用
+        DB.check_design_storage_constraints(dname, new_desc)
+        for t in pkg["types"]:
+            DB.check_entry_storage_constraints(t)
+
+        latest_fin = self._latest_map()
+        incoming_canon = [convert.canon_type(copy.deepcopy(t)) for t in pkg["types"]]
+        incoming_by_id = OrderedDict((t["identifier"], t) for t in incoming_canon)
+
+        if existing_d is None:
+            design_action = "新建"
+            old_desc = None
+            work_d = {
+                "name": dname,
+                "description": new_desc,
+                "status": "进行中",
+                "types": [],
+                "cascade_causes": OrderedDict(),
+            }
+            self.designs.append(work_d)
+            old_types = []
+        else:
+            design_action = "替换"
+            old_desc = existing_d.get("description")
+            work_d = existing_d
+            old_types = list(work_d["types"])
+            work_d["description"] = new_desc
+
+        if old_desc == new_desc:
+            desc_action = "不变"
+        elif old_desc is None and new_desc is not None:
+            desc_action = "新增"
+        elif old_desc is not None and new_desc is None:
+            desc_action = "清除"
+        else:
+            desc_action = "更新"
+
+        old_by_id = OrderedDict((t["identifier"], t) for t in old_types)
+        retained_items = []
+        deleted_items = []
+        kept_types = []
+
+        for old_t in old_types:
+            ident = old_t["identifier"]
+            if ident not in incoming_by_id:
+                work_d["cascade_causes"].pop(ident, None)
+                deleted_items.append(OrderedDict([("identifier", ident), ("action", "删除")]))
+            else:
+                new_t = incoming_by_id[ident]
+                old_text = json.dumps(convert.canon_type(copy.deepcopy(old_t)), ensure_ascii=False, indent=2)
+                new_text = json.dumps(new_t, ensure_ascii=False, indent=2)
+                if old_text == new_text:
+                    kept_types.append(copy.deepcopy(old_t))
+                    retained_items.append(OrderedDict([("identifier", ident), ("action", "不变")]))
+                else:
+                    kept_types.append(copy.deepcopy(new_t))
+                    self._register_entry_type_defs(new_t)
+                    retained_items.append(OrderedDict([("identifier", ident), ("action", "修改")]))
+
+        added_items = []
+        for new_t in incoming_canon:
+            ident = new_t["identifier"]
+            if ident not in old_by_id:
+                kept_types.append(copy.deepcopy(new_t))
+                self._register_entry_type_defs(new_t)
+                if ident in latest_fin:
+                    added_items.append(OrderedDict([
+                        ("identifier", ident),
+                        ("action", "基于已定稿"),
+                        ("base_version", latest_fin[ident]["version"]),
+                    ]))
+                else:
+                    added_items.append(OrderedDict([("identifier", ident), ("action", "新增")]))
+
+        work_d["types"] = kept_types
+
+        # 第 5 步：对套用后的设计跑与定稿完全相同的静态检查（S 组、V3、V6）
+        chk_design = OrderedDict([("name", work_d["name"])])
+        if work_d.get("description") is not None:
+            chk_design["description"] = work_d["description"]
+        chk_pkg = {
+            "format": "baton-types/2",
+            "language_version": f"{M.CURRENT_VERSION[0]}.{M.CURRENT_VERSION[1]}",
+            "package": "设计",
+            "design": chk_design,
+            "types": copy.deepcopy(work_d["types"]),
+        }
+        chk = C.check({"package": chk_pkg, "finalized": copy.deepcopy(self.finalized)})
+        assert "ok" in chk, chk
+        if chk["ok"]["errors"]:
+            return OrderedDict([
+                ("valid", False),
+                ("errors", chk["ok"]["errors"]),
+            ])
+
+        res = OrderedDict()
+        res["valid"] = True
+        res["design"] = dname
+        res["design_action"] = design_action
+        if new_desc is not None:
+            res["description"] = new_desc
+        res["description_action"] = desc_action
+        res["types"] = retained_items + added_items + deleted_items
+        return res
+
+    def import_preview(self, inp):
+        pkg, _ = _parse_import_input(inp, require_preview=False)
+        work = copy.deepcopy(self)
+        return {"ok": work._apply_and_check_import(pkg)}
+
+    def import_confirm(self, inp):
+        pkg, expected_preview = _parse_import_input(inp, require_preview=True)
+        work = copy.deepcopy(self)
+        actual = work._apply_and_check_import(pkg)
+        if actual.get("valid") is not True or not _json_strict_equal(actual, expected_preview):
+            return {"error": "IMPORT_PREVIEW_STALE"}
+        self.finalized = work.finalized
+        self.designs = work.designs
+        self.registered_type_defs = work.registered_type_defs
+        return {"ok": actual}
+
 
 METHODS = {
     "library.create_design": "create_design",
@@ -684,6 +924,9 @@ METHODS = {
     "library.preview": "preview",
     "library.deprecate": "deprecate",
     "library.delete_version": "delete_version",
+    "library.export": "export_design",
+    "library.import_preview": "import_preview",
+    "library.import": "import_confirm",
 }
 
 
@@ -716,8 +959,8 @@ def _canon_design_snapshot(d):
 
 def verify_post_state(capability, inp, res, before, after):
     """由执行前状态和返回结果机械构造完整的期望后状态，直接与执行后状态整体比较（README 三、6）。"""
-    if capability == "library.preview" or "error" in res:
-        return None if before == after else "预演或报错后类型库状态发生了变化"
+    if capability in ("library.preview", "library.export", "library.import_preview") or "error" in res:
+        return None if before == after else "只读、预演或报错后类型库状态发生了变化"
     ok = res["ok"]
     if capability == "library.finalize" and not ok["finalized"]:
         return None if before == after else "定稿未通过时类型库状态发生了变化（违反全有或全无）"
@@ -832,6 +1075,48 @@ def verify_post_state(capability, inp, res, before, after):
             }))
         elif "cascade_design" in ok:
             return "没有检查不通过的上层但返回结果多出了 cascade_design"
+    elif capability == "library.import":
+        if ok.get("valid") is not True:
+            return "确认导入成功结果中 valid 必须为 true"
+        pkg, _ = _parse_import_input(inp, require_preview=True)
+        pkg_by_id = {t["identifier"]: convert.canon_type(copy.deepcopy(t)) for t in pkg["types"]}
+        non_deleted = [item["identifier"] for item in ok["types"] if item["action"] != "删除"]
+        if len(non_deleted) != len(pkg_by_id) or set(non_deleted) != set(pkg_by_id.keys()):
+            return "确认导入结果的保留与新增类型集合与输入设计包不一致"
+        new_types = [pkg_by_id[ident] for ident in non_deleted]
+        new_desc = ok.get("description")
+        if new_desc != pkg["design"].get("description"):
+            return "确认导入结果的 description 与输入设计包不一致"
+        if ok["design_action"] == "新建":
+            if any(d["name"] == ok["design"] for d in exp_designs):
+                return "design_action 为新建但原状态中已有同名设计"
+            exp_designs.append(_canon_design_snapshot({
+                "name": ok["design"],
+                "description": new_desc,
+                "status": "进行中",
+                "types": new_types,
+            }))
+        elif ok["design_action"] == "替换":
+            retained_ids = {item["identifier"] for item in ok["types"] if item["action"] in ("不变", "修改")}
+            for i, d in enumerate(exp_designs):
+                if d["name"] == ok["design"]:
+                    cc = OrderedDict(
+                        (k, list(v)) for k, v in d.get("cascade_causes", {}).items() if k in retained_ids
+                    )
+                    exp_designs[i] = _canon_design_snapshot({
+                        "name": d["name"],
+                        "description": new_desc,
+                        "status": "进行中",
+                        "types": new_types,
+                        "cascade_causes": cc,
+                    })
+                    break
+            else:
+                return "design_action 为替换但原状态中没有同名设计"
+        else:
+            return f"未知的 design_action：{ok.get('design_action')}"
+    else:
+        return f"后状态核对尚未支持：{capability}"
 
     exp_cmp = copy.deepcopy(expected)
     after_cmp = copy.deepcopy(after)

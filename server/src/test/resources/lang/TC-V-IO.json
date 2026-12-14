@@ -1,0 +1,4850 @@
+{
+  "format": "baton-cases/1",
+  "group": "TC-V-IO",
+  "title": "导入与导出",
+  "spec_version": "9.15",
+  "matrix": [
+    {
+      "row": "EXPORT",
+      "title": "设计包导出与外部参考列表",
+      "spec": "exchange-format.md 三、四、八；import-export.md 二；计划 2.7",
+      "cells": [
+        "正例.导出有说明的设计与当前语言版本9.15",
+        "正例.导出无说明的多草稿设计且按设计内草稿顺序排列",
+        "正例.导出进行中的级联设计",
+        "错误.导出不存在的设计",
+        "错误.导出缺少design键或design非字符串",
+        "错误.导出已定稿的设计",
+        "错误.导出已放弃的设计",
+        "错误.导出进行中但无草稿的空设计",
+        "参考.四类V2引用位置计入外部最新定稿版本且剥离审计字段且不递归下层",
+        "参考.草稿写了外部类型的旧版本时参考给出最新定稿版本",
+        "参考.草稿不带版本地引用已有定稿版本的外部类型时参考列出最新定稿版本",
+        "参考.被引用的外部类型从未定稿时不列入参考",
+        "参考.同一外部类型在多处以多个版本及不带版本引用时去重只列最新一条",
+        "参考.排除本设计已有草稿（含草稿误写本设计类型的已定稿版本）",
+        "参考.排除内置类型、自然语言校验文字、表达式文本字面量与传参值"
+      ]
+    },
+    {
+      "row": "IMPORT",
+      "title": "设计包导入预览与确认",
+      "spec": "exchange-format.md 七；V1、V3、V6；import-export.md 四、五、六；计划 2.7",
+      "cells": [
+        "正例.新建带说明的设计预览（含包内前向引用且不改状态）",
+        "正例.新建带说明的设计确认落库",
+        "正例.新建无说明的设计确认落库",
+        "错误.新建设计使用级联保留前缀（预览与确认）",
+        "正例.替换进行中设计：草稿内容不变（含宽松JSON文本传入）与说明不变",
+        "正例.替换进行中设计：修改已有草稿与更新设计说明",
+        "正例.替换进行中设计：新增全新类型草稿与原无说明变为有说明",
+        "正例.替换进行中设计：删除包中未出现的草稿与清除原设计说明",
+        "正例.替换进行中设计：综合不变、修改、新增、基于已定稿与删除的固定顺序",
+        "正例.新建设计带入已有定稿类型（内容修改）标明基于已定稿与最新版本号",
+        "正例.替换设计带入已有定稿类型（内容与最新版相同）标明基于已定稿",
+        "错误.包内类型在别的设计中已有草稿（V1，预览与确认）",
+        "错误.同名设计已定稿或已放弃",
+        "不通过.V3草稿写了外部类型的旧版本",
+        "不通过.V3不带版本地引用设计外的类型（含已定稿外部类型与未定稿类型）",
+        "不通过.V3带版本地引用同在包内的本设计类型",
+        "不通过.V6依赖树中同一外部类型出现两个不同版本",
+        "不通过.S组多条规则同包并发一次性全部列出",
+        "错误.请求外层未知键、缺键或结构不合法",
+        "错误.text不是合法JSON原文（重复键或语法错误）",
+        "错误.包format或language_version不支持",
+        "错误.导入内置包被拒绝",
+        "错误.包内类型条目取值不合法或全名重复",
+        "错误.带版本引用不存在的已定稿版本或不存在的ref_target",
+        "错误.违反库表唯一、列表项数或文字列宽约束（STORAGE_CONFLICT）",
+        "顺序.格式错误先于设计状态，设计状态先于外键引用，外键引用先于库表约束，前四步先于静态检查与过期比对",
+        "错误.确认传入valid为false的预览对象一律报IMPORT_PREVIEW_STALE",
+        "错误.确认重算静态检查不通过（如预览后外部依赖升版触发V3）报IMPORT_PREVIEW_STALE",
+        "错误.确认时设计动作、说明动作或草稿动作与底稿版本号过期报IMPORT_PREVIEW_STALE",
+        "边界.确认时preview对象键顺序不同但JSON值严格相等仍正常通过",
+        "正例.替换进行中的级联设计：保留草稿留住级联原因、删除草稿清原因、新增草稿无原因",
+        "正例.导入language_version为9.10的历史设计包成功落库"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "TC-V-IO-001",
+      "capability": "library.export",
+      "covers": [
+        "EXPORT/正例.导出有说明的设计与当前语言版本9.15"
+      ],
+      "title": "导出带说明的进行中设计：language_version 恒为 9.15，无外部已定稿引用时 references 为空数组",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "备忘设计",
+              "description": "初版备忘",
+              "status": "进行中",
+              "types": [
+                {
+                  "identifier": "def/a/note",
+                  "name": "备忘",
+                  "description": "一条备忘",
+                  "sentence": "备忘：{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "内容",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "内容说明"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "备忘设计"
+      },
+      "expect": {
+        "ok": {
+          "package": {
+            "format": "baton-types/2",
+            "language_version": "9.15",
+            "package": "设计",
+            "design": {
+              "name": "备忘设计",
+              "description": "初版备忘"
+            },
+            "types": [
+              {
+                "identifier": "def/a/note",
+                "name": "备忘",
+                "description": "一条备忘",
+                "sentence": "备忘：{v}。",
+                "fields": [
+                  {
+                    "identifier": "v",
+                    "name": "内容",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "内容说明"
+                  }
+                ]
+              }
+            ]
+          },
+          "references": []
+        }
+      }
+    },
+    {
+      "id": "TC-V-IO-002",
+      "capability": "library.export",
+      "covers": [
+        "EXPORT/正例.导出无说明的多草稿设计且按设计内草稿顺序排列"
+      ],
+      "title": "导出无说明的多草稿设计：按设计内草稿顺序（package_seq）排列，本设计内互相引用的草稿不列入 references",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "单据设计",
+              "status": "进行中",
+              "types": [
+                {
+                  "identifier": "def/a/upper",
+                  "name": "上层单据",
+                  "sentence": "{sub}。",
+                  "fields": [
+                    {
+                      "identifier": "sub",
+                      "name": "子项",
+                      "quantity": "必填",
+                      "type": "def/a/lower"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "def/a/lower",
+                  "name": "下层明细",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "金额",
+                      "quantity": "必填",
+                      "type": "def/core/number",
+                      "description": "金额说明"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "单据设计"
+      },
+      "expect": {
+        "ok": {
+          "package": {
+            "format": "baton-types/2",
+            "language_version": "9.15",
+            "package": "设计",
+            "design": {
+              "name": "单据设计"
+            },
+            "types": [
+              {
+                "identifier": "def/a/upper",
+                "name": "上层单据",
+                "sentence": "{sub}。",
+                "fields": [
+                  {
+                    "identifier": "sub",
+                    "name": "子项",
+                    "quantity": "必填",
+                    "type": "def/a/lower"
+                  }
+                ]
+              },
+              {
+                "identifier": "def/a/lower",
+                "name": "下层明细",
+                "sentence": "{v}。",
+                "fields": [
+                  {
+                    "identifier": "v",
+                    "name": "金额",
+                    "quantity": "必填",
+                    "type": "def/core/number",
+                    "description": "金额说明"
+                  }
+                ]
+              }
+            ]
+          },
+          "references": []
+        }
+      }
+    },
+    {
+      "id": "TC-V-IO-003",
+      "capability": "library.export",
+      "covers": [
+        "EXPORT/正例.导出进行中的级联设计"
+      ],
+      "title": "进行中的级联设计可正常导出设计包（不含级联原因等库表审计字段），外部依赖列出最新定稿版本",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/base",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底座",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "值说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/holder",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "容器",
+              "sentence": "{b}。",
+              "fields": [
+                {
+                  "identifier": "b",
+                  "name": "底座",
+                  "quantity": "必填",
+                  "type": "def/a/base@1"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/base",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "底座",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "级联：底座改类型",
+              "status": "进行中",
+              "types": [
+                {
+                  "identifier": "def/a/holder",
+                  "name": "容器",
+                  "sentence": "{b}。",
+                  "fields": [
+                    {
+                      "identifier": "b",
+                      "name": "底座",
+                      "quantity": "必填",
+                      "type": "def/a/base@2"
+                    }
+                  ],
+                  "type_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{b.v} 不低于 0"
+                    }
+                  ]
+                }
+              ],
+              "cascade_causes": {
+                "def/a/holder": [
+                  "def/a/base@2"
+                ]
+              }
+            }
+          ]
+        },
+        "design": "级联：底座改类型"
+      },
+      "expect": {
+        "ok": {
+          "package": {
+            "format": "baton-types/2",
+            "language_version": "9.15",
+            "package": "设计",
+            "design": {
+              "name": "级联：底座改类型"
+            },
+            "types": [
+              {
+                "identifier": "def/a/holder",
+                "name": "容器",
+                "sentence": "{b}。",
+                "fields": [
+                  {
+                    "identifier": "b",
+                    "name": "底座",
+                    "quantity": "必填",
+                    "type": "def/a/base@2"
+                  }
+                ],
+                "type_checks": [
+                  {
+                    "scope": "本身",
+                    "form": "表达式",
+                    "content": "{b.v} 不低于 0"
+                  }
+                ]
+              }
+            ]
+          },
+          "references": [
+            {
+              "identifier": "def/a/base",
+              "version": 2,
+              "name": "底座",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-V-IO-004",
+      "capability": "library.export",
+      "covers": [
+        "EXPORT/错误.导出不存在的设计"
+      ],
+      "title": "导出不存在的设计报 DESIGN_NOT_FOUND",
+      "input": {
+        "design": "不存在的设计"
+      },
+      "expect": {
+        "error": "DESIGN_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-V-IO-005",
+      "capability": "library.export",
+      "covers": [
+        "EXPORT/错误.导出缺少design键或design非字符串"
+      ],
+      "title": "导出请求中 design 不是字符串（或缺失）报 DESIGN_NOT_FOUND",
+      "input": {
+        "design": 123
+      },
+      "expect": {
+        "error": "DESIGN_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-V-IO-006",
+      "capability": "library.export",
+      "covers": [
+        "EXPORT/错误.导出已定稿的设计"
+      ],
+      "title": "导出已定稿的设计报 DESIGN_NOT_OPEN",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/base",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底座",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "值说明"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "已完结设计",
+              "status": "已定稿"
+            }
+          ]
+        },
+        "design": "已完结设计"
+      },
+      "expect": {
+        "error": "DESIGN_NOT_OPEN"
+      }
+    },
+    {
+      "id": "TC-V-IO-007",
+      "capability": "library.export",
+      "covers": [
+        "EXPORT/错误.导出已放弃的设计"
+      ],
+      "title": "导出已放弃的设计报 DESIGN_NOT_OPEN",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "废止设计",
+              "status": "已放弃"
+            }
+          ]
+        },
+        "design": "废止设计"
+      },
+      "expect": {
+        "error": "DESIGN_NOT_OPEN"
+      }
+    },
+    {
+      "id": "TC-V-IO-008",
+      "capability": "library.export",
+      "covers": [
+        "EXPORT/错误.导出进行中但无草稿的空设计"
+      ],
+      "title": "导出进行中但没有任何草稿的设计报 DESIGN_EMPTY",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "空设计",
+              "status": "进行中"
+            }
+          ]
+        },
+        "design": "空设计"
+      },
+      "expect": {
+        "error": "DESIGN_EMPTY"
+      }
+    },
+    {
+      "id": "TC-V-IO-009",
+      "capability": "library.export",
+      "covers": [
+        "EXPORT/参考.四类V2引用位置计入外部最新定稿版本且剥离审计字段且不递归下层"
+      ],
+      "title": "字段类型、参数类型、类型校验与字段校验表达式类型字面量直接引用的外部类型全部列入 references，剥离 deprecated/upgrade_reason/causes，不递归包含间接下层 leaf",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/ext/leaf",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底层叶子",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/ext/by_field",
+              "version": 1,
+              "upgrade_reason": "级联",
+              "causes": [
+                "def/ext/leaf@1"
+              ],
+              "deprecated": true,
+              "name": "字段引用类型",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "下层",
+                  "quantity": "必填",
+                  "type": "def/ext/leaf@1"
+                }
+              ]
+            },
+            {
+              "identifier": "def/ext/by_param",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "deprecated": true,
+              "name": "参数引用类型",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/ext/by_tcheck",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "类型校验字面量类型",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/ext/by_fcheck",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "字段校验字面量类型",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "四位置设计",
+              "status": "进行中",
+              "types": [
+                {
+                  "identifier": "def/a/consumer",
+                  "name": "消费方",
+                  "params": [
+                    {
+                      "identifier": "p",
+                      "name": "入参",
+                      "quantity": "必填",
+                      "type": "def/ext/by_param@1"
+                    }
+                  ],
+                  "sentence": "{f}，{tref}。",
+                  "fields": [
+                    {
+                      "identifier": "f",
+                      "name": "复合字段",
+                      "quantity": "必填",
+                      "type": "def/ext/by_field@1"
+                    },
+                    {
+                      "identifier": "tref",
+                      "name": "探针字段",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "探针字段说明",
+                      "field_checks": [
+                        {
+                          "scope": "本身",
+                          "form": "表达式",
+                          "content": "{tref} 不属于 def/ext/by_fcheck@1"
+                        }
+                      ]
+                    }
+                  ],
+                  "type_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{tref} 不属于 def/ext/by_tcheck@1"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "四位置设计"
+      },
+      "expect": {
+        "ok": {
+          "package": {
+            "format": "baton-types/2",
+            "language_version": "9.15",
+            "package": "设计",
+            "design": {
+              "name": "四位置设计"
+            },
+            "types": [
+              {
+                "identifier": "def/a/consumer",
+                "name": "消费方",
+                "params": [
+                  {
+                    "identifier": "p",
+                    "name": "入参",
+                    "quantity": "必填",
+                    "type": "def/ext/by_param@1"
+                  }
+                ],
+                "sentence": "{f}，{tref}。",
+                "fields": [
+                  {
+                    "identifier": "f",
+                    "name": "复合字段",
+                    "quantity": "必填",
+                    "type": "def/ext/by_field@1"
+                  },
+                  {
+                    "identifier": "tref",
+                    "name": "探针字段",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "探针字段说明",
+                    "field_checks": [
+                      {
+                        "scope": "本身",
+                        "form": "表达式",
+                        "content": "{tref} 不属于 def/ext/by_fcheck@1"
+                      }
+                    ]
+                  }
+                ],
+                "type_checks": [
+                  {
+                    "scope": "本身",
+                    "form": "表达式",
+                    "content": "{tref} 不属于 def/ext/by_tcheck@1"
+                  }
+                ]
+              }
+            ]
+          },
+          "references": [
+            {
+              "identifier": "def/ext/by_fcheck",
+              "version": 1,
+              "name": "字段校验字面量类型",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/ext/by_field",
+              "version": 1,
+              "name": "字段引用类型",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "下层",
+                  "quantity": "必填",
+                  "type": "def/ext/leaf@1"
+                }
+              ]
+            },
+            {
+              "identifier": "def/ext/by_param",
+              "version": 1,
+              "name": "参数引用类型",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/ext/by_tcheck",
+              "version": 1,
+              "name": "类型校验字面量类型",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-V-IO-010",
+      "capability": "library.export",
+      "covers": [
+        "EXPORT/参考.草稿写了外部类型的旧版本时参考给出最新定稿版本"
+      ],
+      "title": "草稿写了外部类型的旧版本 @1，导出设计包保留草稿原样 @1，references 列出该外部类型的最新定稿版本 @2",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/ext/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "外部条目",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "旧名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "旧名说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/ext/item",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "外部条目",
+              "description": "第二版",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "新名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "新名说明"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "旧版引用设计",
+              "status": "进行中",
+              "types": [
+                {
+                  "identifier": "def/a/use_old",
+                  "name": "引用旧版",
+                  "sentence": "{it}。",
+                  "fields": [
+                    {
+                      "identifier": "it",
+                      "name": "条目",
+                      "quantity": "必填",
+                      "type": "def/ext/item@1"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "旧版引用设计"
+      },
+      "expect": {
+        "ok": {
+          "package": {
+            "format": "baton-types/2",
+            "language_version": "9.15",
+            "package": "设计",
+            "design": {
+              "name": "旧版引用设计"
+            },
+            "types": [
+              {
+                "identifier": "def/a/use_old",
+                "name": "引用旧版",
+                "sentence": "{it}。",
+                "fields": [
+                  {
+                    "identifier": "it",
+                    "name": "条目",
+                    "quantity": "必填",
+                    "type": "def/ext/item@1"
+                  }
+                ]
+              }
+            ]
+          },
+          "references": [
+            {
+              "identifier": "def/ext/item",
+              "version": 2,
+              "name": "外部条目",
+              "description": "第二版",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "新名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "新名说明"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-V-IO-011",
+      "capability": "library.export",
+      "covers": [
+        "EXPORT/参考.草稿不带版本地引用已有定稿版本的外部类型时参考列出最新定稿版本"
+      ],
+      "title": "草稿不带版本地引用已有定稿版本的外部类型时，references 同样列出该外部类型的最新定稿版本",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/ext/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "外部条目",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "旧名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "旧名说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/ext/item",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "外部条目",
+              "description": "第二版",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "新名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "新名说明"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "未锁版本设计",
+              "status": "进行中",
+              "types": [
+                {
+                  "identifier": "def/a/use_unver",
+                  "name": "未写版本引用",
+                  "sentence": "{it}。",
+                  "fields": [
+                    {
+                      "identifier": "it",
+                      "name": "条目",
+                      "quantity": "必填",
+                      "type": "def/ext/item"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "未锁版本设计"
+      },
+      "expect": {
+        "ok": {
+          "package": {
+            "format": "baton-types/2",
+            "language_version": "9.15",
+            "package": "设计",
+            "design": {
+              "name": "未锁版本设计"
+            },
+            "types": [
+              {
+                "identifier": "def/a/use_unver",
+                "name": "未写版本引用",
+                "sentence": "{it}。",
+                "fields": [
+                  {
+                    "identifier": "it",
+                    "name": "条目",
+                    "quantity": "必填",
+                    "type": "def/ext/item"
+                  }
+                ]
+              }
+            ]
+          },
+          "references": [
+            {
+              "identifier": "def/ext/item",
+              "version": 2,
+              "name": "外部条目",
+              "description": "第二版",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "新名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "新名说明"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-V-IO-012",
+      "capability": "library.export",
+      "covers": [
+        "EXPORT/参考.被引用的外部类型从未定稿时不列入参考"
+      ],
+      "title": "草稿引用的外部类型从未定稿（含在其他设计中仅有草稿或仅登记全名）时，不列入 references",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "另一设计",
+              "status": "进行中",
+              "types": [
+                {
+                  "identifier": "def/ext/in_other",
+                  "name": "他处草稿",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "值说明"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "当前设计",
+              "status": "进行中",
+              "types": [
+                {
+                  "identifier": "def/a/ref_unfin",
+                  "name": "引未定稿",
+                  "sentence": "{a}，{b}。",
+                  "fields": [
+                    {
+                      "identifier": "a",
+                      "name": "他处",
+                      "quantity": "必填",
+                      "type": "def/ext/in_other"
+                    },
+                    {
+                      "identifier": "b",
+                      "name": "未建",
+                      "quantity": "必填",
+                      "type": "def/ext/never_created"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "当前设计"
+      },
+      "expect": {
+        "ok": {
+          "package": {
+            "format": "baton-types/2",
+            "language_version": "9.15",
+            "package": "设计",
+            "design": {
+              "name": "当前设计"
+            },
+            "types": [
+              {
+                "identifier": "def/a/ref_unfin",
+                "name": "引未定稿",
+                "sentence": "{a}，{b}。",
+                "fields": [
+                  {
+                    "identifier": "a",
+                    "name": "他处",
+                    "quantity": "必填",
+                    "type": "def/ext/in_other"
+                  },
+                  {
+                    "identifier": "b",
+                    "name": "未建",
+                    "quantity": "必填",
+                    "type": "def/ext/never_created"
+                  }
+                ]
+              }
+            ]
+          },
+          "references": []
+        }
+      }
+    },
+    {
+      "id": "TC-V-IO-013",
+      "capability": "library.export",
+      "covers": [
+        "EXPORT/参考.同一外部类型在多处以多个版本及不带版本引用时去重只列最新一条"
+      ],
+      "title": "同一外部类型在多处以 @1、@2 与不带版本被引用时只列最新定稿版本一条，且全部外部参考按全名升序排列",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/ext/zeta",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "泽塔",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/ext/zeta",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "泽塔",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "值说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/ext/alpha",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "阿尔法",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "去重排序设计",
+              "status": "进行中",
+              "types": [
+                {
+                  "identifier": "def/a/multi",
+                  "name": "多处引用",
+                  "sentence": "{z1}，{z2}，{zu}，{al}，{tr}。",
+                  "fields": [
+                    {
+                      "identifier": "z1",
+                      "name": "旧版",
+                      "quantity": "必填",
+                      "type": "def/ext/zeta@1"
+                    },
+                    {
+                      "identifier": "z2",
+                      "name": "新版",
+                      "quantity": "必填",
+                      "type": "def/ext/zeta@2"
+                    },
+                    {
+                      "identifier": "zu",
+                      "name": "无版",
+                      "quantity": "必填",
+                      "type": "def/ext/zeta"
+                    },
+                    {
+                      "identifier": "al",
+                      "name": "首项",
+                      "quantity": "必填",
+                      "type": "def/ext/alpha@1"
+                    },
+                    {
+                      "identifier": "tr",
+                      "name": "探针值",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "探针值说明"
+                    }
+                  ],
+                  "type_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{tr} 不属于 def/ext/zeta@1"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "去重排序设计"
+      },
+      "expect": {
+        "ok": {
+          "package": {
+            "format": "baton-types/2",
+            "language_version": "9.15",
+            "package": "设计",
+            "design": {
+              "name": "去重排序设计"
+            },
+            "types": [
+              {
+                "identifier": "def/a/multi",
+                "name": "多处引用",
+                "sentence": "{z1}，{z2}，{zu}，{al}，{tr}。",
+                "fields": [
+                  {
+                    "identifier": "z1",
+                    "name": "旧版",
+                    "quantity": "必填",
+                    "type": "def/ext/zeta@1"
+                  },
+                  {
+                    "identifier": "z2",
+                    "name": "新版",
+                    "quantity": "必填",
+                    "type": "def/ext/zeta@2"
+                  },
+                  {
+                    "identifier": "zu",
+                    "name": "无版",
+                    "quantity": "必填",
+                    "type": "def/ext/zeta"
+                  },
+                  {
+                    "identifier": "al",
+                    "name": "首项",
+                    "quantity": "必填",
+                    "type": "def/ext/alpha@1"
+                  },
+                  {
+                    "identifier": "tr",
+                    "name": "探针值",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "探针值说明"
+                  }
+                ],
+                "type_checks": [
+                  {
+                    "scope": "本身",
+                    "form": "表达式",
+                    "content": "{tr} 不属于 def/ext/zeta@1"
+                  }
+                ]
+              }
+            ]
+          },
+          "references": [
+            {
+              "identifier": "def/ext/alpha",
+              "version": 1,
+              "name": "阿尔法",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/ext/zeta",
+              "version": 2,
+              "name": "泽塔",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "值说明"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-V-IO-014",
+      "capability": "library.export",
+      "covers": [
+        "EXPORT/参考.排除本设计已有草稿（含草稿误写本设计类型的已定稿版本）"
+      ],
+      "title": "本设计已有草稿的类型（即使已有定稿版本且被同设计草稿带版本号引用）不列入外部 references",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/local",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "本地类型",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "同设计排除",
+              "status": "进行中",
+              "types": [
+                {
+                  "identifier": "def/a/local",
+                  "name": "本地类型改",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "值说明"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "def/a/local_user",
+                  "name": "本地使用方",
+                  "sentence": "{a}，{b}。",
+                  "fields": [
+                    {
+                      "identifier": "a",
+                      "name": "不带版",
+                      "quantity": "必填",
+                      "type": "def/a/local"
+                    },
+                    {
+                      "identifier": "b",
+                      "name": "误写带版",
+                      "quantity": "必填",
+                      "type": "def/a/local@1"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "同设计排除"
+      },
+      "expect": {
+        "ok": {
+          "package": {
+            "format": "baton-types/2",
+            "language_version": "9.15",
+            "package": "设计",
+            "design": {
+              "name": "同设计排除"
+            },
+            "types": [
+              {
+                "identifier": "def/a/local",
+                "name": "本地类型改",
+                "sentence": "{v}。",
+                "fields": [
+                  {
+                    "identifier": "v",
+                    "name": "值",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "值说明"
+                  }
+                ]
+              },
+              {
+                "identifier": "def/a/local_user",
+                "name": "本地使用方",
+                "sentence": "{a}，{b}。",
+                "fields": [
+                  {
+                    "identifier": "a",
+                    "name": "不带版",
+                    "quantity": "必填",
+                    "type": "def/a/local"
+                  },
+                  {
+                    "identifier": "b",
+                    "name": "误写带版",
+                    "quantity": "必填",
+                    "type": "def/a/local@1"
+                  }
+                ]
+              }
+            ]
+          },
+          "references": []
+        }
+      }
+    },
+    {
+      "id": "TC-V-IO-015",
+      "capability": "library.export",
+      "covers": [
+        "EXPORT/参考.排除内置类型、自然语言校验文字、表达式文本字面量与传参值"
+      ],
+      "title": "内置类型、自然语言校验文字、表达式双引号字符串与传参值中的类型名文字均不计入 references",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/ext/nl",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "自然语言提及",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/ext/in_str",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "引号内提及",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/ext/in_arg",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "传参文本提及",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "非引用排除设计",
+              "status": "进行中",
+              "types": [
+                {
+                  "identifier": "def/a/callee",
+                  "name": "被调草稿",
+                  "params": [
+                    {
+                      "identifier": "tag",
+                      "name": "标签",
+                      "quantity": "必填",
+                      "type": "def/core/text"
+                    }
+                  ],
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "值说明"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "def/a/non_v2",
+                  "name": "非V2位置",
+                  "sentence": "{txt}，{sub}。",
+                  "fields": [
+                    {
+                      "identifier": "txt",
+                      "name": "说明字",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "说明字说明",
+                      "field_checks": [
+                        {
+                          "scope": "本身",
+                          "form": "表达式",
+                          "content": "{txt} 不等于 \"def/ext/in_str@1\""
+                        }
+                      ]
+                    },
+                    {
+                      "identifier": "sub",
+                      "name": "子件",
+                      "quantity": "必填",
+                      "type": "def/a/callee",
+                      "arguments": [
+                        {
+                          "param": "tag",
+                          "value": "\"def/ext/in_arg@1\""
+                        }
+                      ]
+                    }
+                  ],
+                  "type_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "自然语言",
+                      "content": "应符合 def/ext/nl@1 的口径"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "design": "非引用排除设计"
+      },
+      "expect": {
+        "ok": {
+          "package": {
+            "format": "baton-types/2",
+            "language_version": "9.15",
+            "package": "设计",
+            "design": {
+              "name": "非引用排除设计"
+            },
+            "types": [
+              {
+                "identifier": "def/a/callee",
+                "name": "被调草稿",
+                "params": [
+                  {
+                    "identifier": "tag",
+                    "name": "标签",
+                    "quantity": "必填",
+                    "type": "def/core/text"
+                  }
+                ],
+                "sentence": "{v}。",
+                "fields": [
+                  {
+                    "identifier": "v",
+                    "name": "值",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "值说明"
+                  }
+                ]
+              },
+              {
+                "identifier": "def/a/non_v2",
+                "name": "非V2位置",
+                "sentence": "{txt}，{sub}。",
+                "fields": [
+                  {
+                    "identifier": "txt",
+                    "name": "说明字",
+                    "quantity": "必填",
+                    "type": "def/core/text",
+                    "description": "说明字说明",
+                    "field_checks": [
+                      {
+                        "scope": "本身",
+                        "form": "表达式",
+                        "content": "{txt} 不等于 \"def/ext/in_str@1\""
+                      }
+                    ]
+                  },
+                  {
+                    "identifier": "sub",
+                    "name": "子件",
+                    "quantity": "必填",
+                    "type": "def/a/callee",
+                    "arguments": [
+                      {
+                        "param": "tag",
+                        "value": "\"def/ext/in_arg@1\""
+                      }
+                    ]
+                  }
+                ],
+                "type_checks": [
+                  {
+                    "scope": "本身",
+                    "form": "自然语言",
+                    "content": "应符合 def/ext/nl@1 的口径"
+                  }
+                ]
+              }
+            ]
+          },
+          "references": []
+        }
+      }
+    },
+    {
+      "id": "TC-V-IO-016",
+      "capability": "library.import_preview",
+      "covers": [
+        "IMPORT/正例.新建带说明的设计预览（含包内前向引用且不改状态）"
+      ],
+      "title": "导入预览新建带说明的设计（包内上层排在下层前面前向引用）：返回 valid=true 与新增摘要，且类型库状态不变",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "新建单据设计",
+            "description": "导入新建设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/upper",
+              "name": "上层单据",
+              "sentence": "{sub}。",
+              "fields": [
+                {
+                  "identifier": "sub",
+                  "name": "子项",
+                  "quantity": "必填",
+                  "type": "def/a/lower"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/lower",
+              "name": "下层明细",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "金额",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "金额说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "design": "新建单据设计",
+          "design_action": "新建",
+          "description": "导入新建设计",
+          "description_action": "新增",
+          "types": [
+            {
+              "identifier": "def/a/upper",
+              "action": "新增"
+            },
+            {
+              "identifier": "def/a/lower",
+              "action": "新增"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-V-IO-017",
+      "capability": "library.import",
+      "covers": [
+        "IMPORT/正例.新建带说明的设计确认落库"
+      ],
+      "title": "导入确认新建带说明的设计：预览结果严格匹配时提交落库，草稿顺序与包内一致",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "新建单据设计",
+            "description": "导入新建设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/upper",
+              "name": "上层单据",
+              "sentence": "{sub}。",
+              "fields": [
+                {
+                  "identifier": "sub",
+                  "name": "子项",
+                  "quantity": "必填",
+                  "type": "def/a/lower"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/lower",
+              "name": "下层明细",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "金额",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "金额说明"
+                }
+              ]
+            }
+          ]
+        },
+        "preview": {
+          "valid": true,
+          "design": "新建单据设计",
+          "design_action": "新建",
+          "description": "导入新建设计",
+          "description_action": "新增",
+          "types": [
+            {
+              "identifier": "def/a/upper",
+              "action": "新增"
+            },
+            {
+              "identifier": "def/a/lower",
+              "action": "新增"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "design": "新建单据设计",
+          "design_action": "新建",
+          "description": "导入新建设计",
+          "description_action": "新增",
+          "types": [
+            {
+              "identifier": "def/a/upper",
+              "action": "新增"
+            },
+            {
+              "identifier": "def/a/lower",
+              "action": "新增"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-V-IO-018",
+      "capability": "library.import",
+      "covers": [
+        "IMPORT/正例.新建无说明的设计确认落库"
+      ],
+      "title": "导入确认新建不带说明的设计：description_action 为不变且不输出 description 键",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "无说明导入设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "name": "备忘",
+              "description": "一条备忘",
+              "sentence": "备忘：{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "内容",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "内容说明"
+                }
+              ]
+            }
+          ]
+        },
+        "preview": {
+          "valid": true,
+          "design": "无说明导入设计",
+          "design_action": "新建",
+          "description_action": "不变",
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "action": "新增"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "design": "无说明导入设计",
+          "design_action": "新建",
+          "description_action": "不变",
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "action": "新增"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-V-IO-019",
+      "capability": "library.import_preview",
+      "covers": [
+        "IMPORT/错误.新建设计使用级联保留前缀（预览与确认）"
+      ],
+      "title": "库中无同名设计时导入名称以“级联：”开头的设计包：预览报 DESIGN_NAME_RESERVED",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "级联：手工导入"
+          },
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "name": "备忘",
+              "description": "一条备忘",
+              "sentence": "备忘：{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "内容",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "内容说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "DESIGN_NAME_RESERVED"
+      }
+    },
+    {
+      "id": "TC-V-IO-020",
+      "capability": "library.import",
+      "covers": [
+        "IMPORT/错误.新建设计使用级联保留前缀（预览与确认）"
+      ],
+      "title": "库中无同名设计时确认导入名称以“级联：”开头的设计包：报 DESIGN_NAME_RESERVED（先于预览比对）",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "级联：手工导入"
+          },
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "name": "备忘",
+              "description": "一条备忘",
+              "sentence": "备忘：{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "内容",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "内容说明"
+                }
+              ]
+            }
+          ]
+        },
+        "preview": {}
+      },
+      "expect": {
+        "error": "DESIGN_NAME_RESERVED"
+      }
+    },
+    {
+      "id": "TC-V-IO-021",
+      "capability": "library.import",
+      "covers": [
+        "IMPORT/正例.替换进行中设计：草稿内容不变（含宽松JSON文本传入）与说明不变"
+      ],
+      "title": "以键序打乱的单行 JSON 文本导入替换同名设计：按规范写法比较草稿不变、说明不变",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "备忘设计",
+              "description": "初版备忘",
+              "status": "进行中",
+              "types": [
+                {
+                  "identifier": "def/a/note",
+                  "name": "备忘",
+                  "description": "一条备忘",
+                  "sentence": "备忘：{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "内容",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "内容说明"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "text": "{\"types\": [{\"fields\": [{\"description\": \"内容说明\", \"type\": \"def/core/text\", \"quantity\": \"必填\", \"name\": \"内容\", \"identifier\": \"v\"}], \"sentence\": \"备忘：{v}。\", \"description\": \"一条备忘\", \"name\": \"备忘\", \"identifier\": \"def/a/note\"}], \"design\": {\"description\": \"初版备忘\", \"name\": \"备忘设计\"}, \"package\": \"设计\", \"language_version\": \"9.15\", \"format\": \"baton-types/2\"}",
+        "preview": {
+          "valid": true,
+          "design": "备忘设计",
+          "design_action": "替换",
+          "description": "初版备忘",
+          "description_action": "不变",
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "action": "不变"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "design": "备忘设计",
+          "design_action": "替换",
+          "description": "初版备忘",
+          "description_action": "不变",
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "action": "不变"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-V-IO-022",
+      "capability": "library.import",
+      "covers": [
+        "IMPORT/正例.替换进行中设计：修改已有草稿与更新设计说明"
+      ],
+      "title": "导入替换进行中设计：修改已有草稿内容并更新设计说明",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "备忘设计",
+              "description": "初版备忘",
+              "status": "进行中",
+              "types": [
+                {
+                  "identifier": "def/a/note",
+                  "name": "备忘",
+                  "description": "一条备忘",
+                  "sentence": "备忘：{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "内容",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "内容说明"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "备忘设计",
+            "description": "第二版备忘"
+          },
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "name": "备忘录",
+              "description": "改后说明",
+              "sentence": "备忘录：{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "正文",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "正文说明"
+                }
+              ]
+            }
+          ]
+        },
+        "preview": {
+          "valid": true,
+          "design": "备忘设计",
+          "design_action": "替换",
+          "description": "第二版备忘",
+          "description_action": "更新",
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "action": "修改"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "design": "备忘设计",
+          "design_action": "替换",
+          "description": "第二版备忘",
+          "description_action": "更新",
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "action": "修改"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-V-IO-023",
+      "capability": "library.import",
+      "covers": [
+        "IMPORT/正例.替换进行中设计：新增全新类型草稿与原无说明变为有说明"
+      ],
+      "title": "替换无说明的进行中设计：补上说明记为新增，保留草稿保持原序在前，新加入的类型排在保留草稿后面",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "备忘设计",
+              "status": "进行中",
+              "types": [
+                {
+                  "identifier": "def/a/note",
+                  "name": "备忘",
+                  "description": "一条备忘",
+                  "sentence": "备忘：{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "内容",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "内容说明"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "备忘设计",
+            "description": "补上设计说明"
+          },
+          "types": [
+            {
+              "identifier": "def/a/tag",
+              "name": "标签",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/note",
+              "name": "备忘",
+              "description": "一条备忘",
+              "sentence": "备忘：{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "内容",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "内容说明"
+                }
+              ]
+            }
+          ]
+        },
+        "preview": {
+          "valid": true,
+          "design": "备忘设计",
+          "design_action": "替换",
+          "description": "补上设计说明",
+          "description_action": "新增",
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "action": "不变"
+            },
+            {
+              "identifier": "def/a/tag",
+              "action": "新增"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "design": "备忘设计",
+          "design_action": "替换",
+          "description": "补上设计说明",
+          "description_action": "新增",
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "action": "不变"
+            },
+            {
+              "identifier": "def/a/tag",
+              "action": "新增"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-V-IO-024",
+      "capability": "library.import",
+      "covers": [
+        "IMPORT/正例.替换进行中设计：删除包中未出现的草稿与清除原设计说明"
+      ],
+      "title": "替换带说明的设计且包内不写说明并删去一份草稿：description_action 为清除，缺席草稿记为删除并从设计移除",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "双草稿设计",
+              "description": "原有说明",
+              "status": "进行中",
+              "types": [
+                {
+                  "identifier": "def/a/tag",
+                  "name": "标签",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "值说明"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "def/a/note",
+                  "name": "备忘",
+                  "description": "一条备忘",
+                  "sentence": "备忘：{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "内容",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "内容说明"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "双草稿设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "name": "备忘",
+              "description": "一条备忘",
+              "sentence": "备忘：{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "内容",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "内容说明"
+                }
+              ]
+            }
+          ]
+        },
+        "preview": {
+          "valid": true,
+          "design": "双草稿设计",
+          "design_action": "替换",
+          "description_action": "清除",
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "action": "不变"
+            },
+            {
+              "identifier": "def/a/tag",
+              "action": "删除"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "design": "双草稿设计",
+          "design_action": "替换",
+          "description_action": "清除",
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "action": "不变"
+            },
+            {
+              "identifier": "def/a/tag",
+              "action": "删除"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-V-IO-025",
+      "capability": "library.import",
+      "covers": [
+        "IMPORT/正例.替换进行中设计：综合不变、修改、新增、基于已定稿与删除的固定顺序"
+      ],
+      "title": "同一设计包同时包含不变、修改、新增、基于已定稿与删除：按“保留原序 → 新入包序 → 删除原序”输出并落库",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/from_fin",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "已定稿一版",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/from_fin",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "已定稿二版",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "综合替换设计",
+              "description": "综合替换前",
+              "status": "进行中",
+              "types": [
+                {
+                  "identifier": "def/a/rem1",
+                  "name": "待删一",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "值说明"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "def/a/k_same",
+                  "name": "保持不变",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "值说明"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "def/a/rem2",
+                  "name": "待删二",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "值说明"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "def/a/k_mod",
+                  "name": "待修改旧",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "值说明"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "综合替换设计",
+            "description": "综合替换后"
+          },
+          "types": [
+            {
+              "identifier": "def/a/brand_new",
+              "name": "全新类型",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/k_mod",
+              "name": "已修改新",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/from_fin",
+              "name": "基于二版修改",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/k_same",
+              "name": "保持不变",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            }
+          ]
+        },
+        "preview": {
+          "valid": true,
+          "design": "综合替换设计",
+          "design_action": "替换",
+          "description": "综合替换后",
+          "description_action": "更新",
+          "types": [
+            {
+              "identifier": "def/a/k_same",
+              "action": "不变"
+            },
+            {
+              "identifier": "def/a/k_mod",
+              "action": "修改"
+            },
+            {
+              "identifier": "def/a/brand_new",
+              "action": "新增"
+            },
+            {
+              "identifier": "def/a/from_fin",
+              "action": "基于已定稿",
+              "base_version": 2
+            },
+            {
+              "identifier": "def/a/rem1",
+              "action": "删除"
+            },
+            {
+              "identifier": "def/a/rem2",
+              "action": "删除"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "design": "综合替换设计",
+          "design_action": "替换",
+          "description": "综合替换后",
+          "description_action": "更新",
+          "types": [
+            {
+              "identifier": "def/a/k_same",
+              "action": "不变"
+            },
+            {
+              "identifier": "def/a/k_mod",
+              "action": "修改"
+            },
+            {
+              "identifier": "def/a/brand_new",
+              "action": "新增"
+            },
+            {
+              "identifier": "def/a/from_fin",
+              "action": "基于已定稿",
+              "base_version": 2
+            },
+            {
+              "identifier": "def/a/rem1",
+              "action": "删除"
+            },
+            {
+              "identifier": "def/a/rem2",
+              "action": "删除"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-V-IO-026",
+      "capability": "library.import",
+      "covers": [
+        "IMPORT/正例.新建设计带入已有定稿类型（内容修改）标明基于已定稿与最新版本号"
+      ],
+      "title": "新建设计带入已有定稿版本的类型（内容已修改）：预览与确认均标为“基于已定稿”及最新定稿版本号 2",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/from_fin",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "已定稿一版",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/from_fin",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "已定稿二版",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            }
+          ]
+        },
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "改版设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/from_fin",
+              "name": "基于二版修改",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            }
+          ]
+        },
+        "preview": {
+          "valid": true,
+          "design": "改版设计",
+          "design_action": "新建",
+          "description_action": "不变",
+          "types": [
+            {
+              "identifier": "def/a/from_fin",
+              "action": "基于已定稿",
+              "base_version": 2
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "design": "改版设计",
+          "design_action": "新建",
+          "description_action": "不变",
+          "types": [
+            {
+              "identifier": "def/a/from_fin",
+              "action": "基于已定稿",
+              "base_version": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-V-IO-027",
+      "capability": "library.import",
+      "covers": [
+        "IMPORT/正例.替换设计带入已有定稿类型（内容与最新版相同）标明基于已定稿"
+      ],
+      "title": "替换设计时把已有定稿类型原样带入包内：在目标设计新建一份底稿，动作仍为“基于已定稿”且 base_version=1",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/from_fin",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "已定稿一版",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "扩充设计",
+              "status": "进行中",
+              "types": [
+                {
+                  "identifier": "def/a/note",
+                  "name": "备忘",
+                  "description": "一条备忘",
+                  "sentence": "备忘：{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "内容",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "内容说明"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "扩充设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "name": "备忘",
+              "description": "一条备忘",
+              "sentence": "备忘：{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "内容",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "内容说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/from_fin",
+              "name": "已定稿一版",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            }
+          ]
+        },
+        "preview": {
+          "valid": true,
+          "design": "扩充设计",
+          "design_action": "替换",
+          "description_action": "不变",
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "action": "不变"
+            },
+            {
+              "identifier": "def/a/from_fin",
+              "action": "基于已定稿",
+              "base_version": 1
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "design": "扩充设计",
+          "design_action": "替换",
+          "description_action": "不变",
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "action": "不变"
+            },
+            {
+              "identifier": "def/a/from_fin",
+              "action": "基于已定稿",
+              "base_version": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-V-IO-028",
+      "capability": "library.import_preview",
+      "covers": [
+        "IMPORT/错误.包内类型在别的设计中已有草稿（V1，预览与确认）"
+      ],
+      "title": "包内类型在其他进行中设计里已有草稿（违反 V1）：预览报 DRAFT_ALREADY_EXISTS",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "甲方设计",
+              "status": "进行中",
+              "types": [
+                {
+                  "identifier": "def/a/note",
+                  "name": "备忘",
+                  "description": "一条备忘",
+                  "sentence": "备忘：{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "内容",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "内容说明"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "乙方设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "name": "备忘",
+              "description": "一条备忘",
+              "sentence": "备忘：{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "内容",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "内容说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "DRAFT_ALREADY_EXISTS"
+      }
+    },
+    {
+      "id": "TC-V-IO-029",
+      "capability": "library.import",
+      "covers": [
+        "IMPORT/错误.包内类型在别的设计中已有草稿（V1，预览与确认）"
+      ],
+      "title": "包内类型在其他进行中设计里已有草稿（违反 V1）：确认报 DRAFT_ALREADY_EXISTS",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "甲方设计",
+              "status": "进行中",
+              "types": [
+                {
+                  "identifier": "def/a/note",
+                  "name": "备忘",
+                  "description": "一条备忘",
+                  "sentence": "备忘：{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "内容",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "内容说明"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "乙方设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "name": "备忘",
+              "description": "一条备忘",
+              "sentence": "备忘：{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "内容",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "内容说明"
+                }
+              ]
+            }
+          ]
+        },
+        "preview": {}
+      },
+      "expect": {
+        "error": "DRAFT_ALREADY_EXISTS"
+      }
+    },
+    {
+      "id": "TC-V-IO-030",
+      "capability": "library.import_preview",
+      "covers": [
+        "IMPORT/错误.同名设计已定稿或已放弃"
+      ],
+      "title": "同名设计已定稿时导入预览报 DESIGN_NOT_OPEN",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/base",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底座",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "值说明"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "已完结设计",
+              "status": "已定稿"
+            }
+          ]
+        },
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "已完结设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "name": "备忘",
+              "description": "一条备忘",
+              "sentence": "备忘：{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "内容",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "内容说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "DESIGN_NOT_OPEN"
+      }
+    },
+    {
+      "id": "TC-V-IO-031",
+      "capability": "library.import",
+      "covers": [
+        "IMPORT/错误.同名设计已定稿或已放弃"
+      ],
+      "title": "同名设计已放弃时导入确认报 DESIGN_NOT_OPEN",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "废止设计",
+              "status": "已放弃"
+            }
+          ]
+        },
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "废止设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "name": "备忘",
+              "description": "一条备忘",
+              "sentence": "备忘：{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "内容",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "内容说明"
+                }
+              ]
+            }
+          ]
+        },
+        "preview": {}
+      },
+      "expect": {
+        "error": "DESIGN_NOT_OPEN"
+      }
+    },
+    {
+      "id": "TC-V-IO-032",
+      "capability": "library.import_preview",
+      "covers": [
+        "IMPORT/不通过.V3草稿写了外部类型的旧版本"
+      ],
+      "title": "包内草稿引用了外部已定稿类型的非最新版本（@1，最新为 @2）：预览返回 valid=false 与 V3 报错，状态不变",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/ext/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "外部条目",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "旧名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "旧名说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/ext/item",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "外部条目",
+              "description": "第二版",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "新名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "新名说明"
+                }
+              ]
+            }
+          ]
+        },
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "旧版检查设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/use_old",
+              "name": "引用旧版",
+              "sentence": "{it}。",
+              "fields": [
+                {
+                  "identifier": "it",
+                  "name": "条目",
+                  "quantity": "必填",
+                  "type": "def/ext/item@1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "errors": [
+            {
+              "rule": "V3",
+              "at": "def/a/use_old#it"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-V-IO-033",
+      "capability": "library.import_preview",
+      "covers": [
+        "IMPORT/不通过.V3不带版本地引用设计外的类型（含已定稿外部类型与未定稿类型）"
+      ],
+      "title": "包内草稿不带版本地引用设计外类型（含已有定稿版本与未创建类型）：预览在整包中报两条 V3 且回滚不残留",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/ext/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "外部条目",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "旧名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "旧名说明"
+                }
+              ]
+            }
+          ]
+        },
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "漏版设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/unver_ext",
+              "name": "漏版本号",
+              "sentence": "{a}，{b}。",
+              "fields": [
+                {
+                  "identifier": "a",
+                  "name": "已定稿漏版",
+                  "quantity": "必填",
+                  "type": "def/ext/item"
+                },
+                {
+                  "identifier": "b",
+                  "name": "不存在未建",
+                  "quantity": "必填",
+                  "type": "def/ext/ghost"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "errors": [
+            {
+              "rule": "V3",
+              "at": "def/a/unver_ext#a"
+            },
+            {
+              "rule": "V3",
+              "at": "def/a/unver_ext#b"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-V-IO-034",
+      "capability": "library.import_preview",
+      "covers": [
+        "IMPORT/不通过.V3带版本地引用同在包内的本设计类型"
+      ],
+      "title": "同在导入设计包内的下层类型被上层草稿带版本号（@1）引用：预览返回 valid=false 并报 V3",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/base",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底座",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "值说明"
+                }
+              ]
+            }
+          ]
+        },
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "同包带版设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/base",
+              "name": "底座草稿",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "值说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/up",
+              "name": "上层草稿",
+              "sentence": "{b}。",
+              "fields": [
+                {
+                  "identifier": "b",
+                  "name": "底座",
+                  "quantity": "必填",
+                  "type": "def/a/base@1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "errors": [
+            {
+              "rule": "V3",
+              "at": "def/a/up#b"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-V-IO-035",
+      "capability": "library.import_preview",
+      "covers": [
+        "IMPORT/不通过.V6依赖树中同一外部类型出现两个不同版本"
+      ],
+      "title": "包内草稿同时引用最新底座 base@2 与落后中间层 mid@1（内部含 base@1）：预览返回 valid=false 并报 V6",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/base",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底座",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "值说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/mid",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "中间层",
+              "sentence": "{b}。",
+              "fields": [
+                {
+                  "identifier": "b",
+                  "name": "底座",
+                  "quantity": "必填",
+                  "type": "def/a/base@1"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/base",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "底座",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            }
+          ]
+        },
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "多版本冲突设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/top",
+              "name": "顶层",
+              "sentence": "{m}，{b}。",
+              "fields": [
+                {
+                  "identifier": "m",
+                  "name": "经旧中间层",
+                  "quantity": "必填",
+                  "type": "def/a/mid@1"
+                },
+                {
+                  "identifier": "b",
+                  "name": "直连新底座",
+                  "quantity": "必填",
+                  "type": "def/a/base@2"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "errors": [
+            {
+              "rule": "V6",
+              "at": "def/a/top"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-V-IO-036",
+      "capability": "library.import_preview",
+      "covers": [
+        "IMPORT/不通过.S组多条规则同包并发一次性全部列出"
+      ],
+      "title": "同一设计包内多份草稿并发违反 S1、S3、S7、S9、S12：预览阶段不短路，按 (rule, at) 排序一次性全部列出",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "多错并列设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/cyc1",
+              "name": "环一",
+              "sentence": "{next}，{bad_ref}，{ghost}。",
+              "fields": [
+                {
+                  "identifier": "next",
+                  "name": "去环二",
+                  "quantity": "必填",
+                  "type": "def/a/cyc2"
+                },
+                {
+                  "identifier": "bad_ref",
+                  "name": "自指引用",
+                  "quantity": "必填",
+                  "ref_target": "bad_ref",
+                  "description": "自指引用说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/cyc2",
+              "name": "环二",
+              "params": [
+                {
+                  "identifier": "p",
+                  "name": "必传参",
+                  "quantity": "必填",
+                  "type": "def/core/number"
+                }
+              ],
+              "sentence": "{back}，{v}。",
+              "fields": [
+                {
+                  "identifier": "back",
+                  "name": "回环一",
+                  "quantity": "必填",
+                  "type": "def/a/cyc1"
+                },
+                {
+                  "identifier": "v",
+                  "name": "文本值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "文本值说明"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{$p} 不低于 0"
+                },
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{v} 等于 100"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "errors": [
+            {
+              "rule": "S1",
+              "at": "def/a/cyc1#定义句"
+            },
+            {
+              "rule": "S12",
+              "at": "def/a/cyc2#类型校验2"
+            },
+            {
+              "rule": "S3",
+              "at": "def/a/cyc1#next"
+            },
+            {
+              "rule": "S3",
+              "at": "def/a/cyc2#back"
+            },
+            {
+              "rule": "S7",
+              "at": "def/a/cyc1#next/传参$p"
+            },
+            {
+              "rule": "S9",
+              "at": "def/a/cyc1#bad_ref"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-V-IO-037",
+      "capability": "library.import_preview",
+      "covers": [
+        "IMPORT/错误.请求外层未知键、缺键或结构不合法"
+      ],
+      "title": "import_preview 请求顶层包含未知键（如 preview 或 extra）报 FORMAT_KEY_UNKNOWN",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "无说明导入设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "name": "备忘",
+              "description": "一条备忘",
+              "sentence": "备忘：{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "内容",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "内容说明"
+                }
+              ]
+            }
+          ]
+        },
+        "extra": "多余"
+      },
+      "expect": {
+        "error": "FORMAT_KEY_UNKNOWN"
+      }
+    },
+    {
+      "id": "TC-V-IO-038",
+      "capability": "library.import_preview",
+      "covers": [
+        "IMPORT/错误.请求外层未知键、缺键或结构不合法"
+      ],
+      "title": "请求同时给出 package 与 text 报 FORMAT_STRUCTURE_INVALID",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "无说明导入设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "name": "备忘",
+              "description": "一条备忘",
+              "sentence": "备忘：{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "内容",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "内容说明"
+                }
+              ]
+            }
+          ]
+        },
+        "text": "{}"
+      },
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-V-IO-039",
+      "capability": "library.import",
+      "covers": [
+        "IMPORT/错误.请求外层未知键、缺键或结构不合法"
+      ],
+      "title": "library.import 确认请求缺少 preview 键报 FORMAT_KEY_MISSING",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "无说明导入设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "name": "备忘",
+              "description": "一条备忘",
+              "sentence": "备忘：{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "内容",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "内容说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "FORMAT_KEY_MISSING"
+      }
+    },
+    {
+      "id": "TC-V-IO-040",
+      "capability": "library.import",
+      "covers": [
+        "IMPORT/错误.请求外层未知键、缺键或结构不合法"
+      ],
+      "title": "library.import 确认请求的 preview 不是 JSON 对象（如写成数组）报 FORMAT_STRUCTURE_INVALID",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "无说明导入设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "name": "备忘",
+              "description": "一条备忘",
+              "sentence": "备忘：{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "内容",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "内容说明"
+                }
+              ]
+            }
+          ]
+        },
+        "preview": [
+          "不是对象"
+        ]
+      },
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-V-IO-041",
+      "capability": "library.import_preview",
+      "covers": [
+        "IMPORT/错误.text不是合法JSON原文（重复键或语法错误）"
+      ],
+      "title": "text 传入含重复键（或语法损坏）的 JSON 原文报 FORMAT_STRUCTURE_INVALID",
+      "input": {
+        "text": "{\"format\":\"baton-types/2\",\"format\":\"baton-types/2\"}"
+      },
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-V-IO-042",
+      "capability": "library.import_preview",
+      "covers": [
+        "IMPORT/错误.包format或language_version不支持"
+      ],
+      "title": "设计包的 language_version 高于当前版本（9.99）报 FORMAT_UNSUPPORTED",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.99",
+          "package": "设计",
+          "design": {
+            "name": "高版本包"
+          },
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "name": "备忘",
+              "description": "一条备忘",
+              "sentence": "备忘：{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "内容",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "内容说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "FORMAT_UNSUPPORTED"
+      }
+    },
+    {
+      "id": "TC-V-IO-043",
+      "capability": "library.import_preview",
+      "covers": [
+        "IMPORT/错误.导入内置包被拒绝"
+      ],
+      "title": "导入 package 为“内置”的包被拒绝，报 FORMAT_UNSUPPORTED",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "内置",
+          "value_types": [
+            {
+              "identifier": "def/core/text",
+              "name": "文本"
+            }
+          ],
+          "types": [
+            {
+              "identifier": "def/core/custom",
+              "name": "内置复合",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "FORMAT_UNSUPPORTED"
+      }
+    },
+    {
+      "id": "TC-V-IO-044",
+      "capability": "library.import_preview",
+      "covers": [
+        "IMPORT/错误.包内类型条目取值不合法或全名重复"
+      ],
+      "title": "同一设计包内两个类型条目全名重复报 FORMAT_VALUE_INVALID",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "重复条目包"
+          },
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "name": "备忘",
+              "description": "一条备忘",
+              "sentence": "备忘：{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "内容",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "内容说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/note",
+              "name": "备忘",
+              "description": "一条备忘",
+              "sentence": "备忘：{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "内容",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "内容说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-V-IO-045",
+      "capability": "library.import_preview",
+      "covers": [
+        "IMPORT/错误.带版本引用不存在的已定稿版本或不存在的ref_target"
+      ],
+      "title": "包内字段引用库中不存在的已定稿版本（def/ext/missing@1）报 REFERENCE_UNRESOLVED",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "坏引用设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/bad_ref",
+              "name": "坏引用",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "未知版",
+                  "quantity": "必填",
+                  "type": "def/ext/missing@1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "REFERENCE_UNRESOLVED"
+      }
+    },
+    {
+      "id": "TC-V-IO-046",
+      "capability": "library.import_preview",
+      "covers": [
+        "IMPORT/错误.违反库表唯一、列表项数或文字列宽约束（STORAGE_CONFLICT）"
+      ],
+      "title": "包内类型名称超过库表 VARCHAR(128) 列宽上限报 STORAGE_CONFLICT",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "超长设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/overlong",
+              "name": "名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "STORAGE_CONFLICT"
+      }
+    },
+    {
+      "id": "TC-V-IO-047",
+      "capability": "library.import",
+      "covers": [
+        "IMPORT/错误.违反库表唯一、列表项数或文字列宽约束（STORAGE_CONFLICT）"
+      ],
+      "title": "包内列表字段 max_items < min_items 违反 chk_type_field_quantity 报 STORAGE_CONFLICT",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "坏列表设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/bad_list",
+              "name": "坏列表",
+              "sentence": "{items}。",
+              "fields": [
+                {
+                  "identifier": "items",
+                  "name": "列表项",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 3,
+                    "max_items": 2
+                  },
+                  "type": "def/core/text",
+                  "description": "列表项说明"
+                }
+              ]
+            }
+          ]
+        },
+        "preview": {}
+      },
+      "expect": {
+        "error": "STORAGE_CONFLICT"
+      }
+    },
+    {
+      "id": "TC-V-IO-048",
+      "capability": "library.import_preview",
+      "covers": [
+        "IMPORT/顺序.格式错误先于设计状态，设计状态先于外键引用，外键引用先于库表约束，前四步先于静态检查与过期比对"
+      ],
+      "title": "检查顺序：包格式错误（条目 identifier 带版本号）先于同名设计已定稿（DESIGN_NOT_OPEN）",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/base",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底座",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "值说明"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "已完结设计",
+              "status": "已定稿"
+            }
+          ]
+        },
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "已完结设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/note@1",
+              "name": "带版本条目",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-V-IO-049",
+      "capability": "library.import_preview",
+      "covers": [
+        "IMPORT/顺序.格式错误先于设计状态，设计状态先于外键引用，外键引用先于库表约束，前四步先于静态检查与过期比对"
+      ],
+      "title": "检查顺序：同名设计已定稿（DESIGN_NOT_OPEN）先于包内不存在的带版本外键引用（REFERENCE_UNRESOLVED）",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/base",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底座",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "值说明"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "已完结设计",
+              "status": "已定稿"
+            }
+          ]
+        },
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "已完结设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/bad_ref",
+              "name": "坏引用",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "未知版",
+                  "quantity": "必填",
+                  "type": "def/ext/missing@1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "DESIGN_NOT_OPEN"
+      }
+    },
+    {
+      "id": "TC-V-IO-050",
+      "capability": "library.import_preview",
+      "covers": [
+        "IMPORT/顺序.格式错误先于设计状态，设计状态先于外键引用，外键引用先于库表约束，前四步先于静态检查与过期比对"
+      ],
+      "title": "检查顺序：包内前一条目超长（STORAGE_CONFLICT）且后一条目引用不存在版本时，整包先查引用报 REFERENCE_UNRESOLVED",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "先后核对设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/overlong",
+              "name": "名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/bad_ref",
+              "name": "坏引用",
+              "sentence": "{x}。",
+              "fields": [
+                {
+                  "identifier": "x",
+                  "name": "未知版",
+                  "quantity": "必填",
+                  "type": "def/ext/missing@1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "REFERENCE_UNRESOLVED"
+      }
+    },
+    {
+      "id": "TC-V-IO-051",
+      "capability": "library.import",
+      "covers": [
+        "IMPORT/顺序.格式错误先于设计状态，设计状态先于外键引用，外键引用先于库表约束，前四步先于静态检查与过期比对"
+      ],
+      "title": "检查顺序：确认导入时库表列宽超长（STORAGE_CONFLICT）先于 S1 静态检查与 IMPORT_PREVIEW_STALE",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "超长且S1错误"
+          },
+          "types": [
+            {
+              "identifier": "def/a/overlong_s1",
+              "name": "名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名",
+              "sentence": "{no_such_slot}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            }
+          ]
+        },
+        "preview": {}
+      },
+      "expect": {
+        "error": "STORAGE_CONFLICT"
+      }
+    },
+    {
+      "id": "TC-V-IO-052",
+      "capability": "library.import",
+      "covers": [
+        "IMPORT/错误.确认传入valid为false的预览对象一律报IMPORT_PREVIEW_STALE"
+      ],
+      "title": "确认导入时传入 valid 为 false 的 preview 对象：即使包本身合法也一律回滚报 IMPORT_PREVIEW_STALE",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "无说明导入设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "name": "备忘",
+              "description": "一条备忘",
+              "sentence": "备忘：{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "内容",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "内容说明"
+                }
+              ]
+            }
+          ]
+        },
+        "preview": {
+          "valid": false,
+          "errors": [
+            {
+              "rule": "S1",
+              "at": "def/a/note"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "IMPORT_PREVIEW_STALE"
+      }
+    },
+    {
+      "id": "TC-V-IO-053",
+      "capability": "library.import",
+      "covers": [
+        "IMPORT/错误.确认重算静态检查不通过（如预览后外部依赖升版触发V3）报IMPORT_PREVIEW_STALE"
+      ],
+      "title": "预览后外部类型升出新版本 @2，确认时重算触发 V3（actual.valid=false）：回滚并报 IMPORT_PREVIEW_STALE",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/ext/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "外部条目",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "旧名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "旧名说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/ext/item",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "外部条目",
+              "description": "第二版",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "新名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "新名说明"
+                }
+              ]
+            }
+          ]
+        },
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "跟进设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/use_ext1",
+              "name": "引一版",
+              "sentence": "{it}。",
+              "fields": [
+                {
+                  "identifier": "it",
+                  "name": "条目",
+                  "quantity": "必填",
+                  "type": "def/ext/item@1"
+                }
+              ]
+            }
+          ]
+        },
+        "preview": {
+          "valid": true,
+          "design": "跟进设计",
+          "design_action": "新建",
+          "description_action": "不变",
+          "types": [
+            {
+              "identifier": "def/a/use_ext1",
+              "action": "新增"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "IMPORT_PREVIEW_STALE"
+      }
+    },
+    {
+      "id": "TC-V-IO-054",
+      "capability": "library.import",
+      "covers": [
+        "IMPORT/错误.确认时设计动作、说明动作或草稿动作与底稿版本号过期报IMPORT_PREVIEW_STALE"
+      ],
+      "title": "预览时目标设计尚不存在（新建），确认前同名进行中设计已被创建（重算为替换）：回滚报 IMPORT_PREVIEW_STALE",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "无说明导入设计",
+              "status": "进行中"
+            }
+          ]
+        },
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "无说明导入设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "name": "备忘",
+              "description": "一条备忘",
+              "sentence": "备忘：{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "内容",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "内容说明"
+                }
+              ]
+            }
+          ]
+        },
+        "preview": {
+          "valid": true,
+          "design": "无说明导入设计",
+          "design_action": "新建",
+          "description_action": "不变",
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "action": "新增"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "IMPORT_PREVIEW_STALE"
+      }
+    },
+    {
+      "id": "TC-V-IO-055",
+      "capability": "library.import",
+      "covers": [
+        "IMPORT/错误.确认时设计动作、说明动作或草稿动作与底稿版本号过期报IMPORT_PREVIEW_STALE"
+      ],
+      "title": "预览时已有定稿类型的 base_version 为 1，确认前该类型已升到版本 2：回滚报 IMPORT_PREVIEW_STALE",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/from_fin",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "已定稿一版",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/from_fin",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "已定稿二版",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            }
+          ]
+        },
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "改版设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/from_fin",
+              "name": "基于二版修改",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            }
+          ]
+        },
+        "preview": {
+          "valid": true,
+          "design": "改版设计",
+          "design_action": "新建",
+          "description_action": "不变",
+          "types": [
+            {
+              "identifier": "def/a/from_fin",
+              "action": "基于已定稿",
+              "base_version": 1
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "IMPORT_PREVIEW_STALE"
+      }
+    },
+    {
+      "id": "TC-V-IO-056",
+      "capability": "library.import",
+      "covers": [
+        "IMPORT/边界.确认时preview对象键顺序不同但JSON值严格相等仍正常通过"
+      ],
+      "title": "确认请求中 preview 对象的键顺序与标准输出不同、但 JSON 值严格相等时正常提交落库",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "无说明导入设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "name": "备忘",
+              "description": "一条备忘",
+              "sentence": "备忘：{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "内容",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "内容说明"
+                }
+              ]
+            }
+          ]
+        },
+        "preview": {
+          "types": [
+            {
+              "action": "新增",
+              "identifier": "def/a/note"
+            }
+          ],
+          "description_action": "不变",
+          "design_action": "新建",
+          "design": "无说明导入设计",
+          "valid": true
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "design": "无说明导入设计",
+          "design_action": "新建",
+          "description_action": "不变",
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "action": "新增"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-V-IO-057",
+      "capability": "library.import",
+      "covers": [
+        "IMPORT/正例.替换进行中的级联设计：保留草稿留住级联原因、删除草稿清原因、新增草稿无原因"
+      ],
+      "title": "导入替换进行中的级联设计：修改保留草稿 u1 留住级联原因，删去草稿 u2 清除其级联原因，不变的 m1 与新增的 n1 无级联原因",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/base",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底座",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "值说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/u1",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "级联留存项",
+              "sentence": "{b}。",
+              "fields": [
+                {
+                  "identifier": "b",
+                  "name": "底座",
+                  "quantity": "必填",
+                  "type": "def/a/base@1"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/u2",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "级联删除项",
+              "sentence": "{b}。",
+              "fields": [
+                {
+                  "identifier": "b",
+                  "name": "底座",
+                  "quantity": "必填",
+                  "type": "def/a/base@1"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/base",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "底座",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "级联：底座升二版",
+              "status": "进行中",
+              "types": [
+                {
+                  "identifier": "def/a/u1",
+                  "name": "级联留存项",
+                  "sentence": "{b}。",
+                  "fields": [
+                    {
+                      "identifier": "b",
+                      "name": "底座",
+                      "quantity": "必填",
+                      "type": "def/a/base@2"
+                    }
+                  ],
+                  "type_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{b.v} 不低于 0"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "def/a/u2",
+                  "name": "级联删除项",
+                  "sentence": "{b}。",
+                  "fields": [
+                    {
+                      "identifier": "b",
+                      "name": "底座",
+                      "quantity": "必填",
+                      "type": "def/a/base@2"
+                    }
+                  ],
+                  "type_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{b.v} 不低于 0"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "def/a/m1",
+                  "name": "人工同伴项",
+                  "sentence": "{v}。",
+                  "fields": [
+                    {
+                      "identifier": "v",
+                      "name": "值",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "值说明"
+                    }
+                  ]
+                }
+              ],
+              "cascade_causes": {
+                "def/a/u1": [
+                  "def/a/base@2"
+                ],
+                "def/a/u2": [
+                  "def/a/base@2"
+                ]
+              }
+            }
+          ]
+        },
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "级联：底座升二版",
+            "description": "外部模型修复后导回"
+          },
+          "types": [
+            {
+              "identifier": "def/a/u1",
+              "name": "级联留存项",
+              "sentence": "{b}。",
+              "fields": [
+                {
+                  "identifier": "b",
+                  "name": "底座",
+                  "quantity": "必填",
+                  "type": "def/a/base@2"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{b.v} 不等于 \"空\""
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/m1",
+              "name": "人工同伴项",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/n1",
+              "name": "导入新增项",
+              "sentence": "{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "值",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "值说明"
+                }
+              ]
+            }
+          ]
+        },
+        "preview": {
+          "valid": true,
+          "design": "级联：底座升二版",
+          "design_action": "替换",
+          "description": "外部模型修复后导回",
+          "description_action": "新增",
+          "types": [
+            {
+              "identifier": "def/a/u1",
+              "action": "修改"
+            },
+            {
+              "identifier": "def/a/m1",
+              "action": "不变"
+            },
+            {
+              "identifier": "def/a/n1",
+              "action": "新增"
+            },
+            {
+              "identifier": "def/a/u2",
+              "action": "删除"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "design": "级联：底座升二版",
+          "design_action": "替换",
+          "description": "外部模型修复后导回",
+          "description_action": "新增",
+          "types": [
+            {
+              "identifier": "def/a/u1",
+              "action": "修改"
+            },
+            {
+              "identifier": "def/a/m1",
+              "action": "不变"
+            },
+            {
+              "identifier": "def/a/n1",
+              "action": "新增"
+            },
+            {
+              "identifier": "def/a/u2",
+              "action": "删除"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-V-IO-058",
+      "capability": "library.import",
+      "covers": [
+        "IMPORT/正例.导入language_version为9.10的历史设计包成功落库"
+      ],
+      "title": "导入 language_version 为 9.10 的设计包：按当前规范检查通过并落库",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.10",
+          "package": "设计",
+          "design": {
+            "name": "历史版本设计",
+            "description": "来自 9.10 样例"
+          },
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "name": "备忘",
+              "description": "一条备忘",
+              "sentence": "备忘：{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "内容",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "内容说明"
+                }
+              ]
+            }
+          ]
+        },
+        "preview": {
+          "valid": true,
+          "design": "历史版本设计",
+          "design_action": "新建",
+          "description": "来自 9.10 样例",
+          "description_action": "新增",
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "action": "新增"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "design": "历史版本设计",
+          "design_action": "新建",
+          "description": "来自 9.10 样例",
+          "description_action": "新增",
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "action": "新增"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-V-IO-059",
+      "capability": "library.import_preview",
+      "covers": [
+        "IMPORT/错误.请求外层未知键、缺键或结构不合法"
+      ],
+      "title": "设计包内缺少必填键（如 design 缺少 name）报 FORMAT_KEY_MISSING",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "description": "只有说明缺名称"
+          },
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "name": "备忘",
+              "description": "一条备忘",
+              "sentence": "备忘：{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "内容",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "内容说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "FORMAT_KEY_MISSING"
+      }
+    },
+    {
+      "id": "TC-V-IO-060",
+      "capability": "library.import",
+      "covers": [
+        "IMPORT/错误.请求外层未知键、缺键或结构不合法"
+      ],
+      "title": "请求外层 text 的值不是字符串（如写成整数）报 FORMAT_VALUE_INVALID",
+      "input": {
+        "text": 42,
+        "preview": {}
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-V-IO-061",
+      "capability": "library.import_preview",
+      "covers": [
+        "IMPORT/错误.带版本引用不存在的已定稿版本或不存在的ref_target"
+      ],
+      "title": "包内字段 ref_target 指向本类型不存在的字段或参数报 REFERENCE_UNRESOLVED",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "坏引用目标设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/bad_rt",
+              "name": "坏引用目标",
+              "sentence": "{r}。",
+              "fields": [
+                {
+                  "identifier": "r",
+                  "name": "引用项",
+                  "quantity": "必填",
+                  "ref_target": "no_such_field",
+                  "description": "引用说明"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "REFERENCE_UNRESOLVED"
+      }
+    },
+    {
+      "id": "TC-V-IO-062",
+      "capability": "library.import",
+      "covers": [
+        "IMPORT/错误.确认传入valid为false的预览对象一律报IMPORT_PREVIEW_STALE"
+      ],
+      "title": "确认请求的 preview 为空对象（或内部含任意键值）：只要求是 JSON 对象，重算不一致统一报 IMPORT_PREVIEW_STALE",
+      "input": {
+        "package": {
+          "format": "baton-types/2",
+          "language_version": "9.15",
+          "package": "设计",
+          "design": {
+            "name": "无说明导入设计"
+          },
+          "types": [
+            {
+              "identifier": "def/a/note",
+              "name": "备忘",
+              "description": "一条备忘",
+              "sentence": "备忘：{v}。",
+              "fields": [
+                {
+                  "identifier": "v",
+                  "name": "内容",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "内容说明"
+                }
+              ]
+            }
+          ]
+        },
+        "preview": {}
+      },
+      "expect": {
+        "error": "IMPORT_PREVIEW_STALE"
+      }
+    }
+  ]
+}

@@ -5,6 +5,8 @@
   python3 docs/tests/tools/library_fuzz.py [--seed 20261211] [--scenarios 3000]
   python3 docs/tests/tools/library_fuzz.py --scenarios 35 --export-ops server/src/test/resources/lang/library-ops-replay.jsonl
   python3 docs/tests/tools/library_fuzz.py --export-cascade-failed server/src/test/resources/lang/library-ops-replay-cascade-failed.jsonl
+  python3 docs/tests/tools/library_fuzz.py --io [--io-seed 20261214] [--io-scenarios 1000]
+  python3 docs/tests/tools/library_fuzz.py --io --io-scenarios 35 --export-io-ops server/src/test/resources/lang/library-io-replay.jsonl
   python3 docs/tests/tools/library_fuzz.py --check server/src/test/resources/lang/library-ops-replay.jsonl
 
 导出模式：
@@ -936,6 +938,747 @@ def check_replay_file(path):
     return total, problems
 
 
+IO_REPLAY_CAPABILITIES = (
+    "library.export",
+    "library.import_preview",
+    "library.import",
+)
+
+IO_REQUIRED_OUTCOMES = (
+    "export.ok",
+    "import_preview.ok_valid",
+    "import_preview.ok_invalid",
+    "import.ok",
+    "IMPORT_PREVIEW_STALE",
+    "DESIGN_NOT_FOUND",
+    "DESIGN_NOT_OPEN",
+    "DESIGN_EMPTY",
+    "DESIGN_NAME_RESERVED",
+    "DRAFT_ALREADY_EXISTS",
+    "REFERENCE_UNRESOLVED",
+    "STORAGE_CONFLICT",
+    "FORMAT_STRUCTURE_INVALID",
+    "FORMAT_KEY_UNKNOWN",
+    "FORMAT_KEY_MISSING",
+    "FORMAT_VALUE_INVALID",
+    "FORMAT_UNSUPPORTED",
+)
+
+
+def verify_export_references_independent(design_name, state, exp_ok):
+    """不调用参考实现的依赖提取函数，独立核对导出结果中的 references 集合、最新版本号、排序与审计字段剥离。"""
+    d_obj = next((d for d in state.get("designs", []) if d["name"] == design_name), None)
+    if d_obj is None:
+        return "导出的设计在 state 中不存在"
+    draft_ids = {t["identifier"] for t in d_obj.get("types", [])}
+    latest = latest_finalized_map(state)
+    ext_names = set()
+    for t in d_obj.get("types", []):
+        for dep_name, _ in extract_deps_independent(t):
+            if dep_name not in draft_ids and dep_name in latest:
+                ext_names.add(dep_name)
+    refs = exp_ok.get("references", [])
+    got_ids = [r["identifier"] for r in refs]
+    if got_ids != sorted(ext_names):
+        return f"references 类型列表不符：期望 {sorted(ext_names)}，实际 {got_ids}"
+    for r in refs:
+        for forbidden in ("upgrade_reason", "causes", "deprecated"):
+            if forbidden in r:
+                return f"references 条目残留了审计字段 {forbidden}：{r['identifier']}"
+        fin = latest[r["identifier"]]
+        if r.get("version") != fin["version"]:
+            return f"references 条目 {r['identifier']} 未取最新定稿版本：期望 {fin['version']}，实际 {r.get('version')}"
+        pure_fin = {k: v for k, v in fin.items() if k not in DB.FINALIZED_META_KEYS}
+        pure_ref = {k: v for k, v in r.items() if k != "version"}
+        if pure_ref != pure_fin:
+            return f"references 条目 {r['identifier']} 定义正文与最新定稿版本不一致"
+    return None
+
+
+def verify_a2_samples():
+    """A2：samples.json 与 goal.json 在只含内置类型的库中预览并确认导入，再导出比对，仅 language_version 一行由 9.10 升为 9.15。"""
+    diffs_by_file = OrderedDict()
+    for fname in ("samples.json", "goal.json"):
+        fpath = os.path.join(M.SAMPLES_DIR, fname)
+        with open(fpath, encoding="utf-8") as fh:
+            orig_raw = fh.read()
+        st0 = {"finalized": [], "designs": []}
+        prev_res, pb, pa = LIB.execute_with_state("library.import_preview", {"state": st0, "text": orig_raw})
+        if pb != pa or "ok" not in prev_res or prev_res["ok"].get("valid") is not True:
+            raise AssertionError(f"A2 {fname} import_preview 未通过：{prev_res}")
+        imp_res, ib, st1 = LIB.execute_with_state(
+            "library.import", {"state": st0, "text": orig_raw, "preview": copy.deepcopy(prev_res["ok"])}
+        )
+        if "ok" not in imp_res or LIB.verify_post_state("library.import", {"state": st0, "text": orig_raw, "preview": prev_res["ok"]}, imp_res, ib, st1):
+            raise AssertionError(f"A2 {fname} import 确认失败：{imp_res}")
+        dname = prev_res["ok"]["design"]
+        exp_res, eb, ea = LIB.execute_with_state("library.export", {"state": st1, "design": dname})
+        if eb != ea or "ok" not in exp_res or exp_res["ok"]["references"] != []:
+            raise AssertionError(f"A2 {fname} export 失败或 references 非空：{exp_res}")
+        out_raw = M.write(exp_res["ok"]["package"])
+        orig_lines = orig_raw.splitlines()
+        out_lines = out_raw.splitlines()
+        if len(orig_lines) != len(out_lines):
+            raise AssertionError(f"A2 {fname} 导出行数变化：{len(orig_lines)} vs {len(out_lines)}")
+        line_diffs = [
+            (ol, nl) for ol, nl in zip(orig_lines, out_lines) if ol != nl
+        ]
+        expected_diff = ('  "language_version": "9.10",', '  "language_version": "9.15",')
+        if line_diffs != [expected_diff]:
+            raise AssertionError(f"A2 {fname} 差异行不符合预期：{line_diffs}")
+        # 再做一次原位导出→导入→导出，必须逐字节完全不变
+        prev2, _, _ = LIB.execute_with_state("library.import_preview", {"state": st1, "text": out_raw})
+        imp2, _, st2 = LIB.execute_with_state(
+            "library.import", {"state": st1, "text": out_raw, "preview": copy.deepcopy(prev2["ok"])}
+        )
+        exp2, _, _ = LIB.execute_with_state("library.export", {"state": st2, "design": dname})
+        if M.write(exp2["ok"]["package"]) != out_raw or st2 != st1:
+            raise AssertionError(f"A2 {fname} 二次往返不一致")
+        diffs_by_file[fname] = line_diffs[0]
+    return diffs_by_file
+
+
+def run_io_fuzz(seed=20261214, num_scenarios=1000, export_io_ops=None):
+    """导入导出（2.7）与版本级联混合随机推演，同时执行 A1、A2、A3 往返核对。"""
+    rng = random.Random(seed)
+    a2_diffs = verify_a2_samples()
+    stats = {
+        "scenarios": num_scenarios,
+        "ops": 0,
+        "io_ops": 0,
+        "finalize_calls": 0,
+        "finalized_true": 0,
+        "a1_designs": 0,
+        "a3_designs": 0,
+    }
+    outcomes = OrderedDict((k, 0) for k in IO_REQUIRED_OUTCOMES)
+    stale_sub = OrderedDict([
+        ("preview非通过态或空对象", 0),
+        ("确认重算变为检查不通过", 0),
+        ("预览摘要与当前状态不一致", 0),
+    ])
+    violations = []
+
+    def record_io_outcome(cap, res, stale_reason=None):
+        if cap not in IO_REPLAY_CAPABILITIES:
+            return
+        stats["io_ops"] += 1
+        if "error" in res:
+            code = res["error"]
+            outcomes[code] = outcomes.get(code, 0) + 1
+            if code == "IMPORT_PREVIEW_STALE" and stale_reason is not None:
+                stale_sub[stale_reason] += 1
+        elif cap == "library.export":
+            outcomes["export.ok"] += 1
+        elif cap == "library.import_preview":
+            if res["ok"]["valid"]:
+                outcomes["import_preview.ok_valid"] += 1
+            else:
+                outcomes["import_preview.ok_invalid"] += 1
+        elif cap == "library.import":
+            outcomes["import.ok"] += 1
+
+    def exec_op(sc, rd, cap, inp, stale_reason=None, record_replay=True):
+        stats["ops"] += 1
+        lag_before = lagging_types(inp.get("state", {}))
+        try:
+            res, before, after = LIB.execute_with_state(cap, copy.deepcopy(inp))
+        except Exception as exc:
+            violations.append(("a", sc, rd, f"{cap} 抛异常：{exc!r}", inp, None))
+            return None, None, None
+        post_err = LIB.verify_post_state(cap, inp, res, before, after)
+        if post_err:
+            violations.append(("f", sc, rd, f"{cap} verify_post_state 失败：{post_err}", inp, res))
+            return None, None, None
+        record_io_outcome(cap, res, stale_reason=stale_reason)
+        if cap == "library.export" and "ok" in res:
+            ref_err = verify_export_references_independent(inp["design"], before, res["ok"])
+            if ref_err:
+                violations.append(("io_ref", sc, rd, ref_err, inp, res))
+                return None, None, None
+        if (export_io_ops is not None
+                and record_replay
+                and cap in IO_REPLAY_CAPABILITIES
+                and "ok" in res):
+            export_io_ops.append(OrderedDict([
+                ("id", f"REPLAY-IO-{len(export_io_ops) + 1:04d}"),
+                ("capability", cap),
+                ("input", copy.deepcopy(inp)),
+                ("expect", copy.deepcopy(res)),
+            ]))
+        lag_after = lagging_types(after)
+        blocked = set()
+        if cap == "library.finalize" and "ok" in res and res["ok"]["finalized"]:
+            blocked = {c["identifier"] for c in res["ok"]["cascade"] if c["result"] in BLOCKED_RESULTS}
+        if not (lag_after <= (lag_before | blocked)):
+            leaked = sorted(lag_after - (lag_before | blocked))
+            violations.append(("d2", sc, rd, f"{cap} 后出现未受阻的新增落后类型：{leaked}", inp, res))
+            return None, None, None
+        return res, before, after
+
+    def verify_a1_and_a3_on_state(sc, rd, cur_state):
+        """对当前状态中每个进行中、非空、且静态检查能通过的设计，执行 A1 原位替换往返与 A3 放弃后异名新建往返。"""
+        open_nonempty = [d["name"] for d in cur_state["designs"] if d["status"] == "进行中" and d.get("types")]
+        for idx, dname in enumerate(open_nonempty):
+            exp1, _, _ = exec_op(sc, rd, "library.export", {"state": cur_state, "design": dname}, record_replay=False)
+            if violations:
+                return
+            assert "ok" in exp1, exp1
+            raw1 = M.write(exp1["ok"]["package"])
+            prev1, _, _ = exec_op(sc, rd, "library.import_preview", {"state": cur_state, "text": raw1}, record_replay=False)
+            if violations:
+                return
+            assert "ok" in prev1, prev1
+            if not prev1["ok"]["valid"]:
+                continue
+
+            # A1：原位替换往返（含级联设计）
+            p_ok = prev1["ok"]
+            if (p_ok["design_action"] != "替换"
+                    or p_ok["description_action"] != "不变"
+                    or any(item["action"] != "不变" for item in p_ok["types"])):
+                violations.append(("A1", sc, rd, f"原位导出再预览动作不全为不变：{p_ok}", {"design": dname}, prev1))
+                return
+            imp1, b_st, a_st = exec_op(
+                sc, rd, "library.import",
+                {"state": cur_state, "text": raw1, "preview": copy.deepcopy(p_ok)},
+                record_replay=False,
+            )
+            if violations:
+                return
+            if "ok" not in imp1 or json.dumps(a_st, ensure_ascii=False) != json.dumps(b_st, ensure_ascii=False):
+                violations.append(("A1", sc, rd, f"A1 原位导入后库状态发生变化：{dname}", {"design": dname}, imp1))
+                return
+            exp2, _, _ = exec_op(sc, rd, "library.export", {"state": a_st, "design": dname}, record_replay=False)
+            if violations:
+                return
+            if exp2 != exp1 or M.write(exp2["ok"]["package"]) != raw1:
+                violations.append(("A1", sc, rd, f"A1 二次导出内容或 references 不一致：{dname}", {"design": dname}, exp2))
+                return
+            stats["a1_designs"] += 1
+
+            # A3：克隆状态上放弃原设计 → 改新设计名 → 导入 → 导出逐字比对
+            clone_st = copy.deepcopy(cur_state)
+            ab_res, _, st_ab = exec_op(
+                sc, rd, "library.abandon_design", {"state": clone_st, "design": dname}, record_replay=False
+            )
+            if violations:
+                return
+            assert "ok" in ab_res, ab_res
+            renamed_name = f"异名往返_{sc}_{rd}_{idx}"
+            renamed_pkg = copy.deepcopy(exp1["ok"]["package"])
+            renamed_pkg["design"]["name"] = renamed_name
+            renamed_raw = M.write(renamed_pkg)
+            prev3, _, _ = exec_op(
+                sc, rd, "library.import_preview", {"state": st_ab, "text": renamed_raw}, record_replay=False
+            )
+            if violations:
+                return
+            if "ok" not in prev3 or not prev3["ok"]["valid"] or prev3["ok"]["design_action"] != "新建":
+                violations.append(("A3", sc, rd, f"A3 放弃后异名预览未通过：{prev3}", {"design": renamed_name}, prev3))
+                return
+            imp3, _, st_imp3 = exec_op(
+                sc, rd, "library.import",
+                {"state": st_ab, "text": renamed_raw, "preview": copy.deepcopy(prev3["ok"])},
+                record_replay=False,
+            )
+            if violations:
+                return
+            if "ok" not in imp3:
+                violations.append(("A3", sc, rd, f"A3 放弃后异名确认失败：{imp3}", {"design": renamed_name}, imp3))
+                return
+            exp3, _, _ = exec_op(
+                sc, rd, "library.export", {"state": st_imp3, "design": renamed_name}, record_replay=False
+            )
+            if violations:
+                return
+            if ("ok" not in exp3
+                    or M.write(exp3["ok"]["package"]) != renamed_raw
+                    or exp3["ok"]["references"] != exp1["ok"]["references"]):
+                violations.append(("A3", sc, rd, f"A3 异名再导出与导入原文或 references 不一致", {"design": renamed_name}, exp3))
+                return
+            stats["a3_designs"] += 1
+
+    for sc in range(num_scenarios):
+        if violations:
+            break
+        n_types = rng.randint(4, 7)
+        type_names = [f"def/fz/t{i}" for i in range(n_types)]
+        state = {"finalized": [], "designs": []}
+
+        # 1. 用“导入新建设计 → 定稿”初始化前 n_init 个类型的 DAG
+        n_init = rng.randint(3, n_types - 1)
+        init_types = []
+        val_kind = {}
+        has_param = {}
+        for i in range(n_init):
+            tname = type_names[i]
+            vk = "def/core/number" if (i == 0 or rng.random() < 0.55) else "def/core/text"
+            val_kind[tname] = vk
+            lower = type_names[:i]
+            k_pick = min(len(lower), rng.choice([1, 2])) if lower else 0
+            chosen = rng.sample(lower, k_pick) if k_pick else []
+            p_dep = rng.choice(lower) if (lower and rng.random() < 0.15) else None
+            has_param[tname] = p_dep is not None
+            field_chosen = [d for d in chosen if not has_param.get(d, False)]
+            num_chk = None
+            num_cands = [idx + 1 for idx, d in enumerate(field_chosen) if val_kind[d] == "def/core/number"]
+            if num_cands and rng.random() < 0.45:
+                num_chk = f"d{rng.choice(num_cands)}"
+            expr_lit = rng.choice(lower) if (lower and rng.random() < 0.25) else None
+            init_types.append(
+                build_type_entry(tname, "v1", vk, field_chosen, param_dep=p_dep,
+                                 expr_lit=expr_lit, num_check_field=num_chk)
+            )
+        # 故意打乱包内草稿顺序（测试包内前向引用）
+        shuffled_init = list(init_types)
+        rng.shuffle(shuffled_init)
+        init_pkg = {
+            "format": "baton-types/2",
+            "language_version": "9.10" if rng.random() < 0.25 else "9.15",
+            "package": "设计",
+            "design": {"name": "初始化", "description": "初始导入"},
+            "types": shuffled_init,
+        }
+        p0, _, _ = exec_op(sc, -1, "library.import_preview", {"state": state, "package": init_pkg})
+        if violations:
+            break
+        assert "ok" in p0 and p0["ok"]["valid"], p0
+        i0, _, state = exec_op(
+            sc, -1, "library.import", {"state": state, "package": init_pkg, "preview": copy.deepcopy(p0["ok"])}
+        )
+        if violations:
+            break
+        assert "ok" in i0, i0
+        _, _, _ = exec_op(sc, -1, "library.export", {"state": state, "design": "初始化"})
+        if violations:
+            break
+        f0, _, state = exec_op(sc, -1, "library.finalize", {"state": state, "design": "初始化"})
+        if violations:
+            break
+        assert "ok" in f0 and f0["ok"]["finalized"], f0
+
+        # 2. 多轮演化：混合导入新建、导入替换（普通设计与级联设计）、导出、各种错误码与过期预览、以及定稿级联
+        n_rounds = rng.randint(3, 5)
+        for rd in range(n_rounds):
+            if violations:
+                break
+            latest = latest_finalized_map(state)
+            open_owners = {
+                t["identifier"]: d["name"]
+                for d in state["designs"] if d["status"] == "进行中"
+                for t in d.get("types", [])
+            }
+
+            # (A) 随机触发各类负向错误路径（覆盖全部错误码，确保状态不变）
+            if rng.random() < 0.35:
+                err_kind = rng.choice([
+                    "exp_not_found", "exp_not_open", "exp_empty",
+                    "imp_reserved", "imp_not_open", "imp_draft_exists",
+                    "imp_ref_unres", "imp_storage",
+                    "fmt_struct", "fmt_unknown", "fmt_missing", "fmt_val", "fmt_unsup",
+                ])
+                sample_entry = build_type_entry(type_names[-1], "err", "def/core/text", [])
+                valid_pkg = {
+                    "format": "baton-types/2",
+                    "language_version": "9.15",
+                    "package": "设计",
+                    "design": {"name": f"临时包_{sc}_{rd}"},
+                    "types": [sample_entry],
+                }
+                if err_kind == "exp_not_found":
+                    exec_op(sc, rd, "library.export", {"state": state, "design": "不存在的设计_x"})
+                elif err_kind == "exp_not_open":
+                    closed = [d["name"] for d in state["designs"] if d["status"] != "进行中"]
+                    if closed:
+                        exec_op(sc, rd, "library.export", {"state": state, "design": rng.choice(closed)})
+                elif err_kind == "exp_empty":
+                    ename = f"空设计_{sc}_{rd}"
+                    _, _, state = exec_op(sc, rd, "library.create_design", {"state": state, "name": ename})
+                    if violations:
+                        break
+                    exec_op(sc, rd, "library.export", {"state": state, "design": ename})
+                    _, _, state = exec_op(sc, rd, "library.abandon_design", {"state": state, "design": ename})
+                elif err_kind == "imp_reserved":
+                    bad_pkg = copy.deepcopy(valid_pkg)
+                    bad_pkg["design"]["name"] = f"级联：非法新建_{sc}_{rd}"
+                    cap_pick = rng.choice(["library.import_preview", "library.import"])
+                    inp_err = {"state": state, "package": bad_pkg}
+                    if cap_pick == "library.import":
+                        inp_err["preview"] = {}
+                    exec_op(sc, rd, cap_pick, inp_err)
+                elif err_kind == "imp_not_open":
+                    closed = [d["name"] for d in state["designs"] if d["status"] != "进行中"]
+                    if closed:
+                        bad_pkg = copy.deepcopy(valid_pkg)
+                        bad_pkg["design"]["name"] = rng.choice(closed)
+                        exec_op(sc, rd, "library.import_preview", {"state": state, "package": bad_pkg})
+                elif err_kind == "imp_draft_exists" and open_owners:
+                    held_t = rng.choice(list(open_owners.keys()))
+                    bad_pkg = copy.deepcopy(valid_pkg)
+                    bad_pkg["design"]["name"] = f"冲突设计_{sc}_{rd}"
+                    bad_pkg["types"] = [build_type_entry(held_t, "dup", "def/core/text", [])]
+                    exec_op(sc, rd, "library.import_preview", {"state": state, "package": bad_pkg})
+                elif err_kind == "imp_ref_unres":
+                    bad_pkg = copy.deepcopy(valid_pkg)
+                    bad_pkg["types"] = [build_type_entry(type_names[-1], "unres", "def/core/text", ["def/fz/t0@999"])]
+                    exec_op(sc, rd, "library.import_preview", {"state": state, "package": bad_pkg})
+                elif err_kind == "imp_storage":
+                    bad_pkg = copy.deepcopy(valid_pkg)
+                    over_entry = build_type_entry(type_names[-1], "long", "def/core/text", [])
+                    over_entry["name"] = "超" * 129
+                    bad_pkg["types"] = [over_entry]
+                    exec_op(sc, rd, "library.import_preview", {"state": state, "package": bad_pkg})
+                elif err_kind == "fmt_struct":
+                    if rng.random() < 0.5:
+                        exec_op(sc, rd, "library.import_preview", {"state": state, "package": valid_pkg, "text": "{}"})
+                    else:
+                        exec_op(sc, rd, "library.import", {"state": state, "package": valid_pkg, "preview": []})
+                elif err_kind == "fmt_unknown":
+                    exec_op(sc, rd, "library.import_preview", {"state": state, "package": valid_pkg, "extra": 1})
+                elif err_kind == "fmt_missing":
+                    exec_op(sc, rd, "library.import", {"state": state, "package": valid_pkg})
+                elif err_kind == "fmt_val":
+                    exec_op(sc, rd, "library.import_preview", {"state": state, "text": 123})
+                elif err_kind == "fmt_unsup":
+                    bad_pkg = copy.deepcopy(valid_pkg)
+                    bad_pkg["language_version"] = "9.99"
+                    exec_op(sc, rd, "library.import_preview", {"state": state, "package": bad_pkg})
+                if violations:
+                    break
+
+            # (B) 随机标为不再推荐
+            if state["finalized"] and rng.random() < 0.2:
+                fe = rng.choice(state["finalized"])
+                _, _, state = exec_op(
+                    sc, rd, "library.deprecate",
+                    {"state": state, "name": f"{fe['identifier']}@{fe['version']}"},
+                )
+                if violations:
+                    break
+
+            # (C) 选择新建导入包，或对已有进行中设计（优先包含级联设计）做导出 → 修改 → 导入替换
+            open_ds = [d for d in state["designs"] if d["status"] == "进行中" and d.get("types")]
+            cascade_ds = [d for d in open_ds if d["name"].startswith("级联：")]
+            latest = latest_finalized_map(state)
+            open_owners = {
+                t["identifier"]: d["name"]
+                for d in state["designs"] if d["status"] == "进行中"
+                for t in d.get("types", [])
+            }
+
+            target_design = None
+            if (cascade_ds and rng.random() < 0.75) or (open_ds and rng.random() < 0.45):
+                td = rng.choice(cascade_ds) if (cascade_ds and rng.random() < 0.75) else rng.choice(open_ds)
+                dname = td["name"]
+                exp_res, _, _ = exec_op(sc, rd, "library.export", {"state": state, "design": dname})
+                if violations:
+                    break
+                assert "ok" in exp_res, exp_res
+                mod_pkg = copy.deepcopy(exp_res["ok"]["package"])
+                # 随机调整设计说明（覆盖不变、新增、更新、清除）
+                desc_roll = rng.random()
+                if desc_roll < 0.25:
+                    mod_pkg["design"].pop("description", None)
+                elif desc_roll < 0.6:
+                    mod_pkg["design"]["description"] = f"替换说明_{sc}_{rd}"
+
+                new_types = []
+                draft_ids_now = {t["identifier"] for t in mod_pkg["types"]}
+                # 偶发删去末尾草稿（若多于 1 份且不被同包其余草稿引用）
+                if len(mod_pkg["types"]) >= 2 and rng.random() < 0.35:
+                    cand_drop = mod_pkg["types"][-1]["identifier"]
+                    used_by_rest = any(
+                        dep_n == cand_drop
+                        for ot in mod_pkg["types"][:-1]
+                        for dep_n, _ in extract_deps_independent(ot)
+                    )
+                    if not used_by_rest:
+                        mod_pkg["types"] = mod_pkg["types"][:-1]
+                        draft_ids_now.discard(cand_drop)
+
+                for idx_t, t in enumerate(mod_pkg["types"]):
+                    t_cp = upgrade_entry_refs_to_latest(t, latest)
+                    if dname.startswith("级联："):
+                        t_cp.pop("type_checks", None)
+                    # 一半保持不变，一半修改描述或切换底层值类型
+                    if idx_t == 0 and rng.random() < 0.65:
+                        if t_cp["fields"][0]["identifier"] == "val" and not t_cp.get("type_checks") and rng.random() < 0.45:
+                            t_cp["fields"][0]["type"] = (
+                                "def/core/text"
+                                if t_cp["fields"][0]["type"] == "def/core/number"
+                                else "def/core/number"
+                            )
+                        t_cp["fields"][0]["description"] = f"导回改_{sc}_{rd}_{idx_t}"
+                    new_types.append(t_cp)
+
+                # 偶发带入一个空闲类型（全新或已有定稿）
+                free_types = [t for t in type_names if t not in open_owners and t not in draft_ids_now]
+                if free_types and rng.random() < 0.4:
+                    add_t = rng.choice(free_types)
+                    if add_t in latest:
+                        base_e = {k: copy.deepcopy(v) for k, v in latest[add_t].items() if k not in DB.FINALIZED_META_KEYS}
+                        base_e = upgrade_entry_refs_to_latest(base_e, latest)
+                        # 将指向本包已有草稿的带版本引用改为不带版本
+                        for dep_n, dep_v in extract_deps_independent(base_e):
+                            if dep_n in draft_ids_now and dep_v is not None:
+                                base_e = json.loads(
+                                    json.dumps(base_e, ensure_ascii=False).replace(f'"{dep_n}@{dep_v}"', f'"{dep_n}"')
+                                )
+                        new_types.insert(0, base_e)
+                    else:
+                        new_types.insert(0, build_type_entry(add_t, f"add{rd}", "def/core/text", []))
+
+                mod_pkg["types"] = new_types
+                use_text = rng.random() < 0.45
+                imp_arg = {"text": M.write(mod_pkg)} if use_text else {"package": mod_pkg}
+                prev_r, _, _ = exec_op(sc, rd, "library.import_preview", {"state": state, **imp_arg})
+                if violations:
+                    break
+                assert "ok" in prev_r, prev_r
+                if prev_r["ok"]["valid"]:
+                    # 偶发测试过期预览（空对象或篡改摘要）
+                    if rng.random() < 0.25:
+                        if rng.random() < 0.5:
+                            exec_op(
+                                sc, rd, "library.import",
+                                {"state": state, **imp_arg, "preview": {}},
+                                stale_reason="preview非通过态或空对象",
+                            )
+                        else:
+                            tampered = copy.deepcopy(prev_r["ok"])
+                            tampered["description_action"] = "清除" if tampered["description_action"] != "清除" else "新增"
+                            exec_op(
+                                sc, rd, "library.import",
+                                {"state": state, **imp_arg, "preview": tampered},
+                                stale_reason="预览摘要与当前状态不一致",
+                            )
+                        if violations:
+                            break
+                    imp_r, _, state = exec_op(
+                        sc, rd, "library.import",
+                        {"state": state, **imp_arg, "preview": copy.deepcopy(prev_r["ok"])},
+                    )
+                    if violations:
+                        break
+                    assert "ok" in imp_r and imp_r["ok"] == prev_r["ok"], (imp_r, prev_r)
+                    target_design = dname
+                else:
+                    # 预览未通过时若把 valid=false 的 preview 传给 import，必报 IMPORT_PREVIEW_STALE
+                    if rng.random() < 0.5:
+                        exec_op(
+                            sc, rd, "library.import",
+                            {"state": state, **imp_arg, "preview": copy.deepcopy(prev_r["ok"])},
+                            stale_reason="preview非通过态或空对象",
+                        )
+                        if violations:
+                            break
+            else:
+                avail = [t for t in type_names if t not in open_owners]
+                if not avail:
+                    continue
+                dname = f"导入演进_{sc}_{rd}"
+                k_pick = rng.randint(1, min(3, len(avail)))
+                picked = rng.sample(avail, k_pick)
+                picked_set = set(picked)
+                vers_by_type = {}
+                paramless_vers = set()
+                for fe in state["finalized"]:
+                    vers_by_type.setdefault(fe["identifier"], []).append(fe["version"])
+                    if not fe.get("params"):
+                        paramless_vers.add((fe["identifier"], fe["version"]))
+
+                pkg_types = []
+                inject_bad = rng.random() < 0.25
+                for idx_p, dt in enumerate(picked):
+                    vk = rng.choice(["def/core/number", "def/core/text"])
+                    cand_field = []
+                    cand_any = []
+                    for ot in type_names:
+                        if ot in picked_set:
+                            if ot == dt and not (inject_bad and idx_p == 0):
+                                continue
+                            # 严格按 picked 下标只引排在前面的，避免无意成环（除非故意 inject_bad）
+                            if not inject_bad and picked.index(ot) >= idx_p:
+                                continue
+                            cand_any.append(ot)
+                            cand_field.append(ot)
+                        elif ot in vers_by_type and ot not in open_owners:
+                            vs = vers_by_type[ot]
+                            if inject_bad and len(vs) > 1 and rng.random() < 0.6:
+                                v_pick = vs[0]  # 故意写旧版触发 V3
+                            elif inject_bad and rng.random() < 0.4:
+                                cand_any.append(ot)  # 故意不带版本引外部类型触发 V3
+                                continue
+                            else:
+                                v_pick = max(vs)
+                            ref_s = f"{ot}@{v_pick}"
+                            cand_any.append(ref_s)
+                            if (ot, v_pick) in paramless_vers:
+                                cand_field.append(ref_s)
+                    f_deps = rng.sample(cand_field, rng.randint(0, min(2, len(cand_field))))
+                    e_lit = rng.choice(cand_any) if (cand_any and rng.random() < 0.3) else None
+                    pkg_types.append(build_type_entry(dt, f"io{rd}", vk, f_deps, expr_lit=e_lit))
+
+                rng.shuffle(pkg_types)
+                d_hdr = {"name": dname}
+                if rng.random() < 0.6:
+                    d_hdr["description"] = f"新建导入说明_{sc}_{rd}"
+                new_pkg = {
+                    "format": "baton-types/2",
+                    "language_version": "9.15",
+                    "package": "设计",
+                    "design": d_hdr,
+                    "types": pkg_types,
+                }
+                prev_r, _, _ = exec_op(sc, rd, "library.import_preview", {"state": state, "package": new_pkg})
+                if violations:
+                    break
+                assert "ok" in prev_r, prev_r
+                if prev_r["ok"]["valid"]:
+                    # 偶发模拟“预览通过后，确认前外部依赖升了新版本使确认重算变为 valid=false -> IMPORT_PREVIEW_STALE”
+                    ext_deps_used = [
+                        dep_n
+                        for pt in pkg_types
+                        for dep_n, dep_v in extract_deps_independent(pt)
+                        if dep_v is not None and dep_n in latest and dep_n not in open_owners and dep_n not in picked_set
+                    ]
+                    if ext_deps_used and rng.random() < 0.18:
+                        bump_t = ext_deps_used[0]
+                        bump_d = f"抢先升版_{sc}_{rd}"
+                        _, _, state_b = exec_op(sc, rd, "library.create_design", {"state": state, "name": bump_d})
+                        if violations:
+                            break
+                        _, _, state_b = exec_op(
+                            sc, rd, "library.create_draft", {"state": state_b, "design": bump_d, "identifier": bump_t}
+                        )
+                        if violations:
+                            break
+                        cur_b = next(
+                            x for d in state_b["designs"] if d["name"] == bump_d
+                            for x in d["types"] if x["identifier"] == bump_t
+                        )
+                        cur_b = upgrade_entry_refs_to_latest(cur_b, latest_finalized_map(state_b))
+                        cur_b["fields"][0]["description"] = f"抢先改_{sc}_{rd}"
+                        _, _, state_b = exec_op(
+                            sc, rd, "library.save_draft", {"state": state_b, "design": bump_d, "entry": cur_b}
+                        )
+                        if violations:
+                            break
+                        fb, _, state_b2 = exec_op(sc, rd, "library.finalize", {"state": state_b, "design": bump_d})
+                        if violations:
+                            break
+                        if "ok" in fb and fb["ok"]["finalized"]:
+                            state = state_b2
+                            # 此时再拿旧的 prev_r["ok"] 确认 new_pkg，重算因 V3 变为 valid=false，必报 IMPORT_PREVIEW_STALE！
+                            stale_r, _, _ = exec_op(
+                                sc, rd, "library.import",
+                                {"state": state, "package": new_pkg, "preview": copy.deepcopy(prev_r["ok"])},
+                                stale_reason="确认重算变为检查不通过",
+                            )
+                            if violations:
+                                break
+                            assert stale_r == {"error": "IMPORT_PREVIEW_STALE"}, stale_r
+                            continue
+
+                    imp_r, _, state = exec_op(
+                        sc, rd, "library.import",
+                        {"state": state, "package": new_pkg, "preview": copy.deepcopy(prev_r["ok"])},
+                    )
+                    if violations:
+                        break
+                    assert "ok" in imp_r, imp_r
+                    target_design = dname
+                else:
+                    if rng.random() < 0.45:
+                        exec_op(
+                            sc, rd, "library.import",
+                            {"state": state, "package": new_pkg, "preview": copy.deepcopy(prev_r["ok"])},
+                            stale_reason="preview非通过态或空对象",
+                        )
+                        if violations:
+                            break
+
+            # (D) 若本轮导入生成或更新了 target_design，一定概率紧接着执行定稿与级联并核对全部不变式 b..g5
+            if target_design is not None and rng.random() < 0.7:
+                fin_inp = {"state": copy.deepcopy(state), "design": target_design}
+                design_snapshot = copy.deepcopy(next(d for d in state["designs"] if d["name"] == target_design))
+                stats["finalize_calls"] += 1
+                prev_f, pb_f, pa_f = exec_op(sc, rd, "library.preview", fin_inp)
+                if violations:
+                    break
+                fin_f, fb_f, fa_f = exec_op(sc, rd, "library.finalize", fin_inp)
+                if violations:
+                    break
+                if prev_f != fin_f or pb_f != pa_f:
+                    violations.append(("f", sc, rd, "导入后预演与定稿不一致或预演改了状态", fin_inp, (prev_f, fin_f)))
+                    break
+                if "ok" in fin_f and fin_f["ok"]["finalized"]:
+                    stats["finalized_true"] += 1
+                    versions_out = fin_f["ok"]["versions"]
+                    cascade = fin_f["ok"]["cascade"]
+                    newly_ids = {v["identifier"] for v in versions_out}
+                    for code_b, err_msg in (
+                        ("b", check_invariant_b_acyclic(fa_f)),
+                        ("c", check_invariant_c_cascade(fa_f, cascade)),
+                        ("e", check_invariant_e_v6(fa_f)),
+                    ):
+                        if err_msg:
+                            violations.append((code_b, sc, rd, err_msg, fin_inp, fin_f))
+                            break
+                    if violations:
+                        break
+                    produced_ids = newly_ids | {c["identifier"] for c in cascade if c["result"] == "已升级"}
+                    blocked_ids = {c["identifier"] for c in cascade if c["result"] in BLOCKED_RESULTS}
+                    bad_d1 = sorted((produced_ids - blocked_ids) & lagging_types(fa_f))
+                    if bad_d1:
+                        violations.append(("d1", sc, rd, f"新出未受阻版本存在落后引用：{bad_d1}", fin_inp, fin_f))
+                        break
+                    err_g = check_invariants_g(fb_f, design_snapshot, fin_f, fa_f, newly_ids, blocked_ids)
+                    if err_g:
+                        violations.append((err_g[0], sc, rd, err_g[1], fin_inp, fin_f))
+                        break
+                    state = fa_f
+
+            # (E) 偶发构造含旧版外部引用的草稿（供测试 export 的 references 取最新定稿版本）
+            open_owners = {
+                t["identifier"]: d["name"]
+                for d in state["designs"] if d["status"] == "进行中"
+                for t in d.get("types", [])
+            }
+            multi_ver = [
+                ident for ident, e in latest_finalized_map(state).items()
+                if e["version"] >= 2
+            ]
+            free_t = [t for t in type_names if t not in open_owners and t not in latest_finalized_map(state)]
+            if multi_ver and free_t and rng.random() < 0.25:
+                old_dep = rng.choice(multi_ver)
+                d_old = f"旧版草稿_{sc}_{rd}"
+                _, _, state = exec_op(sc, rd, "library.create_design", {"state": state, "name": d_old})
+                if violations:
+                    break
+                # 若 old_dep@1 无参数则作字段，否则作表达式字面量
+                ver1_e = next(e for e in state["finalized"] if e["identifier"] == old_dep and e["version"] == 1)
+                if not ver1_e.get("params"):
+                    e_old = build_type_entry(free_t[0], "oldref", "def/core/text", [f"{old_dep}@1"])
+                else:
+                    e_old = build_type_entry(free_t[0], "oldref", "def/core/text", [], expr_lit=f"{old_dep}@1")
+                _, _, state = exec_op(
+                    sc, rd, "library.create_draft", {"state": state, "design": d_old, "entry": e_old}
+                )
+                if violations:
+                    break
+                # 导出这份写了 @1 的草稿，exec_op 内会自动独立核对 references 列出的是 old_dep 的最新版本！
+                _, _, _ = exec_op(sc, rd, "library.export", {"state": state, "design": d_old})
+                if violations:
+                    break
+
+        if not violations:
+            verify_a1_and_a3_on_state(sc, 99, state)
+
+    return stats, outcomes, stale_sub, a2_diffs, violations
+
+
 def main():
     ap = argparse.ArgumentParser(description="类型库定稿与级联随机推演核对工具")
     ap.add_argument("--seed", type=int, default=20261211)
@@ -943,6 +1686,10 @@ def main():
     ap.add_argument("--export-ops", metavar="FILE", help="导出全部九种类型库操作成功调用的回放文件（JSON Lines）")
     ap.add_argument("--export-cascade-failed", metavar="FILE",
                     help="导出结果含“检查不通过”的全部定稿与预演调用（JSON Lines）")
+    ap.add_argument("--io", action="store_true", help="运行导入导出（2.7）随机推演及 A1、A2、A3 往返核对")
+    ap.add_argument("--io-seed", type=int, default=20261214)
+    ap.add_argument("--io-scenarios", type=int, default=1000)
+    ap.add_argument("--export-io-ops", metavar="FILE", help="导出导入导出三项能力返回 ok 的回放文件（JSON Lines）")
     ap.add_argument("--check", metavar="FILE", help="用参考实现核对回放文件")
     args = ap.parse_args()
 
@@ -954,6 +1701,54 @@ def main():
             print(f"回放核对：{total} 条，不一致 {len(problems)} 条", file=sys.stderr)
             sys.exit(1)
         print(f"回放核对：{total} 条，与参考实现全部一致")
+        return
+
+    if args.io:
+        export_io = [] if args.export_io_ops else None
+        io_stats, outcomes, stale_sub, a2_diffs, violations = run_io_fuzz(
+            seed=args.io_seed, num_scenarios=args.io_scenarios, export_io_ops=export_io
+        )
+        print(
+            f"导入导出推演：种子 {args.io_seed}，场景 {io_stats['scenarios']} 个，总操作 {io_stats['ops']} 次，"
+            f"导入导出调用 {io_stats['io_ops']} 次，导入后定稿 {io_stats['finalize_calls']} 组（通过 {io_stats['finalized_true']}）"
+        )
+        print(
+            "结果统计：" + "，".join(
+                f"{k} {v}（" + "，".join(f"{sk} {sv}" for sk, sv in stale_sub.items()) + "）"
+                if k == "IMPORT_PREVIEW_STALE" else f"{k} {v}"
+                for k, v in outcomes.items()
+            )
+        )
+        print(
+            f"往返核对：A1 原位替换往返 {io_stats['a1_designs']} 个设计，A3 放弃后异名新建往返 {io_stats['a3_designs']} 个设计，"
+            f"A2 样例往返 {len(a2_diffs)} 份（samples.json、goal.json 仅 language_version 由 9.10 升为 9.15）"
+        )
+        if violations:
+            inv, sc, rd, msg, inp, res = violations[0]
+            print(f"违反不变式 {inv}（场景 #{sc} 第 {rd} 轮）：{msg}", file=sys.stderr)
+            print("复现输入：", json.dumps(inp, ensure_ascii=False, indent=2), file=sys.stderr)
+            if res is not None:
+                print("执行结果：", json.dumps(res, ensure_ascii=False, indent=2), file=sys.stderr)
+            sys.exit(1)
+        if export_io is not None:
+            with open(args.export_io_ops, "w", encoding="utf-8", newline="\n") as fh:
+                for rec in export_io:
+                    fh.write(json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n")
+            size = os.path.getsize(args.export_io_ops)
+            io_counts = OrderedDict((c, 0) for c in IO_REPLAY_CAPABILITIES)
+            for rec in export_io:
+                io_counts[rec["capability"]] += 1
+            print(
+                f"导出导入导出回放：{len(export_io)} 条，{size} 字节 -> {args.export_io_ops}；"
+                + "，".join(f"{c} {n}" for c, n in io_counts.items())
+            )
+            return
+        zero_out = [k for k, v in outcomes.items() if v == 0]
+        zero_stale = [k for k, v in stale_sub.items() if v == 0]
+        if zero_out or zero_stale or io_stats["a1_designs"] == 0 or io_stats["a3_designs"] == 0:
+            print(f"存在未覆盖的导入导出结果或往返：{zero_out + zero_stale}", file=sys.stderr)
+            sys.exit(1)
+        print("导入导出全部场景通过")
         return
 
     export_ops = [] if args.export_ops else None

@@ -52,7 +52,7 @@
 
 ## 三、能力与结果结构
 
-能力的名字由“层.能力”组成。层与验证台的层级对应：`lex` 是第 1 层“词法”（计划 1.1），`syntax` 是第 2 层“句法”（计划 1.4、1.9），`model` 和 `check` 属于第 3 层“定义与检查”，分别是定义读写（计划 1.3）和静态检查（计划 1.5–1.8）；`db` 和 `library` 属于第 4 层“类型库”，分别是定义存取（计划 2.2）和设计与版本管理（计划 2.3–2.5）。后续用例组新增的能力，在本节补充。
+能力的名字由“层.能力”组成。层与验证台的层级对应：`lex` 是第 1 层“词法”（计划 1.1），`syntax` 是第 2 层“句法”（计划 1.4、1.9），`model` 和 `check` 属于第 3 层“定义与检查”，分别是定义读写（计划 1.3）和静态检查（计划 1.5–1.8）；`db` 和 `library` 属于第 4 层“类型库”，分别是定义存取（计划 2.2）以及设计、版本与导入导出管理（计划 2.3–2.5、2.7）。后续用例组新增的能力，在本节补充。
 
 ### 1. 词法能力（计划 1.1）
 
@@ -219,9 +219,9 @@
 - **查找与可见性**：内置类型不带版本，在任何位置都能查到；已定稿版本必须写 `def/…@版本`，在任何设计内或设计外都能查到，标为不再推荐（`deprecated: true`）的版本照样查得到；草稿写不带版本的静态类型全名，**只在本设计内可见**——只有传入 `"design"` 且该进行中的设计内有这份草稿时才能查到，未传 `"design"`、传入别的设计名、或只有已定稿版本却没写 `@版本`，都返回 `TYPE_NOT_FOUND`。只有 `type_def`、没有任何版本或草稿行的全名（如仅因不带版本的引用而自动登记，或删除草稿、放弃设计后留下），不算已存在的类型，`db.lookup` 一律返回 `TYPE_NOT_FOUND`。
 - **错误码与检查先后**：与第 6 小节统一按“格式（`FORMAT_*`，含第 4 步 `identifier` 的 `TYPE_BUILTIN`）→ 设计与草稿状态（`DESIGN_*`、`DRAFT_*`、`TYPE_NOT_FOUND`、`TYPE_ALREADY_EXISTS`；`db.roundtrip` 无此步）→ 引用（`REFERENCE_UNRESOLVED`）→ 库表约束（`STORAGE_CONFLICT`）”的顺序检查，每一步对整个输入查完再进入下一步。`db.roundtrip` 的顶层输入同样按格式检查：顶层不是非空对象、`sample`/`package`/`text` 同时给出多于一个、`finalized` 不是非空数组或随内置包出现报 `FORMAT_STRUCTURE_INVALID`，含未知顶层键报 `FORMAT_KEY_UNKNOWN`。`REFERENCE_UNRESOLVED` 指库表外键存不下的引用：带版本的已定稿版本不存在、内置类型不存在、`ref_target` 在本类型内不存在（本类型没有这个参数或字段；目标字段在本类型内存在但排在后面、或指向本字段自己时照样存入并原样还原，由定稿时的 S9 检查）、表达式或传参句法树中的类型字面量（带版本的或内置的）不存在、`causes` 中的原因版本不存在，或 `finalized`（已定稿版本）中出现不带版本的静态类型引用；不带版本的静态类型一律放行（库中还没有 `type_def` 就登记一个，照样存入并原样还原，它是不是本设计的草稿只在定稿时由 V3 检查）**只适用于设计包中的草稿**。`STORAGE_CONFLICT` 指违反 `type-library.sql` 的唯一键、CHECK 约束，或写入的文字超过各 `VARCHAR(N)` 列的字符宽度：列表字段的 `list_spec` 不满足 `max_items >= min_items` 且 `max_items >= 1`（`chk_type_field_quantity`）；同一类型内参数的标识符或名称重复（`uk_type_param_identifier`、`uk_type_param_name`）；同一类型内字段的标识符或名称重复（`uk_type_field_identifier`、`uk_type_field_name`；参数与字段分属两张表，标识符相同照样存入，定稿时由 S20 检查）；同一字段重复传同一参数（`uk_type_field_arg_param`）；`finalized` 中同一 `(identifier, version)` 重复（`uk_type_version_no`）；以及设计、类型、参数、字段、传参、校验、类型字面量写入库表时文字超过对应列的字符宽度（包括 `type_field.type_path` 存放动态类型 `{…}` 去掉花括号后的路径超过 255，以及 `type_literal_ref.literal_text` 存放 `全名@版本号` 超过 255；检查先后不变，与其他库表约束同在最后一步。含四字节字符如表情符号时，H2 可能比 MySQL 先判超长，以 MySQL 和参考实现为准，用例只使用基本平面字符；`db.lookup` 预置数据超长时，与其他约束冲突一样报“输入本身不合法”）。`TYPE_INVALID` 指 `name` 不是合法的内置或静态类型名（含 `def/core/…@版本`、动态类型 `{…}` 或 `dyn/…`）。
 
-### 6. 版本（计划 2.3–2.5）
+### 6. 版本与导入导出（计划 2.3–2.5、2.7）
 
-本小节的用例按实现步骤分为三组，一个用例组只属于一步：计划 2.3 对应 `TC-V-DRAFT`（设计与草稿），2.4 对应 `TC-V-FINAL`（定稿与版本保留），2.5 对应 `TC-V-CASCADE`（级联升级与预演）。
+本小节的用例按实现步骤分为四组，一个用例组只属于一步：计划 2.3 对应 `TC-V-DRAFT`（设计与草稿），2.4 对应 `TC-V-FINAL`（定稿与版本保留），2.5 对应 `TC-V-CASCADE`（级联升级与预演），2.7 对应 `TC-V-IO`（导入与导出）。
 
 每个用例是“给定类型库的状态 `state` + 做一个操作 → 期望结果”，一个用例只测一件事。内置类型（`builtin.json`）总是预置在类型库中。
 
@@ -245,6 +245,9 @@
 | `library.preview`（预演） | `{"design": 设计名称}` | 与 `library.finalize` 完全相同（但不修改库状态） | `DESIGN_NOT_FOUND`、`DESIGN_NOT_OPEN`、`DESIGN_EMPTY`、`STORAGE_CONFLICT` |
 | `library.deprecate`（标为不再推荐） | `{"name": "def/…@版本"}` | `{"name": "def/…@版本", "deprecated": true}` | `TYPE_INVALID`、`TYPE_BUILTIN`、`NOT_FINALIZED`、`VERSION_NOT_FOUND` |
 | `library.delete_version`（删除版本） | `{"name": "def/…@版本"}` | —（已定稿版本一律不可删，V9） | `TYPE_INVALID`、`TYPE_BUILTIN`、`NOT_FINALIZED`、`VERSION_NOT_FOUND`、`VERSION_CANNOT_DELETE` |
+| `library.export`（导出设计包） | `{"design": 设计名称}` | `{"package": 规范设计包, "references": [外部类型最新定稿版本…]}` | `DESIGN_NOT_FOUND`、`DESIGN_NOT_OPEN`、`DESIGN_EMPTY` |
+| `library.import_preview`（导入预览） | `{"package": 设计包}` 或 `{"text": 包原文}` | 见下（不修改库状态） | `FORMAT_*`、`DESIGN_NAME_RESERVED`、`DESIGN_NOT_OPEN`、`DRAFT_ALREADY_EXISTS`、`REFERENCE_UNRESOLVED`、`STORAGE_CONFLICT` |
+| `library.import`（导入确认） | `{"package": 设计包, "preview": 预览结果}` 或 `{"text": 包原文, "preview": 预览结果}` | 与通过态 `library.import_preview` 相同（并提交落库） | `FORMAT_*`、`DESIGN_NAME_RESERVED`、`DESIGN_NOT_OPEN`、`DRAFT_ALREADY_EXISTS`、`REFERENCE_UNRESOLVED`、`STORAGE_CONFLICT`、`IMPORT_PREVIEW_STALE` |
 
 **定稿与预演的 `ok` 结果**：
 
@@ -259,6 +262,14 @@
     - 等待下层（3.2）：`{"identifier": 类型全名, "result": "等待"}`；
   - `"cascade_design": "级联：<触发的设计名称>"`：仅当 `cascade` 中至少有一项为 `"检查不通过"`（即实际新建了级联设计）时写出；没有草稿要放时不建级联设计，也不写该键。级联设计名由系统拼出，触发设计名超过 125 个字符时，一旦有级联检查不通过，`"级联：<触发的设计名称>"` 超过 `type_design.name` 的 128 字符上限，定稿（及预演）会报 `STORAGE_CONFLICT` 并整体回滚；嵌套的级联设计每层再多 3 个字符。同样，定稿 V2 锁定补上 `@版本` 或级联 3.4 替换版本号后若令校验原文（2000）或类型字面量（255）超过列宽，也报 `STORAGE_CONFLICT` 并整体回滚。
 
+**导入与导出的 `ok` 结果与检查先后**（详见 `docs/design/import-export.md`）：
+
+- **导出（`library.export`）**：目标须是进行中、至少含一份草稿的设计（含进行中的级联设计）。`package` 按交换格式第八节规范写法输出，`types` 按设计内草稿顺序（`package_seq`）排列，`language_version` 一律写当前版本（`"9.15"`）。`references` 扫描本设计全部草稿在 V2 范围（字段类型、参数类型、表达式校验中的类型字面量）直接引用的静态类型：凡本设计中没有它的草稿、且在类型库中已有定稿版本的，不论草稿写没写版本号、写的是旧版本还是最新版本，每个类型只列一条，一律取该类型的最新定稿版本，按 `identifier` 升序排列；每条结构为 `identifier`、`version` 加定义正文，不含 `upgrade_reason`、`causes`、`deprecated` 等审计字段；被引用的外部类型从未定稿时不列出。
+- **导入目标与替换语义**：由包内 `design.name` 决定——无同名设计则新建设计（名称以 `"级联："` 开头报 `DESIGN_NAME_RESERVED`）；有同名进行中设计（含级联设计）则原子替换其说明与草稿（删去缺席草稿及其级联原因；按规范写法比较更新或保留已有草稿并保留其原顺序与原级联原因；按包内顺序在保留草稿后追加新类型或基于最新定稿版本的类型草稿）；同名设计已定稿或已放弃报 `DESIGN_NOT_OPEN`；包内类型在其他进行中设计里已有草稿报 `DRAFT_ALREADY_EXISTS`。
+- **导入检查顺序与结果**：按“1. 请求外层格式（`FORMAT_*`：`import` 的 `preview` 只要求存在且是 JSON 对象，不单独规定或检查其内部结构与取值）→ 2. 包格式（`FORMAT_*`，导入 `"内置"` 包报 `FORMAT_UNSUPPORTED`）→ 3. 设计状态与跨设计草稿唯一性（`DESIGN_NAME_RESERVED`、`DESIGN_NOT_OPEN`、`DRAFT_ALREADY_EXISTS`）→ 4. 整包外键引用（`REFERENCE_UNRESOLVED`）与库表约束（`STORAGE_CONFLICT`）→ 5. 套用后定稿级静态检查（全部 S 组规则、V3、V6）”执行。前 4 步每层查完整个输入再进入下一层，只报第一处错误码；第 5 步在事务内套用后：
+  - 若静态检查有报错：回滚事务。`import_preview` 返回 `ok`：`{"valid": false, "errors": [{"rule": …, "at": …}, …]}`；`import` 回滚并报 `IMPORT_PREVIEW_STALE`。
+  - 若静态检查无报错：生成通过态预览摘要 `actual` = `{"valid": true, "design": 设计名, "design_action": "新建"|"替换", "description"?: 说明, "description_action": "不变"|"新增"|"更新"|"清除", "types": [...]}`（`types` 依次为保留草稿按原序 `"不变"`/`"修改"` → 新加入类型按包序 `"新增"` 或 `"基于已定稿"` 附 `"base_version"` → 删除草稿按原序 `"删除"`）。`import_preview` 无条件回滚并返回 `{"ok": actual}`；`import` 当且仅当 `actual.valid === true` 且 `actual` 与请求传入的 `preview` 按 JSON 严格相等时提交事务并返回 `{"ok": actual}`，其余情况一律回滚并报 `IMPORT_PREVIEW_STALE`。
+
 **错误码与草稿引用边界**：
 
 - 操作本身不允许的返回错误码：`DESIGN_NAME_RESERVED`（新建设计的名称以 `"级联："` 开头）、`DESIGN_NAME_EXISTS`（新建设计与库中进行中、已定稿或已放弃的设计重名）、`DESIGN_NOT_OPEN`（对已定稿或已放弃的设计增删改草稿、放弃或再次定稿）、`DESIGN_EMPTY`（设计内没有草稿时定稿或预演）、`DRAFT_ALREADY_EXISTS`（同一类型在本设计或别的设计已有草稿，V1）、`DRAFT_NOT_FOUND`（保存或删除不存在的草稿，含未建草稿直接改已定稿类型，V1）、`TYPE_ALREADY_EXISTS`（已有定稿版本的类型新建草稿时未以最新定稿版本为底稿而直接传 `entry`）、`TYPE_BUILTIN`（对 `def/core/…` 建草稿、保存草稿、删除草稿、标为不再推荐或删版本，V10）、`NOT_FINALIZED`（对不带版本号的静态类型名调标为不再推荐或删除版本）、`VERSION_CANNOT_DELETE`（删除已存在的定稿版本，V9）。`library.create_draft` 以“有没有已定稿版本”区分已有类型（传 `identifier`）和新类型（传 `entry`）；只有 `type_def`、没有任何版本或草稿行的全名不算已存在的类型，新类型建草稿时若已登记了 `type_def` 就直接复用。`create_draft`（`identifier` 分支）与 `delete_draft` 传入带版本号的静态类型名（如 `"def/a/item@1"`）、动态类型或不合法写法时报 `TYPE_INVALID`；`create_draft`（`entry` 分支）与 `save_draft` 的 `entry` 先过四步格式检查的第 1–3 步（结构与键），在第 4 步检查 `entry.identifier` 取值时若为 `def/core/…` 报 `TYPE_BUILTIN`，其余取值错误报 `FORMAT_VALUE_INVALID`。
@@ -268,7 +279,7 @@
 
 - 用例给的前置状态 `state` 本身不合规时（同一类型两份草稿、设计重名、已定稿或已放弃的设计含草稿、不是 `"级联："` 开头的设计带 `cascade_causes`、`cascade_causes` 指向不存在的版本或不是该设计的草稿、`state.finalized` 中已定稿类型之间成环或出现不带版本的静态类型引用或版本号不从 1 连续递增、条目违反上述库表约束），参考实现直接报“用例写法错误”，不作为期望结果；`casecheck.py` 照此核对。
 - `ok` 的结果按第二节规则做 JSON 精确比较（键、取值、数组顺序都一致）。
-- 测试代码（含 `casecheck.py --reference` 和实现阶段的测试运行器）同时核对执行后从类型库读出的状态：由执行前的状态和返回结果机械构造完整的期望后状态（全部已定稿版本、全部设计及其草稿和 `cascade_causes`），直接与执行后的状态整体比较；预演、报错、`"finalized": false` 的用例，执行前后状态完全相同。
+- 测试代码（含 `casecheck.py --reference` 和实现阶段的测试运行器）同时核对执行后从类型库读出的状态：由执行前的状态和返回结果机械构造完整的期望后状态（全部已定稿版本、全部设计及其草稿和 `cascade_causes`），直接与执行后的状态整体比较；导出、导入预览、预演、报错、`"finalized": false` 的用例，执行前后状态完全相同。
 - 比较状态时，两边的 `finalized` 都先按（类型全名，版本号）排序（定稿是把草稿原地改为定稿，新版本在库里的先后与追加到期望状态末尾的先后不同）；`designs` 按设计创建先后，设计内草稿按设计内顺序（保存草稿保持原位置，删除草稿留下的空缺不重排，新建草稿排在最后），`cascade_causes` 的值按原因记下的先后（预置时按下层类型全名字典序）。已放弃、已定稿的设计不应留有任何草稿。
 
 ## 四、覆盖矩阵
@@ -311,7 +322,7 @@
 python3 docs/tests/tools/casecheck.py server/src/test/resources/lang --coverage docs/tests/coverage.md --reference --samples docs/design/types
 ```
 
-最后一行应输出“全部通过”。加 `--reference` 时还会核对：交换格式样例中的每一个表达式、定义句、传参的值都能解析，并且往返不变；`TC-V-DRAFT`、`TC-V-FINAL`、`TC-V-CASCADE` 每个用例的前置状态本身合乎约定，执行后的类型库状态与返回结果一致（预演和未通过的用例状态不变）。改了用例之后，加 `--write` 重新生成 `coverage.md`。
+最后一行应输出“全部通过”。加 `--reference` 时还会核对：交换格式样例中的每一个表达式、定义句、传参的值都能解析，并且往返不变；`TC-V-DRAFT`、`TC-V-FINAL`、`TC-V-CASCADE`、`TC-V-IO` 每个用例的前置状态本身合乎约定，执行后的类型库状态与返回结果一致（只读导出、导入预览、预演和未通过的用例状态不变）。改了用例之后，加 `--write` 重新生成 `coverage.md`。
 
 类型库操作的随机回放（Java 逐条回放参考实现随机推演里全部九种类型库操作的成功调用，结果与操作后的库状态都要一致；回放文件固定种子，条数以文件为准）。生成与核对：
 
@@ -336,6 +347,20 @@ python3 docs/tests/tools/library_fuzz.py
 随机推演：种子 20261211，场景 3000 个，操作 101681 次，定稿与预演 12759 组（定稿通过 7350，未通过 5409）
 路径覆盖：因写了非最新版本被V3拒绝 850（其中直接写旧版本 661，写成后下层又出新版本 189），已有草稿 1928，等待 761，检查不通过 287，本设计刚定稿而跳过 1500，已升级且causes不止一条 1299，草稿删除或设计放弃时该类型正处于落后 352，以落后类型的最新版本为底稿新建草稿 355
 全部场景通过
+```
+
+导入导出的随机推演、往返核对（A1 原位替换往返、A2 真实样例 `samples.json` 与 `goal.json` 往返、A3 放弃后异名新建往返）及导入导出回放文件（第 2.7 步起加入 `LibraryReplayTest`）：
+
+```
+python3 docs/tests/tools/library_fuzz.py --io
+python3 docs/tests/tools/library_fuzz.py --io --io-scenarios 35 --export-io-ops server/src/test/resources/lang/library-io-replay.jsonl
+python3 docs/tests/tools/library_fuzz.py --check server/src/test/resources/lang/library-io-replay.jsonl
+```
+
+外部模型协作说明文字（`docs/design/types/ai-instructions.txt`）与规范及交换格式源文件的原文摘录逐字核对（规范或交换格式改版后把 `--check` 换成 `--write` 重新生成）：
+
+```
+python3 docs/design/types/tools/ai_instructions.py docs/meta-logic-v9.15.md docs/design/exchange-format.md --check docs/design/types/ai-instructions.txt
 ```
 
 全仓库合法格式类型包存储往返预期清单核对（对照 `reference_db.py` 核对三份样例、`TC-MODEL` 读入成功包及四个静态检查用例组的设计包与 `finalized`）：

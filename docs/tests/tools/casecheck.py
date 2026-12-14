@@ -58,6 +58,11 @@ CAPABILITIES = {
     "library.deprecate": {"TYPE_INVALID", "TYPE_BUILTIN", "NOT_FINALIZED", "VERSION_NOT_FOUND"},
     "library.delete_version": {"TYPE_INVALID", "TYPE_BUILTIN", "NOT_FINALIZED", "VERSION_NOT_FOUND",
                                "VERSION_CANNOT_DELETE"},
+    "library.export": {"DESIGN_NOT_FOUND", "DESIGN_NOT_OPEN", "DESIGN_EMPTY"},
+    "library.import_preview": FORMAT_ERRORS | {"DESIGN_NAME_RESERVED", "DESIGN_NOT_OPEN", "DRAFT_ALREADY_EXISTS",
+                                               "REFERENCE_UNRESOLVED", "STORAGE_CONFLICT"},
+    "library.import": FORMAT_ERRORS | {"DESIGN_NAME_RESERVED", "DESIGN_NOT_OPEN", "DRAFT_ALREADY_EXISTS",
+                                       "REFERENCE_UNRESOLVED", "STORAGE_CONFLICT", "IMPORT_PREVIEW_STALE"},
 }
 RULES = {"S1", "S3", "S5", "S6", "S7", "S8", "S9", "S10", "S11", "S12", "S15", "S16", "S19", "S20", "V3", "V6"}
 TOP_KEYS = ["format", "group", "title", "spec_version", "matrix", "cases"]
@@ -136,6 +141,18 @@ def check_group(g):
                 for item in okv.get("cascade", []):
                     if item.get("result") == "检查不通过":
                         _check_error_list(cid, item.get("errors"))
+        elif cap == "library.import_preview" and "ok" in exp:
+            okv = exp["ok"]
+            if okv.get("valid") is False:
+                if list(okv.keys()) != ["valid", "errors"]:
+                    report(cid, f"import_preview 未通过时 ok 的键须为 ['valid', 'errors']：{list(okv.keys())}")
+                else:
+                    _check_error_list(cid, okv.get("errors"))
+            elif okv.get("valid") is not True:
+                report(cid, f"import_preview 的 valid 必须是布尔值：{okv}")
+        elif cap == "library.import" and "ok" in exp:
+            if exp["ok"].get("valid") is not True:
+                report(cid, f"library.import 的 ok 结果 valid 必须为 true：{exp['ok']}")
         if not case.get("covers"):
             report(cid, "没有写覆盖哪个格子")
         for cov in case.get("covers", []):
