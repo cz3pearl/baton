@@ -3,6 +3,10 @@ package me.mzj.baton.web;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.BrowserType;
@@ -13,8 +17,17 @@ import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.PlaywrightException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DatabaseMetaData;
+import java.sql.Statement;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -25,9 +38,13 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.sql.DataSource;
 import me.mzj.baton.lang.cases.CaseFileReader;
 import me.mzj.baton.lang.cases.CaseGroupFile;
 import me.mzj.baton.lang.cases.DefaultCapabilities;
+import me.mzj.baton.lang.db.JdbcTypeCatalog;
+import me.mzj.baton.lang.db.TypeLibraryTestCleaner;
+import me.mzj.baton.lang.model.BuiltinTypes;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
@@ -37,16 +54,25 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 
 @Tag("ui-smoke")
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(
+        webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = {
+                "spring.datasource.url=jdbc:h2:mem:baton_ui_smoke;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1"
+        }
+)
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class ConsoleSmokeTest {
 
     private static final Logger log = LoggerFactory.getLogger(ConsoleSmokeTest.class);
     private static final DateTimeFormatter TS_FMT = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS");
+    private static final String ISOLATED_SMOKE_DB = "baton_ui_smoke";
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final JsonNodeFactory NF = JsonNodeFactory.instance;
 
     private static Playwright playwright;
     private static Browser browser;
@@ -54,6 +80,9 @@ class ConsoleSmokeTest {
 
     @LocalServerPort
     private int port;
+
+    @Autowired
+    private DataSource dataSource;
 
     @BeforeAll
     static void startPlaywrightBrowser() throws Exception {
@@ -616,6 +645,428 @@ class ConsoleSmokeTest {
         }
     }
 
+    @Test
+    @Order(6)
+    void typeLibraryReadOnlyTabCoversAllDocumentedBlocksG1ToG5() throws Exception {
+        verifyIsolatedH2SmokeGuard();
+        String baseUrl = "http://127.0.0.1:" + port;
+        HttpClient http = HttpClient.newHttpClient();
+
+        try {
+            // 1. 经 HTTP 接口导入并定稿两份样例文件（samples.json、goal.json）
+            Path samplesDir = findRepoRoot().resolve("docs/design/types");
+            importAndFinalizeDesignFileViaHttp(http, baseUrl, samplesDir.resolve("samples.json"));
+            importAndFinalizeDesignFileViaHttp(http, baseUrl, samplesDir.resolve("goal.json"));
+
+            // 2. 构造级联升版（def/sample/basic/person -> @2，触发 def/sample/list/team 自动级联到 @2）
+            httpPostJson200(http, baseUrl, "/api/type-library/designs", "{\"name\":\"人升二版\"}");
+            JsonNode personDraftRes = httpPostJson200(http, baseUrl, "/api/type-library/drafts",
+                    "{\"design\":\"人升二版\",\"identifier\":\"def/sample/basic/person\"}");
+            ObjectNode personEntry = ((ObjectNode) personDraftRes.get("entry")).deepCopy();
+            personEntry.put("description", "一个人的基本信息（第二版扩展）。");
+            ObjectNode savePersonReq = NF.objectNode();
+            savePersonReq.put("design", "人升二版");
+            savePersonReq.set("entry", personEntry);
+            httpPutJson200(http, baseUrl, "/api/type-library/drafts", JSON.writeValueAsString(savePersonReq));
+            JsonNode personFinRes = httpPostJson200(http, baseUrl, "/api/type-library/designs/finalize",
+                    "{\"design\":\"人升二版\"}");
+            assertThat(personFinRes.path("finalized").asBoolean()).isTrue();
+
+            // 3. 构造落后态与不再推荐：先用暂挂草稿挡住 def/goal/effect，升版 def/goal/indicator 到 @2 并标不再推荐，再放弃暂挂设计
+            httpPostJson200(http, baseUrl, "/api/type-library/designs", "{\"name\":\"暂挂挡级联\"}");
+            httpPostJson200(http, baseUrl, "/api/type-library/drafts",
+                    "{\"design\":\"暂挂挡级联\",\"identifier\":\"def/goal/effect\"}");
+
+            httpPostJson200(http, baseUrl, "/api/type-library/designs", "{\"name\":\"指标升二版\"}");
+            JsonNode indDraftRes = httpPostJson200(http, baseUrl, "/api/type-library/drafts",
+                    "{\"design\":\"指标升二版\",\"identifier\":\"def/goal/indicator\"}");
+            ObjectNode indEntry = ((ObjectNode) indDraftRes.get("entry")).deepCopy();
+            indEntry.put("description", "指标第二版描述");
+            ObjectNode saveIndReq = NF.objectNode();
+            saveIndReq.put("design", "指标升二版");
+            saveIndReq.set("entry", indEntry);
+            httpPutJson200(http, baseUrl, "/api/type-library/drafts", JSON.writeValueAsString(saveIndReq));
+            JsonNode indFinRes = httpPostJson200(http, baseUrl, "/api/type-library/designs/finalize",
+                    "{\"design\":\"指标升二版\"}");
+            assertThat(indFinRes.path("finalized").asBoolean()).isTrue();
+
+            httpPostJson200(http, baseUrl, "/api/type-library/versions/deprecate",
+                    "{\"name\":\"def/goal/indicator@2\"}");
+            httpPostJson200(http, baseUrl, "/api/type-library/designs/abandon",
+                    "{\"design\":\"暂挂挡级联\"}");
+
+            // 固定 def/goal/indicator@1 的库内定稿时间以便核对 B2/B9 原样显示不做时区换算
+            try (Connection conn = dataSource.getConnection();
+                 Statement stmt = conn.createStatement()) {
+                stmt.executeUpdate("UPDATE type_version SET finalized_at = '2026-05-06 07:08:09' "
+                        + "WHERE version_no = 1 AND type_id = ("
+                        + "SELECT id FROM type_def WHERE full_name = 'def/goal/indicator')");
+            }
+
+            // 4. 构造含检查问题的进行中设计“二期草稿验证”（effect 草稿 1 处 V3 + draft_probe 纯草稿 2 处问题，共 3 处）
+            //    以及一个 0 问题的进行中设计“通过草稿设计”
+            httpPostJson200(http, baseUrl, "/api/type-library/designs", "{\"name\":\"二期草稿验证\"}");
+            httpPostJson200(http, baseUrl, "/api/type-library/drafts",
+                    "{\"design\":\"二期草稿验证\",\"identifier\":\"def/goal/effect\"}");
+            String probeDraftReq = """
+                    {
+                      "design": "二期草稿验证",
+                      "entry": {
+                        "identifier": "def/goal/draft_probe",
+                        "name": "草稿探针",
+                        "description": "专属探针检索词",
+                        "sentence": "{eff}。",
+                        "fields": [
+                          {
+                            "identifier": "eff",
+                            "name": "关联作用",
+                            "quantity": "必填",
+                            "type": "def/goal/effect"
+                          },
+                          {
+                            "identifier": "num_err",
+                            "name": "漏写槽位且类型不匹配",
+                            "quantity": "必填",
+                            "type": "def/core/number",
+                            "description": "数值字段",
+                            "field_checks": [
+                              { "scope": "本身", "form": "表达式", "content": "{num_err} 等于 \\"文本\\"" }
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                    """;
+            httpPostJson200(http, baseUrl, "/api/type-library/drafts", probeDraftReq);
+
+            httpPostJson200(http, baseUrl, "/api/type-library/designs", "{\"name\":\"通过草稿设计\"}");
+            String cleanDraftReq = """
+                    {
+                      "design": "通过草稿设计",
+                      "entry": {
+                        "identifier": "def/goal/clean_note",
+                        "name": "无错草稿便签",
+                        "description": "静态检查通过的草稿",
+                        "sentence": "便签：{body}。",
+                        "fields": [
+                          {
+                            "identifier": "body",
+                            "name": "正文",
+                            "quantity": "必填",
+                            "type": "def/core/text",
+                            "description": "便签正文"
+                          }
+                        ]
+                      }
+                    }
+                    """;
+            httpPostJson200(http, baseUrl, "/api/type-library/drafts", cleanDraftReq);
+
+            // 先直接取接口原始 JSON，后面逐区块核对页面显示内容严格来自 type-library-pages.md 写明的接口字段
+            JsonNode apiTypes = httpGetJson200(http, baseUrl, "/api/type-library/types");
+            JsonNode apiEffectV1 = httpGetJson200(http, baseUrl,
+                    "/api/type-library/types/detail?name=" + urlEnc("def/goal/effect@1"));
+            JsonNode apiEffectDraft = httpGetJson200(http, baseUrl,
+                    "/api/type-library/types/detail?name=" + urlEnc("def/goal/effect") + "&view=draft");
+            JsonNode apiCleanDraft = httpGetJson200(http, baseUrl,
+                    "/api/type-library/types/detail?name=" + urlEnc("def/goal/clean_note"));
+            JsonNode apiIndicatorVersions = httpGetJson200(http, baseUrl,
+                    "/api/type-library/versions?identifier=" + urlEnc("def/goal/indicator"));
+            JsonNode apiTeamVersions = httpGetJson200(http, baseUrl,
+                    "/api/type-library/versions?identifier=" + urlEnc("def/sample/list/team"));
+
+            try (BrowserContext context = browser.newContext();
+                 Page page = context.newPage()) {
+                SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+                try {
+                    tracker.setContext("初始加载", "document");
+                    page.navigate(baseUrl + "/index.html");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
+
+                    // ==================== B1 类型总表与筛选栏（G1） ====================
+                    tracker.setContext("顶部导航", "button.tab-btn[data-tab='type-library'] (类型库)");
+                    clickAndRequireReaction(page, tracker, page.locator("header .tab-nav button[data-tab='type-library']"));
+                    assertThat(page.locator("#tab-type-library").isVisible()).isTrue();
+                    assertThat(page.locator("#tl-list-panel").isVisible()).isTrue();
+
+                    int totalTypesCount = apiTypes.path("types").size();
+                    assertThat(page.locator("#tl-list-count").innerText())
+                            .contains("显示 " + totalTypesCount + " / " + totalTypesCount + " 个类型");
+
+                    // 核对 B1 行字段：def/goal/effect（已定稿 @1、草稿 二期草稿验证、落后）、def/goal/indicator（@2、不再推荐）、def/goal/draft_probe（只有草稿）
+                    String effectRowText = page.locator("#tl-types-tbody tr[data-key='def/goal/effect']").innerText();
+                    assertThat(effectRowText)
+                            .contains("def/goal/effect")
+                            .contains("作用")
+                            .contains("已定稿")
+                            .contains("@1")
+                            .contains("草稿")
+                            .contains("二期草稿验证")
+                            .contains("落后");
+
+                    String indicatorRowText = page.locator("#tl-types-tbody tr[data-key='def/goal/indicator']").innerText();
+                    assertThat(indicatorRowText)
+                            .contains("def/goal/indicator")
+                            .contains("指标")
+                            .contains("@2")
+                            .contains("不再推荐")
+                            .contains("最新");
+
+                    String probeRowText = page.locator("#tl-types-tbody tr[data-key='def/goal/draft_probe']").innerText();
+                    assertThat(probeRowText)
+                            .contains("def/goal/draft_probe")
+                            .contains("草稿探针")
+                            .contains("只有草稿")
+                            .contains("二期草稿验证");
+
+                    // 核对 B1 前端筛选：按类别“只有草稿”筛选 + 按描述关键词筛选 + 重置筛选
+                    page.locator("#tl-filter-category").selectOption("只有草稿");
+                    assertThat(page.locator("#tl-types-tbody tr").count()).isEqualTo(2);
+                    page.locator("#tl-filter-keyword").fill("专属探针检索词");
+                    assertThat(page.locator("#tl-types-tbody tr").count()).isEqualTo(1);
+                    assertThat(page.locator("#tl-types-tbody").innerText()).contains("def/goal/draft_probe");
+                    assertThat(page.locator("#btn-tl-filter-reset").isDisabled()).isFalse();
+                    clickAndRequireReaction(page, tracker, page.locator("#btn-tl-filter-reset"));
+                    assertThat(page.locator("#tl-list-count").innerText())
+                            .contains("显示 " + totalTypesCount + " / " + totalTypesCount + " 个类型");
+
+                    // ==================== B2 详情顶栏与版本/草稿切换器 + B4/B5/B6/B7/B8（G1、G2、G3、G5） ====================
+                    tracker.setContext("类型库 / 总表", "tr[data-key='def/goal/effect']");
+                    clickAndRequireReaction(page, tracker, page.locator("#tl-types-tbody tr[data-key='def/goal/effect']"));
+                    assertThat(page.locator("#tl-detail-panel").isVisible()).isTrue();
+                    assertThat(page.locator("#tl-detail-name").innerText().trim())
+                            .isEqualTo(apiEffectV1.path("definition").path("name").asText());
+                    assertThat(page.locator("#tl-detail-id").innerText().trim())
+                            .isEqualTo(apiEffectV1.path("identifier").asText());
+                    assertThat(page.locator("#tl-detail-meta").innerText())
+                            .contains("已定稿")
+                            .contains("当前查看 @1")
+                            .contains("升级原因：" + apiEffectV1.path("selected").path("upgrade_reason").asText())
+                            .contains("落后");
+                    // 已定稿视图下 B3 检查结果必须隐藏
+                    assertThat(page.locator("#tl-section-check").isVisible()).isFalse();
+
+                    // B4 定义句：按字段名显示 + 原文
+                    assertThat(page.locator("#tl-section-sentence").isVisible()).isTrue();
+                    assertThat(page.locator("#tl-sentence-display").innerText().trim())
+                            .isEqualTo(apiEffectV1.path("sentence_display").asText());
+                    assertThat(page.locator("#tl-sentence-raw").innerText().trim())
+                            .isEqualTo(apiEffectV1.path("definition").path("sentence").asText());
+
+                    // B5 依据参数：$beneficiaries、$observables
+                    assertThat(page.locator("#tl-section-params").isVisible()).isTrue();
+                    String paramsText = page.locator("#tl-params-tbody").innerText();
+                    assertThat(paramsText)
+                            .contains("受益者")
+                            .contains("$beneficiaries")
+                            .contains("观察项")
+                            .contains("$observables")
+                            .contains("def/core/text");
+
+                    // B6 字段：列表规格、引用目标、传参、动态类型、描述、字段校验
+                    assertThat(page.locator("#tl-section-fields").isVisible()).isTrue();
+                    String fieldsText = page.locator("#tl-fields-tbody").innerText();
+                    assertThat(fieldsText)
+                            .contains("列表（至少 1 项，不限最多）")
+                            .contains("引用 {$beneficiaries}")
+                            .contains("def/goal/indicator@1")
+                            .contains("observables = {$observables}")
+                            .contains("{indicator.value_form}")
+                            .contains("观察对象现在的取值，只写事实")
+                            .contains("字段校验1 · 本身 · 表达式")
+                            .contains("{expected.base} 等于 {indicator.value_form.base}");
+
+                    // B7 类型校验：类型校验1、表达式、{current} 不属于 {expected}
+                    assertThat(page.locator("#tl-section-type-checks").isVisible()).isTrue();
+                    String typeChecksText = page.locator("#tl-type-checks-tbody").innerText();
+                    assertThat(typeChecksText)
+                            .contains("类型校验1")
+                            .contains("表达式")
+                            .contains(apiEffectV1.path("definition").path("type_checks").get(0).path("content").asText());
+
+                    // B8 依赖与被依赖：左栏依赖 def/goal/indicator@1 标落后（最新 @2）；右栏已定稿被依赖 def/goal/scenario_effect@1 + 草稿被依赖 def/goal/draft_probe
+                    assertThat(page.locator("#tl-section-relations").isVisible()).isTrue();
+                    assertThat(page.locator("#tl-dependencies-box").innerText())
+                            .contains("def/goal/indicator@1")
+                            .contains("指标")
+                            .contains("落后（最新 @2）");
+                    assertThat(page.locator("#tl-dependents-finalized-box").innerText())
+                            .contains("def/goal/scenario_effect@1")
+                            .contains("场景作用")
+                            .contains("引用本类型 @1");
+                    assertThat(page.locator("#tl-dependents-drafts-box").innerText())
+                            .contains("def/goal/draft_probe")
+                            .contains("草稿探针")
+                            .contains("所在设计：二期草稿验证");
+
+                    // ==================== B3 草稿静态检查结果（切换下拉框到草稿，G4） ====================
+                    page.locator("#tl-detail-target-select").selectOption("draft");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
+
+                    assertThat(page.locator("#tl-section-check").isVisible()).isTrue();
+                    int expectedOwnErrs = apiEffectDraft.path("check_result").path("errors").size();
+                    int expectedOtherErrs = apiEffectDraft.path("check_result").path("other_draft_error_count").asInt();
+                    assertThat(expectedOwnErrs).isEqualTo(1);
+                    assertThat(expectedOtherErrs).isEqualTo(4);
+                    assertThat(page.locator("#tl-check-headline").innerText().trim())
+                            .isEqualTo("静态检查：有 " + (expectedOwnErrs + expectedOtherErrs) + " 处问题");
+                    assertThat(page.locator("#tl-check-storage-note").innerText().trim())
+                            .isEqualTo("不含定稿时才会发现的存储问题（如文字超过列宽）");
+                    assertThat(page.locator("#tl-check-breakdown").innerText())
+                            .contains("本草稿 " + expectedOwnErrs + " 处问题")
+                            .contains("同一设计内其他草稿 " + expectedOtherErrs + " 处问题");
+                    assertThat(page.locator("#tl-check-errors-list").innerText())
+                            .contains(apiEffectDraft.path("check_result").path("errors").get(0).path("rule").asText())
+                            .contains(apiEffectDraft.path("check_result").path("errors").get(0).path("at").asText());
+
+                    // ==================== B8 点击跳转 & B9 版本历史（G3、G5） ====================
+                    // 1) 从被依赖（草稿）点击 def/goal/draft_probe 跳到纯草稿详情，验证 B9 显示“尚无已定稿版本”
+                    Locator probeJumpBtn = page.locator("#tl-dependents-drafts-box button[data-tl-name='def/goal/draft_probe']");
+                    clickAndRequireReaction(page, tracker, probeJumpBtn);
+                    assertThat(page.locator("#tl-detail-id").innerText().trim()).isEqualTo("def/goal/draft_probe");
+                    assertThat(page.locator("#tl-versions-container").innerText()).contains("尚无已定稿版本");
+
+                    // 2) 从直接依赖点击 def/goal/effect 回到 effect 草稿，再点依赖 def/goal/indicator@1 跳到 indicator@1
+                    clickAndRequireReaction(page, tracker,
+                            page.locator("#tl-dependencies-box button[data-tl-name='def/goal/effect']"));
+                    clickAndRequireReaction(page, tracker,
+                            page.locator("#tl-dependencies-box button[data-tl-name='def/goal/indicator@1']"));
+                    assertThat(page.locator("#tl-detail-id").innerText().trim()).isEqualTo("def/goal/indicator");
+                    assertThat(page.locator("#tl-detail-meta").innerText()).contains("当前查看 @1");
+
+                    // 核对 indicator 的 B9 版本历史：@2（不再推荐）与 @1（原样定稿时间 2026-05-06 07:08:09），并点击“查看 @2”切换版本
+                    String indVerTableText = page.locator("#tl-versions-tbody").innerText();
+                    String expectedV1Time = apiIndicatorVersions.path("versions").get(0).path("finalized_at").asText()
+                            .replace("T", " ");
+                    assertThat(expectedV1Time).isEqualTo("2026-05-06 07:08:09");
+                    assertThat(indVerTableText)
+                            .contains("@2")
+                            .contains("不再推荐")
+                            .contains("@1")
+                            .contains(expectedV1Time);
+                    clickAndRequireReaction(page, tracker,
+                            page.locator("#tl-versions-tbody button[data-tl-name='def/goal/indicator@2']"));
+                    assertThat(page.locator("#tl-detail-meta").innerText())
+                            .contains("当前查看 @2")
+                            .contains("不再推荐");
+
+                    // 3) 返回总表，打开级联升版过的 def/sample/list/team 验证 B9 级联原因列，以及无错草稿 def/goal/clean_note 验证“静态检查：通过”，以及内置值类型 def/core/text
+                    clickAndRequireReaction(page, tracker, page.locator("#btn-tl-back"));
+                    clickAndRequireReaction(page, tracker,
+                            page.locator("#tl-types-tbody tr[data-key='def/sample/list/team']"));
+                    String teamVerText = page.locator("#tl-versions-tbody").innerText();
+                    assertThat(teamVerText)
+                            .contains("级联")
+                            .contains(apiTeamVersions.path("versions").get(1).path("causes").get(0).asText());
+
+                    clickAndRequireReaction(page, tracker, page.locator("#btn-tl-back"));
+                    clickAndRequireReaction(page, tracker,
+                            page.locator("#tl-types-tbody tr[data-key='def/goal/clean_note']"));
+                    assertThat(apiCleanDraft.path("check_result").path("passed").asBoolean()).isTrue();
+                    assertThat(page.locator("#tl-check-headline").innerText().trim())
+                            .isEqualTo("静态检查：通过");
+                    assertThat(page.locator("#tl-check-storage-note").innerText().trim())
+                            .isEqualTo("不含定稿时才会发现的存储问题（如文字超过列宽）");
+
+                    clickAndRequireReaction(page, tracker, page.locator("#btn-tl-back"));
+                    clickAndRequireReaction(page, tracker,
+                            page.locator("#tl-types-tbody tr[data-key='def/core/text']"));
+                    assertThat(page.locator("#tl-builtin-value-note").isVisible()).isTrue();
+                    assertThat(page.locator("#tl-section-sentence").isVisible()).isFalse();
+                    assertThat(page.locator("#tl-section-versions").isVisible()).isFalse();
+
+                    tracker.assertHealthy();
+                } catch (Throwable t) {
+                    throw failWithScreenshot(page, tracker, "type-library-readonly-flow", t);
+                }
+            }
+        } finally {
+            resetTypeTablesToBuiltinsOnly();
+        }
+    }
+
+    private void verifyIsolatedH2SmokeGuard() throws Exception {
+        try (Connection conn = dataSource.getConnection()) {
+            DatabaseMetaData meta = conn.getMetaData();
+            assertThat(meta.getDatabaseProductName()).isEqualToIgnoringCase("H2");
+            assertThat(meta.getURL()).startsWith("jdbc:h2:mem:").contains(ISOLATED_SMOKE_DB);
+        }
+    }
+
+    private void resetTypeTablesToBuiltinsOnly() throws Exception {
+        verifyIsolatedH2SmokeGuard();
+        try (Connection conn = dataSource.getConnection()) {
+            TypeLibraryTestCleaner.clearAllTypeTables(conn);
+        }
+        new JdbcTypeCatalog(dataSource).storeBuiltinPackage(BuiltinTypes.packageDef());
+    }
+
+    private static void importAndFinalizeDesignFileViaHttp(HttpClient http, String baseUrl, Path jsonFile)
+            throws Exception {
+        String rawText = Files.readString(jsonFile, StandardCharsets.UTF_8);
+        ObjectNode prevReq = NF.objectNode();
+        prevReq.put("text", rawText);
+        JsonNode preview = httpPostJson200(http, baseUrl, "/api/type-library/designs/import/preview",
+                JSON.writeValueAsString(prevReq));
+        assertThat(preview.path("valid").asBoolean()).isTrue();
+
+        ObjectNode confirmReq = NF.objectNode();
+        confirmReq.put("text", rawText);
+        confirmReq.set("preview", preview);
+        httpPostJson200(http, baseUrl, "/api/type-library/designs/import",
+                JSON.writeValueAsString(confirmReq));
+
+        ObjectNode finReq = NF.objectNode();
+        finReq.put("design", preview.path("design").asText());
+        JsonNode finRes = httpPostJson200(http, baseUrl, "/api/type-library/designs/finalize",
+                JSON.writeValueAsString(finReq));
+        assertThat(finRes.path("finalized").asBoolean()).isTrue();
+    }
+
+    private static JsonNode httpGetJson200(HttpClient http, String baseUrl, String pathAndQuery) throws Exception {
+        HttpRequest req = HttpRequest.newBuilder(URI.create(baseUrl + pathAndQuery)).GET().build();
+        HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        assertThat(resp.statusCode()).as("GET " + pathAndQuery).isEqualTo(200);
+        return JSON.readTree(resp.body());
+    }
+
+    private static JsonNode httpPostJson200(HttpClient http, String baseUrl, String path, String body) throws Exception {
+        HttpRequest req = HttpRequest.newBuilder(URI.create(baseUrl + path))
+                .header("Content-Type", "application/json;charset=UTF-8")
+                .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
+                .build();
+        HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        assertThat(resp.statusCode()).as("POST " + path + " -> " + resp.body()).isEqualTo(200);
+        return JSON.readTree(resp.body());
+    }
+
+    private static JsonNode httpPutJson200(HttpClient http, String baseUrl, String path, String body) throws Exception {
+        HttpRequest req = HttpRequest.newBuilder(URI.create(baseUrl + path))
+                .header("Content-Type", "application/json;charset=UTF-8")
+                .PUT(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
+                .build();
+        HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        assertThat(resp.statusCode()).as("PUT " + path + " -> " + resp.body()).isEqualTo(200);
+        return JSON.readTree(resp.body());
+    }
+
+    private static String urlEnc(String s) {
+        return URLEncoder.encode(s, StandardCharsets.UTF_8);
+    }
+
+    private static Path findRepoRoot() {
+        Path cur = Path.of("").toAbsolutePath();
+        while (cur != null) {
+            if (Files.isRegularFile(cur.resolve("docs/design/types/samples.json"))) {
+                return cur;
+            }
+            cur = cur.getParent();
+        }
+        throw new IllegalStateException("未找到仓库根目录");
+    }
+
     private static int countRegisteredCasesFromFiles() throws IOException {
         int total = 0;
         for (String group : DefaultCapabilities.registry().registeredCaseGroups()) {
@@ -1076,7 +1527,8 @@ class ConsoleSmokeTest {
                   });
                   document.querySelectorAll(
                     '.tab-pane, .subtab-pane, #concept-subtab-list, #concept-subtab-tree, ' +
-                    '#concept-list-panel, #concept-detail-panel, #global-alert, #call-result-box'
+                    '#concept-list-panel, #concept-detail-panel, #tl-list-panel, #tl-detail-panel, ' +
+                    '#tl-section-check, #global-alert, #call-result-box'
                   ).forEach(el => {
                     parts.push('vis:' + (el.id || el.className) + '=' + !el.classList.contains('hidden'));
                   });

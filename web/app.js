@@ -143,6 +143,8 @@
   function switchTab(tabName, subtabName) {
     if (tabName === "ai-models" || tabName === "models") {
       activeTab = "ai-models";
+    } else if (tabName === "type-library") {
+      activeTab = "type-library";
     } else if (tabName === "concepts") {
       activeTab = "concepts";
     } else if (tabName === "workbench") {
@@ -155,6 +157,10 @@
       btn.classList.toggle("active", btn.getAttribute("data-tab") === activeTab);
     });
     document.getElementById("tab-requirements").classList.toggle("hidden", activeTab !== "requirements");
+    const typeLibTabEl = document.getElementById("tab-type-library");
+    if (typeLibTabEl) {
+      typeLibTabEl.classList.toggle("hidden", activeTab !== "type-library");
+    }
     const conceptsTabEl = document.getElementById("tab-concepts");
     if (conceptsTabEl) {
       conceptsTabEl.classList.toggle("hidden", activeTab !== "concepts");
@@ -167,6 +173,11 @@
 
     if (activeTab === "ai-models") {
       switchAiSubtab(subtabName || activeAiSubtab, true);
+    } else if (activeTab === "type-library") {
+      window.location.hash = "type-library";
+      if (window.BatonTypeLibrary && typeof window.BatonTypeLibrary.activate === "function") {
+        window.BatonTypeLibrary.activate();
+      }
     } else if (activeTab === "concepts") {
       if (window.BatonConcepts && typeof window.BatonConcepts.activate === "function") {
         window.BatonConcepts.activate(subtabName);
@@ -244,6 +255,9 @@
     showAlert("");
     try {
       const tasks = [loadRequirements(false), loadModels()];
+      if (activeTab === "type-library" && window.BatonTypeLibrary && typeof window.BatonTypeLibrary.refresh === "function") {
+        tasks.push(window.BatonTypeLibrary.refresh());
+      }
       if (activeTab === "concepts" && window.BatonConcepts && typeof window.BatonConcepts.refresh === "function") {
         tasks.push(window.BatonConcepts.refresh());
       }
@@ -946,6 +960,8 @@
     switchTab("ai-models", "providers");
   } else if (initialHash.startsWith("ai-models/")) {
     switchTab("ai-models", initialHash.slice("ai-models/".length));
+  } else if (initialHash === "type-library" || initialHash.startsWith("type-library/")) {
+    switchTab("type-library");
   } else if (initialHash === "concepts") {
     switchTab("concepts", "list");
   } else if (initialHash.startsWith("concepts/")) {

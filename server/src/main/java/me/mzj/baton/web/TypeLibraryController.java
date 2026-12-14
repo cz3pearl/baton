@@ -41,6 +41,19 @@ public class TypeLibraryController {
 
     // ==================== 只读查询与导出 ====================
 
+    @GetMapping(value = "/types", produces = MediaType.APPLICATION_JSON_VALUE)
+    public ObjectNode listTypes() {
+        return typeLibraryService.listTypes();
+    }
+
+    @GetMapping(value = "/types/detail", produces = MediaType.APPLICATION_JSON_VALUE)
+    public ObjectNode getTypeDetail(
+            @RequestParam(name = "name", required = false) String name,
+            @RequestParam(name = "view", required = false) String view
+    ) {
+        return typeLibraryService.getTypeDetail(name, view);
+    }
+
     @GetMapping(value = "/lookup", produces = MediaType.APPLICATION_JSON_VALUE)
     public ObjectNode lookup(
             @RequestParam(name = "name", required = false) String name,

@@ -1,5 +1,8 @@
 package me.mzj.baton.lang.db;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import me.mzj.baton.lang.capability.CapabilityRegistry;
 import me.mzj.baton.lang.cases.CaseFileReader;
 import me.mzj.baton.lang.cases.CaseGroupFile;
@@ -8,9 +11,15 @@ import me.mzj.baton.lang.cases.CaseRunner.CaseRunResult;
 import me.mzj.baton.lang.cases.DbCapabilities;
 import me.mzj.baton.lang.cases.LibraryCapabilities;
 import me.mzj.baton.lang.cases.TypeLibrarySchemaRunner;
+import me.mzj.baton.lang.library.state.LibraryStateExporter;
+import me.mzj.baton.lang.library.state.LibraryStateSeeder;
 import me.mzj.baton.lang.model.BuiltinTypes;
 import me.mzj.baton.typelibrary.ConcurrentDraftReadVerifier;
 import me.mzj.baton.typelibrary.ConcurrentFinalizeCascadeVerifier;
+import me.mzj.baton.typelibrary.TypeLibraryApiException;
+import me.mzj.baton.typelibrary.TypeLibraryReadCrossVerifier;
+import me.mzj.baton.typelibrary.TypeLibraryReadCrossVerifier.HttpLikeResponse;
+import me.mzj.baton.typelibrary.TypeLibraryReadCrossVerifier.VerificationCounts;
 import me.mzj.baton.typelibrary.TypeLibraryService;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
@@ -30,6 +39,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TimeZone;
 import java.util.logging.Logger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -236,6 +246,203 @@ public class MySqlTypeCatalogTest {
         );
         System.out.println("[MySqlTypeCatalogTest] " + stats.summary("MySQL(" + targetDbName + ")", 200));
         assertThat(stats.failedReads()).isZero();
+    }
+
+    @Test
+    void readOnlyTypeListAndDetailMatchIndependentAfterScanAcrossAllTcVCasesOnRealMySql() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        TypeLibraryService service = new TypeLibraryService(mysqlDataSource);
+        TypeLibraryReadCrossVerifier.ReadClient client = new TypeLibraryReadCrossVerifier.ReadClient() {
+            @Override
+            public JsonNode getTypes() {
+                return service.listTypes();
+            }
+
+            @Override
+            public JsonNode getTypeDetail(String name, String view) {
+                return service.getTypeDetail(name, view);
+            }
+
+            @Override
+            public HttpLikeResponse previewDesign(String designName) throws Exception {
+                ObjectNode body = mapper.createObjectNode();
+                body.put("design", designName);
+                try {
+                    ObjectNode ok = service.previewDesign(mapper.writeValueAsBytes(body));
+                    return new HttpLikeResponse(200, ok);
+                } catch (TypeLibraryApiException ex) {
+                    ObjectNode err = mapper.createObjectNode();
+                    err.put("error", ex.errorCode());
+                    err.put("message", ex.getMessage());
+                    return new HttpLikeResponse(ex.status().value(), err);
+                }
+            }
+        };
+
+        CapabilityRegistry.Builder builder = CapabilityRegistry.builder();
+        LibraryCapabilities.registerAll(builder, MySqlTypeCatalogTest::openCleanMySqlSession);
+        CaseRunner runner = new CaseRunner(builder.build());
+
+        VerificationCounts totalCounts = VerificationCounts.zero();
+        List<String> failures = new ArrayList<>();
+        int totalCases = 0;
+
+        for (String group : List.of("TC-V-DRAFT", "TC-V-FINAL", "TC-V-CASCADE", "TC-V-IO")) {
+            CaseGroupFile cases;
+            try (InputStream in = MySqlTypeCatalogTest.class.getResourceAsStream("/lang/" + group + ".json")) {
+                assertThat(in).isNotNull();
+                cases = CaseFileReader.read(in);
+            }
+            Map<String, CaseGroupFile.CaseItem> byId = new LinkedHashMap<>();
+            for (CaseGroupFile.CaseItem item : cases.cases()) {
+                byId.put(item.id(), item);
+            }
+            for (CaseGroupFile.CaseItem item : cases.cases()) {
+                totalCases++;
+                CaseRunResult runRes = runner.runCase(item, byId);
+                assertThat(runRes.passed()).as(item.id() + ": " + runRes.failureReason()).isTrue();
+                JsonNode after = LibraryStateExporter.read(mysqlDataSource);
+                VerificationCounts c = TypeLibraryReadCrossVerifier.verifyAfterState(
+                        item.id(), after, client, failures);
+                totalCounts = totalCounts.plus(c);
+            }
+        }
+
+        if (!failures.isEmpty()) {
+            fail("MySQL (" + targetDbName + ") 2.8 只读交叉核对失败 " + failures.size() + " 项:\n"
+                    + String.join("\n---\n", failures.subList(0, Math.min(5, failures.size()))));
+        }
+        assertThat(totalCounts.getTypesCalls()).isEqualTo(totalCases);
+        System.out.printf(
+                "[MySqlTypeCatalogTest] 2.8 只读交叉比对在 MySQL (%s) 上完成：用例=%d, GET /types=%d, 静态类型=%d, "
+                        + "GET /types/detail=%d, 非空设计预演比对=%d(含 STORAGE_CONFLICT=%d, 空设计跳过=%d)%n",
+                targetDbName, totalCases,
+                totalCounts.getTypesCalls(), totalCounts.staticTypesChecked(),
+                totalCounts.getTypeDetailCalls(), totalCounts.openDesignsPreviewCompared(),
+                totalCounts.storageConflictPreviewsVerified(), totalCounts.emptyOpenDesignsSkipped()
+        );
+    }
+
+    @Test
+    void readOnlyTypeDetailBuiltinsOutdatedVerbatimFinalizedAtAndErrorContractsPassOnRealMySql() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        try (DbCapabilities.SandboxSession ignored = openCleanMySqlSession(true)) {
+            TypeLibraryService service = new TypeLibraryService(mysqlDataSource);
+
+            // 1. 14 个内置类型（7 值类型 + 7 复合类型）
+            for (var vt : BuiltinTypes.packageDef().valueTypes()) {
+                ObjectNode d = service.getTypeDetail(vt.identifier().format(), null);
+                assertThat(d.path("builtin_kind").asText()).isEqualTo("值类型");
+            }
+            for (var ct : BuiltinTypes.packageDef().types()) {
+                ObjectNode d = service.getTypeDetail(ct.identifier().format(), null);
+                assertThat(d.path("builtin_kind").asText()).isEqualTo("复合类型");
+                assertThat(d.path("sentence_display").asText()).isNotBlank();
+            }
+
+            // 2. 落后标记、草稿定义句容错与 MySQL DATETIME 原样输出（不同 JVM 默认时区下不换算）
+            String seedJson = """
+                    {
+                      "finalized": [
+                        {
+                          "identifier": "def/m/base",
+                          "version": 1,
+                          "upgrade_reason": "自身修改",
+                          "name": "底一",
+                          "sentence": "{v}。",
+                          "fields": [
+                            { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "值" }
+                          ]
+                        },
+                        {
+                          "identifier": "def/m/base",
+                          "version": 2,
+                          "upgrade_reason": "自身修改",
+                          "deprecated": true,
+                          "name": "底二",
+                          "sentence": "{v}。",
+                          "fields": [
+                            { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "值" }
+                          ]
+                        },
+                        {
+                          "identifier": "def/m/up",
+                          "version": 1,
+                          "upgrade_reason": "自身修改",
+                          "name": "上层",
+                          "sentence": "{b}。",
+                          "fields": [
+                            { "identifier": "b", "name": "底", "quantity": "必填", "type": "def/m/base@1" }
+                          ]
+                        }
+                      ],
+                      "designs": [
+                        {
+                          "name": "草稿句法容错",
+                          "types": [
+                            {
+                              "identifier": "def/m/broken",
+                              "name": "坏句草稿",
+                              "sentence": "{v}与{missing}。",
+                              "fields": [
+                                { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/m/base@2" }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                    """;
+            LibraryStateSeeder.seed(mysqlDataSource, mapper.readTree(seedJson));
+
+            try (Connection conn = mysqlDataSource.getConnection();
+                 Statement stmt = conn.createStatement()) {
+                stmt.executeUpdate("UPDATE type_version SET finalized_at = '2026-05-06 07:08:09' "
+                        + "WHERE version_no = 1 AND type_id = (SELECT id FROM type_def WHERE full_name = 'def/m/base')");
+            }
+
+            TimeZone origTz = TimeZone.getDefault();
+            try {
+                for (String tzId : List.of("UTC", "Asia/Shanghai", "America/Los_Angeles")) {
+                    TimeZone.setDefault(TimeZone.getTimeZone(tzId));
+                    assertThat(service.listVersions("def/m/base").path("versions").get(0)
+                            .path("finalized_at").asText()).isEqualTo("2026-05-06T07:08:09");
+                    assertThat(service.getTypeDetail("def/m/base@1", null).path("selected")
+                            .path("finalized_at").asText()).isEqualTo("2026-05-06T07:08:09");
+                }
+            } finally {
+                TimeZone.setDefault(origTz);
+            }
+
+            ObjectNode brokenDetail = service.getTypeDetail("def/m/broken", null);
+            assertThat(brokenDetail.path("sentence_display_error").asText()).isEqualTo("SLOT_UNKNOWN");
+
+            // 3. 错误码分支
+            assertThatThrownBy(() -> service.getTypeDetail("{dyn}", null))
+                    .isInstanceOf(TypeLibraryApiException.class)
+                    .extracting(e -> ((TypeLibraryApiException) e).errorCode())
+                    .isEqualTo("TYPE_INVALID");
+            assertThatThrownBy(() -> service.getTypeDetail("def/core/text", "draft"))
+                    .isInstanceOf(TypeLibraryApiException.class)
+                    .extracting(e -> ((TypeLibraryApiException) e).errorCode())
+                    .isEqualTo("TYPE_BUILTIN");
+            assertThatThrownBy(() -> service.getTypeDetail("def/m/base@1", "draft"))
+                    .isInstanceOf(TypeLibraryApiException.class)
+                    .extracting(e -> ((TypeLibraryApiException) e).errorCode())
+                    .isEqualTo("FORMAT_VALUE_INVALID");
+            assertThatThrownBy(() -> service.getTypeDetail("def/m/up", "draft"))
+                    .isInstanceOf(TypeLibraryApiException.class)
+                    .extracting(e -> ((TypeLibraryApiException) e).errorCode())
+                    .isEqualTo("DRAFT_NOT_FOUND");
+            assertThatThrownBy(() -> service.getTypeDetail("def/m/base@9", null))
+                    .isInstanceOf(TypeLibraryApiException.class)
+                    .extracting(e -> ((TypeLibraryApiException) e).errorCode())
+                    .isEqualTo("VERSION_NOT_FOUND");
+            assertThatThrownBy(() -> service.getTypeDetail("def/m/none", null))
+                    .isInstanceOf(TypeLibraryApiException.class)
+                    .extracting(e -> ((TypeLibraryApiException) e).errorCode())
+                    .isEqualTo("TYPE_NOT_FOUND");
+        }
     }
 
     private static DbCapabilities.SandboxSession openCleanMySqlSession(boolean seedBuiltins) throws SQLException {

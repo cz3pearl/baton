@@ -20,10 +20,10 @@ import me.mzj.baton.lang.library.ExportResult;
 import me.mzj.baton.lang.library.FinalizeResult;
 import me.mzj.baton.lang.library.LibraryErrorCode;
 import me.mzj.baton.lang.library.LibraryException;
+import me.mzj.baton.lang.library.TypeLibraryInspector;
 import me.mzj.baton.lang.library.state.LibraryStateExporter;
 import me.mzj.baton.lang.model.CatalogEntry;
 import me.mzj.baton.lang.model.CompositeTypeDef;
-import me.mzj.baton.lang.model.FinalizedEntryReader.FinalizedEntrySpec;
 import me.mzj.baton.lang.model.LibraryInputReader;
 import me.mzj.baton.lang.model.ModelErrorCode;
 import me.mzj.baton.lang.model.ModelFormatException;
@@ -87,38 +87,50 @@ public class TypeLibraryService {
         });
     }
 
+    public ObjectNode listTypes() {
+        return withLibraryLockAndTranslate(() ->
+                TypeLibraryJsonFormatter.formatTypeList(TypeLibraryInspector.listTypes(dataSource)));
+    }
+
+    public ObjectNode getTypeDetail(String name, String view) {
+        if (name == null || name.isEmpty()) {
+            throw TypeLibraryErrorMapper.modelError(ModelErrorCode.TYPE_INVALID, "查询参数 name 不能为空");
+        }
+        TypeRef parsedRef;
+        try {
+            parsedRef = TypeRef.parse(name);
+        } catch (LexException ex) {
+            throw TypeLibraryErrorMapper.modelError(ModelErrorCode.TYPE_INVALID, "非法的类型名: " + name);
+        }
+        if (parsedRef instanceof DynamicFieldTypeRef) {
+            throw TypeLibraryErrorMapper.modelError(ModelErrorCode.TYPE_INVALID, "类型详情不接受动态类型写法: " + name);
+        }
+
+        boolean requestDraftView = false;
+        if (view != null && !view.isEmpty()) {
+            if ("draft".equals(view)) {
+                requestDraftView = true;
+            } else {
+                throw TypeLibraryErrorMapper.modelError(
+                        ModelErrorCode.FORMAT_VALUE_INVALID,
+                        "view 参数只允许为 draft 或省略: " + view
+                );
+            }
+        }
+        boolean finalDraftView = requestDraftView;
+        return withLibraryLockAndTranslate(() ->
+                TypeLibraryJsonFormatter.formatTypeDetail(
+                        TypeLibraryInspector.inspectTypeDetail(dataSource, parsedRef, finalDraftView)));
+    }
+
     public ObjectNode listVersions(String identifier) {
         StaticTypeRef unversioned = parseUnversionedStaticIdentifier(identifier);
         String fullName = unversioned.name();
-        return withLibraryLockAndTranslate(() -> {
-            List<FinalizedEntrySpec> specs = JdbcTransactions.read(dataSource, conn -> {
-                List<Long> versionIds = new ArrayList<>();
-                String sql = "SELECT v.id FROM type_version v "
-                        + "JOIN type_def d ON d.id = v.type_id "
-                        + "WHERE d.full_name = ? AND v.status = ? "
-                        + "ORDER BY v.version_no ASC";
-                try (PreparedStatement ps = conn.prepareStatement(sql)) {
-                    ps.setString(1, fullName);
-                    ps.setString(2, DbCodes.STATUS_FINAL);
-                    try (ResultSet rs = ps.executeQuery()) {
-                        while (rs.next()) {
-                            versionIds.add(rs.getLong(1));
-                        }
-                    }
-                }
-                if (versionIds.isEmpty()) {
-                    return List.of();
-                }
-                return JdbcTypeCatalog.onConnection(conn).readFinalizedEntrySpecs(versionIds);
-            });
-            if (specs.isEmpty()) {
-                throw TypeLibraryErrorMapper.libraryError(
-                        LibraryErrorCode.TYPE_NOT_FOUND,
-                        "该类型没有任何已定稿版本: " + fullName
-                );
-            }
-            return TypeLibraryJsonFormatter.formatVersionHistory(fullName, specs);
-        });
+        return withLibraryLockAndTranslate(() ->
+                TypeLibraryJsonFormatter.formatVersionHistory(
+                        fullName,
+                        TypeLibraryInspector.listVersionHistory(dataSource, fullName)
+                ));
     }
 
     public ObjectNode listDesigns(String statusFilter) {

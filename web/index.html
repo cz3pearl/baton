@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Baton · 需求管理与模型调用控制台</title>
   <link rel="icon" href="data:," />
-  <link rel="stylesheet" href="./styles.css?v=20261211-13" />
+  <link rel="stylesheet" href="./styles.css?v=20261214-28" />
 </head>
 <body>
   <header class="topbar">
@@ -16,6 +16,7 @@
       </div>
       <nav class="tab-nav">
         <button type="button" class="tab-btn active" data-tab="requirements">需求管理</button>
+        <button type="button" class="tab-btn" data-tab="type-library">类型库</button>
         <button type="button" class="tab-btn" data-tab="concepts">概念定义</button>
         <button type="button" class="tab-btn" data-tab="ai-models">AI模型</button>
         <button type="button" class="tab-btn" data-tab="workbench">验证台</button>
@@ -57,6 +58,134 @@
             <button type="button" id="btn-req-prev" class="btn btn-sm">上一页</button>
             <button type="button" id="btn-req-next" class="btn btn-sm">下一页</button>
           </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- 页签：类型库（只读，计划 2.8） -->
+    <div id="tab-type-library" class="tab-pane hidden">
+      <!-- B1 类型总表与筛选栏 -->
+      <section class="panel" id="tl-list-panel">
+        <div class="panel-header">
+          <div>
+            <h2>类型库</h2>
+            <p class="panel-desc">只读浏览内置类型、已定稿静态类型与进行中草稿；点击任意一行打开类型详情。</p>
+          </div>
+          <div class="panel-controls">
+            <span id="tl-list-count" class="muted-note"></span>
+            <select id="tl-filter-category" class="filter-select" aria-label="类型类别筛选">
+              <option value="">全部类别</option>
+              <option value="已定稿">已定稿</option>
+              <option value="只有草稿">只有草稿</option>
+              <option value="内置">内置</option>
+            </select>
+            <input type="text" id="tl-filter-keyword" class="filter-input" placeholder="筛选全名 / 名称 / 描述..." />
+            <button type="button" id="btn-tl-filter-reset" class="btn btn-sm" disabled>重置筛选</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table id="tl-types-table">
+            <thead>
+              <tr>
+                <th>全名</th>
+                <th>名称</th>
+                <th>类别</th>
+                <th>最新版本</th>
+                <th>草稿</th>
+                <th>落后状态</th>
+              </tr>
+            </thead>
+            <tbody id="tl-types-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 单类型详情视图（B2–B9） -->
+      <section class="panel hidden" id="tl-detail-panel">
+        <!-- B2 详情顶栏与版本/草稿切换器 -->
+        <div class="panel-header concept-detail-header" id="tl-detail-header">
+          <div class="concept-detail-title-group">
+            <button type="button" id="btn-tl-back" class="btn">← 返回列表</button>
+            <div>
+              <div class="req-title-row">
+                <h2 id="tl-detail-name">-</h2>
+                <span id="tl-detail-id" class="req-code mono">-</span>
+              </div>
+              <div id="tl-detail-meta" class="tl-meta-row"></div>
+              <p id="tl-detail-desc" class="req-meta"></p>
+            </div>
+          </div>
+          <div class="panel-controls">
+            <label for="tl-detail-target-select" id="tl-detail-target-label" class="inline-field-label">查看目标</label>
+            <select id="tl-detail-target-select" class="filter-select"></select>
+          </div>
+        </div>
+
+        <!-- B3 草稿静态检查结果 -->
+        <div class="concept-section hidden" id="tl-section-check">
+          <h3 class="concept-section-title">静态检查结果</h3>
+          <div id="tl-check-box" class="tl-check-box">
+            <div id="tl-check-headline" class="tl-check-headline"></div>
+            <div id="tl-check-storage-note" class="tl-check-storage-note">不含定稿时才会发现的存储问题（如文字超过列宽）</div>
+            <div id="tl-check-breakdown" class="tl-check-breakdown hidden"></div>
+            <ul id="tl-check-errors-list" class="tl-check-errors-list hidden"></ul>
+          </div>
+        </div>
+
+        <div id="tl-builtin-value-note" class="concept-section concept-card-box muted-note hidden">
+          内置值类型由语言内核直接规定取值与比较规则，无定义句、依据参数、字段与类型校验构件。
+        </div>
+
+        <!-- B4 定义句 -->
+        <div class="concept-section" id="tl-section-sentence">
+          <h3 class="concept-section-title">定义句</h3>
+          <div id="tl-sentence-display" class="concept-sentence-box"></div>
+          <div class="item-sub">原文：<code id="tl-sentence-raw"></code></div>
+        </div>
+
+        <!-- B5 依据参数 -->
+        <div class="concept-section" id="tl-section-params">
+          <h3 class="concept-section-title">依据参数</h3>
+          <div id="tl-params-container"></div>
+        </div>
+
+        <!-- B6 字段 -->
+        <div class="concept-section" id="tl-section-fields">
+          <h3 class="concept-section-title">字段</h3>
+          <div id="tl-fields-container"></div>
+        </div>
+
+        <!-- B7 类型校验 -->
+        <div class="concept-section" id="tl-section-type-checks">
+          <h3 class="concept-section-title">类型校验</h3>
+          <div id="tl-type-checks-container"></div>
+        </div>
+
+        <!-- B8 依赖与被依赖 -->
+        <div class="concept-detail-grid" id="tl-section-relations">
+          <div class="concept-section">
+            <h3 class="concept-section-title">直接依赖（V2 静态类型）</h3>
+            <div id="tl-dependencies-box" class="concept-card-box"></div>
+          </div>
+          <div class="concept-section">
+            <h3 class="concept-section-title">被依赖</h3>
+            <div class="concept-card-box tl-dependents-card">
+              <div class="tl-dep-subgroup">
+                <div class="tl-dep-subtitle">已定稿类型（本类型升版时直接级联）</div>
+                <div id="tl-dependents-finalized-box"></div>
+              </div>
+              <div class="tl-dep-subgroup">
+                <div class="tl-dep-subtitle">进行中草稿（定稿时受 V3 约束）</div>
+                <div id="tl-dependents-drafts-box"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- B9 版本历史 -->
+        <div class="concept-section" id="tl-section-versions">
+          <h3 class="concept-section-title">版本历史</h3>
+          <div id="tl-versions-container"></div>
         </div>
       </section>
     </div>
@@ -674,8 +803,9 @@
     </div>
   </div>
 
-  <script src="./concepts.js?v=20261211-13"></script>
-  <script src="./workbench.js?v=20261211-13"></script>
-  <script src="./app.js?v=20261211-13"></script>
+  <script src="./type-library.js?v=20261214-28"></script>
+  <script src="./concepts.js?v=20261214-28"></script>
+  <script src="./workbench.js?v=20261214-28"></script>
+  <script src="./app.js?v=20261214-28"></script>
 </body>
 </html>

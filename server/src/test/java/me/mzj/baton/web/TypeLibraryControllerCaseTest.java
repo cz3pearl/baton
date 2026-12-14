@@ -30,6 +30,9 @@ import me.mzj.baton.lang.model.TypePackageReader;
 import me.mzj.baton.security.ApiTokenAuthFilter;
 import me.mzj.baton.security.BatonSecurityProperties;
 import me.mzj.baton.typelibrary.TypeLibraryErrorMapper;
+import me.mzj.baton.typelibrary.TypeLibraryReadCrossVerifier;
+import me.mzj.baton.typelibrary.TypeLibraryReadCrossVerifier.HttpLikeResponse;
+import me.mzj.baton.typelibrary.TypeLibraryReadCrossVerifier.VerificationCounts;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -55,6 +58,7 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -62,7 +66,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TimeZone;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -153,6 +159,8 @@ class TypeLibraryControllerCaseTest {
     private static final AtomicInteger TOTAL_GET_DESIGNS_CALLS = new AtomicInteger();
     private static final AtomicInteger TOTAL_GET_DESIGN_DETAIL_CALLS = new AtomicInteger();
     private static final AtomicInteger TOTAL_GET_VERSIONS_CALLS = new AtomicInteger();
+    private static final AtomicReference<VerificationCounts> TOTAL_STEP28_CROSS_COUNTS =
+            new AtomicReference<>(VerificationCounts.zero());
 
     @Autowired
     private MockMvc mockMvc;
@@ -225,7 +233,9 @@ class TypeLibraryControllerCaseTest {
         int groupGetDesigns = 0;
         int groupGetDesignDetail = 0;
         int groupGetVersions = 0;
+        VerificationCounts groupStep28Counts = VerificationCounts.zero();
         List<String> failures = new ArrayList<>();
+        TypeLibraryReadCrossVerifier.ReadClient readClient = buildMockMvcReadClient();
 
         for (CaseItem item : group.cases()) {
             ApiRoute route = LIBRARY_CAPABILITY_ROUTES.get(item.capability());
@@ -326,11 +336,14 @@ class TypeLibraryControllerCaseTest {
                 continue;
             }
 
-            // 用 LibraryStateExporter 读出的 after 状态逐项比对三个查询接口
+            // 用 LibraryStateExporter 读出的 after 状态逐项比对三个查询接口 + 2.8 三类只读交叉比对
             QueryCheckCounts counts = verifyThreeQueryEndpointsAgainstAfterState(item.id(), after, failures);
             groupGetDesigns += counts.getDesigns();
             groupGetDesignDetail += counts.getDesignDetail();
             groupGetVersions += counts.getVersions();
+            VerificationCounts crossCounts = TypeLibraryReadCrossVerifier.verifyAfterState(
+                    item.id(), after, readClient, failures);
+            groupStep28Counts = groupStep28Counts.plus(crossCounts);
             executed++;
         }
 
@@ -343,16 +356,27 @@ class TypeLibraryControllerCaseTest {
         int cumDesigns = TOTAL_GET_DESIGNS_CALLS.addAndGet(groupGetDesigns);
         int cumDetail = TOTAL_GET_DESIGN_DETAIL_CALLS.addAndGet(groupGetDesignDetail);
         int cumVersions = TOTAL_GET_VERSIONS_CALLS.addAndGet(groupGetVersions);
+        VerificationCounts finalGroupStep28 = groupStep28Counts;
+        VerificationCounts cumStep28 = TOTAL_STEP28_CROSS_COUNTS.updateAndGet(prev -> prev.plus(finalGroupStep28));
         String exportNote = exportWithRefsChecked > 0
                 ? String.format("（其中导出 include_references=true 核对 %d 次，下载文件逐字节核对 %d 次）",
                 exportWithRefsChecked, exportDownloadChecked)
                 : "";
         System.out.printf(
                 "[TypeLibraryControllerCaseTest] %s 经 HTTP 接口执行完成：%d 个全部通过%s；"
-                        + "本组查询比对调用 GET /designs=%d, GET /designs/detail=%d, GET /versions=%d"
-                        + "（累计 GET /designs=%d, GET /designs/detail=%d, GET /versions=%d）%n",
-                groupName, executed, exportNote, groupGetDesigns, groupGetDesignDetail, groupGetVersions,
-                cumDesigns, cumDetail, cumVersions
+                        + "本组 2.6 查询比对 GET /designs=%d, GET /designs/detail=%d, GET /versions=%d"
+                        + "（累计 GET /designs=%d, GET /designs/detail=%d, GET /versions=%d）；"
+                        + "本组 2.8 交叉比对 GET /types=%d, 静态类型=%d, GET /types/detail=%d, 非空设计预演比对=%d(含 STORAGE_CONFLICT=%d, 空设计跳过=%d)"
+                        + "（累计 GET /types=%d, 静态类型=%d, GET /types/detail=%d, 非空设计预演比对=%d[含 STORAGE_CONFLICT=%d, 空设计跳过=%d]）%n",
+                groupName, executed, exportNote,
+                groupGetDesigns, groupGetDesignDetail, groupGetVersions,
+                cumDesigns, cumDetail, cumVersions,
+                groupStep28Counts.getTypesCalls(), groupStep28Counts.staticTypesChecked(),
+                groupStep28Counts.getTypeDetailCalls(), groupStep28Counts.openDesignsPreviewCompared(),
+                groupStep28Counts.storageConflictPreviewsVerified(), groupStep28Counts.emptyOpenDesignsSkipped(),
+                cumStep28.getTypesCalls(), cumStep28.staticTypesChecked(),
+                cumStep28.getTypeDetailCalls(), cumStep28.openDesignsPreviewCompared(),
+                cumStep28.storageConflictPreviewsVerified(), cumStep28.emptyOpenDesignsSkipped()
         );
     }
 
@@ -936,6 +960,415 @@ class TypeLibraryControllerCaseTest {
                 .andExpect(jsonPath("$.error").value("FORMAT_VALUE_INVALID"));
     }
 
+    // ==================== 2.8 类型总表与单类型详情专项测试 ====================
+
+    @Test
+    void typesListExcludesEmptyShellTypeDefsAndComputesCategoriesDraftsDeprecatedAndOutdated() throws Exception {
+        String stateJson = """
+                {
+                  "finalized": [
+                    {
+                      "identifier": "def/ns/base",
+                      "version": 1,
+                      "upgrade_reason": "自身修改",
+                      "name": "底座一版",
+                      "description": "初版底座",
+                      "sentence": "{v}。",
+                      "fields": [
+                        { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "值" }
+                      ]
+                    },
+                    {
+                      "identifier": "def/ns/base",
+                      "version": 2,
+                      "upgrade_reason": "自身修改",
+                      "deprecated": true,
+                      "name": "底座二版",
+                      "description": "不再推荐的二版底座",
+                      "sentence": "{v}。",
+                      "fields": [
+                        { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "值" }
+                      ]
+                    },
+                    {
+                      "identifier": "def/ns/upper_lag",
+                      "version": 1,
+                      "upgrade_reason": "自身修改",
+                      "name": "落后上层",
+                      "sentence": "{b}。",
+                      "fields": [
+                        { "identifier": "b", "name": "底座", "quantity": "必填", "type": "def/ns/base@1" }
+                      ]
+                    }
+                  ],
+                  "designs": [
+                    {
+                      "name": "进行中设计",
+                      "types": [
+                        {
+                          "identifier": "def/ns/base",
+                          "name": "底座三版草稿名",
+                          "description": "草稿里的描述",
+                          "sentence": "{v}。",
+                          "fields": [
+                            { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/ns/shell_only" }
+                          ]
+                        },
+                        {
+                          "identifier": "def/ns/draft_only",
+                          "name": "纯草稿类型",
+                          "description": "只有草稿描述",
+                          "sentence": "{v}。",
+                          "fields": [
+                            { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/number", "description": "数" }
+                          ]
+                        },
+                        {
+                          "identifier": "def/ns/temp_to_delete",
+                          "name": "待删草稿",
+                          "sentence": "{v}。",
+                          "fields": [
+                            { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "字" }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+                """;
+        LibraryStateSeeder.seed(dataSource, MAPPER.readTree(stateJson));
+
+        // 删除 temp_to_delete 草稿，留下空的 type_def 记录（另有未建草稿引用的 def/ns/shell_only 也只有 type_def）
+        mockMvc.perform(post("/api/type-library/drafts/delete")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"design\":\"进行中设计\",\"identifier\":\"def/ns/temp_to_delete\"}"))
+                .andExpect(status().isOk());
+
+        JsonNode listJson = MAPPER.readTree(mockMvc.perform(get("/api/type-library/types"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+        JsonNode types = listJson.get("types");
+        // 3 个静态类型（def/ns/base、def/ns/draft_only、def/ns/upper_lag） + 14 个内置类型 = 17 行；两个空壳不列
+        assertThat(types).hasSize(17);
+
+        Map<String, JsonNode> byId = new LinkedHashMap<>();
+        for (JsonNode row : types) {
+            byId.put(row.get("identifier").textValue(), row);
+        }
+        assertThat(byId).doesNotContainKeys("def/ns/temp_to_delete", "def/ns/shell_only");
+
+        // def/ns/base 既有定稿又有草稿：类别为“已定稿”，名称与描述取最新定稿版本 @2，deprecated=true，has_draft=true
+        JsonNode baseRow = byId.get("def/ns/base");
+        assertThat(baseRow.get("category").textValue()).isEqualTo("已定稿");
+        assertThat(baseRow.get("name").textValue()).isEqualTo("底座二版");
+        assertThat(baseRow.get("description").textValue()).isEqualTo("不再推荐的二版底座");
+        assertThat(baseRow.get("latest_version").intValue()).isEqualTo(2);
+        assertThat(baseRow.get("has_draft").booleanValue()).isTrue();
+        assertThat(baseRow.get("draft_design").textValue()).isEqualTo("进行中设计");
+        assertThat(baseRow.get("deprecated").booleanValue()).isTrue();
+        assertThat(baseRow.get("outdated").booleanValue()).isFalse();
+
+        // def/ns/upper_lag 最新版本仍引用 base@1 < @2，标为落后
+        JsonNode lagRow = byId.get("def/ns/upper_lag");
+        assertThat(lagRow.get("category").textValue()).isEqualTo("已定稿");
+        assertThat(lagRow.get("outdated").booleanValue()).isTrue();
+        assertThat(lagRow.get("has_draft").booleanValue()).isFalse();
+        assertThat(lagRow.has("draft_design")).isFalse();
+
+        // def/ns/draft_only：只有草稿
+        JsonNode draftOnlyRow = byId.get("def/ns/draft_only");
+        assertThat(draftOnlyRow.get("category").textValue()).isEqualTo("只有草稿");
+        assertThat(draftOnlyRow.get("name").textValue()).isEqualTo("纯草稿类型");
+        assertThat(draftOnlyRow.has("latest_version")).isFalse();
+        assertThat(draftOnlyRow.get("has_draft").booleanValue()).isTrue();
+        assertThat(draftOnlyRow.get("draft_design").textValue()).isEqualTo("进行中设计");
+    }
+
+    @Test
+    void typeDetailSupportsBuiltinValueAndCompositeTypesAndHandlesBrokenDraftSentence() throws Exception {
+        // 1. 7 个内置值类型与 7 个内置复合类型均正常返回 200
+        TypePackage builtinPkg = BuiltinTypes.packageDef();
+        for (var vt : builtinPkg.valueTypes()) {
+            JsonNode d = MAPPER.readTree(mockMvc.perform(get("/api/type-library/types/detail")
+                            .param("name", vt.identifier().format()))
+                    .andExpect(status().isOk())
+                    .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+            assertThat(d.get("category").textValue()).isEqualTo("内置");
+            assertThat(d.get("builtin_kind").textValue()).isEqualTo("值类型");
+            assertThat(d.path("selected").path("kind").asText()).isEqualTo("内置");
+            assertThat(d.path("definition").path("name").asText()).isEqualTo(vt.name());
+            assertThat(d.has("sentence_display")).isFalse();
+            assertThat(d.get("dependencies")).isEmpty();
+        }
+        for (var ct : builtinPkg.types()) {
+            JsonNode d = MAPPER.readTree(mockMvc.perform(get("/api/type-library/types/detail")
+                            .param("name", ct.identifier().format()))
+                    .andExpect(status().isOk())
+                    .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+            assertThat(d.get("category").textValue()).isEqualTo("内置");
+            assertThat(d.get("builtin_kind").textValue()).isEqualTo("复合类型");
+            assertThat(d.path("sentence_display").asText()).isNotBlank();
+            assertThat(d.path("definition").path("fields")).isNotEmpty();
+        }
+
+        // 2. 草稿定义句含未知槽位或句法错误：不报 500，返回 sentence_display_error 与 check_result
+        String stateJson = """
+                {
+                  "designs": [
+                    {
+                      "name": "半成品定义句设计",
+                      "types": [
+                        {
+                          "identifier": "def/ns/unknown_slot",
+                          "name": "未知槽位草稿",
+                          "sentence": "{x}与{ghost}。",
+                          "fields": [
+                            { "identifier": "x", "name": "已知项", "quantity": "必填", "type": "def/core/text", "description": "说明" }
+                          ]
+                        },
+                        {
+                          "identifier": "def/ns/bad_syntax",
+                          "name": "句法错误草稿",
+                          "sentence": "{x",
+                          "fields": [
+                            { "identifier": "x", "name": "已知项", "quantity": "必填", "type": "def/core/text", "description": "说明" }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+                """;
+        LibraryStateSeeder.seed(dataSource, MAPPER.readTree(stateJson));
+
+        JsonNode unknownSlotDetail = MAPPER.readTree(mockMvc.perform(get("/api/type-library/types/detail")
+                        .param("name", "def/ns/unknown_slot"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(unknownSlotDetail.has("sentence_display")).isFalse();
+        assertThat(unknownSlotDetail.get("sentence_display_error").textValue()).isEqualTo("SLOT_UNKNOWN");
+        assertThat(unknownSlotDetail.path("check_result").path("passed").asBoolean()).isFalse();
+        assertThat(unknownSlotDetail.path("check_result").path("other_draft_error_count").asInt()).isEqualTo(1);
+
+        JsonNode badSyntaxDetail = MAPPER.readTree(mockMvc.perform(get("/api/type-library/types/detail")
+                        .param("name", "def/ns/bad_syntax")
+                        .param("view", "draft"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(badSyntaxDetail.has("sentence_display")).isFalse();
+        assertThat(badSyntaxDetail.get("sentence_display_error").textValue()).isEqualTo("TEMPLATE_INVALID");
+    }
+
+    @Test
+    void typeDetailDependenciesDependentsDraftCheckSplitAndVerbatimFinalizedAtMatchContract() throws Exception {
+        String stateJson = """
+                {
+                  "finalized": [
+                    {
+                      "identifier": "def/ns/leaf",
+                      "version": 1,
+                      "upgrade_reason": "自身修改",
+                      "name": "叶一版",
+                      "sentence": "{v}。",
+                      "fields": [
+                        { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "值" }
+                      ]
+                    },
+                    {
+                      "identifier": "def/ns/leaf",
+                      "version": 2,
+                      "upgrade_reason": "自身修改",
+                      "name": "叶二版",
+                      "sentence": "{v}。",
+                      "fields": [
+                        { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "值" }
+                      ]
+                    },
+                    {
+                      "identifier": "def/ns/other",
+                      "version": 1,
+                      "upgrade_reason": "自身修改",
+                      "name": "旁支一版",
+                      "sentence": "{v}。",
+                      "fields": [
+                        { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "值" }
+                      ]
+                    },
+                    {
+                      "identifier": "def/ns/other",
+                      "version": 2,
+                      "upgrade_reason": "自身修改",
+                      "name": "旁支二版",
+                      "sentence": "{v}。",
+                      "fields": [
+                        { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "值" }
+                      ]
+                    },
+                    {
+                      "identifier": "def/ns/up_lag_on_leaf",
+                      "version": 1,
+                      "upgrade_reason": "自身修改",
+                      "name": "对叶落后上层",
+                      "sentence": "{l}。",
+                      "fields": [
+                        { "identifier": "l", "name": "叶", "quantity": "必填", "type": "def/ns/leaf@1" }
+                      ]
+                    },
+                    {
+                      "identifier": "def/ns/up_fresh_on_leaf_but_lag_on_other",
+                      "version": 1,
+                      "upgrade_reason": "自身修改",
+                      "name": "对叶最新但对旁支落后",
+                      "sentence": "{l}，{o}。",
+                      "fields": [
+                        { "identifier": "l", "name": "叶", "quantity": "必填", "type": "def/ns/leaf@2" },
+                        { "identifier": "o", "name": "旁", "quantity": "必填", "type": "def/ns/other@1" }
+                      ]
+                    }
+                  ]
+                }
+                """;
+        LibraryStateSeeder.seed(dataSource, MAPPER.readTree(stateJson));
+
+        // 强制把 def/ns/leaf@1 的 finalized_at 设为固定字面时间，并在不同 JVM 默认时区下验证不做任何时区换算
+        try (Connection conn = dataSource.getConnection();
+             Statement stmt = conn.createStatement()) {
+            stmt.executeUpdate("UPDATE type_version SET finalized_at = '2026-05-06 07:08:09' "
+                    + "WHERE version_no = 1 AND type_id = (SELECT id FROM type_def WHERE full_name = 'def/ns/leaf')");
+        }
+
+        TimeZone origTz = TimeZone.getDefault();
+        try {
+            for (String tzId : List.of("UTC", "Asia/Shanghai", "America/New_York")) {
+                TimeZone.setDefault(TimeZone.getTimeZone(tzId));
+
+                JsonNode verHist = MAPPER.readTree(mockMvc.perform(get("/api/type-library/versions")
+                                .param("identifier", "def/ns/leaf"))
+                        .andExpect(status().isOk())
+                        .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+                assertThat(verHist.path("versions").get(0).path("finalized_at").asText())
+                        .as("GET /versions 在时区 " + tzId + " 下应原样输出库内时间")
+                        .isEqualTo("2026-05-06T07:08:09");
+
+                JsonNode leafV1Detail = MAPPER.readTree(mockMvc.perform(get("/api/type-library/types/detail")
+                                .param("name", "def/ns/leaf@1"))
+                        .andExpect(status().isOk())
+                        .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+                assertThat(leafV1Detail.path("selected").path("finalized_at").asText())
+                        .as("GET /types/detail 在时区 " + tzId + " 下应原样输出库内时间")
+                        .isEqualTo("2026-05-06T07:08:09");
+
+                // 核对被依赖(a)的 outdated 只看上层对本类型这一处引用的版本是否低于本类型最新版本
+                JsonNode finDeps = leafV1Detail.path("dependents").path("finalized");
+                assertThat(finDeps).hasSize(2);
+                assertThat(finDeps.get(0).path("identifier").asText())
+                        .isEqualTo("def/ns/up_fresh_on_leaf_but_lag_on_other");
+                assertThat(finDeps.get(0).path("referenced_version").asInt()).isEqualTo(2);
+                assertThat(finDeps.get(0).path("outdated").asBoolean())
+                        .as("引用本类型最新 @2 时，即便该上层对其他类型落后，此处 outdated 仍应为 false")
+                        .isFalse();
+                assertThat(finDeps.get(1).path("identifier").asText()).isEqualTo("def/ns/up_lag_on_leaf");
+                assertThat(finDeps.get(1).path("referenced_version").asInt()).isEqualTo(1);
+                assertThat(finDeps.get(1).path("outdated").asBoolean()).isTrue();
+            }
+        } finally {
+            TimeZone.setDefault(origTz);
+        }
+    }
+
+    @Test
+    void typeDetailErrorCodesFollowHttpContract() throws Exception {
+        String stateJson = """
+                {
+                  "finalized": [
+                    {
+                      "identifier": "def/ns/fin_no_draft",
+                      "version": 1,
+                      "upgrade_reason": "自身修改",
+                      "name": "仅定稿无草稿",
+                      "sentence": "{v}。",
+                      "fields": [
+                        { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "值" }
+                      ]
+                    }
+                  ]
+                }
+                """;
+        LibraryStateSeeder.seed(dataSource, MAPPER.readTree(stateJson));
+
+        // 1. 400 TYPE_INVALID：缺 name、空 name、非法词法、动态类型
+        for (String badName : List.of("", "not-a-type", "{dyn_field}")) {
+            MvcResult r = mockMvc.perform(get("/api/type-library/types/detail").param("name", badName))
+                    .andExpect(status().isBadRequest())
+                    .andReturn();
+            toCapabilityEnvelopeAndVerifyHttpContract("badName:" + badName, r);
+            assertThat(MAPPER.readTree(r.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                    .get("error").textValue()).isEqualTo("TYPE_INVALID");
+        }
+        MvcResult missingName = mockMvc.perform(get("/api/type-library/types/detail"))
+                .andExpect(status().isBadRequest())
+                .andReturn();
+        toCapabilityEnvelopeAndVerifyHttpContract("missingName", missingName);
+
+        // 2. 400 FORMAT_VALUE_INVALID：非法 view，或带版本同时传 view=draft
+        MvcResult badView = mockMvc.perform(get("/api/type-library/types/detail")
+                        .param("name", "def/ns/fin_no_draft")
+                        .param("view", "history"))
+                .andExpect(status().isBadRequest())
+                .andReturn();
+        toCapabilityEnvelopeAndVerifyHttpContract("badView", badView);
+        assertThat(MAPPER.readTree(badView.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .get("error").textValue()).isEqualTo("FORMAT_VALUE_INVALID");
+
+        MvcResult verAndDraft = mockMvc.perform(get("/api/type-library/types/detail")
+                        .param("name", "def/ns/fin_no_draft@1")
+                        .param("view", "draft"))
+                .andExpect(status().isBadRequest())
+                .andReturn();
+        toCapabilityEnvelopeAndVerifyHttpContract("verAndDraft", verAndDraft);
+        assertThat(MAPPER.readTree(verAndDraft.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .get("error").textValue()).isEqualTo("FORMAT_VALUE_INVALID");
+
+        // 3. 400 TYPE_BUILTIN：内置类型请求 view=draft
+        MvcResult builtinDraft = mockMvc.perform(get("/api/type-library/types/detail")
+                        .param("name", "def/core/text")
+                        .param("view", "draft"))
+                .andExpect(status().isBadRequest())
+                .andReturn();
+        toCapabilityEnvelopeAndVerifyHttpContract("builtinDraft", builtinDraft);
+        assertThat(MAPPER.readTree(builtinDraft.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .get("error").textValue()).isEqualTo("TYPE_BUILTIN");
+
+        // 4. 404 TYPE_NOT_FOUND：不存在的内置类型或不存在的静态类型
+        for (String notFound : List.of("def/core/no_such_builtin", "def/ns/never_existed")) {
+            MvcResult r = mockMvc.perform(get("/api/type-library/types/detail").param("name", notFound))
+                    .andExpect(status().isNotFound())
+                    .andReturn();
+            toCapabilityEnvelopeAndVerifyHttpContract("notFound:" + notFound, r);
+            assertThat(MAPPER.readTree(r.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                    .get("error").textValue()).isEqualTo("TYPE_NOT_FOUND");
+        }
+
+        // 5. 404 VERSION_NOT_FOUND：指定版本号不存在
+        MvcResult verNotFound = mockMvc.perform(get("/api/type-library/types/detail")
+                        .param("name", "def/ns/fin_no_draft@99"))
+                .andExpect(status().isNotFound())
+                .andReturn();
+        toCapabilityEnvelopeAndVerifyHttpContract("verNotFound", verNotFound);
+        assertThat(MAPPER.readTree(verNotFound.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .get("error").textValue()).isEqualTo("VERSION_NOT_FOUND");
+
+        // 6. 404 DRAFT_NOT_FOUND：静态类型存在但当前无进行中草稿
+        MvcResult draftNotFound = mockMvc.perform(get("/api/type-library/types/detail")
+                        .param("name", "def/ns/fin_no_draft")
+                        .param("view", "draft"))
+                .andExpect(status().isNotFound())
+                .andReturn();
+        toCapabilityEnvelopeAndVerifyHttpContract("draftNotFound", draftNotFound);
+        assertThat(MAPPER.readTree(draftNotFound.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .get("error").textValue()).isEqualTo("DRAFT_NOT_FOUND");
+    }
+
     private static Path findRepoRoot() {
         Path cur = Path.of("").toAbsolutePath();
         while (cur != null) {
@@ -1034,19 +1467,68 @@ class TypeLibraryControllerCaseTest {
                     .andReturn();
             versionsCalls++;
             JsonNode actualVersions = MAPPER.readTree(verRes.getResponse().getContentAsString(StandardCharsets.UTF_8));
+            ObjectNode strippedActual = ((ObjectNode) actualVersions).deepCopy();
+            JsonNode versArr = strippedActual.get("versions");
+            if (versArr != null && versArr.isArray()) {
+                for (JsonNode vItem : versArr) {
+                    String finAt = vItem.path("finalized_at").asText(null);
+                    if (!TypeLibraryReadCrossVerifier.isValidStoredDateTimeText(finAt)) {
+                        failures.add(caseId + " GET /versions (" + ident + ") 缺少合法 finalized_at: " + vItem);
+                    }
+                    if (vItem.isObject()) {
+                        ((ObjectNode) vItem).remove("finalized_at");
+                    }
+                }
+            }
 
             ObjectNode expectedVersionsRoot = NF.objectNode();
             expectedVersionsRoot.put("identifier", ident);
             expectedVersionsRoot.set("versions", entry.getValue());
 
-            if (!JsonResultComparator.equalsStrict(expectedVersionsRoot, actualVersions)) {
-                failures.add(caseId + " GET /versions (" + ident + ") 与 after.finalized 不一致:\n期望: "
+            if (!JsonResultComparator.equalsStrict(expectedVersionsRoot, strippedActual)) {
+                failures.add(caseId + " GET /versions (" + ident + ") 剥离 finalized_at 后与 after.finalized 不一致:\n期望: "
                         + JsonResultComparator.formatJson(expectedVersionsRoot)
-                        + "\n实际: " + JsonResultComparator.formatJson(actualVersions));
+                        + "\n实际: " + JsonResultComparator.formatJson(strippedActual));
             }
         }
 
         return new QueryCheckCounts(designsCalls, detailCalls, versionsCalls);
+    }
+
+    private TypeLibraryReadCrossVerifier.ReadClient buildMockMvcReadClient() {
+        return new TypeLibraryReadCrossVerifier.ReadClient() {
+            @Override
+            public JsonNode getTypes() throws Exception {
+                MvcResult res = mockMvc.perform(get("/api/type-library/types"))
+                        .andExpect(status().isOk())
+                        .andReturn();
+                return MAPPER.readTree(res.getResponse().getContentAsString(StandardCharsets.UTF_8));
+            }
+
+            @Override
+            public JsonNode getTypeDetail(String name, String view) throws Exception {
+                MockHttpServletRequestBuilder req = get("/api/type-library/types/detail").param("name", name);
+                if (view != null) {
+                    req = req.param("view", view);
+                }
+                MvcResult res = mockMvc.perform(req)
+                        .andExpect(status().isOk())
+                        .andReturn();
+                return MAPPER.readTree(res.getResponse().getContentAsString(StandardCharsets.UTF_8));
+            }
+
+            @Override
+            public HttpLikeResponse previewDesign(String designName) throws Exception {
+                ObjectNode body = NF.objectNode();
+                body.put("design", designName);
+                MvcResult res = mockMvc.perform(post("/api/type-library/designs/preview")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(MAPPER.writeValueAsBytes(body)))
+                        .andReturn();
+                JsonNode respJson = MAPPER.readTree(res.getResponse().getContentAsString(StandardCharsets.UTF_8));
+                return new HttpLikeResponse(res.getResponse().getStatus(), respJson);
+            }
+        };
     }
 
     private void resetCleanLibraryWithBuiltins() throws SQLException {

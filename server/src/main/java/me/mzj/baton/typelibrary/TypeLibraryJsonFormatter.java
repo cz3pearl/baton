@@ -1,9 +1,15 @@
 package me.mzj.baton.typelibrary;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import me.mzj.baton.lang.check.CheckError;
+import me.mzj.baton.lang.db.TypeLibraryReadQueries.DependencyRow;
+import me.mzj.baton.lang.db.TypeLibraryReadQueries.DraftDependentRow;
+import me.mzj.baton.lang.db.TypeLibraryReadQueries.FinalizedDependentRow;
+import me.mzj.baton.lang.db.TypeLibraryReadQueries.TypeSummaryRow;
+import me.mzj.baton.lang.db.TypeLibraryReadQueries.VersionHistoryRow;
 import me.mzj.baton.lang.lex.StaticTypeRef;
 import me.mzj.baton.lang.library.AbandonResult;
 import me.mzj.baton.lang.library.CascadeItem;
@@ -13,10 +19,17 @@ import me.mzj.baton.lang.library.ExportResult;
 import me.mzj.baton.lang.library.FinalizeResult;
 import me.mzj.baton.lang.library.ImportPreviewResult;
 import me.mzj.baton.lang.library.ImportPreviewResult.ImportedTypeChange;
+import me.mzj.baton.lang.library.TypeLibraryInspector;
+import me.mzj.baton.lang.library.TypeLibraryInspector.DetailDefinition;
+import me.mzj.baton.lang.library.TypeLibraryInspector.DraftCheckResult;
+import me.mzj.baton.lang.library.TypeLibraryInspector.DraftMeta;
+import me.mzj.baton.lang.library.TypeLibraryInspector.SelectedTarget;
+import me.mzj.baton.lang.library.TypeLibraryInspector.TypeDetailView;
 import me.mzj.baton.lang.library.state.LibraryStateExporter;
 import me.mzj.baton.lang.model.CatalogEntry;
 import me.mzj.baton.lang.model.CompositeTypeDef;
 import me.mzj.baton.lang.model.FinalizedEntryReader.FinalizedEntrySpec;
+import me.mzj.baton.lang.model.ValueTypeEntry;
 
 import java.util.List;
 import java.util.Map;
@@ -66,12 +79,167 @@ final class TypeLibraryJsonFormatter {
         return out;
     }
 
-    static ObjectNode formatVersionHistory(String identifier, List<FinalizedEntrySpec> specs) {
+    static ObjectNode formatVersionHistory(String identifier, List<VersionHistoryRow> rows) {
         ObjectNode out = NF.objectNode();
         out.put("identifier", identifier);
         ArrayNode versions = out.putArray("versions");
-        for (FinalizedEntrySpec spec : specs) {
-            versions.add(LibraryStateExporter.finalizedEntryJson(spec));
+        for (VersionHistoryRow row : rows) {
+            ObjectNode raw = (ObjectNode) LibraryStateExporter.finalizedEntryJson(row.spec());
+            ObjectNode ordered = NF.objectNode();
+            for (Map.Entry<String, JsonNode> field : raw.properties()) {
+                ordered.set(field.getKey(), field.getValue());
+                if ("version".equals(field.getKey())) {
+                    ordered.put("finalized_at", row.finalizedAt());
+                }
+            }
+            versions.add(ordered);
+        }
+        return out;
+    }
+
+    static ObjectNode formatTypeList(List<TypeSummaryRow> rows) {
+        ObjectNode out = NF.objectNode();
+        ArrayNode types = out.putArray("types");
+        for (TypeSummaryRow row : rows) {
+            ObjectNode item = NF.objectNode();
+            item.put("identifier", row.identifier());
+            item.put("name", row.name());
+            if (row.description() != null) {
+                item.put("description", row.description());
+            }
+            item.put("category", row.category());
+            if (row.latestVersion() != null) {
+                item.put("latest_version", row.latestVersion());
+            }
+            item.put("has_draft", row.hasDraft());
+            if (row.draftDesign() != null) {
+                item.put("draft_design", row.draftDesign());
+            }
+            item.put("deprecated", row.deprecated());
+            item.put("outdated", row.outdated());
+            types.add(item);
+        }
+        return out;
+    }
+
+    static ObjectNode formatTypeDetail(TypeDetailView view) {
+        ObjectNode out = NF.objectNode();
+        out.put("identifier", view.identifier());
+        out.put("category", view.category());
+        if (view.builtinKind() != null) {
+            out.put("builtin_kind", view.builtinKind());
+        }
+        if (view.latestVersion() != null) {
+            out.put("latest_version", view.latestVersion());
+        }
+        ArrayNode versions = out.putArray("versions");
+        for (Integer ver : view.versions()) {
+            versions.add(ver);
+        }
+        if (view.draft() != null) {
+            DraftMeta dm = view.draft();
+            ObjectNode draftObj = NF.objectNode();
+            draftObj.put("design", dm.design());
+            if (!dm.cascadeCauses().isEmpty()) {
+                draftObj.set("cascade_causes", causesArray(dm.cascadeCauses()));
+            }
+            out.set("draft", draftObj);
+        }
+
+        ObjectNode selectedObj = NF.objectNode();
+        switch (view.selected()) {
+            case SelectedTarget.Builtin ignored -> selectedObj.put("kind", TypeLibraryInspector.SELECTED_KIND_BUILTIN);
+            case SelectedTarget.Finalized fin -> {
+                selectedObj.put("kind", TypeLibraryInspector.SELECTED_KIND_FINALIZED);
+                selectedObj.put("version", fin.version());
+                selectedObj.put("finalized_at", fin.finalizedAt());
+                selectedObj.put("upgrade_reason", fin.upgradeReason());
+                if (!fin.causes().isEmpty()) {
+                    selectedObj.set("causes", causesArray(fin.causes()));
+                }
+                selectedObj.put("deprecated", fin.deprecated());
+                selectedObj.put("outdated", fin.outdated());
+            }
+            case SelectedTarget.Draft dr -> {
+                selectedObj.put("kind", TypeLibraryInspector.SELECTED_KIND_DRAFT);
+                selectedObj.put("design", dr.design());
+                if (!dr.cascadeCauses().isEmpty()) {
+                    selectedObj.set("cascade_causes", causesArray(dr.cascadeCauses()));
+                }
+            }
+        }
+        out.set("selected", selectedObj);
+
+        switch (view.definition()) {
+            case DetailDefinition.BuiltinValue bv -> {
+                ValueTypeEntry vt = bv.valueType();
+                ObjectNode defNode = NF.objectNode();
+                defNode.put("identifier", vt.identifier().format());
+                defNode.put("name", vt.name());
+                if (vt.description() != null) {
+                    defNode.put("description", vt.description());
+                }
+                out.set("definition", defNode);
+            }
+            case DetailDefinition.Composite comp ->
+                    out.set("definition", LibraryStateExporter.entryJson(comp.compositeType()));
+        }
+
+        if (view.sentenceDisplay() != null) {
+            out.put("sentence_display", view.sentenceDisplay());
+        }
+        if (view.sentenceDisplayError() != null) {
+            out.put("sentence_display_error", view.sentenceDisplayError());
+        }
+
+        ArrayNode depsArr = out.putArray("dependencies");
+        for (DependencyRow dep : view.dependencies()) {
+            ObjectNode depNode = NF.objectNode();
+            depNode.put("target", dep.target());
+            depNode.put("identifier", dep.identifier());
+            if (dep.version() != null) {
+                depNode.put("version", dep.version());
+            }
+            if (dep.name() != null) {
+                depNode.put("name", dep.name());
+            }
+            if (dep.latestVersion() != null) {
+                depNode.put("latest_version", dep.latestVersion());
+            }
+            depNode.put("outdated", dep.outdated());
+            depNode.put("exists", dep.exists());
+            depNode.put("has_draft", dep.hasDraft());
+            depsArr.add(depNode);
+        }
+
+        ObjectNode dependentsObj = NF.objectNode();
+        ArrayNode finDepsArr = dependentsObj.putArray("finalized");
+        for (FinalizedDependentRow fdep : view.dependents().finalized()) {
+            ObjectNode n = NF.objectNode();
+            n.put("identifier", fdep.identifier());
+            n.put("name", fdep.name());
+            n.put("latest_version", fdep.latestVersion());
+            n.put("referenced_version", fdep.referencedVersion());
+            n.put("outdated", fdep.outdated());
+            finDepsArr.add(n);
+        }
+        ArrayNode draftDepsArr = dependentsObj.putArray("drafts");
+        for (DraftDependentRow ddep : view.dependents().drafts()) {
+            ObjectNode n = NF.objectNode();
+            n.put("identifier", ddep.identifier());
+            n.put("name", ddep.name());
+            n.put("design", ddep.design());
+            draftDepsArr.add(n);
+        }
+        out.set("dependents", dependentsObj);
+
+        if (view.checkResult() != null) {
+            DraftCheckResult cr = view.checkResult();
+            ObjectNode crNode = NF.objectNode();
+            crNode.put("passed", cr.passed());
+            crNode.set("errors", errorsArray(cr.errors()));
+            crNode.put("other_draft_error_count", cr.otherDraftErrorCount());
+            out.set("check_result", crNode);
         }
         return out;
     }

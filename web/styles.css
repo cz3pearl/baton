@@ -1399,3 +1399,146 @@ details.wb-json-node-highlight > summary.wb-json-tree-summary {
   font-weight: 600;
 }
 
+/* ---------- 类型库只读页面 (Type Library, Plan 2.8) ---------- */
+
+.tl-row-name {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.tl-row-desc {
+  max-width: 360px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tl-draft-design {
+  font-size: 12.5px;
+  color: var(--body);
+}
+
+.tl-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+.tl-check-box {
+  border-radius: 8px;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+}
+
+.tl-check-ok {
+  background: var(--ok-bg);
+  border-color: #bbf7d0;
+}
+
+.tl-check-ok .tl-check-headline {
+  color: var(--ok-text);
+}
+
+.tl-check-fail {
+  background: #fef2f2;
+  border-color: #fecaca;
+}
+
+.tl-check-fail .tl-check-headline {
+  color: #991b1b;
+}
+
+.tl-check-headline {
+  font-size: 14.5px;
+  font-weight: 600;
+}
+
+.tl-check-storage-note {
+  font-size: 12.5px;
+  color: var(--muted);
+  margin-top: 4px;
+}
+
+.tl-check-breakdown {
+  font-size: 13px;
+  color: var(--body);
+  margin-top: 8px;
+  font-weight: 500;
+}
+
+.tl-check-errors-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.tl-check-error-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #ffffff;
+  border: 1px solid #fecaca;
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+
+.tl-check-error-at {
+  word-break: break-all;
+}
+
+.tl-sentence-error {
+  border-left-color: var(--danger);
+  background: #fef2f2;
+  color: #991b1b;
+  font-size: 13.5px;
+}
+
+.tl-compact-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tl-dependents-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tl-dep-subgroup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tl-dep-subgroup + .tl-dep-subgroup {
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+
+.tl-dep-subtitle {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.tl-relation-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tl-relation-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+

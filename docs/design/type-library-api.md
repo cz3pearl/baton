@@ -1,8 +1,8 @@
 # 类型库接口设计
 
 > 日期：2026-12-14
-> 依据：《元逻辑》（版本见 `AGENTS.md` 第 5 节）；测试能力与语义 `docs/tests/README.md` 第三节第 5、6 小节；库表设计 `docs/design/db-schema.md`；导入导出设计 `docs/design/import-export.md`
-> 对应计划：`docs/implementation-plan-v11.md` 第四节第 2.6、2.7 步
+> 依据：《元逻辑》（版本见 `AGENTS.md` 第 5 节）；测试能力与语义 `docs/tests/README.md` 第三节第 5、6 小节；库表设计 `docs/design/db-schema.md`；导入导出设计 `docs/design/import-export.md`；只读页面设计 `docs/design/type-library-pages.md`
+> 对应计划：`docs/implementation-plan-v11.md` 第四节第 2.6、2.7、2.8 步
 
 ---
 
@@ -10,7 +10,7 @@
 
 1. **单实例与全部操作串行**：
    - Baton 服务以**单实例**方式部署运行。
-   - 类型库的 6 个只读查询与导出接口、全部写操作（新建设计、放弃设计、新建草稿、保存草稿、删除草稿、定稿、标为不再推荐、删除版本、导入确认）以及预演（级联预演、导入预览），在服务层共用同一把进程内公平锁（`libraryLock`）串行执行：**写操作与预演拿到锁之后才从数据源获取连接开启数据库事务，数据库事务提交或回滚并关闭连接之后才释放锁；只读查询与导出同样在锁内获取连接执行读取，全部查询语句读完并关闭连接之后才释放锁**（避免跨多条语句读取设计详情、导出设计包或版本列表时读到并发改写、删除草稿的中间状态）。
+   - 类型库的 8 个只读查询与导出接口、全部写操作（新建设计、放弃设计、新建草稿、保存草稿、删除草稿、定稿、标为不再推荐、删除版本、导入确认）以及预演（级联预演、导入预览），在服务层共用同一把进程内公平锁（`libraryLock`）串行执行：**写操作与预演拿到锁之后才从数据源获取连接开启数据库事务，数据库事务提交或回滚并关闭连接之后才释放锁；只读查询与导出同样在锁内获取连接执行读取，全部查询语句读完并关闭连接之后才释放锁**（避免跨多条语句读取类型总表、单类型详情、设计详情、导出设计包或版本列表时读到并发改写、删除草稿的中间状态）。
    - 语言与存储内核（`me.mzj.baton.lang.*`）保持纯 Java / JDBC 实现，零 Spring 依赖。
 2. **基础路径与鉴权**：
    - 所有接口统一挂载在 `/api/type-library` 下，与旧概念模块（`/api/concepts`，留到 2.10 改只读、9.1 下线）并行。
@@ -117,7 +117,7 @@
 - **方法与路径**：`GET /api/type-library/versions`
 - **查询参数**：
   - `identifier`（必填）：不带版本号的静态类型全名（如 `def/goal/effect`）。
-- **200 返回**：按 `version` 从 `1` 升序返回该类型的全部已定稿版本条目，每个元素与 `docs/tests/README.md` 第三节第 5 小节“已定稿版本条目”完全同形（含 `version`、`upgrade_reason`、级联时的 `causes`、标为不再推荐时的 `deprecated: true` 及按外键完整还原的定义内容）：
+- **200 返回**：按 `version` 从 `1` 升序返回该类型的全部已定稿版本条目。每个元素在 `docs/tests/README.md` 第三节第 5 小节“已定稿版本条目”（含 `version`、`upgrade_reason`、级联时的 `causes`、标为不再推荐时的 `deprecated: true` 及按外键完整还原的定义内容）基础上，紧接 `version` 之后增加 `"finalized_at"` 字段：按数据库 `type_version.finalized_at`（`DATETIME`）中存储的字面时间原样格式化为 `"yyyy-MM-dd'T'HH:mm:ss"`（精确到秒，**不做任何时区换算**）：
   ```json
   {
     "identifier": "def/goal/effect",
@@ -125,6 +125,7 @@
       {
         "identifier": "def/goal/effect",
         "version": 1,
+        "finalized_at": "2026-12-14T16:00:00",
         "upgrade_reason": "自身修改",
         "name": "效果",
         "sentence": "{x}。",
@@ -245,6 +246,148 @@
   - `name`（必填）：目标设计名称（拒绝条件同 `GET /api/type-library/designs/export`）。
 - **200 返回**：`Content-Type: text/plain;charset=UTF-8`，正文按 `docs/design/import-export.md` 第三节第 2 小节依次拼装四部分：说明文字（`ai-instructions.txt`）→ 当前设计包 `json` 代码块 → 只读外部类型最新已定稿版本参考代码块（无外部参考时输出空参考提示句）→ 末尾 `我的要求：（在这里写下你想让 AI 做什么）`。
 - **可能错误码**：`DESIGN_NOT_FOUND`（`404`）、`DESIGN_NOT_OPEN`（`409`）、`DESIGN_EMPTY`（`409`）（业务报错时照常返回 `application/json` 的 `{"error", "message"}`）。
+
+### 7. 类型总表
+
+- **方法与路径**：`GET /api/type-library/types`
+- **查询参数**：无（按全名、名称、描述与类别的过滤在前端完成）。
+- **收录范围与顺序**：
+  - 收录：有已定稿版本的静态类型（类别 `"已定稿"`，不论是否同时有草稿）、无已定稿版本但有进行中草稿的静态类型（类别 `"只有草稿"`）、14 个内置类型（类别 `"内置"`）；排除仅有 `type_def` 行、既无已定稿版本也无进行中草稿的空壳全名。
+  - 排序：静态类型在前，按 `identifier` 字典序升序；内置类型在后，按内置包 `package_seq` 升序（1..14）。
+- **200 返回**（字段顺序固定为 `identifier`、`name`、`description?`、`category`、`latest_version?`、`has_draft`、`draft_design?`、`deprecated`、`outdated`）：
+  ```json
+  {
+    "types": [
+      {
+        "identifier": "def/goal/effect",
+        "name": "效果",
+        "description": "可观察的变化",
+        "category": "已定稿",
+        "latest_version": 2,
+        "has_draft": true,
+        "draft_design": "目标二期",
+        "deprecated": false,
+        "outdated": true
+      },
+      {
+        "identifier": "def/goal/new_item",
+        "name": "新条目",
+        "category": "只有草稿",
+        "has_draft": true,
+        "draft_design": "目标二期",
+        "deprecated": false,
+        "outdated": false
+      },
+      {
+        "identifier": "def/core/text",
+        "name": "文本",
+        "description": "无序，不可枚举",
+        "category": "内置",
+        "has_draft": false,
+        "deprecated": false,
+        "outdated": false
+      }
+    ]
+  }
+  ```
+  - `name` 与 `description`：`"内置"` 取内置类型；`"已定稿"` 取最新已定稿版本；`"只有草稿"` 取草稿（无描述时不写 `description`）。
+  - `latest_version`：仅 `category == "已定稿"` 时写出。
+  - `draft_design`：仅 `has_draft == true` 时写出，为草稿所在的进行中设计名称。
+  - `deprecated`：仅 `category == "已定稿"` 且最新定稿版本标为不再推荐时为 `true`，其余为 `false`。
+  - `outdated`：仅 `category == "已定稿"` 且最新定稿版本在 V2 范围内记下的版本号有低于对应类型当前最新定稿版本的为 `true`，其余为 `false`。
+- **可能错误码**：无业务参数错误码。
+
+### 8. 单类型详情
+
+- **方法与路径**：`GET /api/type-library/types/detail`
+- **查询参数**（V1 保证一个类型同一时间最多只有一份草稿）：
+  - `name`（必填）：内置类型 `def/core/…`、不带版本的静态类型 `def/ns/t`、或带版本号的静态类型 `def/ns/t@k`。
+  - `view`（可选）：省略/空串，或 `"draft"`。
+    - `name` 为不带版本静态类型且未传 `view`：有已定稿版本时默认选中最新已定稿版本；只有草稿时默认选中草稿。
+    - `name` 为不带版本静态类型且 `view=draft`：选中该类型的进行中草稿。
+    - `name` 为带版本静态类型 `def/ns/t@k`：选中已定稿版本 `@k`（不能同时传 `view=draft`）。
+    - `name` 为内置类型 `def/core/…`：选中该内置类型（同时支持 7 个内置值类型与 7 个内置复合类型；不能传 `view=draft`）。
+- **200 返回**（顶层字段顺序固定为 `identifier`、`category`、`builtin_kind?`、`latest_version?`、`versions`、`draft?`、`selected`、`definition`、`sentence_display?`、`sentence_display_error?`、`dependencies`、`dependents`、`check_result?`）：
+  ```json
+  {
+    "identifier": "def/goal/effect",
+    "category": "已定稿",
+    "latest_version": 2,
+    "versions": [1, 2],
+    "draft": {
+      "design": "目标二期",
+      "cascade_causes": ["def/goal/indicator@2"]
+    },
+    "selected": {
+      "kind": "草稿",
+      "design": "目标二期",
+      "cascade_causes": ["def/goal/indicator@2"]
+    },
+    "definition": {
+      "identifier": "def/goal/effect",
+      "name": "效果",
+      "sentence": "从{current}到{expected}的变化。",
+      "fields": [ ... ]
+    },
+    "sentence_display": "从{现状}到{期望}的变化。",
+    "dependencies": [
+      {
+        "target": "def/goal/indicator@1",
+        "identifier": "def/goal/indicator",
+        "version": 1,
+        "name": "指标",
+        "latest_version": 2,
+        "outdated": true,
+        "exists": true,
+        "has_draft": false
+      }
+    ],
+    "dependents": {
+      "finalized": [
+        {
+          "identifier": "def/goal/goal",
+          "name": "目标",
+          "latest_version": 1,
+          "referenced_version": 1,
+          "outdated": true
+        }
+      ],
+      "drafts": [
+        {
+          "identifier": "def/goal/plan",
+          "name": "计划",
+          "design": "计划设计"
+        }
+      ]
+    },
+    "check_result": {
+      "passed": false,
+      "errors": [
+        { "rule": "V3", "at": "def/goal/effect#indicator" }
+      ],
+      "other_draft_error_count": 0
+    }
+  }
+  ```
+  - `selected`：
+    - 内置类型：`{"kind": "内置"}`；
+    - 已定稿版本：`{"kind": "已定稿", "version": 1, "finalized_at": "2026-12-14T16:00:00", "upgrade_reason": "自身修改" | "级联", "causes"?: [...], "deprecated": false, "outdated": true}`（`finalized_at` 按库内存储的 `DATETIME` 原样输出 `yyyy-MM-dd'T'HH:mm:ss`，不做时区换算）；
+    - 草稿：`{"kind": "草稿", "design": "…", "cascade_causes"?: [...]}`。
+  - `definition`：内置值类型为 `{identifier, name, description?}`；内置复合类型、已定稿版本与草稿与 `baton-types/2` 类型条目完全同形。
+  - `sentence_display` / `sentence_display_error`：复合类型复用 `syntax.template_display`；草稿定义句不合句法或有未知槽位时照常返回详情，省略 `sentence_display` 并写出 `"sentence_display_error"`（`"TEMPLATE_INVALID"` 或 `"SLOT_UNKNOWN"`）。
+  - `dependencies`：所选版本或草稿在 V2 范围内引用的静态类型（不列内置类型与动态类型），按 `(identifier ASC, version ASC NULLS FIRST)` 去重排序；`outdated` 表示写出的版本号低于被引用类型当前最新已定稿版本；`exists` 表示被引用类型是否在总表中存在（`false` 为仅登记了 `type_def` 尚未建草稿）；`has_draft` 表示被引用类型当前是否有进行中草稿。内置类型恒为 `[]`。
+  - `dependents`：
+    - `finalized`（按 `identifier` 升序）：所有最新定稿版本中 V2 记下的引用包含本类型的已定稿静态类型（对应本类型出新版本时级联范围的直接一层），`outdated` 指 `referenced_version < 本类型当前最新定稿版本`；
+    - `drafts`（按 `identifier` 升序）：各进行中设计里 V2 范围内引用了本类型的草稿（带版本或不带版本都算）。
+    - 内置类型两组均为 `[]`。
+  - `check_result`：仅 `selected.kind == "草稿"` 时写出。在只读连接上对草稿所在设计执行定稿第 1 步静态检查（`readDesignPackageAsCurrentVersion` + `StaticChecker.checkDesignPackage`，目录用 `withoutDrafts`），不写库、不调用预演；`errors` 为位置落在本草稿上的问题，`other_draft_error_count` 为同设计其他草稿的问题条数，`passed` 为整个设计 0 静态问题。
+- **可能错误码**：
+  - `TYPE_INVALID`（`400`）：缺少 `name`、`name` 为空、词法不合法或为动态类型 `{…}`；
+  - `FORMAT_VALUE_INVALID`（`400`）：`view` 非空且不等于 `"draft"`，或 `name` 带 `@版本` 同时传了 `view=draft`；
+  - `TYPE_BUILTIN`（`400`）：`name` 为内置类型 `def/core/…` 同时传了 `view=draft`；
+  - `TYPE_NOT_FOUND`（`404`）：不带版本的 `name` 在库中不存在（含仅有 `type_def` 空壳行）；
+  - `VERSION_NOT_FOUND`（`404`）：`name` 带 `@版本`，但指定的已定稿版本不存在；
+  - `DRAFT_NOT_FOUND`（`404`）：`name` 为不带版本静态类型且 `view=draft`，该类型已有已定稿版本但当前没有进行中草稿。
 
 ---
 
@@ -535,7 +678,7 @@
 
 ## 五、与后续步骤的边界与衔接
 
-- **计划 2.8（只读页面）**：
-  - 版本历史直接复用本步的 `GET /api/type-library/versions?identifier=…`；
-  - 类型库总表（内置类型 + 已有版本或进行中草稿的静态类型摘要，排除仅有 `type_def` 无版本与草稿的空壳全名）预留 `GET /api/type-library/types`；
-  - 单类型详情（完整定义、定义句按字段名显示、直接依赖与被依赖、草稿检查结果）预留 `GET /api/type-library/types/detail?name=…[&design=…]`。留到 2.8 按页面展示粒度实现。
+- **计划 2.8（只读页面，已落地）**：
+  - 类型总表 `GET /api/type-library/types`、单类型详情 `GET /api/type-library/types/detail` 与版本历史 `GET /api/type-library/versions`（补 `finalized_at`）均已在本步实现，页面目标与区块映射见 `docs/design/type-library-pages.md`。
+- **计划 2.9（编辑页面）**：复用第四节的设计、草稿、定稿、级联预演与导入导出接口。
+- **计划 2.10（切换入口）**：将“概念定义”指向新类型库，旧概念模块（`/api/concepts`）改为只读。
