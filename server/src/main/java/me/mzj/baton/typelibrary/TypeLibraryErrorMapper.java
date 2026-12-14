@@ -107,7 +107,8 @@ public final class TypeLibraryErrorMapper {
     public static HttpStatus statusOf(TypeLibraryApiErrorCode code) {
         return switch (code) {
             case DRAFT_CHANGED,
-                 DESIGN_CHANGED -> HttpStatus.CONFLICT;
+                 DESIGN_CHANGED,
+                 FINALIZE_PREVIEW_STALE -> HttpStatus.CONFLICT;
         };
     }
 
@@ -185,6 +186,7 @@ public final class TypeLibraryErrorMapper {
         return switch (code) {
             case DRAFT_CHANGED -> "该草稿已被修改，与确认时的内容不一致";
             case DESIGN_CHANGED -> "该设计内的草稿清单已变化，与确认时的内容不一致";
+            case FINALIZE_PREVIEW_STALE -> "定稿依据已过期或实际结果与预演不一致，请重新预演后再确认定稿";
         };
     }
 }

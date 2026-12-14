@@ -4,6 +4,7 @@ import me.mzj.baton.lang.lex.BuiltinTypeRef;
 import me.mzj.baton.lang.lex.DynamicFieldTypeRef;
 import me.mzj.baton.lang.lex.LiteralKind;
 import me.mzj.baton.lang.lex.LiteralValue;
+import me.mzj.baton.lang.lex.StaticTypeRef;
 import me.mzj.baton.lang.lex.TypeRef;
 import me.mzj.baton.lang.model.CompositeTypeDef;
 import me.mzj.baton.lang.model.FieldDef;
@@ -32,6 +33,14 @@ final class PathTypeResolver {
         INDETERMINATE
     }
 
+    record DynamicSourceResolution(
+            DynamicSourceOutcome outcome,
+            String sourceOwner,
+            Integer sourceOwnerVersion,
+            String sourceField
+    ) {
+    }
+
     sealed interface ArgSource
             permits ArgSource.Valid, ArgSource.Invalid, ArgSource.PathIndeterminate {
 
@@ -50,7 +59,8 @@ final class PathTypeResolver {
     private sealed interface StepOutcome
             permits StepOutcome.Composite, StepOutcome.CannotStep, StepOutcome.Indeterminate {
 
-        record Composite(CompositeTypeDef definition) implements StepOutcome {
+        record Composite(CompositeTypeDef definition, String ownerFullName, Integer finalizedVersion)
+                implements StepOutcome {
         }
 
         enum CannotStep implements StepOutcome {
@@ -80,55 +90,80 @@ final class PathTypeResolver {
             int currentFieldRawIndex,
             List<String> pathSegments
     ) {
+        return resolveDynamicSourceDetail(ctx, owner, currentFieldRawIndex, pathSegments).outcome();
+    }
+
+    static DynamicSourceResolution resolveDynamicSourceDetail(
+            CheckContext ctx,
+            CompositeTypeDef owner,
+            int currentFieldRawIndex,
+            List<String> pathSegments
+    ) {
         if (pathSegments.isEmpty()) {
-            return DynamicSourceOutcome.INVALID;
+            return new DynamicSourceResolution(DynamicSourceOutcome.INVALID, null, null, null);
         }
         MemberIndex ownerIndex = MemberIndex.buildReadOnly(owner);
         MemberIndex.IndexedField head = ownerIndex.findField(pathSegments.get(0));
         if (head == null || head.rawIndex() >= currentFieldRawIndex) {
-            return DynamicSourceOutcome.INVALID;
+            return new DynamicSourceResolution(DynamicSourceOutcome.INVALID, null, null, null);
         }
 
         FieldDef cur = head.field();
         CompositeTypeDef curOwner = owner;
+        String curOwnerName = owner.identifier() != null
+                ? (owner.identifier() instanceof StaticTypeRef st ? st.name() : owner.identifier().format())
+                : null;
+        Integer curOwnerVersion = null;
 
         for (int idx = 1; idx < pathSegments.size(); idx++) {
             if (cur.quantity() != Quantity.REQUIRED) {
-                return DynamicSourceOutcome.INVALID;
+                return new DynamicSourceResolution(DynamicSourceOutcome.INVALID, null, null, null);
             }
             ResolvedType curResolved = resolveFieldValueType(ctx, curOwner, cur, List.of());
             if (curResolved instanceof ResolvedType.DefDataComposite) {
                 // 定义字段指它定义的类型，在 S16 路径中不能继续往下取
-                return DynamicSourceOutcome.INVALID;
+                return new DynamicSourceResolution(DynamicSourceOutcome.INVALID, null, null, null);
             }
             StepOutcome step = toStepOutcome(curResolved);
             if (step instanceof StepOutcome.Indeterminate) {
-                return DynamicSourceOutcome.INDETERMINATE;
+                return new DynamicSourceResolution(DynamicSourceOutcome.INDETERMINATE, null, null, null);
             }
             if (!(step instanceof StepOutcome.Composite comp)) {
-                return DynamicSourceOutcome.INVALID;
+                return new DynamicSourceResolution(DynamicSourceOutcome.INVALID, null, null, null);
             }
             MemberIndex subIndex = MemberIndex.buildReadOnly(comp.definition());
             MemberIndex.IndexedField nxt = subIndex.findField(pathSegments.get(idx));
             if (nxt == null) {
-                return DynamicSourceOutcome.INVALID;
+                return new DynamicSourceResolution(DynamicSourceOutcome.INVALID, null, null, null);
             }
             cur = nxt.field();
             curOwner = comp.definition();
+            curOwnerName = comp.ownerFullName();
+            curOwnerVersion = comp.finalizedVersion();
         }
 
         if (cur.quantity() != Quantity.REQUIRED || cur.type() == null) {
-            return DynamicSourceOutcome.INVALID;
+            return new DynamicSourceResolution(DynamicSourceOutcome.INVALID, null, null, null);
         }
         if (cur.type() instanceof BuiltinTypeRef b) {
             if ("def/core/value_type_def".equals(b.name())) {
-                return DynamicSourceOutcome.VALUE_DEF;
+                return new DynamicSourceResolution(
+                        DynamicSourceOutcome.VALUE_DEF,
+                        curOwnerName,
+                        curOwnerVersion,
+                        cur.identifier().value()
+                );
             }
             if ("def/core/composite_type_def".equals(b.name())) {
-                return DynamicSourceOutcome.COMPOSITE_DEF;
+                return new DynamicSourceResolution(
+                        DynamicSourceOutcome.COMPOSITE_DEF,
+                        curOwnerName,
+                        curOwnerVersion,
+                        cur.identifier().value()
+                );
             }
         }
-        return DynamicSourceOutcome.INVALID;
+        return new DynamicSourceResolution(DynamicSourceOutcome.INVALID, null, null, null);
     }
 
     /**
@@ -421,8 +456,10 @@ final class PathTypeResolver {
     static StepOutcome toStepOutcome(ResolvedType resolvedType) {
         return switch (resolvedType) {
             case ResolvedType.Indeterminate ignored -> StepOutcome.Indeterminate.INSTANCE;
-            case ResolvedType.StaticComposite sc -> new StepOutcome.Composite(sc.definition());
-            case ResolvedType.DefDataComposite ddc -> new StepOutcome.Composite(ddc.builtinDef());
+            case ResolvedType.StaticComposite sc ->
+                    new StepOutcome.Composite(sc.definition(), sc.key().fullName(), sc.key().version());
+            case ResolvedType.DefDataComposite ddc ->
+                    new StepOutcome.Composite(ddc.builtinDef(), ddc.ref().name(), null);
             case ResolvedType.BuiltinValue ignored -> StepOutcome.CannotStep.INSTANCE;
             case ResolvedType.TypeMeta ignored -> StepOutcome.CannotStep.INSTANCE;
             case ResolvedType.DynamicComposite ignored -> StepOutcome.CannotStep.INSTANCE;

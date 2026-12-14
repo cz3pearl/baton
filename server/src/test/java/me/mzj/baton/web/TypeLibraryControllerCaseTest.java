@@ -124,7 +124,7 @@ class TypeLibraryControllerCaseTest {
             Map.entry("VERSION_NOT_FOUND", 404),
             Map.entry("DESIGN_NOT_FOUND", 404),
             Map.entry("DRAFT_NOT_FOUND", 404),
-            // 409 与现状冲突（11 项，含接口层 DRAFT_CHANGED、DESIGN_CHANGED）
+            // 409 与现状冲突（12 项，含接口层 DRAFT_CHANGED、DESIGN_CHANGED、FINALIZE_PREVIEW_STALE）
             Map.entry("DESIGN_NAME_EXISTS", 409),
             Map.entry("DESIGN_NOT_OPEN", 409),
             Map.entry("DESIGN_EMPTY", 409),
@@ -135,7 +135,8 @@ class TypeLibraryControllerCaseTest {
             Map.entry("STORAGE_CONFLICT", 409),
             Map.entry("IMPORT_PREVIEW_STALE", 409),
             Map.entry("DRAFT_CHANGED", 409),
-            Map.entry("DESIGN_CHANGED", 409)
+            Map.entry("DESIGN_CHANGED", 409),
+            Map.entry("FINALIZE_PREVIEW_STALE", 409)
     );
 
     /** 十二种设计、版本与导入导出操作能力到 HTTP 方法与路径的唯一对照表；用例出现表外能力立即判失败。 */
@@ -2136,5 +2137,429 @@ class TypeLibraryControllerCaseTest {
             assertThat(in).as("缺少用例文件资源: " + resource).isNotNull();
             return CaseFileReader.read(in);
         }
+    }
+
+    // ==================== 计划 2.9b：预演按概念视角与定稿依据校验测试 ====================
+
+    @Test
+    void previewWithIncludeConceptsReturnsStructuredConceptDetailsAndRuntimeDynamicFields() throws Exception {
+        resetCleanLibraryWithBuiltins();
+        String seedJson = """
+                {
+                  "finalized": [
+                    {
+                      "identifier": "def/p9b/ext_val",
+                      "version": 1,
+                      "name": "外部基元",
+                      "sentence": "{v}。",
+                      "fields": [
+                        { "identifier": "v", "name": "文本值", "quantity": "必填", "type": "def/core/text", "description": "基础文本" }
+                      ]
+                    }
+                  ],
+                  "designs": [
+                    {
+                      "name": "设计29b预演",
+                      "status": "进行中",
+                      "types": [
+                        {
+                          "identifier": "def/p9b/composite",
+                          "name": "复合概念",
+                          "sentence": "{ext} {spec} {dyn}。",
+                          "fields": [
+                            { "identifier": "ext", "name": "外部", "quantity": "必填", "type": "def/p9b/ext_val@1" },
+                            { "identifier": "spec", "name": "定义", "quantity": "必填", "type": "def/p9b/val_spec" },
+                            { "identifier": "dyn", "name": "动态值", "quantity": "必填", "type": "{spec.vdef}", "description": "动态值说明" }
+                          ]
+                        },
+                        {
+                          "identifier": "def/p9b/val_spec",
+                          "name": "值规格",
+                          "sentence": "{vdef}。",
+                          "fields": [
+                            { "identifier": "vdef", "name": "值定义字段", "quantity": "必填", "type": "def/core/value_type_def", "description": "说明" }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+                """;
+        JsonNode initialState = LibraryStateSeeder.seed(dataSource, MAPPER.readTree(seedJson));
+
+        // 1. 不传 include_concepts 时保持原有返回体不含 concepts
+        String defaultPreviewStr = mockMvc.perform(post("/api/type-library/designs/preview")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"design\":\"设计29b预演\"}"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        JsonNode defaultPreview = MAPPER.readTree(defaultPreviewStr);
+        assertThat(defaultPreview.has("concepts")).isFalse();
+        assertThat(defaultPreview.path("finalized").asBoolean()).isTrue();
+
+        // 2. include_concepts: true 时按设计内顺序（composite 在前、val_spec 在后）返回各概念审阅详情
+        String richPreviewStr = mockMvc.perform(post("/api/type-library/designs/preview")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"design\":\"设计29b预演\",\"include_concepts\":true}"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        JsonNode richPreview = MAPPER.readTree(richPreviewStr);
+        assertThat(richPreview.path("finalized").asBoolean()).isTrue();
+        assertThat(richPreview.path("design").asText()).isEqualTo("设计29b预演");
+        JsonNode concepts = richPreview.get("concepts");
+        assertThat(concepts).hasSize(2);
+
+        JsonNode c0 = concepts.get(0);
+        assertThat(c0.path("identifier").asText()).isEqualTo("def/p9b/composite");
+        assertThat(c0.path("target_version").asInt()).isEqualTo(1);
+        assertThat(c0.path("check_result").path("passed").asBoolean()).isTrue();
+        assertThat(c0.path("check_result").path("other_draft_error_count").asInt()).isZero();
+        assertThat(c0.path("canonical_text").asText()).contains("\"identifier\": \"def/p9b/composite\"");
+        // V2 锁定后 definition 中的同设计引用 def/p9b/val_spec 已带 @1
+        assertThat(c0.path("definition").path("fields").get(1).path("type").asText())
+                .isEqualTo("def/p9b/val_spec@1");
+        assertThat(c0.path("sentence_display").asText()).isEqualTo("{外部} {定义} {动态值}。");
+
+        // 引用的静态类型：外部 def/p9b/ext_val@1 + 同设计 def/p9b/val_spec@1
+        assertThat(c0.path("referenced_types")).hasSize(2);
+        assertThat(c0.path("referenced_types").get(0).path("target").asText()).isEqualTo("def/p9b/ext_val@1");
+        assertThat(c0.path("referenced_types").get(0).path("in_design").asBoolean()).isFalse();
+        assertThat(c0.path("referenced_types").get(1).path("target").asText()).isEqualTo("def/p9b/val_spec@1");
+        assertThat(c0.path("referenced_types").get(1).path("in_design").asBoolean()).isTrue();
+
+        // 动态字段 S16 解析：指向 def/p9b/val_spec@1#vdef（值类型定义）
+        assertThat(c0.path("dynamic_fields")).hasSize(1);
+        JsonNode df = c0.path("dynamic_fields").get(0);
+        assertThat(df.path("field_identifier").asText()).isEqualTo("dyn");
+        assertThat(df.path("path").asText()).isEqualTo("spec.vdef");
+        assertThat(df.path("runtime_check").asBoolean()).isTrue();
+        assertThat(df.path("kind").asText()).isEqualTo("VALUE_DEF");
+        assertThat(df.path("kind_label").asText()).isEqualTo("值类型定义");
+        assertThat(df.path("source_owner").asText()).isEqualTo("def/p9b/val_spec");
+        assertThat(df.path("source_owner_version").asInt()).isEqualTo(1);
+        assertThat(df.path("source_field").asText()).isEqualTo("vdef");
+
+        // 预演不改库
+        assertThat(JsonResultComparator.equalsStrict(initialState, LibraryStateExporter.read(dataSource))).isTrue();
+    }
+
+    @Test
+    void finalizeWithExpectedSucceedsAndRejectsStaleStatesInSingleTransaction() throws Exception {
+        resetCleanLibraryWithBuiltins();
+        String seedJson = """
+                {
+                  "finalized": [
+                    {
+                      "identifier": "def/fin9b/ext",
+                      "version": 1,
+                      "name": "外部项",
+                      "sentence": "{v}。",
+                      "fields": [
+                        { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "初版" }
+                      ]
+                    }
+                  ],
+                  "designs": [
+                    {
+                      "name": "依据定稿设计",
+                      "status": "进行中",
+                      "types": [
+                        {
+                          "identifier": "def/fin9b/consumer",
+                          "name": "消费项",
+                          "sentence": "{e}。",
+                          "fields": [
+                            { "identifier": "e", "name": "外", "quantity": "必填", "type": "def/fin9b/ext@1" }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "name": "外部分支升级",
+                      "status": "进行中",
+                      "types": [
+                        {
+                          "identifier": "def/fin9b/ext",
+                          "name": "外部项二",
+                          "sentence": "{v}。",
+                          "fields": [
+                            { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "二版" }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+                """;
+        LibraryStateSeeder.seed(dataSource, MAPPER.readTree(seedJson));
+
+        // 1. 预演「依据定稿设计」拿到 expected
+        JsonNode preview1 = MAPPER.readTree(mockMvc.perform(post("/api/type-library/designs/preview")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"design\":\"依据定稿设计\",\"include_concepts\":true}"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8));
+        assertThat(preview1.path("finalized").asBoolean()).isTrue();
+        ArrayNode expectedArr = buildExpectedArrayFromPreview(preview1);
+
+        // 2. 草稿内容变了 → 带原 expected 定稿报 409 FINALIZE_PREVIEW_STALE，库状态不变
+        ObjectNode modifiedDraftBody = NF.objectNode();
+        modifiedDraftBody.put("design", "依据定稿设计");
+        ObjectNode modifiedEntry = (ObjectNode) preview1.get("concepts").get(0).get("definition").deepCopy();
+        modifiedEntry.put("name", "消费项已修改");
+        modifiedDraftBody.set("entry", modifiedEntry);
+        mockMvc.perform(put("/api/type-library/drafts")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(MAPPER.writeValueAsBytes(modifiedDraftBody)))
+                .andExpect(status().isOk());
+
+        JsonNode afterDraftEdit = LibraryStateExporter.read(dataSource);
+        ObjectNode staleFin1 = NF.objectNode().put("design", "依据定稿设计");
+        staleFin1.set("expected", expectedArr.deepCopy());
+        MvcResult r1 = mockMvc.perform(post("/api/type-library/designs/finalize")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(MAPPER.writeValueAsBytes(staleFin1)))
+                .andExpect(status().isConflict())
+                .andReturn();
+        assertThat(toCapabilityEnvelopeAndVerifyHttpContract("fin:draft_changed", r1).path("error").asText())
+                .isEqualTo("FINALIZE_PREVIEW_STALE");
+        assertThat(JsonResultComparator.equalsStrict(afterDraftEdit, LibraryStateExporter.read(dataSource))).isTrue();
+
+        // 3. 把草稿改回原样，然后给设计新加一份草稿（清单变了）→ 报 409 FINALIZE_PREVIEW_STALE，库状态不变
+        ObjectNode revertDraftBody = NF.objectNode().put("design", "依据定稿设计");
+        revertDraftBody.set("entry", preview1.get("concepts").get(0).get("definition").deepCopy());
+        mockMvc.perform(put("/api/type-library/drafts")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(MAPPER.writeValueAsBytes(revertDraftBody)))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/type-library/drafts")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "design": "依据定稿设计",
+                                  "entry": {
+                                    "identifier": "def/fin9b/extra",
+                                    "name": "额外草稿",
+                                    "sentence": "{x}。",
+                                    "fields": [
+                                      { "identifier": "x", "name": "甲", "quantity": "必填", "type": "def/core/text", "description": "无" }
+                                    ]
+                                  }
+                                }
+                                """))
+                .andExpect(status().isOk());
+
+        JsonNode afterExtraAdded = LibraryStateExporter.read(dataSource);
+        MvcResult r2 = mockMvc.perform(post("/api/type-library/designs/finalize")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(MAPPER.writeValueAsBytes(staleFin1)))
+                .andExpect(status().isConflict())
+                .andReturn();
+        assertThat(toCapabilityEnvelopeAndVerifyHttpContract("fin:list_changed", r2).path("error").asText())
+                .isEqualTo("FINALIZE_PREVIEW_STALE");
+        assertThat(JsonResultComparator.equalsStrict(afterExtraAdded, LibraryStateExporter.read(dataSource))).isTrue();
+
+        // 删除额外草稿恢复到与 expected 一致的草稿清单
+        mockMvc.perform(post("/api/type-library/drafts/delete")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"design\":\"依据定稿设计\",\"identifier\":\"def/fin9b/extra\"}"))
+                .andExpect(status().isOk());
+
+        // 4. 目标版本号不匹配（假传 version: 99）→ 报 409 FINALIZE_PREVIEW_STALE，且库状态不变
+        JsonNode beforeWrongVer = LibraryStateExporter.read(dataSource);
+        ObjectNode wrongVerBody = NF.objectNode().put("design", "依据定稿设计");
+        ArrayNode wrongVerArr = expectedArr.deepCopy();
+        ((ObjectNode) wrongVerArr.get(0)).put("version", 99);
+        wrongVerBody.set("expected", wrongVerArr);
+        MvcResult r3 = mockMvc.perform(post("/api/type-library/designs/finalize")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(MAPPER.writeValueAsBytes(wrongVerBody)))
+                .andExpect(status().isConflict())
+                .andReturn();
+        assertThat(toCapabilityEnvelopeAndVerifyHttpContract("fin:wrong_ver", r3).path("error").asText())
+                .isEqualTo("FINALIZE_PREVIEW_STALE");
+        assertThat(JsonResultComparator.equalsStrict(beforeWrongVer, LibraryStateExporter.read(dataSource))).isTrue();
+
+        // 5. 期间外部类型 def/fin9b/ext 定稿出 @2，使消费者写 ext@1 不满足 V3 → 报 409 FINALIZE_PREVIEW_STALE，状态不变
+        mockMvc.perform(post("/api/type-library/designs/finalize")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"design\":\"外部分支升级\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.finalized").value(true));
+
+        JsonNode beforeV3Fail = LibraryStateExporter.read(dataSource);
+        MvcResult r4 = mockMvc.perform(post("/api/type-library/designs/finalize")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(MAPPER.writeValueAsBytes(staleFin1)))
+                .andExpect(status().isConflict())
+                .andReturn();
+        assertThat(toCapabilityEnvelopeAndVerifyHttpContract("fin:v3_stale", r4).path("error").asText())
+                .isEqualTo("FINALIZE_PREVIEW_STALE");
+        assertThat(JsonResultComparator.equalsStrict(beforeV3Fail, LibraryStateExporter.read(dataSource))).isTrue();
+
+        // 6. 把消费者改为引用 ext@2 并重新预演，再携带新 expected 定稿 → 200 成功
+        ObjectNode updatedConsumer = (ObjectNode) preview1.get("concepts").get(0).get("definition").deepCopy();
+        ((ObjectNode) updatedConsumer.get("fields").get(0)).put("type", "def/fin9b/ext@2");
+        ObjectNode updateReq = NF.objectNode().put("design", "依据定稿设计");
+        updateReq.set("entry", updatedConsumer);
+        mockMvc.perform(put("/api/type-library/drafts")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(MAPPER.writeValueAsBytes(updateReq)))
+                .andExpect(status().isOk());
+
+        JsonNode preview2 = MAPPER.readTree(mockMvc.perform(post("/api/type-library/designs/preview")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"design\":\"依据定稿设计\",\"include_concepts\":true}"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8));
+        ObjectNode okFin = NF.objectNode().put("design", "依据定稿设计");
+        okFin.set("expected", buildExpectedArrayFromPreview(preview2));
+        mockMvc.perform(post("/api/type-library/designs/finalize")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(MAPPER.writeValueAsBytes(okFin)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.finalized").value(true))
+                .andExpect(jsonPath("$.versions[0].identifier").value("def/fin9b/consumer"))
+                .andExpect(jsonPath("$.versions[0].version").value(1));
+    }
+
+    @Test
+    void finalizeWithExpectedSucceedsWhenOnlyCascadeOutcomeChanges() throws Exception {
+        resetCleanLibraryWithBuiltins();
+        String seedJson = """
+                {
+                  "finalized": [
+                    {
+                      "identifier": "def/cas9b/low",
+                      "version": 1,
+                      "name": "底层",
+                      "sentence": "{v}。",
+                      "fields": [
+                        { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "初版" }
+                      ]
+                    },
+                    {
+                      "identifier": "def/cas9b/up",
+                      "version": 1,
+                      "name": "上层",
+                      "sentence": "{l}。",
+                      "fields": [
+                        { "identifier": "l", "name": "底层", "quantity": "必填", "type": "def/cas9b/low@1" }
+                      ]
+                    }
+                  ],
+                  "designs": [
+                    {
+                      "name": "改底层",
+                      "status": "进行中",
+                      "types": [
+                        {
+                          "identifier": "def/cas9b/low",
+                          "name": "底层改",
+                          "sentence": "{v}。",
+                          "fields": [
+                            { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "新版" }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "name": "另起草稿改上层",
+                      "status": "进行中"
+                    }
+                  ]
+                }
+                """;
+        LibraryStateSeeder.seed(dataSource, MAPPER.readTree(seedJson));
+
+        // 1. 预演「改底层」时，上层在级联中本来是“已升级”
+        JsonNode preview = MAPPER.readTree(mockMvc.perform(post("/api/type-library/designs/preview")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"design\":\"改底层\",\"include_concepts\":true}"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8));
+        assertThat(preview.path("cascade").get(0).path("result").asText()).isEqualTo("已升级");
+
+        // 2. 期间别人给 def/cas9b/up 建了进行中草稿（仅改变级联结果为“已有草稿”，本设计 def/cas9b/low 不变）
+        mockMvc.perform(post("/api/type-library/drafts")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"design\":\"另起草稿改上层\",\"identifier\":\"def/cas9b/up\"}"))
+                .andExpect(status().isOk());
+
+        // 3. 携带原 expected 定稿「改底层」：因级联不参与 expected 比对，应 200 定稿成功，实际级联反映最新“已有草稿”
+        ObjectNode finReq = NF.objectNode().put("design", "改底层");
+        finReq.set("expected", buildExpectedArrayFromPreview(preview));
+        MvcResult res = mockMvc.perform(post("/api/type-library/designs/finalize")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(MAPPER.writeValueAsBytes(finReq)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.finalized").value(true))
+                .andExpect(jsonPath("$.versions[0].identifier").value("def/cas9b/low"))
+                .andExpect(jsonPath("$.versions[0].version").value(2))
+                .andExpect(jsonPath("$.cascade[0].identifier").value("def/cas9b/up"))
+                .andExpect(jsonPath("$.cascade[0].result").value("已有草稿"))
+                .andReturn();
+        assertThat(res.getResponse().getStatus()).isEqualTo(200);
+    }
+
+    @Test
+    void finalizeExpectedAndPreviewIncludeConceptsValidateParameters() throws Exception {
+        resetCleanLibraryWithBuiltins();
+        for (String badPreview : List.of(
+                "{\"design\":\"d\",\"include_concepts\":null}",
+                "{\"design\":\"d\",\"include_concepts\":\"true\"}",
+                "{\"design\":\"d\",\"include_concepts\":1}"
+        )) {
+            MvcResult r = mockMvc.perform(post("/api/type-library/designs/preview")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(badPreview))
+                    .andExpect(status().isBadRequest())
+                    .andReturn();
+            String code = toCapabilityEnvelopeAndVerifyHttpContract("prev:bad:" + badPreview, r).path("error").asText();
+            assertThat(code).startsWith("FORMAT_");
+        }
+
+        for (String badFin : List.of(
+                "{\"design\":\"d\",\"expected\":null}",
+                "{\"design\":\"d\",\"expected\":\"not_arr\"}",
+                "{\"design\":\"d\",\"expected\":[null]}",
+                "{\"design\":\"d\",\"expected\":[{}]}",
+                "{\"design\":\"d\",\"expected\":[{\"identifier\":\"def/a/b\",\"canonical_text\":\"x\",\"version\":1,\"check_passed\":true,\"extra\":1}]}",
+                "{\"design\":\"d\",\"expected\":[{\"identifier\":\"def/a/b@1\",\"canonical_text\":\"x\",\"version\":1,\"check_passed\":true}]}",
+                "{\"design\":\"d\",\"expected\":[{\"identifier\":\"def/a/b\",\"canonical_text\":\"x\",\"version\":0,\"check_passed\":true}]}",
+                "{\"design\":\"d\",\"expected\":[{\"identifier\":\"def/a/b\",\"canonical_text\":\"x\",\"version\":1,\"check_passed\":\"yes\"}]}",
+                "{\"design\":\"d\",\"expected\":[{\"identifier\":\"def/a/b\",\"canonical_text\":\"x\",\"version\":1,\"check_passed\":true},{\"identifier\":\"def/a/b\",\"canonical_text\":\"y\",\"version\":1,\"check_passed\":true}]}"
+        )) {
+            MvcResult r = mockMvc.perform(post("/api/type-library/designs/finalize")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(badFin))
+                    .andExpect(status().isBadRequest())
+                    .andReturn();
+            String code = toCapabilityEnvelopeAndVerifyHttpContract("fin:bad:" + badFin, r).path("error").asText();
+            assertThat(code).startsWith("FORMAT_");
+        }
+    }
+
+    private static ArrayNode buildExpectedArrayFromPreview(JsonNode previewResp) {
+        ArrayNode arr = NF.arrayNode();
+        for (JsonNode c : previewResp.get("concepts")) {
+            ObjectNode item = NF.objectNode();
+            item.put("identifier", c.get("identifier").asText());
+            item.put("canonical_text", c.get("canonical_text").asText());
+            item.put("version", c.get("target_version").asInt());
+            item.put("check_passed", c.get("check_result").get("passed").asBoolean());
+            arr.add(item);
+        }
+        return arr;
     }
 }

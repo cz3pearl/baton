@@ -8,6 +8,7 @@
   let currentView = "list"; // "list" | "detail"
   let currentDetail = null;
   let currentVersionHistory = [];
+  let pendingDeprecateTarget = null;
 
   function esc(val) {
     return String(val ?? "")
@@ -41,6 +42,30 @@
     const resp = await fetch(API_BASE + path, {
       method: "GET",
       headers: { Accept: "application/json" }
+    });
+    const text = await resp.text();
+    let data = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch (_) {
+      data = { error: text };
+    }
+    if (!resp.ok) {
+      const code = data && data.error ? data.error : `HTTP ${resp.status}`;
+      const message = data && data.message ? `${code}: ${data.message}` : code;
+      throw new Error(message);
+    }
+    return data;
+  }
+
+  async function apiPost(path, bodyObj) {
+    const resp = await fetch(API_BASE + path, {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json;charset=UTF-8"
+      },
+      body: JSON.stringify(bodyObj)
     });
     const text = await resp.text();
     let data = null;
@@ -484,6 +509,11 @@
 
     const labelEl = document.getElementById("tl-detail-target-label");
     const selectEl = document.getElementById("tl-detail-target-select");
+    const deprecateBtn = document.getElementById("btn-tl-deprecate-version");
+    if (deprecateBtn) {
+      const canDeprecate = sel.kind === "已定稿" && sel.version && !sel.deprecated;
+      deprecateBtn.classList.toggle("hidden", !canDeprecate);
+    }
     if (detail.category === "内置") {
       labelEl.classList.add("hidden");
       selectEl.classList.add("hidden");
@@ -782,6 +812,97 @@
     showDetailPanel();
   }
 
+  async function navigateToTypeDetail(targetSpec) {
+    applySubtabSwitch("types", true);
+    await loadTypeList();
+    await openTypeDetail(targetSpec);
+  }
+
+  // ==================== B20 标为不再推荐 ====================
+
+  function setDeprecateError(msg) {
+    const el = document.getElementById("tl-deprecate-error");
+    if (!el) return;
+    if (!msg) {
+      el.classList.add("hidden");
+      el.textContent = "";
+      return;
+    }
+    el.textContent = msg;
+    el.classList.remove("hidden");
+  }
+
+  async function openDeprecateModal() {
+    if (!currentDetail || !currentDetail.selected || currentDetail.selected.kind !== "已定稿") {
+      return;
+    }
+    const ver = currentDetail.selected.version;
+    const targetName = `${currentDetail.identifier}@${ver}`;
+    setDeprecateError("");
+    const fresh = await apiGet(encodeDetailQuery({ name: targetName }));
+    const freshVer = fresh && fresh.selected ? fresh.selected.version : ver;
+    const freshTarget = `${fresh.identifier}@${freshVer}`;
+
+    pendingDeprecateTarget = freshTarget;
+    document.getElementById("tl-deprecate-target-label").textContent = freshTarget;
+
+    const dependents = (fresh && fresh.dependents) || {};
+    const allFinalDeps = Array.isArray(dependents.finalized) ? dependents.finalized : [];
+    const matchingFinalDeps = allFinalDeps.filter((d) => d.referenced_version === freshVer);
+    const otherVersionCount = allFinalDeps.length - matchingFinalDeps.length;
+
+    const finBox = document.getElementById("tl-deprecate-finalized-box");
+    if (!matchingFinalDeps.length) {
+      const otherNote =
+        otherVersionCount > 0
+          ? `（另有 ${otherVersionCount} 个已定稿上层类型引用该类型的其他版本）`
+          : "";
+      finBox.innerHTML = `<div class="muted-note">当前没有已定稿上层类型直接引用 <code class="mono">@${esc(freshVer)}</code>${esc(otherNote)}</div>`;
+    } else {
+      const otherNote =
+        otherVersionCount > 0
+          ? `<div class="muted-note item-sub">另有 ${otherVersionCount} 个已定稿上层类型引用该类型的其他版本。</div>`
+          : "";
+      finBox.innerHTML =
+        `<ul class="tl-relation-list" id="tl-deprecate-finalized-list">${matchingFinalDeps
+          .map(
+            (d) =>
+              `<li class="tl-relation-item"><code class="mono">${esc(d.identifier)}@${esc(d.latest_version)}</code> · <span>${esc(d.name)}</span> <span class="muted-note">（引用 @${esc(d.referenced_version)}）</span></li>`
+          )
+          .join("")}</ul>` + otherNote;
+    }
+
+    const draftDeps = Array.isArray(dependents.drafts) ? dependents.drafts : [];
+    const draftBox = document.getElementById("tl-deprecate-drafts-box");
+    if (!draftDeps.length) {
+      draftBox.innerHTML = `<div class="muted-note">当前没有进行中草稿引用该类型。</div>`;
+    } else {
+      draftBox.innerHTML = `<ul class="tl-relation-list" id="tl-deprecate-drafts-list">${draftDeps
+        .map(
+          (d) =>
+            `<li class="tl-relation-item"><code class="mono">${esc(d.identifier)}</code> · <span>${esc(d.name)}</span> <span class="muted-note">（所在设计：${esc(d.design)}）</span></li>`
+        )
+        .join("")}</ul>`;
+    }
+
+    document.getElementById("tl-deprecate-modal").classList.remove("hidden");
+  }
+
+  async function confirmDeprecateVersion() {
+    if (!pendingDeprecateTarget) return;
+    setDeprecateError("");
+    const targetName = pendingDeprecateTarget;
+    try {
+      await apiPost("/api/type-library/versions/deprecate", { name: targetName });
+      pendingDeprecateTarget = null;
+      document.getElementById("tl-deprecate-modal").classList.add("hidden");
+      await loadTypeList();
+      await openTypeDetail({ name: targetName });
+    } catch (err) {
+      setDeprecateError(err.message);
+    }
+  }
+
   function applySubtabSwitch(subtabName, updateHash) {
     activeSubtab = subtabName === "designs" ? "designs" : "types";
     document.querySelectorAll("#tab-type-library .subtab-nav button[data-tl-subtab]").forEach((btn) => {
@@ -910,6 +1031,18 @@
         );
       });
     }
+    const deprecateBtn = document.getElementById("btn-tl-deprecate-version");
+    if (deprecateBtn) {
+      deprecateBtn.addEventListener("click", () => {
+        openDeprecateModal().catch((err) => showGlobalError("加载被依赖信息失败：" + err.message));
+      });
+    }
+    const confirmDeprecateBtn = document.getElementById("btn-tl-confirm-deprecate");
+    if (confirmDeprecateBtn) {
+      confirmDeprecateBtn.addEventListener("click", () => {
+        confirmDeprecateVersion();
+      });
+    }
   }
 
   async function refresh() {
@@ -951,6 +1084,7 @@
     activate,
     refresh,
     confirmBeforeLeave,
+    navigateToTypeDetail,
     buildStructuredDefinitionHtml,
     buildStaticCheckBoxHtml
   };

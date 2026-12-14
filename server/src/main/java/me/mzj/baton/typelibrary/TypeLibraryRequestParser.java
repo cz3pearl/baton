@@ -41,7 +41,7 @@ import java.util.Set;
  *   <li>拦截 {@code state} 等多余顶层键（报 {@code FORMAT_KEY_UNKNOWN}）；</li>
  *   <li>解析计划 2.9a 的保存前核验请求（{@code POST /drafts/verify}）以及三项破坏性操作的确认依据字段
  *       （{@code PUT /drafts} 的 {@code expected_text}、{@code POST /drafts/delete} 的 {@code expected_text}、
- *       {@code POST /designs/abandon} 的 {@code expected_drafts}），不修改 {@code lang.*}。</li>
+ *       {@code POST /designs/abandon} 的 {@code expected_drafts}），以及计划 2.9b 的定稿依据（{@code expected}）与按概念预演开关（{@code include_concepts}），不修改 {@code lang.*}。</li>
  * </ul>
  */
 final class TypeLibraryRequestParser {
@@ -54,11 +54,23 @@ final class TypeLibraryRequestParser {
             .build();
 
     static final Set<String> DESIGN_ONLY_KEYS = Set.of("design");
+    static final Set<String> FINALIZE_DESIGN_KEYS = Set.of("design", "expected");
+    static final Set<String> PREVIEW_DESIGN_KEYS = Set.of("design", "include_concepts");
+    static final Set<String> EXPECTED_FINALIZE_ITEM_KEYS = Set.of("identifier", "canonical_text", "version", "check_passed");
     static final Set<String> ABANDON_DESIGN_KEYS = Set.of("design", "expected_drafts");
     static final Set<String> DELETE_DRAFT_KEYS = Set.of("design", "identifier", "expected_text");
     static final Set<String> SAVE_DRAFT_KEYS = Set.of("design", "entry", "expected_text");
     static final Set<String> VERIFY_DRAFT_KEYS = Set.of("mode", "design", "identifier", "entry");
     static final Set<String> VERSION_NAME_KEYS = Set.of("name");
+
+    record ExpectedFinalizeConcept(String identifier, String canonicalText, int version, boolean checkPassed) {
+    }
+
+    record FinalizeDesignRequest(String design, List<ExpectedFinalizeConcept> expected) {
+    }
+
+    record PreviewDesignRequest(String design, boolean includeConcepts) {
+    }
 
     record AbandonDesignRequest(String design, List<String> expectedDrafts) {
     }
@@ -150,6 +162,38 @@ final class TypeLibraryRequestParser {
                 throw new ModelFormatException(ModelErrorCode.FORMAT_KEY_UNKNOWN, "请求体包含未知字段: " + key);
             }
         }
+    }
+
+    static FinalizeDesignRequest readFinalizeDesignRequest(byte[] rawBody) {
+        String json = decodeStrictUtf8(rawBody);
+        ensureObjectWithAllowedKeys(json, FINALIZE_DESIGN_KEYS);
+        if (!containsTopLevelKey(json, "expected")) {
+            LibraryInputReader.FinalizeDesign base = LibraryInputReader.readFinalizeDesign(json);
+            return new FinalizeDesignRequest(base.design(), null);
+        }
+        RawObject obj = requireObject(TypePackageReader.parseStrictJson(json));
+        List<ExpectedFinalizeConcept> expected = parseExpectedFinalizeConcepts(obj.get("expected"));
+        String design = obj.get("design") instanceof RawString s ? s.value() : null;
+        return new FinalizeDesignRequest(design, expected);
+    }
+
+    static PreviewDesignRequest readPreviewDesignRequest(byte[] rawBody) {
+        String json = decodeStrictUtf8(rawBody);
+        ensureObjectWithAllowedKeys(json, PREVIEW_DESIGN_KEYS);
+        if (!containsTopLevelKey(json, "include_concepts")) {
+            LibraryInputReader.FinalizeDesign base = LibraryInputReader.readFinalizeDesign(json);
+            return new PreviewDesignRequest(base.design(), false);
+        }
+        RawObject obj = requireObject(TypePackageReader.parseStrictJson(json));
+        RawJsonValue ic = obj.get("include_concepts");
+        if (ic instanceof RawNull) {
+            throw new ModelFormatException(ModelErrorCode.FORMAT_STRUCTURE_INVALID, "include_concepts 不能为 null");
+        }
+        if (!(ic instanceof RawBoolean b)) {
+            throw new ModelFormatException(ModelErrorCode.FORMAT_VALUE_INVALID, "include_concepts 必须是布尔值");
+        }
+        String design = obj.get("design") instanceof RawString s ? s.value() : null;
+        return new PreviewDesignRequest(design, b.value());
     }
 
     static AbandonDesignRequest readAbandonDesignRequest(byte[] rawBody) {
@@ -323,6 +367,128 @@ final class TypeLibraryRequestParser {
             );
         }
         return s.value();
+    }
+
+    private static List<ExpectedFinalizeConcept> parseExpectedFinalizeConcepts(RawJsonValue node) {
+        if (node instanceof RawNull || !(node instanceof RawArray arr)) {
+            throw new ModelFormatException(
+                    ModelErrorCode.FORMAT_STRUCTURE_INVALID,
+                    "expected 必须是 JSON 数组（不能为 null）"
+            );
+        }
+        List<ExpectedFinalizeConcept> result = new ArrayList<>(arr.elements().size());
+        Set<String> seen = new HashSet<>(arr.elements().size());
+        for (RawJsonValue elem : arr.elements()) {
+            if (elem instanceof RawNull || !(elem instanceof RawObject itemObj)) {
+                throw new ModelFormatException(
+                        ModelErrorCode.FORMAT_STRUCTURE_INVALID,
+                        "expected 数组元素必须是 JSON 对象（不能为 null）"
+                );
+            }
+            for (String k : itemObj.fields().keySet()) {
+                if (!EXPECTED_FINALIZE_ITEM_KEYS.contains(k)) {
+                    throw new ModelFormatException(
+                            ModelErrorCode.FORMAT_KEY_UNKNOWN,
+                            "expected 元素包含未知字段: " + k
+                    );
+                }
+            }
+            for (String reqKey : EXPECTED_FINALIZE_ITEM_KEYS) {
+                if (!itemObj.has(reqKey)) {
+                    throw new ModelFormatException(
+                            ModelErrorCode.FORMAT_KEY_MISSING,
+                            "expected 元素缺少必填字段: " + reqKey
+                    );
+                }
+            }
+
+            RawJsonValue identNode = itemObj.get("identifier");
+            if (identNode instanceof RawNull) {
+                throw new ModelFormatException(ModelErrorCode.FORMAT_STRUCTURE_INVALID, "expected.identifier 不能为 null");
+            }
+            if (!(identNode instanceof RawString identStr) || !LexChars.hasNonWhiteSpace(identStr.value())) {
+                throw new ModelFormatException(ModelErrorCode.FORMAT_VALUE_INVALID, "expected.identifier 必须是非空白字符串");
+            }
+            TypeRef ref;
+            try {
+                ref = TypeRef.parse(identStr.value());
+            } catch (LexException ex) {
+                throw new ModelFormatException(
+                        ModelErrorCode.FORMAT_VALUE_INVALID,
+                        "expected.identifier 包含非法的类型全名: " + identStr.value(),
+                        ex
+                );
+            }
+            if (!(ref instanceof StaticTypeRef st) || st.version() != null) {
+                throw new ModelFormatException(
+                        ModelErrorCode.FORMAT_VALUE_INVALID,
+                        "expected.identifier 必须是不带版本号的静态类型全名: " + identStr.value()
+                );
+            }
+            if (!seen.add(st.name())) {
+                throw new ModelFormatException(
+                        ModelErrorCode.FORMAT_VALUE_INVALID,
+                        "expected 包含重复的类型全名: " + st.name()
+                );
+            }
+
+            RawJsonValue textNode = itemObj.get("canonical_text");
+            if (textNode instanceof RawNull) {
+                throw new ModelFormatException(
+                        ModelErrorCode.FORMAT_STRUCTURE_INVALID,
+                        "expected.canonical_text 不能为 null"
+                );
+            }
+            if (!(textNode instanceof RawString textStr) || !LexChars.hasNonWhiteSpace(textStr.value())) {
+                throw new ModelFormatException(
+                        ModelErrorCode.FORMAT_VALUE_INVALID,
+                        "expected.canonical_text 必须是非空白字符串"
+                );
+            }
+
+            RawJsonValue verNode = itemObj.get("version");
+            if (verNode instanceof RawNull) {
+                throw new ModelFormatException(ModelErrorCode.FORMAT_STRUCTURE_INVALID, "expected.version 不能为 null");
+            }
+            if (!(verNode instanceof RawNumber num)) {
+                throw new ModelFormatException(ModelErrorCode.FORMAT_VALUE_INVALID, "expected.version 必须是正整数");
+            }
+            int version = parsePositiveInt(num.rawText(), "expected.version");
+
+            RawJsonValue passedNode = itemObj.get("check_passed");
+            if (passedNode instanceof RawNull) {
+                throw new ModelFormatException(
+                        ModelErrorCode.FORMAT_STRUCTURE_INVALID,
+                        "expected.check_passed 不能为 null"
+                );
+            }
+            if (!(passedNode instanceof RawBoolean passedBool)) {
+                throw new ModelFormatException(
+                        ModelErrorCode.FORMAT_VALUE_INVALID,
+                        "expected.check_passed 必须是布尔值"
+                );
+            }
+
+            result.add(new ExpectedFinalizeConcept(st.name(), textStr.value(), version, passedBool.value()));
+        }
+        return List.copyOf(result);
+    }
+
+    private static int parsePositiveInt(String rawText, String fieldName) {
+        if (rawText == null || rawText.isEmpty() || rawText.charAt(0) < '1' || rawText.charAt(0) > '9') {
+            throw new ModelFormatException(ModelErrorCode.FORMAT_VALUE_INVALID, fieldName + " 必须是正整数");
+        }
+        for (int i = 1; i < rawText.length(); i++) {
+            char c = rawText.charAt(i);
+            if (c < '0' || c > '9') {
+                throw new ModelFormatException(ModelErrorCode.FORMAT_VALUE_INVALID, fieldName + " 必须是正整数");
+            }
+        }
+        try {
+            return Integer.parseInt(rawText);
+        } catch (NumberFormatException ex) {
+            throw new ModelFormatException(ModelErrorCode.FORMAT_VALUE_INVALID, fieldName + " 超出正整数上限", ex);
+        }
     }
 
     private static List<String> parseExpectedDraftsValue(RawJsonValue node) {

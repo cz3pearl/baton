@@ -1,6 +1,12 @@
 package me.mzj.baton.typelibrary;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import me.mzj.baton.lang.check.CheckError;
+import me.mzj.baton.lang.check.StaticChecker;
+import me.mzj.baton.lang.check.StaticChecker.DynamicFieldResolution;
+import me.mzj.baton.lang.check.StaticChecker.DynamicSourceKind;
+import me.mzj.baton.lang.check.TypeDependencies;
+import me.mzj.baton.lang.check.TypeDependencies.TypeUsage;
 import me.mzj.baton.lang.db.DbCodes;
 import me.mzj.baton.lang.db.DbStorageException;
 import me.mzj.baton.lang.db.DraftTableOps;
@@ -24,15 +30,27 @@ import me.mzj.baton.lang.library.TypeLibraryInspector;
 import me.mzj.baton.lang.library.state.LibraryStateExporter;
 import me.mzj.baton.lang.model.CatalogEntry;
 import me.mzj.baton.lang.model.CompositeTypeDef;
+import me.mzj.baton.lang.model.FieldDef;
+import me.mzj.baton.lang.model.FinalizedEntryReader.FinalizedEntrySpec;
 import me.mzj.baton.lang.model.LibraryInputReader;
 import me.mzj.baton.lang.model.ModelErrorCode;
 import me.mzj.baton.lang.model.ModelFormatException;
+import me.mzj.baton.lang.model.TypeCatalog;
+import me.mzj.baton.lang.model.TypePackage;
 import me.mzj.baton.lang.model.TypePackageWriter;
+import me.mzj.baton.lang.syntax.SyntaxException;
+import me.mzj.baton.lang.syntax.TemplateParser;
 import me.mzj.baton.typelibrary.TypeLibraryJsonFormatter.DesignDetail;
 import me.mzj.baton.typelibrary.TypeLibraryJsonFormatter.DesignSummary;
 import me.mzj.baton.typelibrary.TypeLibraryJsonFormatter.DraftVerifyView;
+import me.mzj.baton.typelibrary.TypeLibraryJsonFormatter.PreviewConceptView;
+import me.mzj.baton.typelibrary.TypeLibraryJsonFormatter.PreviewDynamicField;
+import me.mzj.baton.typelibrary.TypeLibraryJsonFormatter.PreviewReferencedType;
 import me.mzj.baton.typelibrary.TypeLibraryRequestParser.AbandonDesignRequest;
 import me.mzj.baton.typelibrary.TypeLibraryRequestParser.DeleteDraftRequest;
+import me.mzj.baton.typelibrary.TypeLibraryRequestParser.ExpectedFinalizeConcept;
+import me.mzj.baton.typelibrary.TypeLibraryRequestParser.FinalizeDesignRequest;
+import me.mzj.baton.typelibrary.TypeLibraryRequestParser.PreviewDesignRequest;
 import me.mzj.baton.typelibrary.TypeLibraryRequestParser.SaveDraftRequest;
 import me.mzj.baton.typelibrary.TypeLibraryRequestParser.VerifyDraftRequest;
 import org.springframework.stereotype.Service;
@@ -43,6 +61,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -395,26 +414,169 @@ public class TypeLibraryService {
     }
 
     public ObjectNode finalizeDesign(byte[] rawBody) {
-        LibraryInputReader.FinalizeDesign in = translateBusinessErrors(() -> {
-            String json = TypeLibraryRequestParser.decodeStrictUtf8(rawBody);
-            TypeLibraryRequestParser.ensureObjectWithAllowedKeys(json, TypeLibraryRequestParser.DESIGN_ONLY_KEYS);
-            return LibraryInputReader.readFinalizeDesign(json);
-        });
+        FinalizeDesignRequest in = translateBusinessErrors(() ->
+                TypeLibraryRequestParser.readFinalizeDesignRequest(rawBody));
         return withLibraryLockAndTranslate(() -> {
-            FinalizeResult result = designLibrary.finalizeDesign(in.design());
+            FinalizeResult result;
+            if (in.expected() == null) {
+                result = designLibrary.finalizeDesign(in.design());
+            } else {
+                result = JdbcTransactions.write(dataSource, conn -> {
+                    DraftTableOps.DesignRecord rec = requireOpenDesignRow(conn, in.design());
+                    List<DraftTableOps.DraftRecord> currentDrafts = DraftTableOps.listDrafts(conn, rec.id());
+                    if (currentDrafts.size() != in.expected().size()) {
+                        throw TypeLibraryErrorMapper.apiError(
+                                TypeLibraryApiErrorCode.FINALIZE_PREVIEW_STALE,
+                                "设计内草稿数量与预演时的依据不一致: " + rec.name()
+                        );
+                    }
+                    for (int i = 0; i < currentDrafts.size(); i++) {
+                        DraftTableOps.DraftRecord dr = currentDrafts.get(i);
+                        ExpectedFinalizeConcept exp = in.expected().get(i);
+                        if (!exp.checkPassed()) {
+                            throw TypeLibraryErrorMapper.apiError(
+                                    TypeLibraryApiErrorCode.FINALIZE_PREVIEW_STALE,
+                                    "预演结论未通过，不能据此确认定稿: " + exp.identifier()
+                            );
+                        }
+                        if (!dr.fullName().equals(exp.identifier())) {
+                            throw TypeLibraryErrorMapper.apiError(
+                                    TypeLibraryApiErrorCode.FINALIZE_PREVIEW_STALE,
+                                    "设计内草稿清单顺序已变化，与预演时的依据不一致: " + exp.identifier()
+                            );
+                        }
+                        String currentText = TypePackageWriter.writeTypeEntry(
+                                DraftTableOps.readDraft(conn, dr.versionId(), dr.fullName()));
+                        if (!currentText.equals(exp.canonicalText())) {
+                            throw TypeLibraryErrorMapper.apiError(
+                                    TypeLibraryApiErrorCode.FINALIZE_PREVIEW_STALE,
+                                    "草稿内容已变化，与预演时的依据不一致: " + exp.identifier()
+                            );
+                        }
+                    }
+
+                    FinalizeResult finalized = DesignLibrary.finalizeDesign(conn, rec.name());
+                    if (!finalized.finalized()) {
+                        throw TypeLibraryErrorMapper.apiError(
+                                TypeLibraryApiErrorCode.FINALIZE_PREVIEW_STALE,
+                                "定稿静态检查未通过，与预演结论不一致: " + rec.name()
+                        );
+                    }
+                    Map<String, Integer> actualVersions = new HashMap<>(finalized.versions().size());
+                    for (FinalizedEntrySpec spec : finalized.versions()) {
+                        actualVersions.put(spec.entry().fullName(), spec.entry().version());
+                    }
+                    if (actualVersions.size() != in.expected().size()) {
+                        throw TypeLibraryErrorMapper.apiError(
+                                TypeLibraryApiErrorCode.FINALIZE_PREVIEW_STALE,
+                                "定稿产生的版本数量与预演依据不一致: " + rec.name()
+                        );
+                    }
+                    for (ExpectedFinalizeConcept exp : in.expected()) {
+                        Integer actualVer = actualVersions.get(exp.identifier());
+                        if (actualVer == null || actualVer != exp.version()) {
+                            throw TypeLibraryErrorMapper.apiError(
+                                    TypeLibraryApiErrorCode.FINALIZE_PREVIEW_STALE,
+                                    "实际定稿版本号与预演不一致: " + exp.identifier()
+                            );
+                        }
+                    }
+                    return finalized;
+                });
+            }
             return TypeLibraryJsonFormatter.formatFinalizeResult(result);
         });
     }
 
     public ObjectNode previewDesign(byte[] rawBody) {
-        LibraryInputReader.FinalizeDesign in = translateBusinessErrors(() -> {
-            String json = TypeLibraryRequestParser.decodeStrictUtf8(rawBody);
-            TypeLibraryRequestParser.ensureObjectWithAllowedKeys(json, TypeLibraryRequestParser.DESIGN_ONLY_KEYS);
-            return LibraryInputReader.readFinalizeDesign(json);
-        });
+        PreviewDesignRequest in = translateBusinessErrors(() ->
+                TypeLibraryRequestParser.readPreviewDesignRequest(rawBody));
         return withLibraryLockAndTranslate(() -> {
-            FinalizeResult result = designLibrary.previewDesign(in.design());
-            return TypeLibraryJsonFormatter.formatFinalizeResult(result);
+            if (!in.includeConcepts()) {
+                FinalizeResult result = designLibrary.previewDesign(in.design());
+                return TypeLibraryJsonFormatter.formatFinalizeResult(result);
+            }
+            return JdbcTransactions.executeAndRollback(dataSource, conn -> {
+                DraftTableOps.DesignRecord rec = requireOpenDesignRow(conn, in.design());
+                TypePackage pkg = DraftTableOps.readDesignPackageAsCurrentVersion(conn, rec);
+                if (pkg.types().isEmpty()) {
+                    throw new LibraryException(LibraryErrorCode.DESIGN_EMPTY, "设计内没有草稿: " + rec.name());
+                }
+
+                JdbcTypeCatalog catalogNoDrafts = JdbcTypeCatalog.onConnection(conn).withoutDrafts();
+                Map<String, String> canonicalByName = new LinkedHashMap<>();
+                Map<String, CompositeTypeDef> draftByName = new LinkedHashMap<>();
+                Map<String, Integer> targetVersionByName = new LinkedHashMap<>();
+                for (CompositeTypeDef draft : pkg.types()) {
+                    String ident = draft.identifier().format();
+                    canonicalByName.put(ident, TypePackageWriter.writeTypeEntry(draft));
+                    draftByName.put(ident, draft);
+                    int nextVer = catalogNoDrafts.findLatestFinalized(ident)
+                            .map(e -> e.version() + 1)
+                            .orElse(1);
+                    targetVersionByName.put(ident, nextVer);
+                }
+
+                Map<String, List<DynamicFieldResolution>> dynamicByOwner = new LinkedHashMap<>();
+                for (DynamicFieldResolution res : StaticChecker.inspectDesignDynamicFields(pkg, catalogNoDrafts)) {
+                    dynamicByOwner.computeIfAbsent(res.ownerIdentifier(), k -> new ArrayList<>()).add(res);
+                }
+
+                FinalizeResult result = DesignLibrary.finalizeDesign(conn, rec.name());
+                Map<String, FinalizedEntrySpec> finalizedByName = new LinkedHashMap<>();
+                if (result.finalized()) {
+                    for (FinalizedEntrySpec spec : result.versions()) {
+                        String ident = spec.entry().fullName();
+                        finalizedByName.put(ident, spec);
+                        targetVersionByName.put(ident, spec.entry().version());
+                    }
+                }
+                Map<String, List<CheckError>> errorsByType = new LinkedHashMap<>();
+                if (!result.finalized()) {
+                    for (CheckError err : result.errors()) {
+                        errorsByType.computeIfAbsent(err.at().type().format(), k -> new ArrayList<>()).add(err);
+                    }
+                }
+
+                List<PreviewConceptView> conceptViews = new ArrayList<>(pkg.types().size());
+                for (CompositeTypeDef draft : pkg.types()) {
+                    String ident = draft.identifier().format();
+                    FinalizedEntrySpec finSpec = finalizedByName.get(ident);
+                    CompositeTypeDef displayDef = finSpec != null ? finSpec.entry().definition() : draft;
+                    int targetVer = targetVersionByName.get(ident);
+                    List<CheckError> ownErrors = finSpec != null
+                            ? List.of()
+                            : List.copyOf(errorsByType.getOrDefault(ident, List.of()));
+                    boolean passed = result.finalized();
+                    int otherDraftErrorCount = result.finalized()
+                            ? 0
+                            : (result.errors().size() - ownErrors.size());
+
+                    SentenceRender rendered = tryRenderSentence(displayDef);
+                    List<PreviewReferencedType> refs = collectPreviewReferencedTypes(
+                            displayDef, catalogNoDrafts, draftByName, targetVersionByName);
+                    List<PreviewDynamicField> dynFields = buildPreviewDynamicFields(
+                            dynamicByOwner.getOrDefault(ident, List.of()), targetVersionByName);
+
+                    conceptViews.add(new PreviewConceptView(
+                            ident,
+                            displayDef.name(),
+                            targetVer,
+                            canonicalByName.get(ident),
+                            passed,
+                            ownErrors,
+                            otherDraftErrorCount,
+                            displayDef,
+                            rendered.text(),
+                            rendered.errorCode(),
+                            refs,
+                            dynFields
+                    ));
+                }
+
+                return TypeLibraryJsonFormatter.formatFinalizePreviewWithConcepts(
+                        rec.name(), result, conceptViews);
+            });
         });
     }
 
@@ -558,6 +720,94 @@ public class TypeLibraryService {
                     out.add((StaticTypeRef) TypeRef.parse(fullName + "@" + verNo));
                 }
             }
+        }
+        return List.copyOf(out);
+    }
+
+    private record SentenceRender(String text, String errorCode) {
+    }
+
+    private static SentenceRender tryRenderSentence(CompositeTypeDef def) {
+        Map<String, String> fieldNames = new LinkedHashMap<>();
+        for (FieldDef field : def.fields()) {
+            fieldNames.putIfAbsent(field.identifier().value(), field.name());
+        }
+        try {
+            return new SentenceRender(TemplateParser.display(def.sentence(), fieldNames), null);
+        } catch (SyntaxException ex) {
+            return new SentenceRender(null, ex.code().name());
+        }
+    }
+
+    private static List<PreviewReferencedType> collectPreviewReferencedTypes(
+            CompositeTypeDef def,
+            TypeCatalog catalogNoDrafts,
+            Map<String, CompositeTypeDef> draftByName,
+            Map<String, Integer> targetVersionByName
+    ) {
+        record RefKey(String identifier, Integer version) {
+        }
+        Map<RefKey, PreviewReferencedType> byKey = new LinkedHashMap<>();
+        for (TypeUsage usage : TypeDependencies.extractReferencedTypes(def, "")) {
+            if (!(usage.typeRef() instanceof StaticTypeRef st)) {
+                continue;
+            }
+            String fullName = st.name();
+            boolean inDesign = draftByName.containsKey(fullName);
+            Integer ver = st.version() != null
+                    ? st.version()
+                    : (inDesign ? targetVersionByName.get(fullName) : null);
+            RefKey key = new RefKey(fullName, ver);
+            if (byKey.containsKey(key)) {
+                continue;
+            }
+            String target = ver != null ? fullName + "@" + ver : fullName;
+            String displayName = null;
+            if (inDesign) {
+                displayName = draftByName.get(fullName).name();
+            } else if (ver != null) {
+                displayName = catalogNoDrafts.findFinalized(fullName, ver)
+                        .map(CatalogEntry.FinalizedEntry::name)
+                        .orElse(null);
+            } else {
+                displayName = catalogNoDrafts.findLatestFinalized(fullName)
+                        .map(CatalogEntry.FinalizedEntry::name)
+                        .orElse(null);
+            }
+            byKey.put(key, new PreviewReferencedType(target, fullName, ver, displayName, inDesign));
+        }
+        return List.copyOf(byKey.values());
+    }
+
+    private static List<PreviewDynamicField> buildPreviewDynamicFields(
+            List<DynamicFieldResolution> resolutions,
+            Map<String, Integer> targetVersionByName
+    ) {
+        List<PreviewDynamicField> out = new ArrayList<>(resolutions.size());
+        for (DynamicFieldResolution res : resolutions) {
+            boolean runtimeCheck = res.kind() == DynamicSourceKind.VALUE_DEF
+                    || res.kind() == DynamicSourceKind.COMPOSITE_DEF;
+            String kindLabel = switch (res.kind()) {
+                case VALUE_DEF -> "值类型定义";
+                case COMPOSITE_DEF -> "复合类型定义";
+                case INVALID, INDETERMINATE -> null;
+            };
+            Integer ownerVersion = res.sourceOwnerVersion();
+            if (runtimeCheck && ownerVersion == null && res.sourceOwner() != null) {
+                ownerVersion = targetVersionByName.get(res.sourceOwner());
+            }
+            out.add(new PreviewDynamicField(
+                    res.fieldIdentifier(),
+                    res.fieldRawIndex(),
+                    String.join(".", res.pathSegments()),
+                    res.pathSegments(),
+                    res.kind(),
+                    runtimeCheck,
+                    kindLabel,
+                    res.sourceOwner(),
+                    ownerVersion,
+                    res.sourceField()
+            ));
         }
         return List.copyOf(out);
     }

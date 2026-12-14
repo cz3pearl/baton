@@ -2,13 +2,13 @@
 
 > 日期：2026-12-14
 > 依据：《元逻辑》（版本见 `AGENTS.md` 第 5 节）二、5，三，四，七，附录 A；交换格式 `docs/design/exchange-format.md`；类型库接口设计 `docs/design/type-library-api.md`
-> 对应计划：`docs/implementation-plan-v11.md` 第四节第 2.8、2.9a 步
+> 对应计划：`docs/implementation-plan-v11.md` 第四节第 2.8、2.9a、2.9b 步
 
 ---
 
 ## 一、只读浏览页面定位与五个目标（计划 2.8）
 
-顶层导航 **`类型库`**（面板 `#tab-type-library`）下设两个二级子页签：**`类型浏览`**（`#tl-subtab-types`，脚本 `web/type-library.js`，只读浏览）与 **`设计与草稿`**（`#tl-subtab-designs`，脚本 `web/type-library-form-model.js`、`web/type-library-designs.js`，计划 2.9a 设计管理与草稿编辑，见第四至六节）。定稿、级联预演、`ai-pack` 与导入界面、标为不再推荐留到第 2.9b 步；“概念定义”入口切换留到第 2.10 步。
+顶层导航 **`类型库`**（面板 `#tab-type-library`）下设两个二级子页签：**`类型浏览`**（`#tl-subtab-types`，脚本 `web/type-library.js`，只读浏览与版本维护）与 **`设计与草稿`**（`#tl-subtab-designs`，脚本 `web/type-library-form-model.js`、`web/type-library-designs.js`，计划 2.9a 设计管理与草稿编辑见第四至六节，计划 2.9b 定稿与外部模型协作见第七至九节）。“概念定义”入口切换留到第 2.10 步。
 
 只读页面围绕以下五个目标组织区块：
 
@@ -97,3 +97,56 @@
    - 保存草稿（`PUT /drafts`）携带加载基线 `expected_text`，删除草稿（`POST /drafts/delete`）携带确认弹窗加载时的 `expected_text`，放弃设计（`POST /designs/abandon`）携带确认弹窗列出的有序草稿全名清单 `expected_drafts`；服务端在 `libraryLock` 与事务内比对当前库状态，一旦期间发生外部改动立即返回 `409 DRAFT_CHANGED` 或 `409 DESIGN_CHANGED` 并整体回滚。
 3. **保存后服务端独立读回逐字核对**：
    - 新建或保存接口返回 `200` 后，页面不信任本地缓存，立即发起独立的 `GET /api/type-library/types/detail?name=…&view=draft`，将服务端从数据库重新还原写出的 `canonical_text` 与提交的 `canonical_text` 做逐字符严格相等（`===`）比对；任何一处字符不符立即阻断并显式报错。
+
+---
+
+## 七、定稿与外部模型协作目标及分层职责原则（计划 2.9b，G8–G10）
+
+### 1. 分层职责划分原则
+
+- **分层职责原则**：**每一层只解决本层的问题，尽量不向外扩散。本设计定稿时，只核对本设计的概念；下层子结构在各自定义时已经核验过，不再预演；级联由上层按规则自行处理（检查不通过的进入级联设计），不属于本设计的确认范围。**
+- 沿用 2.9a 的确认依据防覆盖原则：预演后确认定稿、确认导入与标为不再推荐均须在页面展示当前将生效的内容或受影响对象；其中预演后定稿与确认导入须将确认依据（`expected` / `preview`）一并回传服务端，在 `libraryLock` 与写事务内比对，不一致则整体回滚并拒绝（`409 FINALIZE_PREVIEW_STALE` / `409 IMPORT_PREVIEW_STALE`）。
+
+### 2. 目标清单（G8–G10）
+
+| 目标编号 | 目标 | 核心回答与解决的问题 |
+|---|---|---|
+| **G8** | **定稿** | 默认先执行预演，按概念看清每个概念的静态检查结果、将成为的版本号、自身展开结构、引用的外部类型（仅全名与版本，可跳转）、动态字段“运行时核验”来源及被依赖跳转后，再携带依据确认定稿；如选择不预演直接定稿，必须经过明确写明“未预演，结果以实际定稿为准”的额外确认；定稿完成后如实报告本设计各概念的新版本与级联记录。 |
+| **G9** | **与外部模型协作** | 如何导出进行中设计的设计包文件（`baton-types/2`）、原样复制带上下文参考的 `ai-pack` 文本给外部模型修改，并将外部模型回复粘贴回页面（若回复中恰好有一个 ```` ```json ```` 代码块则自动提取并回显到文本框），先执行导入预览看清设计及类型变更清单（不通过时一键生成可直接贴回模型的问题清单），再携带预览结果确认导入？ |
+| **G10** | **维护版本** | 如何在类型详情里把某个不再推荐使用的已定稿版本标为“不再推荐”，并在标定前看清当前哪些已定稿上层类型（精确到版本）与进行中草稿直接引用了该类型？ |
+
+---
+
+## 八、定稿、导入导出与不再推荐区块划分与接口字段映射（B16–B20）
+
+| 区块 | DOM 标识 | 服务目标 | 展示内容与交互 | 数据来源（接口 → 字段） |
+|---|---|---|---|---|
+| **B16 预演定稿按概念审阅弹窗** | `#tl-finalize-preview-modal`（列表 `#tl-finalize-concepts-list`、按钮 `#btn-tl-confirm-finalize-expected`） | **G8** | 从设计工作台工具栏点击 **`预演并定稿`**（`#btn-tl-preview-finalize`）打开，调用带 `include_concepts: true` 的预演接口：<br>1. 整设计总览提示静态检查是否全部通过（仍注明 `不含定稿时才会发现的存储问题（如文字超过列宽）`）；当且仅当 `finalized === true` 且全部概念 `check_result.passed === true` 时启用 **`确认定稿`**（提交 `POST /designs/finalize` 并携带按设计内顺序构建的 `expected`）。<br>2. **按概念逐项卡片**（只到概念这一层，**不渲染接口返回的 `cascade` / `cascade_design`**）：<br>   (a) 全名 `identifier`、名称 `name`、将成为 `@target_version`、`静态检查：通过` / `静态检查：有 N 处问题`（及 `errors[*]`）、旁侧 **`被依赖`** 按钮（跳到 2.8 类型详情）；<br>   (b) 可折叠展开查看自身结构（复用 2.8 B4–B7 渲染 `definition`、`sentence_display`）；<br>   (c) **引用的其他类型**：仅列出 `referenced_types[*]` 的全名、版本号与跳转按钮（不展开其内部结构）；<br>   (d) **动态结构**：列出 `dynamic_fields[*]`，合法来源标为 **`运行时核验`**，写明路径与来源定义字段及其类别（`值类型定义` 或 `复合类型定义`）。 | `POST /api/type-library/designs/preview`（请求体 `{"design": …, "include_concepts": true}`）：<br>• 总结果：`finalized`、`errors[*]`<br>• 概念清单：`concepts[*].identifier`、`name`、`target_version`、`canonical_text`、`check_result.passed`、`check_result.errors[*]`、`definition`、`sentence_display`、`sentence_display_error`<br>• 引用类型：`concepts[*].referenced_types[*].target`、`identifier`、`version`、`name`、`in_design`<br>• 动态字段：`concepts[*].dynamic_fields[*].field_identifier`、`path`、`kind`、`runtime_check`、`kind_label`、`source_owner`、`source_owner_version`、`source_field`<br>确认提交：`POST /api/type-library/designs/finalize`（带 `expected`） |
+| **B17 不预演直接定稿额外确认弹窗** | `#tl-direct-finalize-modal`（按钮 `#btn-tl-direct-finalize`、`#btn-tl-confirm-direct-finalize`） | **G8** | 在设计工作台工具栏点击 **`直接定稿`** 时不直接发请求，先打开 `#tl-direct-finalize-modal`，固定显示提示语 **`未预演，结果以实际定稿为准`**；仅在点击弹窗内 **`仍要直接定稿`** 后才发起不带 `expected` 的 `POST /designs/finalize`。若静态检查不通过（`finalized: false`），在弹窗/工作台报告区展示服务端报错，库状态不变。 | `POST /api/type-library/designs/finalize`（请求体仅 `{"design": …}`，不传 `expected`） |
+| **B18 定稿后结果报告** | `#tl-finalize-report-panel`（新版本区 `#tl-finalize-report-versions`、级联记录区 `#tl-finalize-report-cascade`） | **G8** | 定稿返回 `finalized: true` 后在工作台与报告弹窗/面板内展示：<br>1. **本设计新定稿版本**：按定稿返回列出每个 `versions[*]`（`identifier@version`、名称、跳转查看详情按钮）；<br>2. **级联记录**：固定附注 **`由上层按规则自行处理，仅作记录`**，如实列出 `cascade[*]` 各项（`已升级` 及新版本号 / `检查不通过` 及错误 / `已有草稿` / `等待`）以及 `cascade_design`（若非空则提供跳转按钮）。 | `POST /api/type-library/designs/finalize`：<br>• `finalized`、`versions[*].identifier`、`version`、`name`<br>• `cascade[*].identifier`、`result`、`version`、`errors[*]`<br>• `cascade_design` |
+| **B19 导出设计包、`ai-pack` 与导入协作** | `#tl-design-ws-collab-actions`、`#tl-import-design-modal`（含 `#btn-tl-export-package`、`#btn-tl-copy-aipack`、`#tl-import-textarea`、`#btn-tl-import-preview`、`#tl-import-extract-notice`、`#tl-import-problem-text`、`#btn-tl-copy-import-problems`、`#tl-import-preview-changes`、`#btn-tl-confirm-import`） | **G9** | 1. **导出设计包文件**：调用下载接口触发浏览器下载 `<设计名>.baton-types.json`（仅进行中且有草稿的设计可导出，报错原样显示）。<br>2. **复制 `ai-pack`**：请求 `GET /designs/ai-pack?name=…` 获取纯文本后**一字不改**写入剪贴板（不可复制环境仍提供只读预览框手动复制）。<br>3. **导入（可从设计列表工具栏 `#btn-tl-open-import` 或单设计工作台进入 `#tl-import-design-modal`）**：<br>   • 粘贴文本到 `#tl-import-textarea`，点击 **`预览导入`** 前执行代码块提取规则（见第九节）：恰好 1 个 ```` ```json ```` 代码块时替换为块内正文并提示 **`已从回复中提取 JSON 代码块`**，0 个或多个则原样提交文本。<br>   • 预览返回 `valid: true` 时展示变更清单（设计名及操作、`description_action`、每个类型 `identifier`、`action`、`base_version`）并启用 **`确认导入`**（调用 `POST /designs/import` 带上文本框精确文本与服务端返回的 `preview` 对象，过期/变化报 `409 IMPORT_PREVIEW_STALE`）。<br>   • 预览返回 `valid: false` 或 `400`/`409` 时保持确认导入不可用，并生成可直接复制贴回外部模型的问题清单文本。 | 1. 导出：`GET /api/type-library/designs/export?name=…`<br>2. `ai-pack`：`GET /api/type-library/designs/ai-pack?name=…`<br>3. 导入预览：`POST /api/type-library/designs/import/preview`（`{"text": …}`）→ `valid`、`design`、`design_action`、`description`、`description_action`、`types[*]` / `errors[*]`<br>4. 导入确认：`POST /api/type-library/designs/import`（`{"text": …, "preview": …}`） |
+| **B20 版本标为不再推荐弹窗** | `#btn-tl-deprecate-version`、`#tl-deprecate-modal`（按钮 `#btn-tl-confirm-deprecate`） | **G10** | 在 2.8 单类型详情视图（`B2` 顶栏操作区）中，当 `selected.kind === "已定稿"` 且 `selected.deprecated === false` 时显示带 `data-danger` 的 **`标为不再推荐`** 按钮：<br>1. 点击先拉取最新 `GET /types/detail?name=<identifier>@<version>`，打开 `#tl-deprecate-modal` 展示：<br>   • 引用该版本（`referenced_version === selected.version`）的已定稿上层类型列表（来自 `dependents.finalized` 按版本号过滤，另列引用其他版本的数量提示）；<br>   • 标题 **`引用该类型（不论哪个版本）的进行中草稿`** 及其草稿清单（来自 `dependents.drafts`）。<br>2. 点击确认 **`确认标为不再推荐`** 调用 `POST /versions/deprecate`（`{"name": "<identifier>@<version>"}`），成功后重新加载该版本详情（不再推荐标记生效，按钮隐藏）。 | 1. 详情与被依赖：`GET /api/type-library/types/detail?name=…@…` → `selected.version`、`selected.deprecated`、`dependents.finalized[*].identifier`、`name`、`latest_version`、`referenced_version`、`dependents.drafts[*].identifier`、`name`、`design`<br>2. 执行标定：`POST /api/type-library/versions/deprecate` → `name`、`deprecated` |
+
+---
+
+## 九、导入代码块提取与问题清单格式规范（计划 2.9b）
+
+1. **代码块提取规则**：
+   - 用户点击 **`预览导入`**（`#btn-tl-import-preview`）时，扫描 `#tl-import-textarea` 中的文本，匹配形如 ```` ```json\r?\n([\s\S]*?)``` ```` 的围栏代码块：
+   - **恰好匹配 1 个**时：将 `#tl-import-textarea` 的值替换为该代码块内的正文（去掉首尾围栏行），在界面提示 **`已从回复中提取 JSON 代码块`**，随后将这段提取后的正文提交至 `POST /api/type-library/designs/import/preview`；
+   - **匹配 0 个或超过 1 个**时：不改写 `#tl-import-textarea` 内容，按原样直接提交至 `POST /api/type-library/designs/import/preview`，由服务端按严格 JSON 规则报错并生成问题清单；
+   - 点击 **`确认导入`**（`#btn-tl-confirm-import`）时，直接提交当前 `#tl-import-textarea` 中的内容，确保用户看到的文本框内容与预览、确认请求体一致。
+
+2. **导入问题清单文本格式**（供复制贴回外部模型修正后重新输出完整设计包）：
+   - **第 1 行固定为**：
+     ```text
+     导入检查发现以下问题，请修正后重新输出完整的设计包：
+     ```
+   - **场景 A：导入预览返回 `HTTP 200` 且 `valid === false`**：从第 2 行起逐条输出 `errors[*]`：
+     ```text
+     - [<rule>] 位置：<at>
+     ```
+   - **场景 B：导入预览返回 `HTTP 400` 或 `HTTP 409`（`{error, message}`）**：第 2 行输出错误码与说明：
+     ```text
+     - [<error>] <message>
+     ```

@@ -655,6 +655,127 @@ public class MySqlTypeCatalogTest {
         }
     }
 
+    @Test
+    void previewIncludeConceptsAndFinalizeExpectedGuardOnMySql() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        try (var ignored = openCleanMySqlSession(true)) {
+            String seedJson = """
+                    {
+                      "finalized": [
+                        {
+                          "identifier": "def/m9b/ext",
+                          "version": 1,
+                          "name": "MySQL外部",
+                          "sentence": "{v}。",
+                          "fields": [
+                            { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "一" }
+                          ]
+                        },
+                        {
+                          "identifier": "def/m9b/low",
+                          "version": 1,
+                          "name": "MySQL底层",
+                          "sentence": "{v}。",
+                          "fields": [
+                            { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "底一" }
+                          ]
+                        },
+                        {
+                          "identifier": "def/m9b/up",
+                          "version": 1,
+                          "name": "MySQL上层",
+                          "sentence": "{l}。",
+                          "fields": [
+                            { "identifier": "l", "name": "底", "quantity": "必填", "type": "def/m9b/low@1" }
+                          ]
+                        }
+                      ],
+                      "designs": [
+                        {
+                          "name": "MySQL定稿依据设计",
+                          "status": "进行中",
+                          "types": [
+                            {
+                              "identifier": "def/m9b/low",
+                              "name": "MySQL底层二",
+                              "sentence": "{v}。",
+                              "fields": [
+                                { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "底二" }
+                              ]
+                            },
+                            {
+                              "identifier": "def/m9b/dyn_wrap",
+                              "name": "MySQL动态复合",
+                              "sentence": "{spec} {dyn}。",
+                              "fields": [
+                                { "identifier": "spec", "name": "规格", "quantity": "必填", "type": "def/core/value_type_def", "description": "值类型定义说明" },
+                                { "identifier": "dyn", "name": "动态项", "quantity": "必填", "type": "{spec}", "description": "动态项说明" }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "name": "MySQL旁路草稿设计",
+                          "status": "进行中"
+                        }
+                      ]
+                    }
+                    """;
+            LibraryStateSeeder.seed(mysqlDataSource, mapper.readTree(seedJson));
+            TypeLibraryService service = new TypeLibraryService(mysqlDataSource);
+
+            // 1. include_concepts 预演返回各概念详情与动态字段“运行时核验”
+            ObjectNode prev = service.previewDesign(
+                    "{\"design\":\"MySQL定稿依据设计\",\"include_concepts\":true}"
+                            .getBytes(StandardCharsets.UTF_8));
+            assertThat(prev.path("finalized").asBoolean()).isTrue();
+            assertThat(prev.path("concepts")).hasSize(2);
+            JsonNode dynField = prev.path("concepts").get(1).path("dynamic_fields").get(0);
+            assertThat(dynField.path("runtime_check").asBoolean()).isTrue();
+            assertThat(dynField.path("kind_label").asText()).isEqualTo("值类型定义");
+
+            // 构造 expected
+            var expectedArr = mapper.createArrayNode();
+            for (JsonNode c : prev.path("concepts")) {
+                expectedArr.add(mapper.createObjectNode()
+                        .put("identifier", c.get("identifier").asText())
+                        .put("canonical_text", c.get("canonical_text").asText())
+                        .put("version", c.get("target_version").asInt())
+                        .put("check_passed", c.get("check_result").get("passed").asBoolean()));
+            }
+
+            // 2. 草稿顺序/清单变了 或 版本变了 → FINALIZE_PREVIEW_STALE，MySQL 库状态不变
+            JsonNode snapshotBeforeStale = LibraryStateExporter.read(mysqlDataSource);
+            ObjectNode wrongVerFin = mapper.createObjectNode().put("design", "MySQL定稿依据设计");
+            var badExpected = expectedArr.deepCopy();
+            ((ObjectNode) badExpected.get(0)).put("version", 99);
+            wrongVerFin.set("expected", badExpected);
+            assertThatThrownBy(() -> service.finalizeDesign(mapper.writeValueAsBytes(wrongVerFin)))
+                    .isInstanceOf(TypeLibraryApiException.class)
+                    .extracting(e -> ((TypeLibraryApiException) e).errorCode())
+                    .isEqualTo("FINALIZE_PREVIEW_STALE");
+            assertThat(me.mzj.baton.lang.cases.JsonResultComparator.equalsStrict(
+                    snapshotBeforeStale, LibraryStateExporter.read(mysqlDataSource))).isTrue();
+
+            // 3. 仅上层级联状态改变（给 def/m9b/up 建草稿使级联由“已升级”变成“已有草稿”）→ 带原 expected 仍定稿成功
+            service.createDraft(
+                    "{\"design\":\"MySQL旁路草稿设计\",\"identifier\":\"def/m9b/up\"}"
+                            .getBytes(StandardCharsets.UTF_8));
+            ObjectNode okFin = mapper.createObjectNode().put("design", "MySQL定稿依据设计");
+            okFin.set("expected", expectedArr);
+            ObjectNode finResult = service.finalizeDesign(mapper.writeValueAsBytes(okFin));
+            assertThat(finResult.path("finalized").asBoolean()).isTrue();
+            Map<String, Integer> actualVers = new LinkedHashMap<>();
+            for (JsonNode v : finResult.path("versions")) {
+                actualVers.put(v.get("identifier").asText(), v.get("version").asInt());
+            }
+            assertThat(actualVers)
+                    .containsEntry("def/m9b/low", 2)
+                    .containsEntry("def/m9b/dyn_wrap", 1);
+            assertThat(finResult.path("cascade").get(0).path("result").asText()).isEqualTo("已有草稿");
+        }
+    }
+
     private static DbCapabilities.SandboxSession openCleanMySqlSession(boolean seedBuiltins) throws SQLException {
         try (Connection conn = mysqlDataSource.getConnection()) {
             TypeLibraryTestCleaner.clearAllTypeTables(conn);

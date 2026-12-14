@@ -4,10 +4,15 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import me.mzj.baton.lang.capability.CallContext;
 import me.mzj.baton.lang.capability.CapabilityInputException;
+import me.mzj.baton.lang.cases.CaseFileReader;
+import me.mzj.baton.lang.cases.CaseGroupFile;
 import me.mzj.baton.lang.cases.CheckCapabilities;
 import me.mzj.baton.lang.cases.DefaultCapabilities;
 import me.mzj.baton.lang.cases.SampleFiles;
+import me.mzj.baton.lang.check.StaticChecker.DynamicFieldResolution;
+import me.mzj.baton.lang.check.StaticChecker.DynamicSourceKind;
 import me.mzj.baton.lang.lex.BuiltinTypeRef;
+import me.mzj.baton.lang.lex.DefMember;
 import me.mzj.baton.lang.lex.DefPosition;
 import me.mzj.baton.lang.lex.DefTargetType;
 import me.mzj.baton.lang.lex.Identifier;
@@ -19,8 +24,11 @@ import me.mzj.baton.lang.model.CheckForm;
 import me.mzj.baton.lang.model.CheckScope;
 import me.mzj.baton.lang.model.CompositeTypeDef;
 import me.mzj.baton.lang.model.FieldDef;
+import me.mzj.baton.lang.model.FinalizedEntryReader;
 import me.mzj.baton.lang.model.InMemoryTypeCatalog;
 import me.mzj.baton.lang.model.ListSpec;
+import me.mzj.baton.lang.model.ModelFormatException;
+import me.mzj.baton.lang.model.PackageKind;
 import me.mzj.baton.lang.model.ParamDef;
 import me.mzj.baton.lang.model.Quantity;
 import me.mzj.baton.lang.model.RefTarget;
@@ -28,7 +36,11 @@ import me.mzj.baton.lang.model.TypePackage;
 import me.mzj.baton.lang.model.TypePackageReader;
 import org.junit.jupiter.api.Test;
 
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -450,5 +462,166 @@ class StaticCheckerUnitTest {
                 CheckCapabilities.readAndValidateFinalized(MAPPER.readTree(validFinalizedInput));
         assertThat(parsedFin).hasSize(2);
         assertThat(parsedFin.get(0).deprecated()).isTrue();
+    }
+
+    @Test
+    void inspectDesignDynamicFieldsMatchesS16AcrossAllSamplesAndCases() throws Exception {
+        int totalDynamicFields = 0;
+
+        // 1. samples.json & goal.json
+        for (String sampleName : List.of("samples.json", "goal.json")) {
+            TypePackage pkg = TypePackageReader.read(SampleFiles.readSampleBytes(sampleName));
+            InMemoryTypeCatalog catalog = InMemoryTypeCatalog.withBuiltins();
+            catalog.loadPackage(pkg);
+            totalDynamicFields += assertDynamicFieldsMatchS16(sampleName, pkg, catalog);
+        }
+
+        // 2. 所有含设计包的 TC-* 用例文件
+        List<String> groups = List.of(
+                "TC-S-STRUCT",
+                "TC-S-ARG",
+                "TC-S-EXPR",
+                "TC-X",
+                "TC-MODEL",
+                "TC-DB",
+                "TC-V-DRAFT",
+                "TC-V-FINAL",
+                "TC-V-CASCADE",
+                "TC-V-IO"
+        );
+        for (String group : groups) {
+            try (InputStream in = StaticCheckerUnitTest.class.getResourceAsStream("/lang/" + group + ".json")) {
+                assertThat(in).as("缺少用例文件: " + group).isNotNull();
+                CaseGroupFile file = CaseFileReader.read(in);
+                for (CaseGroupFile.CaseItem c : file.cases()) {
+                    JsonNode input = c.input();
+                    // 从 case 的 state / finalized 提取预置已定稿条目
+                    InMemoryTypeCatalog baseCatalog = InMemoryTypeCatalog.withBuiltins();
+                    if (input.has("finalized")) {
+                        loadFinalizedArrayIntoCatalog(input.get("finalized"), baseCatalog);
+                    }
+                    if (input.has("state") && input.get("state").has("finalized")) {
+                        loadFinalizedArrayIntoCatalog(input.get("state").get("finalized"), baseCatalog);
+                    }
+                    totalDynamicFields += inspectDynamicPackagesInJson(c.id(), input, baseCatalog);
+                }
+            }
+        }
+
+        System.out.println("S16 动态字段只读解析一致性核对总数: " + totalDynamicFields);
+        assertThat(totalDynamicFields).isGreaterThan(0);
+    }
+
+    private static int inspectDynamicPackagesInJson(String label, JsonNode node, InMemoryTypeCatalog baseCatalog) {
+        if (node == null || node.isNull()) {
+            return 0;
+        }
+        int count = 0;
+        if (node.isTextual()) {
+            try {
+                JsonNode parsed = MAPPER.readTree(node.asText());
+                if (!parsed.isTextual()) {
+                    count += inspectDynamicPackagesInJson(label, parsed, baseCatalog);
+                }
+            } catch (Exception ignored) {
+                // 非 JSON 文本跳过
+            }
+            return count;
+        }
+        if (node.isObject()) {
+            if ("设计".equals(node.path("package").asText(null))) {
+                try {
+                    byte[] bytes = MAPPER.writeValueAsString(node).getBytes(StandardCharsets.UTF_8);
+                    TypePackage pkg = TypePackageReader.read(bytes);
+                    if (pkg.packageKind() == PackageKind.DESIGN) {
+                        count += assertDynamicFieldsMatchS16(label, pkg, baseCatalog);
+                    }
+                } catch (ModelFormatException ignored) {
+                    // 格式测试反例不参与静态检查
+                } catch (Exception ex) {
+                    throw new IllegalStateException("核对动态字段失败: " + label, ex);
+                }
+                return count;
+            }
+            if (node.has("name") && node.has("types") && node.get("types").isArray() && !node.has("package")) {
+                var wrapped = MAPPER.createObjectNode();
+                wrapped.put("format", "baton-types/2");
+                wrapped.put("language_version", "9.15");
+                wrapped.put("package", "设计");
+                wrapped.putObject("design").put("name", node.path("name").asText("匿名设计"));
+                wrapped.set("types", node.get("types"));
+                try {
+                    byte[] bytes = MAPPER.writeValueAsString(wrapped).getBytes(StandardCharsets.UTF_8);
+                    TypePackage pkg = TypePackageReader.read(bytes);
+                    count += assertDynamicFieldsMatchS16(label, pkg, baseCatalog);
+                } catch (ModelFormatException ignored) {
+                    // 反例或残缺设计跳过
+                } catch (Exception ex) {
+                    throw new IllegalStateException("核对动态字段失败: " + label, ex);
+                }
+                return count;
+            }
+            for (var it = node.fields(); it.hasNext(); ) {
+                var e = it.next();
+                JsonNode val = e.getValue();
+                if (("text".equals(e.getKey()) || "package".equals(e.getKey())) && val.isTextual()) {
+                    count += inspectDynamicPackagesInJson(label, val, baseCatalog);
+                } else {
+                    count += inspectDynamicPackagesInJson(label, val, baseCatalog);
+                }
+            }
+        } else if (node.isArray()) {
+            for (JsonNode elem : node) {
+                count += inspectDynamicPackagesInJson(label, elem, baseCatalog);
+            }
+        }
+        return count;
+    }
+
+    private static int assertDynamicFieldsMatchS16(String label, TypePackage pkg, InMemoryTypeCatalog catalog) {
+        List<DynamicFieldResolution> dynamicFields = StaticChecker.inspectDesignDynamicFields(pkg, catalog);
+        if (dynamicFields.isEmpty()) {
+            return 0;
+        }
+        CheckResult checkResult = StaticChecker.checkDesignPackage(pkg, catalog);
+        Set<String> s16Failures = new HashSet<>();
+        for (CheckError err : checkResult.errors()) {
+            if ("S16".equals(err.rule()) && err.at().member() instanceof DefMember.Field fm) {
+                s16Failures.add(err.at().type().format() + "#" + fm.field());
+            }
+        }
+        for (DynamicFieldResolution res : dynamicFields) {
+            String key = res.ownerIdentifier() + "#" + res.fieldIdentifier();
+            if (s16Failures.contains(key)) {
+                assertThat(res.kind())
+                        .as(label + " " + key + " 报 S16 时类别必须是 INVALID")
+                        .isEqualTo(DynamicSourceKind.INVALID);
+            } else {
+                assertThat(res.kind())
+                        .as(label + " " + key + " 未报 S16 时类别不能为 INVALID")
+                        .isNotEqualTo(DynamicSourceKind.INVALID);
+                if (res.kind() == DynamicSourceKind.VALUE_DEF || res.kind() == DynamicSourceKind.COMPOSITE_DEF) {
+                    assertThat(res.sourceOwner()).as(label + " " + key + " sourceOwner").isNotBlank();
+                    assertThat(res.sourceField()).as(label + " " + key + " sourceField").isNotBlank();
+                }
+            }
+        }
+        return dynamicFields.size();
+    }
+
+    private static void loadFinalizedArrayIntoCatalog(JsonNode finalizedNode, InMemoryTypeCatalog catalog)
+            throws Exception {
+        if (finalizedNode == null || !finalizedNode.isArray()) {
+            return;
+        }
+        for (JsonNode elem : finalizedNode) {
+            try {
+                FinalizedEntryReader.FinalizedEntrySpec spec =
+                        FinalizedEntryReader.readEntry(MAPPER.writeValueAsString(elem), false);
+                catalog.addFinalized(spec.entry());
+            } catch (Exception ignored) {
+                // 反例输入里的非法已定稿条目跳过
+            }
+        }
     }
 }

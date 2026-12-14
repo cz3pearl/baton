@@ -125,6 +125,7 @@
           <div class="panel-controls">
             <label for="tl-detail-target-select" id="tl-detail-target-label" class="inline-field-label">查看目标</label>
             <select id="tl-detail-target-select" class="filter-select"></select>
+            <button type="button" id="btn-tl-deprecate-version" class="btn btn-sm btn-danger hidden" data-danger="true">标为不再推荐</button>
           </div>
         </div>
 
@@ -216,6 +217,7 @@
                 <option value="已定稿">已定稿</option>
                 <option value="已放弃">已放弃</option>
               </select>
+              <button type="button" id="btn-tl-open-import" class="btn">导入设计包</button>
               <button type="button" id="btn-tl-open-create-design" class="btn btn-primary">+ 新建设计</button>
             </div>
           </div>
@@ -249,9 +251,35 @@
                 <p id="tl-ws-design-desc" class="req-meta"></p>
               </div>
             </div>
-            <div class="panel-controls">
+            <div class="panel-controls" id="tl-design-ws-collab-actions">
+              <span id="tl-ws-copy-tip" class="badge badge-ok hidden"></span>
+              <button type="button" id="btn-tl-export-package" class="btn">导出设计包</button>
+              <button type="button" id="btn-tl-copy-aipack" class="btn">复制 ai-pack</button>
+              <button type="button" id="btn-tl-ws-open-import" class="btn">导入设计包</button>
+              <button type="button" id="btn-tl-preview-finalize" class="btn btn-primary">预演并定稿</button>
+              <button type="button" id="btn-tl-direct-finalize" class="btn btn-danger" data-danger="true">直接定稿</button>
               <button type="button" id="btn-tl-open-create-draft" class="btn btn-primary">+ 新建草稿</button>
               <button type="button" id="btn-tl-abandon-current-design" class="btn btn-danger" data-danger="true">放弃设计</button>
+            </div>
+          </div>
+
+          <!-- B18 定稿后结果报告 -->
+          <div id="tl-finalize-report-panel" class="tl-finalize-report-panel hidden">
+            <div class="tl-finalize-report-head">
+              <h3 id="tl-finalize-report-title" class="concept-section-title">定稿结果报告</h3>
+              <button type="button" id="btn-tl-close-finalize-report" class="btn btn-sm">收起报告</button>
+            </div>
+            <div id="tl-finalize-report-error" class="alert hidden"></div>
+            <div id="tl-finalize-report-ok" class="tl-verify-grid hidden">
+              <div class="tl-verify-card">
+                <h4 class="concept-section-title">本设计新定稿版本</h4>
+                <div id="tl-finalize-report-versions"></div>
+              </div>
+              <div class="tl-verify-card">
+                <h4 class="concept-section-title">级联记录</h4>
+                <div class="muted-note tl-report-cascade-note">由上层按规则自行处理，仅作记录</div>
+                <div id="tl-finalize-report-cascade"></div>
+              </div>
             </div>
           </div>
 
@@ -1128,11 +1156,117 @@
     </div>
   </div>
 
-  <script src="./type-library-form-model.js?v=20261214-29a"></script>
-  <script src="./type-library.js?v=20261214-29a"></script>
-  <script src="./type-library-designs.js?v=20261214-29a"></script>
-  <script src="./concepts.js?v=20261214-29a"></script>
-  <script src="./workbench.js?v=20261214-29a"></script>
-  <script src="./app.js?v=20261214-29a"></script>
+  <!-- B16 预演并定稿（按概念审阅）弹窗 -->
+  <div id="tl-finalize-preview-modal" class="modal-backdrop hidden">
+    <div class="modal modal-wide tl-finalize-preview-dialog">
+      <h3>定稿前预演核验（<span id="tl-finalize-preview-design-name"></span>）</h3>
+      <p class="muted-note">分层核对原则：只核对本设计的概念；下层子结构在各自定义时已核验过；级联由上层按规则自行处理，不属于本设计确认范围。</p>
+      <div id="tl-finalize-preview-summary" class="tl-check-box"></div>
+      <div id="tl-finalize-preview-error" class="alert hidden"></div>
+      <div id="tl-finalize-concepts-list" class="tl-preview-concepts-list"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-close="tl-finalize-preview-modal">取消</button>
+        <button type="button" id="btn-tl-confirm-finalize-expected" class="btn btn-primary" disabled>确认定稿</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- B17 不预演直接定稿二次确认弹窗 -->
+  <div id="tl-direct-finalize-modal" class="modal-backdrop hidden">
+    <div class="modal">
+      <h3>确认直接定稿</h3>
+      <p>即将对设计 <strong id="tl-direct-finalize-design-name"></strong> 直接执行定稿与级联升级。</p>
+      <p class="tl-warn-banner"><strong>未预演，结果以实际定稿为准</strong></p>
+      <div id="tl-direct-finalize-error" class="alert hidden"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-close="tl-direct-finalize-modal">取消</button>
+        <button type="button" id="btn-tl-confirm-direct-finalize" class="btn btn-danger" data-danger="true">仍要直接定稿</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- B19 导入设计包（预览、代码块提取、问题清单与确认）弹窗 -->
+  <div id="tl-import-design-modal" class="modal-backdrop hidden">
+    <div class="modal modal-wide concept-import-modal-dialog">
+      <h3>导入设计包（baton-types/2）</h3>
+      <p class="muted-note ai-pack-modal-desc">粘贴外部模型回复全文或 <code>baton-types/2</code> JSON（存在恰好一个 <code>json</code> 代码块时将自动提取到文本框），或上传 <code>.json</code> 文件；预览通过且文本未再改动后方可确认导入。</p>
+      <div class="concept-import-upload-bar">
+        <input type="file" id="tl-import-file" accept=".json,application/json" class="hidden" />
+        <button type="button" id="btn-tl-import-upload" class="btn btn-sm">上传 .json 文件</button>
+        <span id="tl-import-file-name" class="muted-note"></span>
+      </div>
+      <div class="form-row">
+        <textarea id="tl-import-textarea" class="mono ai-pack-textarea" rows="11" aria-label="导入设计包文本" placeholder="在此粘贴设计包 JSON 或外部模型回复全文..."></textarea>
+      </div>
+
+      <div id="tl-import-extract-notice" class="badge badge-info hidden"></div>
+      <div id="tl-import-error" class="alert hidden concept-import-alert"></div>
+      <div id="tl-import-dirty-hint" class="concept-import-dirty-hint hidden">文本在预览后已改动，请重新点击「预览导入」后再确认导入。</div>
+
+      <div id="tl-import-preview-changes" class="concept-import-box hidden">
+        <div class="concept-import-box-header">
+          <span id="tl-import-preview-summary" class="badge badge-ok">预览通过</span>
+          <span id="tl-import-preview-meta" class="muted-note"></span>
+        </div>
+        <div class="table-wrap">
+          <table class="concept-import-table">
+            <thead>
+              <tr>
+                <th>类型全名</th>
+                <th>变更操作</th>
+                <th>底稿版本</th>
+              </tr>
+            </thead>
+            <tbody id="tl-import-preview-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div id="tl-import-problems-box" class="concept-import-box concept-import-issues-box hidden">
+        <div class="concept-import-box-header">
+          <span class="badge badge-danger">问题清单（可直接贴回外部模型）</span>
+          <div class="concept-import-issues-actions">
+            <span id="tl-import-problems-copy-tip" class="badge badge-ok hidden"></span>
+            <button type="button" id="btn-tl-copy-import-problems" class="btn btn-sm">复制问题清单</button>
+          </div>
+        </div>
+        <pre id="tl-import-problem-text" class="mono tl-canonical-pre tl-canonical-pre-sm"></pre>
+      </div>
+
+      <div class="modal-actions">
+        <button type="button" class="btn" data-close="tl-import-design-modal">取消</button>
+        <button type="button" id="btn-tl-import-preview" class="btn">预览导入</button>
+        <button type="button" id="btn-tl-confirm-import" class="btn btn-primary" disabled>确认导入</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- B20 标为不再推荐确认弹窗 -->
+  <div id="tl-deprecate-modal" class="modal-backdrop hidden">
+    <div class="modal modal-wide">
+      <h3>确认标为不再推荐</h3>
+      <p>即将把已定稿版本 <strong id="tl-deprecate-target-label" class="mono"></strong> 标为“不再推荐”（已定稿版本仍永久保留，外部仍可直接引用该版本号）。</p>
+      <div id="tl-deprecate-error" class="alert hidden"></div>
+      <div class="tl-verify-card">
+        <h4 class="concept-section-title">引用该版本的已定稿上层类型</h4>
+        <div id="tl-deprecate-finalized-box"></div>
+      </div>
+      <div class="tl-verify-card">
+        <h4 class="concept-section-title">引用该类型（不论哪个版本）的进行中草稿</h4>
+        <div id="tl-deprecate-drafts-box"></div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-close="tl-deprecate-modal">取消</button>
+        <button type="button" id="btn-tl-confirm-deprecate" class="btn btn-danger" data-danger="true">确认标为不再推荐</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./type-library-form-model.js?v=20261214-29b"></script>
+  <script src="./type-library.js?v=20261214-29b"></script>
+  <script src="./type-library-designs.js?v=20261214-29b"></script>
+  <script src="./concepts.js?v=20261214-29b"></script>
+  <script src="./workbench.js?v=20261214-29b"></script>
+  <script src="./app.js?v=20261214-29b"></script>
 </body>
 </html>

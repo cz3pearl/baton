@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import me.mzj.baton.lang.check.CheckError;
+import me.mzj.baton.lang.check.StaticChecker.DynamicSourceKind;
 import me.mzj.baton.lang.db.TypeLibraryReadQueries.DependencyRow;
 import me.mzj.baton.lang.db.TypeLibraryReadQueries.DraftDependentRow;
 import me.mzj.baton.lang.db.TypeLibraryReadQueries.FinalizedDependentRow;
@@ -64,6 +65,45 @@ final class TypeLibraryJsonFormatter {
             String sentenceDisplay,
             String sentenceDisplayError,
             DraftCheckResult checkResult
+    ) {
+    }
+
+    record PreviewReferencedType(
+            String target,
+            String identifier,
+            Integer version,
+            String name,
+            boolean inDesign
+    ) {
+    }
+
+    record PreviewDynamicField(
+            String fieldIdentifier,
+            int fieldRawIndex,
+            String path,
+            List<String> pathSegments,
+            DynamicSourceKind kind,
+            boolean runtimeCheck,
+            String kindLabel,
+            String sourceOwner,
+            Integer sourceOwnerVersion,
+            String sourceField
+    ) {
+    }
+
+    record PreviewConceptView(
+            String identifier,
+            String name,
+            int targetVersion,
+            String canonicalText,
+            boolean passed,
+            List<CheckError> errors,
+            int otherDraftErrorCount,
+            CompositeTypeDef definition,
+            String sentenceDisplay,
+            String sentenceDisplayError,
+            List<PreviewReferencedType> referencedTypes,
+            List<PreviewDynamicField> dynamicFields
     ) {
     }
 
@@ -379,6 +419,79 @@ final class TypeLibraryJsonFormatter {
             }
         } else {
             out.set("errors", errorsArray(result.errors()));
+        }
+        return out;
+    }
+
+    static ObjectNode formatFinalizePreviewWithConcepts(
+            String designName,
+            FinalizeResult result,
+            List<PreviewConceptView> concepts
+    ) {
+        ObjectNode out = formatFinalizeResult(result);
+        out.put("design", designName);
+        ArrayNode conceptsArr = out.putArray("concepts");
+        for (PreviewConceptView c : concepts) {
+            ObjectNode item = NF.objectNode();
+            item.put("identifier", c.identifier());
+            item.put("name", c.name());
+            item.put("target_version", c.targetVersion());
+            item.put("canonical_text", c.canonicalText());
+
+            ObjectNode checkObj = NF.objectNode();
+            checkObj.put("passed", c.passed());
+            checkObj.set("errors", errorsArray(c.errors()));
+            checkObj.put("other_draft_error_count", c.otherDraftErrorCount());
+            item.set("check_result", checkObj);
+
+            item.set("definition", LibraryStateExporter.entryJson(c.definition()));
+            if (c.sentenceDisplay() != null) {
+                item.put("sentence_display", c.sentenceDisplay());
+            }
+            if (c.sentenceDisplayError() != null) {
+                item.put("sentence_display_error", c.sentenceDisplayError());
+            }
+
+            ArrayNode refsArr = item.putArray("referenced_types");
+            for (PreviewReferencedType ref : c.referencedTypes()) {
+                ObjectNode r = NF.objectNode();
+                r.put("target", ref.target());
+                r.put("identifier", ref.identifier());
+                if (ref.version() != null) {
+                    r.put("version", ref.version());
+                }
+                if (ref.name() != null) {
+                    r.put("name", ref.name());
+                }
+                r.put("in_design", ref.inDesign());
+                refsArr.add(r);
+            }
+
+            ArrayNode dynArr = item.putArray("dynamic_fields");
+            for (PreviewDynamicField df : c.dynamicFields()) {
+                ObjectNode d = NF.objectNode();
+                d.put("field_identifier", df.fieldIdentifier());
+                d.put("field_raw_index", df.fieldRawIndex());
+                d.put("path", df.path());
+                ArrayNode segs = d.putArray("path_segments");
+                df.pathSegments().forEach(segs::add);
+                d.put("kind", df.kind().name());
+                d.put("runtime_check", df.runtimeCheck());
+                if (df.kindLabel() != null) {
+                    d.put("kind_label", df.kindLabel());
+                }
+                if (df.sourceOwner() != null) {
+                    d.put("source_owner", df.sourceOwner());
+                }
+                if (df.sourceOwnerVersion() != null) {
+                    d.put("source_owner_version", df.sourceOwnerVersion());
+                }
+                if (df.sourceField() != null) {
+                    d.put("source_field", df.sourceField());
+                }
+                dynArr.add(d);
+            }
+            conceptsArr.add(item);
         }
         return out;
     }

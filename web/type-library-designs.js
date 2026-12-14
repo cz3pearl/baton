@@ -29,6 +29,8 @@
   let pendingDeleteContext = null;
   let pendingAbandonContext = null;
   let pendingLeaveCallback = null;
+  let pendingFinalizePreview = null;
+  let pendingImportState = null;
 
   function esc(val) {
     return String(val ?? "")
@@ -161,6 +163,7 @@
   function showDesignsListPanel() {
     designsView = "list";
     clearEditorState();
+    hideFinalizeReport();
     currentDesign = null;
     document.getElementById("tl-designs-list-panel").classList.remove("hidden");
     document.getElementById("tl-design-workspace-panel").classList.add("hidden");
@@ -283,8 +286,16 @@
     return data.design;
   }
 
-  async function openDesignWorkspace(designName, preferredDraftId) {
+  async function openDesignWorkspace(designName, preferredDraftId, preserveReport) {
     showGlobalError("");
+    if (!preserveReport) {
+      hideFinalizeReport();
+    }
+    const copyTipEl = document.getElementById("tl-ws-copy-tip");
+    if (copyTipEl) {
+      copyTipEl.classList.add("hidden");
+      copyTipEl.textContent = "";
+    }
     const [designObj] = await Promise.all([
       fetchDesignDetail(designName),
       refreshKnownTypesDatalist()
@@ -323,6 +334,27 @@
       : "说明：无说明";
 
     const isOpen = currentDesign.status === "进行中";
+    const hasDrafts = drafts.length > 0;
+    const exportBtn = document.getElementById("btn-tl-export-package");
+    const aiPackBtn = document.getElementById("btn-tl-copy-aipack");
+    const previewFinBtn = document.getElementById("btn-tl-preview-finalize");
+    const directFinBtn = document.getElementById("btn-tl-direct-finalize");
+    if (exportBtn) {
+      exportBtn.classList.toggle("hidden", !isOpen);
+      exportBtn.disabled = !hasDrafts;
+    }
+    if (aiPackBtn) {
+      aiPackBtn.classList.toggle("hidden", !isOpen);
+      aiPackBtn.disabled = !hasDrafts;
+    }
+    if (previewFinBtn) {
+      previewFinBtn.classList.toggle("hidden", !isOpen);
+      previewFinBtn.disabled = !hasDrafts;
+    }
+    if (directFinBtn) {
+      directFinBtn.classList.toggle("hidden", !isOpen);
+      directFinBtn.disabled = !hasDrafts;
+    }
     document.getElementById("btn-tl-open-create-draft").classList.toggle("hidden", !isOpen);
     document.getElementById("btn-tl-abandon-current-design").classList.toggle("hidden", !isOpen);
 
@@ -1502,6 +1534,569 @@
         cb();
       }
     });
+
+    // B16–B19 定稿、级联报告、导出、ai-pack、导入协作事件
+    document.getElementById("btn-tl-export-package")?.addEventListener("click", () => {
+      confirmBeforeLeave(() => {
+        exportCurrentDesignPackage().catch((err) => showGlobalError("导出设计包失败：" + err.message));
+      });
+    });
+    document.getElementById("btn-tl-copy-aipack")?.addEventListener("click", () => {
+      confirmBeforeLeave(() => {
+        copyCurrentDesignAiPack().catch((err) => showGlobalError("复制 ai-pack 失败：" + err.message));
+      });
+    });
+    document.getElementById("btn-tl-open-import")?.addEventListener("click", () => {
+      openImportDesignModal();
+    });
+    document.getElementById("btn-tl-ws-open-import")?.addEventListener("click", () => {
+      confirmBeforeLeave(() => {
+        openImportDesignModal();
+      });
+    });
+
+    document.getElementById("btn-tl-preview-finalize")?.addEventListener("click", () => {
+      confirmBeforeLeave(() => {
+        openFinalizePreviewModal().catch((err) => showGlobalError("定稿前预演失败：" + err.message));
+      });
+    });
+    document.getElementById("btn-tl-confirm-finalize-expected")?.addEventListener("click", () => {
+      confirmFinalizeWithExpected();
+    });
+    document.getElementById("tl-finalize-concepts-list")?.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-action='preview-jump-type']");
+      if (!btn) return;
+      const target = btn.getAttribute("data-target");
+      const ident = btn.getAttribute("data-identifier");
+      const preferDraft = btn.getAttribute("data-prefer-draft") === "true";
+      const inDesign = btn.getAttribute("data-in-design") === "true";
+      document.getElementById("tl-finalize-preview-modal")?.classList.add("hidden");
+      const spec = preferDraft || inDesign
+        ? { name: ident || target, view: "draft" }
+        : { name: target };
+      window.BatonTypeLibrary?.navigateToTypeDetail?.(spec)?.catch((err) =>
+        showGlobalError("跳转类型详情失败：" + err.message)
+      );
+    });
+
+    document.getElementById("btn-tl-direct-finalize")?.addEventListener("click", () => {
+      confirmBeforeLeave(() => {
+        openDirectFinalizeModal();
+      });
+    });
+    document.getElementById("btn-tl-confirm-direct-finalize")?.addEventListener("click", () => {
+      confirmDirectFinalize();
+    });
+
+    document.getElementById("btn-tl-close-finalize-report")?.addEventListener("click", () => {
+      hideFinalizeReport();
+    });
+    document.getElementById("tl-finalize-report-panel")?.addEventListener("click", (e) => {
+      const typeBtn = e.target.closest("button[data-action='report-jump-type']");
+      if (typeBtn) {
+        const target = typeBtn.getAttribute("data-target");
+        if (target) {
+          window.BatonTypeLibrary?.navigateToTypeDetail?.({ name: target })?.catch((err) =>
+            showGlobalError("跳转类型详情失败：" + err.message)
+          );
+        }
+        return;
+      }
+      const designBtn = e.target.closest("button[data-action='report-open-design']");
+      if (designBtn) {
+        const dName = designBtn.getAttribute("data-design");
+        if (dName) {
+          openDesignWorkspace(dName, null).catch((err) =>
+            showGlobalError("打开级联设计失败：" + err.message)
+          );
+        }
+      }
+    });
+
+    const importFileInput = document.getElementById("tl-import-file");
+    const importUploadBtn = document.getElementById("btn-tl-import-upload");
+    const importTextarea = document.getElementById("tl-import-textarea");
+    if (importUploadBtn && importFileInput) {
+      importUploadBtn.addEventListener("click", () => importFileInput.click());
+      importFileInput.addEventListener("change", () => {
+        const file = importFileInput.files && importFileInput.files[0];
+        if (!file) return;
+        const nameEl = document.getElementById("tl-import-file-name");
+        if (nameEl) nameEl.textContent = file.name;
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (importTextarea) {
+            importTextarea.value = String(reader.result || "");
+            markImportTextareaDirty();
+          }
+        };
+        reader.readAsText(file, "UTF-8");
+      });
+    }
+    importTextarea?.addEventListener("input", () => {
+      markImportTextareaDirty();
+    });
+    document.getElementById("btn-tl-import-preview")?.addEventListener("click", () => {
+      runImportPreview().catch((err) => showGlobalError("导入预览失败：" + err.message));
+    });
+    document.getElementById("btn-tl-confirm-import")?.addEventListener("click", () => {
+      confirmImportDesign();
+    });
+    document.getElementById("btn-tl-copy-import-problems")?.addEventListener("click", () => {
+      copyImportProblemList();
+    });
+  }
+
+  // ==================== B16 预演并定稿（按概念审阅） ====================
+
+  async function openFinalizePreviewModal() {
+    if (!currentDesign || currentDesign.status !== "进行中") return;
+    setBoxMessage("tl-finalize-preview-error", "");
+    document.getElementById("tl-finalize-preview-design-name").textContent = currentDesign.name;
+    const confirmBtn = document.getElementById("btn-tl-confirm-finalize-expected");
+    confirmBtn.disabled = true;
+
+    const resp = await apiRequest("POST", "/api/type-library/designs/preview", {
+      design: currentDesign.name,
+      include_concepts: true
+    });
+
+    const concepts = Array.isArray(resp && resp.concepts) ? resp.concepts : [];
+    const expected = concepts.map((c) => ({
+      identifier: c.identifier,
+      canonical_text: c.canonical_text,
+      version: c.target_version,
+      check_passed: Boolean(c.check_result && c.check_result.passed)
+    }));
+    const allPassed =
+      Boolean(resp && resp.finalized) &&
+      concepts.length > 0 &&
+      concepts.every((c) => c.check_result && c.check_result.passed);
+
+    pendingFinalizePreview = {
+      design: currentDesign.name,
+      expected,
+      allPassed
+    };
+
+    const summaryEl = document.getElementById("tl-finalize-preview-summary");
+    const storageNote = "不含定稿时才会发现的存储问题（如文字超过列宽）";
+    if (allPassed) {
+      summaryEl.className = "tl-check-box tl-check-ok";
+      summaryEl.innerHTML = `<div class="tl-check-headline">静态检查：通过（共 ${concepts.length} 个概念可定稿）</div><div class="tl-check-storage-note">${esc(storageNote)}</div>`;
+    } else {
+      const totalErrs = Array.isArray(resp && resp.errors) ? resp.errors.length : 0;
+      summaryEl.className = "tl-check-box tl-check-fail";
+      summaryEl.innerHTML = `<div class="tl-check-headline">静态检查：有 ${totalErrs} 处问题，当前不能定稿</div><div class="tl-check-storage-note">${esc(storageNote)}</div>`;
+    }
+
+    const listEl = document.getElementById("tl-finalize-concepts-list");
+    listEl.innerHTML = concepts.map((c) => renderPreviewConceptCardHtml(c)).join("");
+    confirmBtn.disabled = !allPassed;
+    document.getElementById("tl-finalize-preview-modal").classList.remove("hidden");
+  }
+
+  function renderPreviewConceptCardHtml(c) {
+    const checkHtml = window.BatonTypeLibrary.buildStaticCheckBoxHtml(c.check_result);
+    const refs = Array.isArray(c.referenced_types) ? c.referenced_types : [];
+    const refsHtml = refs.length
+      ? `<ul class="tl-preview-refs-list">${refs
+          .map((r) => {
+            const label = r.name ? `${r.target} · ${r.name}` : r.target;
+            const badge = r.in_design
+              ? ` <span class="badge badge-info">本设计将定稿</span>`
+              : "";
+            return `<li class="tl-relation-item"><button type="button" class="link-jump-btn" data-action="preview-jump-type" data-target="${esc(r.target)}" data-identifier="${esc(r.identifier)}" data-in-design="${r.in_design ? "true" : "false"}"><span class="mono">${esc(label)}</span></button>${badge}</li>`;
+          })
+          .join("")}</ul>`
+      : `<div class="muted-note">无引用的其他静态类型</div>`;
+
+    const dynList = Array.isArray(c.dynamic_fields) ? c.dynamic_fields : [];
+    const dynHtml = dynList.length
+      ? `<div class="tl-preview-subblock"><h5 class="concept-section-title">动态结构</h5><ul class="tl-preview-dynamic-list">${dynList
+          .map((df) => {
+            if (df.runtime_check) {
+              const ownerWithVer =
+                df.source_owner +
+                (df.source_owner_version !== undefined && df.source_owner_version !== null
+                  ? `@${df.source_owner_version}`
+                  : "");
+              return `<li class="tl-preview-dynamic-item"><span class="badge badge-warn tl-runtime-badge">运行时核验</span> <code class="mono">${esc(df.field_identifier)}</code>（类型 <code>{${esc(df.path)}}</code>）：结构由定义字段 <code class="mono">${esc(ownerWithVer)}#${esc(df.source_field)}</code>（<strong>${esc(df.kind_label || "")}</strong>）决定</li>`;
+            }
+            return `<li class="tl-preview-dynamic-item"><span class="badge badge-danger">${esc(df.kind)}</span> <code class="mono">${esc(df.field_identifier)}</code>（类型 <code>{${esc(df.path)}}</code>）：来源路径无法解析</li>`;
+          })
+          .join("")}</ul></div>`
+      : "";
+
+    const structuredHtml = window.BatonTypeLibrary.buildStructuredDefinitionHtml(
+      c.definition,
+      c.sentence_display,
+      c.sentence_display_error
+    );
+
+    return `
+      <div class="tl-preview-concept-card" data-preview-concept="${esc(c.identifier)}">
+        <div class="tl-preview-concept-head">
+          <div class="tl-preview-concept-title">
+            <strong>${esc(c.name)}</strong>
+            <code class="mono">${esc(c.identifier)}</code>
+            <span class="badge badge-info mono">将成为 @${esc(c.target_version)}</span>
+          </div>
+          <button type="button" class="btn btn-sm" data-action="preview-jump-type" data-target="${esc(c.identifier)}" data-identifier="${esc(c.identifier)}" data-prefer-draft="true">被依赖</button>
+        </div>
+        ${checkHtml}
+        <div class="tl-preview-subblock">
+          <h5 class="concept-section-title">引用的其他类型</h5>
+          ${refsHtml}
+        </div>
+        ${dynHtml}
+        <details class="tl-preview-structure-details">
+          <summary data-clickable="true">展开查看本概念自身结构（定义句、依据参数、字段、类型校验）</summary>
+          <div class="tl-preview-structure-body">${structuredHtml}</div>
+        </details>
+      </div>
+    `;
+  }
+
+  async function confirmFinalizeWithExpected() {
+    if (!pendingFinalizePreview || !pendingFinalizePreview.allPassed) return;
+    setBoxMessage("tl-finalize-preview-error", "");
+    const confirmBtn = document.getElementById("btn-tl-confirm-finalize-expected");
+    confirmBtn.disabled = true;
+    const targetDesignName = pendingFinalizePreview.design;
+    try {
+      const res = await apiRequest("POST", "/api/type-library/designs/finalize", {
+        design: targetDesignName,
+        expected: pendingFinalizePreview.expected
+      });
+      pendingFinalizePreview = null;
+      document.getElementById("tl-finalize-preview-modal").classList.add("hidden");
+      if (res && res.finalized) {
+        await openDesignWorkspace(targetDesignName, null, true);
+      }
+      renderFinalizeReport(res);
+    } catch (err) {
+      setBoxMessage("tl-finalize-preview-error", err.message);
+    }
+  }
+
+  // ==================== B17 直接定稿确认 & B18 定稿后报告 ====================
+
+  function openDirectFinalizeModal() {
+    if (!currentDesign || currentDesign.status !== "进行中") return;
+    setBoxMessage("tl-direct-finalize-error", "");
+    document.getElementById("tl-direct-finalize-design-name").textContent = currentDesign.name;
+    document.getElementById("tl-direct-finalize-modal").classList.remove("hidden");
+  }
+
+  async function confirmDirectFinalize() {
+    if (!currentDesign) return;
+    setBoxMessage("tl-direct-finalize-error", "");
+    const targetDesignName = currentDesign.name;
+    try {
+      const res = await apiRequest("POST", "/api/type-library/designs/finalize", {
+        design: targetDesignName
+      });
+      document.getElementById("tl-direct-finalize-modal").classList.add("hidden");
+      if (res && res.finalized) {
+        await openDesignWorkspace(targetDesignName, null, true);
+      }
+      renderFinalizeReport(res);
+    } catch (err) {
+      setBoxMessage("tl-direct-finalize-error", err.message);
+    }
+  }
+
+  function hideFinalizeReport() {
+    const panel = document.getElementById("tl-finalize-report-panel");
+    if (panel) panel.classList.add("hidden");
+    setBoxMessage("tl-finalize-report-error", "");
+    const okEl = document.getElementById("tl-finalize-report-ok");
+    if (okEl) okEl.classList.add("hidden");
+  }
+
+  function renderFinalizeReport(res) {
+    const panel = document.getElementById("tl-finalize-report-panel");
+    const titleEl = document.getElementById("tl-finalize-report-title");
+    const okEl = document.getElementById("tl-finalize-report-ok");
+    if (!panel || !okEl) return;
+
+    if (!res || !res.finalized) {
+      if (titleEl) titleEl.textContent = "定稿未通过（整个设计不定稿，状态不变）";
+      okEl.classList.add("hidden");
+      const errs = Array.isArray(res && res.errors) ? res.errors : [];
+      const text = errs.map((e) => `[${e.rule}] ${e.at}`).join("\n");
+      setBoxMessage("tl-finalize-report-error", text || "静态检查未通过");
+      panel.classList.remove("hidden");
+      return;
+    }
+
+    if (titleEl) titleEl.textContent = "定稿完成报告";
+    setBoxMessage("tl-finalize-report-error", "");
+    okEl.classList.remove("hidden");
+
+    const versions = Array.isArray(res.versions) ? res.versions : [];
+    document.getElementById("tl-finalize-report-versions").innerHTML = versions.length
+      ? `<ul class="tl-relation-list">${versions
+          .map((v) => {
+            const target = `${v.identifier}@${v.version}`;
+            return `<li class="tl-relation-item"><button type="button" class="link-jump-btn" data-action="report-jump-type" data-target="${esc(target)}"><span class="mono">${esc(target)}</span> · ${esc(v.name || "")}</button></li>`;
+          })
+          .join("")}</ul>`
+      : `<div class="muted-note">无新定稿版本</div>`;
+
+    const cascade = Array.isArray(res.cascade) ? res.cascade : [];
+    let cascadeHtml = cascade.length
+      ? `<ul class="tl-relation-list">${cascade
+          .map((item) => {
+            if (item.result === "已升级") {
+              const target = `${item.identifier}@${item.version}`;
+              return `<li class="tl-relation-item"><span class="badge badge-ok">已升级</span> <button type="button" class="link-jump-btn" data-action="report-jump-type" data-target="${esc(target)}"><span class="mono">${esc(target)}</span></button></li>`;
+            }
+            if (item.result === "检查不通过") {
+              const errText = Array.isArray(item.errors)
+                ? item.errors.map((e) => `[${e.rule}] ${e.at}`).join("；")
+                : "";
+              return `<li class="tl-relation-item"><span class="badge badge-danger">检查不通过</span> <code class="mono">${esc(item.identifier)}</code> <span class="muted-note">${esc(errText)}</span></li>`;
+            }
+            return `<li class="tl-relation-item"><span class="badge badge-info">${esc(item.result)}</span> <code class="mono">${esc(item.identifier)}</code></li>`;
+          })
+          .join("")}</ul>`
+      : `<div class="muted-note">没有受影响的已定稿上层类型</div>`;
+
+    if (res.cascade_design) {
+      cascadeHtml += `<div class="item-sub">级联设计：<button type="button" class="link-jump-btn" data-action="report-open-design" data-design="${esc(res.cascade_design)}">${esc(res.cascade_design)}</button></div>`;
+    }
+    document.getElementById("tl-finalize-report-cascade").innerHTML = cascadeHtml;
+    panel.classList.remove("hidden");
+  }
+
+  // ==================== B19 导出、ai-pack 与导入协作 ====================
+
+  async function exportCurrentDesignPackage() {
+    if (!currentDesign) return;
+    showGlobalError("");
+    const resp = await fetch(
+      API_BASE + "/api/type-library/designs/export?name=" + encodeURIComponent(currentDesign.name),
+      { method: "GET", headers: { Accept: "application/json" } }
+    );
+    const text = await resp.text();
+    if (!resp.ok) {
+      let errMsg = `HTTP ${resp.status}`;
+      try {
+        const d = JSON.parse(text);
+        if (d && d.error) errMsg = `${d.error}: ${d.message || ""}`;
+      } catch (_) {}
+      showGlobalError(errMsg);
+      return;
+    }
+    const blob = new Blob([text], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = currentDesign.name.replace(/[/\\:*?"<>|]/g, "_") + ".baton-types.json";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  async function copyCurrentDesignAiPack() {
+    if (!currentDesign) return;
+    showGlobalError("");
+    const tipEl = document.getElementById("tl-ws-copy-tip");
+    if (tipEl) {
+      tipEl.classList.add("hidden");
+      tipEl.textContent = "";
+    }
+    const resp = await fetch(
+      API_BASE + "/api/type-library/designs/ai-pack?name=" + encodeURIComponent(currentDesign.name),
+      { method: "GET", headers: { Accept: "text/plain, application/json" } }
+    );
+    const rawText = await resp.text();
+    if (!resp.ok) {
+      let errMsg = `HTTP ${resp.status}`;
+      try {
+        const d = JSON.parse(rawText);
+        if (d && d.error) errMsg = `${d.error}: ${d.message || ""}`;
+      } catch (_) {}
+      showGlobalError(errMsg);
+      return;
+    }
+    window.__batonLastAiPackText = rawText;
+    let copied = false;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      try {
+        await navigator.clipboard.writeText(rawText);
+        copied = true;
+      } catch (_) {
+        copied = false;
+      }
+    }
+    if (copied && tipEl) {
+      tipEl.textContent = "已复制 ai-pack 原文";
+      tipEl.classList.remove("hidden");
+    } else {
+      const modal = document.getElementById("ai-pack-modal");
+      const titleEl = document.getElementById("ai-pack-modal-title");
+      const taEl = document.getElementById("ai-pack-modal-textarea");
+      if (modal && taEl) {
+        if (titleEl) titleEl.textContent = `复制 ai-pack 原文（${currentDesign.name}）`;
+        taEl.value = rawText;
+        modal.classList.remove("hidden");
+      }
+    }
+  }
+
+  function openImportDesignModal() {
+    pendingImportState = null;
+    const ta = document.getElementById("tl-import-textarea");
+    const fileInput = document.getElementById("tl-import-file");
+    const fileNameEl = document.getElementById("tl-import-file-name");
+    if (ta) ta.value = "";
+    if (fileInput) fileInput.value = "";
+    if (fileNameEl) fileNameEl.textContent = "";
+    setBoxMessage("tl-import-extract-notice", "");
+    setBoxMessage("tl-import-error", "");
+    document.getElementById("tl-import-dirty-hint")?.classList.add("hidden");
+    document.getElementById("tl-import-preview-changes")?.classList.add("hidden");
+    document.getElementById("tl-import-problems-box")?.classList.add("hidden");
+    setBoxMessage("tl-import-problems-copy-tip", "");
+    const problemPre = document.getElementById("tl-import-problem-text");
+    if (problemPre) problemPre.textContent = "";
+    const confirmBtn = document.getElementById("btn-tl-confirm-import");
+    if (confirmBtn) confirmBtn.disabled = true;
+    document.getElementById("tl-import-design-modal")?.classList.remove("hidden");
+  }
+
+  function markImportTextareaDirty() {
+    setBoxMessage("tl-import-extract-notice", "");
+    if (pendingImportState) {
+      pendingImportState = null;
+      const confirmBtn = document.getElementById("btn-tl-confirm-import");
+      if (confirmBtn) confirmBtn.disabled = true;
+      document.getElementById("tl-import-dirty-hint")?.classList.remove("hidden");
+    }
+  }
+
+  function extractSingleJsonCodeBlock(rawText) {
+    const raw = String(rawText ?? "");
+    const matches = Array.from(raw.matchAll(/```json[ \t]*\r?\n([\s\S]*?)```/g));
+    if (matches.length === 1) {
+      return { extracted: true, text: matches[0][1] };
+    }
+    return { extracted: false, text: raw };
+  }
+
+  function buildImportProblemListFromErrors(errors) {
+    const lines = ["导入检查发现以下问题，请修正后重新输出完整的设计包："];
+    for (const err of errors || []) {
+      lines.push(`- [${err.rule}] 位置：${err.at}`);
+    }
+    return lines.join("\n");
+  }
+
+  function buildImportProblemListFromApiError(code, message) {
+    return `导入检查发现以下问题，请修正后重新输出完整的设计包：\n- [${code}] ${message}`;
+  }
+
+  async function runImportPreview() {
+    const ta = document.getElementById("tl-import-textarea");
+    if (!ta) return;
+    pendingImportState = null;
+    document.getElementById("btn-tl-confirm-import").disabled = true;
+    document.getElementById("tl-import-dirty-hint").classList.add("hidden");
+    document.getElementById("tl-import-preview-changes").classList.add("hidden");
+    document.getElementById("tl-import-problems-box").classList.add("hidden");
+    setBoxMessage("tl-import-problems-copy-tip", "");
+    setBoxMessage("tl-import-error", "");
+
+    const extraction = extractSingleJsonCodeBlock(ta.value);
+    if (extraction.extracted) {
+      ta.value = extraction.text;
+      setBoxMessage("tl-import-extract-notice", "已从回复中提取 JSON 代码块");
+    } else {
+      setBoxMessage("tl-import-extract-notice", "");
+    }
+
+    const submitText = ta.value;
+    try {
+      const resp = await apiRequest("POST", "/api/type-library/designs/import/preview", {
+        text: submitText
+      });
+      if (resp && resp.valid) {
+        pendingImportState = { text: submitText, preview: resp };
+        const metaEl = document.getElementById("tl-import-preview-meta");
+        const descNote = resp.description ? `（说明：${resp.description}）` : "";
+        metaEl.textContent = `设计：${resp.design}（${resp.design_action}） · 说明操作：${resp.description_action}${descNote}`;
+        const types = Array.isArray(resp.types) ? resp.types : [];
+        document.getElementById("tl-import-preview-tbody").innerHTML = types
+          .map(
+            (t) =>
+              `<tr><td class="mono">${esc(t.identifier)}</td><td>${esc(t.action)}</td><td class="mono">${
+                t.base_version !== undefined && t.base_version !== null ? "@" + esc(t.base_version) : "-"
+              }</td></tr>`
+          )
+          .join("");
+        document.getElementById("tl-import-preview-changes").classList.remove("hidden");
+        document.getElementById("btn-tl-confirm-import").disabled = false;
+      } else {
+        const errs = (resp && resp.errors) || [];
+        document.getElementById("tl-import-problem-text").textContent =
+          buildImportProblemListFromErrors(errs);
+        document.getElementById("tl-import-problems-box").classList.remove("hidden");
+      }
+    } catch (err) {
+      setBoxMessage("tl-import-error", err.message);
+      const rawMsg =
+        err.payload && err.payload.message ? err.payload.message : err.message;
+      document.getElementById("tl-import-problem-text").textContent =
+        buildImportProblemListFromApiError(err.code || "ERROR", rawMsg);
+      document.getElementById("tl-import-problems-box").classList.remove("hidden");
+    }
+  }
+
+  async function confirmImportDesign() {
+    if (!pendingImportState) return;
+    const ta = document.getElementById("tl-import-textarea");
+    const submitText = ta ? ta.value : pendingImportState.text;
+    setBoxMessage("tl-import-error", "");
+    try {
+      const res = await apiRequest("POST", "/api/type-library/designs/import", {
+        text: submitText,
+        preview: pendingImportState.preview
+      });
+      const targetDesign = res && res.design ? res.design : pendingImportState.preview.design;
+      pendingImportState = null;
+      document.getElementById("tl-import-design-modal").classList.add("hidden");
+      await loadDesignsList();
+      await openDesignWorkspace(targetDesign, null);
+    } catch (err) {
+      setBoxMessage("tl-import-error", err.message);
+      document.getElementById("btn-tl-confirm-import").disabled = true;
+      const rawMsg =
+        err.payload && err.payload.message ? err.payload.message : err.message;
+      document.getElementById("tl-import-problem-text").textContent =
+        buildImportProblemListFromApiError(err.code || "ERROR", rawMsg);
+      document.getElementById("tl-import-problems-box").classList.remove("hidden");
+    }
+  }
+
+  function copyImportProblemList() {
+    const problemText = document.getElementById("tl-import-problem-text")?.textContent || "";
+    if (!problemText) return;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      navigator.clipboard
+        .writeText(problemText)
+        .then(() => {
+          setBoxMessage("tl-import-problems-copy-tip", "已复制问题清单");
+        })
+        .catch(() => {
+          setBoxMessage("tl-import-problems-copy-tip", "剪贴板不可用，请手动从下方框内复制");
+        });
+    } else {
+      setBoxMessage("tl-import-problems-copy-tip", "剪贴板不可用，请手动从下方框内复制");
+    }
   }
 
   async function refresh() {

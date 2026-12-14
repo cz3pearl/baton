@@ -1,7 +1,9 @@
 package me.mzj.baton.lang.check;
 
 import me.mzj.baton.lang.lex.DefTargetType;
+import me.mzj.baton.lang.lex.DynamicFieldTypeRef;
 import me.mzj.baton.lang.model.CompositeTypeDef;
+import me.mzj.baton.lang.model.FieldDef;
 import me.mzj.baton.lang.model.PackageKind;
 import me.mzj.baton.lang.model.TypeCatalog;
 import me.mzj.baton.lang.model.TypePackage;
@@ -14,6 +16,29 @@ import java.util.Objects;
  * Baton 语言静态检查器入口（仅依赖 {@code lang.lex}、{@code lang.syntax}、{@code lang.model}）。
  */
 public final class StaticChecker {
+
+    public enum DynamicSourceKind {
+        VALUE_DEF,
+        COMPOSITE_DEF,
+        INVALID,
+        INDETERMINATE
+    }
+
+    public record DynamicFieldResolution(
+            String ownerIdentifier,
+            int fieldRawIndex,
+            String fieldIdentifier,
+            List<String> pathSegments,
+            DynamicSourceKind kind,
+            String sourceOwner,
+            Integer sourceOwnerVersion,
+            String sourceField
+    ) {
+        public DynamicFieldResolution {
+            pathSegments = pathSegments == null ? List.of() : List.copyOf(pathSegments);
+            Objects.requireNonNull(kind, "kind");
+        }
+    }
 
     private StaticChecker() {
     }
@@ -42,6 +67,53 @@ public final class StaticChecker {
         CrossTypeRuleChecker.checkByRefArguments(ctx, targets);
         CrossTypeRuleChecker.checkVersionConflicts(ctx, targets);
         return ctx.buildSortedResult();
+    }
+
+    /**
+     * 只读解析设计包中全部存活动态类型字段的 S16 来源路径及终点定义字段信息（供界面展示“运行时核验”使用）。
+     */
+    public static List<DynamicFieldResolution> inspectDesignDynamicFields(TypePackage pkg, TypeCatalog catalog) {
+        Objects.requireNonNull(pkg, "pkg");
+        Objects.requireNonNull(catalog, "catalog");
+        if (pkg.packageKind() != PackageKind.DESIGN || pkg.design() == null) {
+            throw new IllegalArgumentException("静态检查只接受设计包");
+        }
+
+        List<CompositeTypeDef> drafts = pkg.types();
+        CheckContext ctx = new CheckContext(catalog, pkg.design().name(), drafts);
+        List<DynamicFieldResolution> resolutions = new ArrayList<>();
+        for (CompositeTypeDef draft : drafts) {
+            String ownerId = draft.identifier() != null ? draft.identifier().format() : null;
+            MemberIndex index = MemberIndex.buildReadOnly(draft);
+            for (MemberIndex.IndexedField ifld : index.firstFields()) {
+                FieldDef field = ifld.field();
+                if (field.type() instanceof DynamicFieldTypeRef dynRef) {
+                    PathTypeResolver.DynamicSourceResolution detail = PathTypeResolver.resolveDynamicSourceDetail(
+                            ctx,
+                            draft,
+                            ifld.rawIndex(),
+                            dynRef.path()
+                    );
+                    DynamicSourceKind kind = switch (detail.outcome()) {
+                        case VALUE_DEF -> DynamicSourceKind.VALUE_DEF;
+                        case COMPOSITE_DEF -> DynamicSourceKind.COMPOSITE_DEF;
+                        case INVALID -> DynamicSourceKind.INVALID;
+                        case INDETERMINATE -> DynamicSourceKind.INDETERMINATE;
+                    };
+                    resolutions.add(new DynamicFieldResolution(
+                            ownerId,
+                            ifld.rawIndex(),
+                            field.identifier().value(),
+                            dynRef.path(),
+                            kind,
+                            detail.sourceOwner(),
+                            detail.sourceOwnerVersion(),
+                            detail.sourceField()
+                    ));
+                }
+            }
+        }
+        return List.copyOf(resolutions);
     }
 
     /**

@@ -11,6 +11,7 @@ import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.BrowserType;
 import com.microsoft.playwright.Dialog;
+import com.microsoft.playwright.Download;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
@@ -1542,6 +1543,411 @@ class ConsoleSmokeTest {
         }
     }
 
+    @Test
+    @Order(9)
+    void typeLibraryFinalizeCollaborationAndDeprecateFlow() throws Exception {
+        resetTypeTablesToBuiltinsOnly();
+        try {
+            String baseUrl = "http://127.0.0.1:" + port;
+            HttpClient http = HttpClient.newHttpClient();
+
+            // 预置基础已定稿类型与依赖图（测试级联记录与不再推荐前被依赖展示）
+            httpPostJson200(http, baseUrl, "/api/type-library/designs", "{\"name\":\"冒烟29b底座\"}");
+            httpPostJson200(http, baseUrl, "/api/type-library/drafts", """
+                    {
+                      "design": "冒烟29b底座",
+                      "entry": {
+                        "identifier": "def/sm9b/base",
+                        "name": "底座",
+                        "sentence": "{v}。",
+                        "fields": [
+                          { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "一版" }
+                        ]
+                      }
+                    }
+                    """);
+            httpPostJson200(http, baseUrl, "/api/type-library/drafts", """
+                    {
+                      "design": "冒烟29b底座",
+                      "entry": {
+                        "identifier": "def/sm9b/up_cascade",
+                        "name": "上层自动级联",
+                        "sentence": "{b}。",
+                        "fields": [
+                          { "identifier": "b", "name": "底", "quantity": "必填", "type": "def/sm9b/base" }
+                        ]
+                      }
+                    }
+                    """);
+            httpPostJson200(http, baseUrl, "/api/type-library/drafts", """
+                    {
+                      "design": "冒烟29b底座",
+                      "entry": {
+                        "identifier": "def/sm9b/dep_target",
+                        "name": "待不再推荐目标",
+                        "sentence": "{v}。",
+                        "fields": [
+                          { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "目标" }
+                        ]
+                      }
+                    }
+                    """);
+            httpPostJson200(http, baseUrl, "/api/type-library/drafts", """
+                    {
+                      "design": "冒烟29b底座",
+                      "entry": {
+                        "identifier": "def/sm9b/dep_upper",
+                        "name": "上层已定稿引用者",
+                        "sentence": "{d}。",
+                        "fields": [
+                          { "identifier": "d", "name": "引用", "quantity": "必填", "type": "def/sm9b/dep_target" }
+                        ]
+                      }
+                    }
+                    """);
+            JsonNode baseFin = httpPostJson200(http, baseUrl, "/api/type-library/designs/finalize",
+                    "{\"design\":\"冒烟29b底座\"}");
+            assertThat(baseFin.path("finalized").asBoolean()).isTrue();
+
+            httpPostJson200(http, baseUrl, "/api/type-library/designs", "{\"name\":\"被依赖引用草稿设计\"}");
+            httpPostJson200(http, baseUrl, "/api/type-library/drafts", """
+                    {
+                      "design": "被依赖引用草稿设计",
+                      "entry": {
+                        "identifier": "def/sm9b/dep_draft",
+                        "name": "草稿引用者",
+                        "sentence": "{d}。",
+                        "fields": [
+                          { "identifier": "d", "name": "目标", "quantity": "必填", "type": "def/sm9b/dep_target@1" }
+                        ]
+                      }
+                    }
+                    """);
+
+            httpPostJson200(http, baseUrl, "/api/type-library/designs", "{\"name\":\"直接定稿试验\"}");
+            httpPostJson200(http, baseUrl, "/api/type-library/drafts", """
+                    {
+                      "design": "直接定稿试验",
+                      "entry": {
+                        "identifier": "def/sm9b/direct_one",
+                        "name": "直接定稿概念",
+                        "sentence": "{x}。",
+                        "fields": [
+                          { "identifier": "x", "name": "项", "quantity": "必填", "type": "def/core/text", "description": "项说明" }
+                        ]
+                      }
+                    }
+                    """);
+
+            try (BrowserContext context = browser.newContext(
+                    new Browser.NewContextOptions().setAcceptDownloads(true));
+                 Page page = context.newPage()) {
+                SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+                AtomicReference<JsonNode> lastImportPreviewReq = new AtomicReference<>();
+                AtomicReference<JsonNode> lastImportConfirmReq = new AtomicReference<>();
+                AtomicReference<JsonNode> lastFinalizeReq = new AtomicReference<>();
+                AtomicReference<JsonNode> lastRichPreviewResp = new AtomicReference<>();
+                AtomicReference<String> lastAiPackRespText = new AtomicReference<>();
+                AtomicReference<Integer> lastImportPreviewStatus = new AtomicReference<>();
+                AtomicReference<Integer> lastExportStatus = new AtomicReference<>();
+
+                page.onRequest(req -> {
+                    try {
+                        String url = req.url();
+                        String method = req.method();
+                        if ("POST".equalsIgnoreCase(method) && url.endsWith("/api/type-library/designs/import/preview")) {
+                            lastImportPreviewReq.set(JSON.readTree(req.postData()));
+                        } else if ("POST".equalsIgnoreCase(method) && url.endsWith("/api/type-library/designs/import")) {
+                            lastImportConfirmReq.set(JSON.readTree(req.postData()));
+                        } else if ("POST".equalsIgnoreCase(method) && url.endsWith("/api/type-library/designs/finalize")) {
+                            lastFinalizeReq.set(JSON.readTree(req.postData()));
+                        }
+                    } catch (Exception ex) {
+                        throw new RuntimeException("拦截请求体解析失败", ex);
+                    }
+                });
+                page.onResponse(resp -> {
+                    try {
+                        String url = resp.url();
+                        if (url.endsWith("/api/type-library/designs/import/preview")) {
+                            lastImportPreviewStatus.set(resp.status());
+                        } else if (url.endsWith("/api/type-library/designs/preview")) {
+                            JsonNode body = JSON.readTree(resp.text());
+                            if (body.has("concepts")) {
+                                lastRichPreviewResp.set(body);
+                            }
+                        } else if (url.contains("/api/type-library/designs/ai-pack")) {
+                            lastAiPackRespText.set(resp.text());
+                        } else if (url.contains("/api/type-library/designs/export")) {
+                            lastExportStatus.set(resp.status());
+                        }
+                    } catch (Exception ex) {
+                        throw new RuntimeException("读取响应体失败", ex);
+                    }
+                });
+
+                try {
+                    page.navigate(baseUrl + "/index.html");
+                    tracker.waitForSettled();
+                    clickAndRequireReaction(page, tracker, page.locator("header .tab-nav button[data-tab='type-library']"));
+                    clickAndRequireReaction(page, tracker,
+                            page.locator("#tab-type-library .subtab-nav button[data-tl-subtab='designs']"));
+
+                    // ==================== B19 导入代码块提取（0 个 / 多个 / 恰好 1 个）与问题清单 ====================
+                    clickAndSettle(tracker, page.locator("#btn-tl-open-import"));
+                    assertThat(page.locator("#tl-import-design-modal").isVisible()).isTrue();
+
+                    // 1) 0 个代码块 → 原样提交，400，生成格式问题清单
+                    String zeroBlockRaw = "不是 JSON 也没有代码块";
+                    page.locator("#tl-import-textarea").fill(zeroBlockRaw);
+                    lastImportPreviewReq.set(null);
+                    lastImportPreviewStatus.set(null);
+                    tracker.setSuppressNon2xxRecording(true);
+                    clickAndSettle(tracker, page.locator("#btn-tl-import-preview"));
+                    tracker.setSuppressNon2xxRecording(false);
+                    assertThat(lastImportPreviewStatus.get()).isEqualTo(400);
+                    assertThat(lastImportPreviewReq.get().get("text").textValue()).isEqualTo(zeroBlockRaw);
+                    assertThat(page.locator("#tl-import-extract-notice").isVisible()).isFalse();
+                    assertThat(page.locator("#tl-import-problems-box").isVisible()).isTrue();
+                    assertThat(page.locator("#tl-import-problem-text").textContent())
+                            .startsWith("导入检查发现以下问题，请修正后重新输出完整的设计包：\n- [FORMAT_");
+
+                    // 2) 多个 ```json 代码块 → 原样提交，不改写文本框
+                    String multiBlockRaw = """
+                            说明段落一
+                            ```json
+                            {"a": 1}
+                            ```
+                            说明段落二
+                            ```json
+                            {"b": 2}
+                            ```
+                            """;
+                    page.locator("#tl-import-textarea").fill(multiBlockRaw);
+                    lastImportPreviewReq.set(null);
+                    lastImportPreviewStatus.set(null);
+                    tracker.setSuppressNon2xxRecording(true);
+                    clickAndSettle(tracker, page.locator("#btn-tl-import-preview"));
+                    tracker.setSuppressNon2xxRecording(false);
+                    assertThat(lastImportPreviewStatus.get()).isEqualTo(400);
+                    assertThat(page.locator("#tl-import-textarea").inputValue()).isEqualTo(multiBlockRaw);
+                    assertThat(lastImportPreviewReq.get().get("text").textValue()).isEqualTo(multiBlockRaw);
+                    assertThat(page.locator("#tl-import-extract-notice").isVisible()).isFalse();
+
+                    // 3) 恰好 1 个 ```json 代码块，带 S16 错误 → 替换文本框、显示提取提示、生成规则问题清单
+                    String singleBadJsonBody = """
+                            {
+                              "format": "baton-types/2",
+                              "language_version": "9.15",
+                              "package": "设计",
+                              "design": { "name": "外部协作导入" },
+                              "types": [
+                                {
+                                  "identifier": "def/sm9b/bad_dyn",
+                                  "name": "错误动态",
+                                  "sentence": "{d}。",
+                                  "fields": [
+                                    { "identifier": "d", "name": "动", "quantity": "必填", "type": "{missing}" }
+                                  ]
+                                }
+                              ]
+                            }
+                            """;
+                    page.locator("#tl-import-textarea").fill("请查收设计包：\n```json\n" + singleBadJsonBody + "```\n谢谢");
+                    lastImportPreviewReq.set(null);
+                    clickAndSettle(tracker, page.locator("#btn-tl-import-preview"));
+                    assertThat(page.locator("#tl-import-extract-notice").isVisible()).isTrue();
+                    assertThat(page.locator("#tl-import-extract-notice").innerText().trim())
+                            .isEqualTo("已从回复中提取 JSON 代码块");
+                    assertThat(page.locator("#tl-import-textarea").inputValue()).isEqualTo(singleBadJsonBody);
+                    assertThat(lastImportPreviewReq.get().get("text").textValue()).isEqualTo(singleBadJsonBody);
+                    assertThat(page.locator("#tl-import-problems-box").isVisible()).isTrue();
+                    assertThat(page.locator("#tl-import-problem-text").textContent())
+                            .startsWith("导入检查发现以下问题，请修正后重新输出完整的设计包：\n")
+                            .contains("- [S16] 位置：def/sm9b/bad_dyn#d");
+                    assertThat(page.locator("#btn-tl-confirm-import").isDisabled()).isTrue();
+
+                    // 4) 恰好 1 个合法 ```json 代码块（含动态字段、内部引用及更新底座以触发级联） → 预览通过并确认导入
+                    String singleValidJsonBody = """
+                            {
+                              "format": "baton-types/2",
+                              "language_version": "9.15",
+                              "package": "设计",
+                              "design": { "name": "外部协作导入", "description": "导入演示" },
+                              "types": [
+                                {
+                                  "identifier": "def/sm9b/spec_holder",
+                                  "name": "定义载体",
+                                  "sentence": "{vdef}。",
+                                  "fields": [
+                                    { "identifier": "vdef", "name": "值定义", "quantity": "必填", "type": "def/core/value_type_def", "description": "定义值" }
+                                  ]
+                                },
+                                {
+                                  "identifier": "def/sm9b/base",
+                                  "name": "底座新版",
+                                  "sentence": "{v}。",
+                                  "fields": [
+                                    { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "二版" }
+                                  ]
+                                },
+                                {
+                                  "identifier": "def/sm9b/dyn_consumer",
+                                  "name": "动态复合概念",
+                                  "sentence": "{spec} {dyn} {b}。",
+                                  "fields": [
+                                    { "identifier": "spec", "name": "载体", "quantity": "必填", "type": "def/sm9b/spec_holder" },
+                                    { "identifier": "dyn", "name": "动态项", "quantity": "必填", "type": "{spec.vdef}", "description": "动态项说明" },
+                                    { "identifier": "b", "name": "底座项", "quantity": "必填", "type": "def/sm9b/base" }
+                                  ]
+                                }
+                              ]
+                            }
+                            """;
+                    page.locator("#tl-import-textarea").fill("修正后的回复：\n```json\n" + singleValidJsonBody + "```");
+                    lastImportPreviewReq.set(null);
+                    clickAndSettle(tracker, page.locator("#btn-tl-import-preview"));
+                    assertThat(page.locator("#tl-import-extract-notice").innerText().trim())
+                            .isEqualTo("已从回复中提取 JSON 代码块");
+                    assertThat(page.locator("#tl-import-textarea").inputValue()).isEqualTo(singleValidJsonBody);
+                    assertThat(page.locator("#tl-import-preview-changes").isVisible()).isTrue();
+                    assertThat(page.locator("#tl-import-preview-changes").innerText())
+                            .contains("def/sm9b/spec_holder")
+                            .contains("def/sm9b/dyn_consumer");
+                    assertThat(page.locator("#btn-tl-confirm-import").isEnabled()).isTrue();
+
+                    lastImportConfirmReq.set(null);
+                    clickAndSettle(tracker, page.locator("#btn-tl-confirm-import"));
+                    assertThat(lastImportConfirmReq.get()).isNotNull();
+                    assertThat(lastImportConfirmReq.get().get("text").textValue()).isEqualTo(singleValidJsonBody);
+                    assertThat(page.locator("#tl-import-design-modal").isVisible()).isFalse();
+                    assertThat(page.locator("#tl-ws-design-name").innerText().trim()).isEqualTo("外部协作导入");
+
+                    // ==================== B19 复制 ai-pack 与导出设计包 ====================
+                    clickAndSettle(tracker, page.locator("#btn-tl-copy-aipack"));
+                    assertThat(lastAiPackRespText.get()).isNotBlank();
+                    Object lastCopiedVal = page.evaluate("() => window.__batonLastAiPackText");
+                    assertThat(String.valueOf(lastCopiedVal)).isEqualTo(lastAiPackRespText.get());
+                    if (page.locator("#ai-pack-modal").isVisible()) {
+                        assertThat(page.locator("#ai-pack-modal-textarea").inputValue()).isEqualTo(lastAiPackRespText.get());
+                        clickAndSettle(tracker, page.locator("#ai-pack-modal [data-close='ai-pack-modal']"));
+                    }
+
+                    Download dl = page.waitForDownload(() -> page.locator("#btn-tl-export-package").click());
+                    tracker.waitForSettled();
+                    assertThat(lastExportStatus.get()).isEqualTo(200);
+                    assertThat(dl.suggestedFilename()).endsWith(".baton-types.json");
+
+                    // ==================== B16 预演并定稿（按概念审阅）+ B18 定稿报告 ====================
+                    lastFinalizeReq.set(null);
+                    lastRichPreviewResp.set(null);
+                    clickAndSettle(tracker, page.locator("#btn-tl-preview-finalize"));
+                    assertThat(lastFinalizeReq.get()).as("仅打开预演时不能触发定稿").isNull();
+                    assertThat(page.locator("#tl-finalize-preview-modal").isVisible()).isTrue();
+                    assertThat(lastRichPreviewResp.get()).isNotNull();
+
+                    String previewModalText = page.locator("#tl-finalize-preview-modal").innerText();
+                    assertThat(previewModalText)
+                            .contains("静态检查：通过")
+                            .contains("不含定稿时才会发现的存储问题（如文字超过列宽）")
+                            .contains("def/sm9b/spec_holder")
+                            .contains("def/sm9b/base")
+                            .contains("def/sm9b/dyn_consumer")
+                            .contains("运行时核验")
+                            .contains("值类型定义")
+                            .contains("def/sm9b/spec_holder@1#vdef");
+                    // 预演面板绝不渲染级联结果
+                    assertThat(previewModalText)
+                            .doesNotContain("级联记录")
+                            .doesNotContain("up_cascade")
+                            .doesNotContain("仅作记录");
+                    assertThat(page.locator("#tl-finalize-concepts-list").innerText())
+                            .doesNotContain("级联记录")
+                            .doesNotContain("up_cascade")
+                            .doesNotContain("由上层按规则自行处理");
+
+                    // 展开某概念自身结构（B4–B7）
+                    Locator detailsSummary = page.locator(
+                            "#tl-finalize-concepts-list .tl-preview-concept-card[data-preview-concept='def/sm9b/dyn_consumer'] .tl-preview-structure-details summary");
+                    clickAndSettle(tracker, detailsSummary);
+                    assertThat(page.locator(
+                            "#tl-finalize-concepts-list .tl-preview-concept-card[data-preview-concept='def/sm9b/dyn_consumer'] .tl-reused-structured-view")
+                            .isVisible()).isTrue();
+
+                    clickAndSettle(tracker, page.locator("#btn-tl-confirm-finalize-expected"));
+                    assertThat(lastFinalizeReq.get()).isNotNull();
+                    assertThat(lastFinalizeReq.get().has("expected")).isTrue();
+                    JsonNode expectedSent = lastFinalizeReq.get().get("expected");
+                    assertThat(expectedSent).hasSize(3);
+                    for (int i = 0; i < 3; i++) {
+                        JsonNode c = lastRichPreviewResp.get().get("concepts").get(i);
+                        JsonNode e = expectedSent.get(i);
+                        assertThat(e.get("identifier").asText()).isEqualTo(c.get("identifier").asText());
+                        assertThat(e.get("canonical_text").asText()).isEqualTo(c.get("canonical_text").asText());
+                        assertThat(e.get("version").asInt()).isEqualTo(c.get("target_version").asInt());
+                        assertThat(e.get("check_passed").asBoolean())
+                                .isEqualTo(c.get("check_result").get("passed").asBoolean());
+                    }
+
+                    // B18 定稿报告展示新版本与级联记录
+                    assertThat(page.locator("#tl-finalize-preview-modal").isVisible()).isFalse();
+                    assertThat(page.locator("#tl-finalize-report-panel").isVisible()).isTrue();
+                    String reportText = page.locator("#tl-finalize-report-panel").innerText();
+                    assertThat(reportText)
+                            .contains("def/sm9b/base@2")
+                            .contains("级联记录")
+                            .contains("由上层按规则自行处理，仅作记录")
+                            .contains("def/sm9b/up_cascade@2");
+
+                    // ==================== B17 不预演直接定稿（额外确认弹窗） ====================
+                    clickAndSettle(tracker, page.locator("#btn-tl-back-to-designs"));
+                    clickAndSettle(tracker,
+                            page.locator("#tl-designs-tbody button[data-action='open-design-row'][data-design='直接定稿试验']"));
+
+                    lastFinalizeReq.set(null);
+                    clickAndSettle(tracker, page.locator("#btn-tl-direct-finalize"));
+                    assertThat(page.locator("#tl-direct-finalize-modal").isVisible()).isTrue();
+                    assertThat(page.locator("#tl-direct-finalize-modal").innerText())
+                            .contains("未预演，结果以实际定稿为准");
+                    assertThat(lastFinalizeReq.get()).as("点直接定稿但未二次确认时不能发请求").isNull();
+
+                    clickAndSettle(tracker, page.locator("#btn-tl-confirm-direct-finalize"));
+                    assertThat(lastFinalizeReq.get()).isNotNull();
+                    assertThat(lastFinalizeReq.get().has("expected")).isFalse();
+                    assertThat(page.locator("#tl-finalize-report-panel").isVisible()).isTrue();
+                    assertThat(page.locator("#tl-finalize-report-panel").innerText()).contains("def/sm9b/direct_one@1");
+
+                    // ==================== B20 单类型详情标为不再推荐与被依赖弹窗 ====================
+                    clickAndRequireReaction(page, tracker,
+                            page.locator("#tab-type-library .subtab-nav button[data-tl-subtab='types']"));
+                    clickAndRequireReaction(page, tracker,
+                            page.locator("#tl-types-tbody tr.clickable-row[data-key='def/sm9b/dep_target']"));
+                    assertThat(page.locator("#btn-tl-deprecate-version").isVisible()).isTrue();
+
+                    clickAndSettle(tracker, page.locator("#btn-tl-deprecate-version"));
+                    assertThat(page.locator("#tl-deprecate-modal").isVisible()).isTrue();
+                    String depModalText = page.locator("#tl-deprecate-modal").innerText();
+                    assertThat(depModalText)
+                            .contains("def/sm9b/dep_upper@1")
+                            .contains("引用该类型（不论哪个版本）的进行中草稿")
+                            .contains("def/sm9b/dep_draft")
+                            .contains("被依赖引用草稿设计");
+
+                    clickAndSettle(tracker, page.locator("#btn-tl-confirm-deprecate"));
+                    assertThat(page.locator("#tl-deprecate-modal").isVisible()).isFalse();
+                    assertThat(page.locator("#tl-detail-meta").innerText()).contains("不再推荐");
+                    assertThat(page.locator("#btn-tl-deprecate-version").isVisible()).isFalse();
+
+                    tracker.assertHealthy();
+                } catch (Throwable t) {
+                    throw failWithScreenshot(page, tracker, "type-library-29b-collab-flow", t);
+                }
+            }
+        } finally {
+            resetTypeTablesToBuiltinsOnly();
+        }
+    }
+
     private static boolean isFormatValidDesignTypeEntry(JsonNode node) {
         if (node == null || !node.isObject()) {
             return false;
@@ -2286,6 +2692,7 @@ class ConsoleSmokeTest {
 
         private volatile String currentSection = "初始化";
         private volatile String currentElement = "-";
+        private volatile boolean suppressNon2xxRecording = false;
 
         SmokeTracker(Page page, String baseUrl) {
             this.page = page;
@@ -2295,6 +2702,11 @@ class ConsoleSmokeTest {
             ));
             page.onConsoleMessage(msg -> {
                 if ("error".equalsIgnoreCase(msg.type())) {
+                    if (suppressNon2xxRecording
+                            && msg.text() != null
+                            && msg.text().startsWith("Failed to load resource: the server responded with a status of 4")) {
+                        return;
+                    }
                     jsErrors.add(
                             "[" + currentSection + " | " + currentElement + "] console.error: " + msg.text()
                     );
@@ -2324,7 +2736,7 @@ class ConsoleSmokeTest {
                 String url = resp.url();
                 int status = resp.status();
                 if (url.contains("/api/")) {
-                    if (status < 200 || status >= 300) {
+                    if ((status < 200 || status >= 300) && !suppressNon2xxRecording) {
                         non2xxApiResponses.add(
                                 "[" + currentSection + " | " + currentElement + "] "
                                         + resp.request().method() + " " + url + " -> HTTP " + status
@@ -2363,6 +2775,10 @@ class ConsoleSmokeTest {
                 page.waitForTimeout(25);
             }
             page.waitForTimeout(40);
+        }
+
+        void setSuppressNon2xxRecording(boolean suppress) {
+            this.suppressNon2xxRecording = suppress;
         }
 
         void assertHealthy() {
