@@ -64,9 +64,9 @@ diff -ruN /tmp/baton-m2-check/src-9213825/web/index.html /tmp/baton-m2-check/web
 ### 1.3 过程偏差记录
 
 1. **进程随 Antigravity 重启终止与演示库重建**：
-   `2026-12-15 15:15:19`，首次启动的三个进程——正式服务（`8080`, `PID 41120`）、核对实例（`18082`, `PID 45584`）与演示实例（`8081`, `PID 45586`）因 Antigravity 重启同时收到终止信号并正常关闭；演示库 `baton_check_m2_demo` 当时无人写入（仍处于仅含 14 个内置类型的初始状态），因此重建。其后改为：里程碑验证期间 `8080` 正式服务保持停止，相关护栏统一改为当次 `lsof` 确认 `8080` 无监听进程且正式库 13 张表行数与 `prod_counts_before.tsv` 一致；两个临时实例由用户在系统终端执行 `/tmp/baton-m2-check/scripts/06-restart-demo.sh`（`8081`, `PID 56903`）与 `/tmp/baton-m2-check/scripts/07-start-auto.sh`（`18082`, `PID 56992`，复用已完成 A2 的 `baton_check_m2_auto`、零新迁移）启动。
-2. **第 8 步先于最终 `04-compare` 完成，比对脚本改为分段比对**：
-   页面走查完成第 1–7 步后，首次运行原版 `04-compare.sh`（`18:07`）时双库全量（含进行中的级联设计 2 份草稿及 10 张表全部行）严格一致；随后用户在清理前接着在演示实例上完成了第 8 步（外部模型修改级联草稿导入并定稿 `级联：人员补充参数`），原定“两库完全一致、不设例外”的全库相等条件不再适用。因此将 `/tmp/baton-m2-check/scripts/04-compare.sh` 改为三段式比对（第 1–7 步重叠范围双库严格比对 + 级联设计精确两处传参差异与 V2 锁定核对 + 第 8 步新增 5 个版本与 4 个设计状态对照 `reference_library.py` 严格比对）加正式库护栏；脚本改动前备份为 `/tmp/baton-m2-check/state/04-compare.sh.orig`，完整 `diff -u` 保存在 `/tmp/baton-m2-check/state/04-compare.sh.diff`。
+   `2026-12-15 15:15:19`，首次启动的三个进程——正式服务（`8080`, `PID 41120`）、核对实例（`18082`, `PID 45584`）与演示实例（`8081`, `PID 45586`）因 Antigravity 重启同时收到终止信号并正常关闭；演示库 `baton_check_m2_demo` 当时无人写入（仍处于仅含 14 个内置类型的初始状态），因此重建。其后改为：里程碑验证期间 `8080` 正式服务保持停止，相关护栏统一改为当次 `lsof` 确认 `8080` 无监听进程且正式库 13 张表行数与 `prod_counts_before.tsv` 一致；本会话交出脚本路径命令后，两个临时实例并非由用户在外部系统终端手工执行，而是由 Antigravity 在内置终端（工作目录 `/Users/miao/Work/me/baton`，提示符 `(base) ➜  baton git:(main)`）执行 `/tmp/baton-m2-check/scripts/06-restart-demo.sh`（`8081`, `PID 56903`）与 `/tmp/baton-m2-check/scripts/07-start-auto.sh`（`18082`, `PID 56992`，复用已完成 A2 的 `baton_check_m2_auto`、零新迁移）启动并将输出回贴至本会话（收尾阶段的 `05-cleanup.sh` 与 `./bin/restart.sh` 则由本会话直接执行）。
+2. **原版比对在第 8 步之前已通过；为把第 8 步也纳入核对，追加了分段比对**：
+   页面走查完成第 1–7 步后，于 `18:07:01`–`18:07:18`（早于第 8 步 `18:10:33` 复制 `ai-pack` 与 `18:15:01` 首次确认导入）运行原版 `/tmp/baton-m2-check/scripts/04-compare.sh`，HTTP 接口层（`32` 个类型、`21` 个定稿版本、`4` 个设计含进行中级联设计的 `2` 份草稿）与 SQL 10 张 `type_*` 表全量逐行严格比对均以 0 差异通过（服务端访问日志见 `/tmp/baton-m2-check/auto/logs/baton.log` L23–L46 `18:07:17.553`–`18:07:17.747` 与 `/tmp/baton-m2-check/demo/logs/baton.log` L104–L127 `18:07:17.751`–`18:07:17.843`）。随后用户在清理前接着在演示实例上完成了第 8 步（外部模型修改级联草稿导入并定稿 `级联：人员补充参数`）；为把第 8 步也纳入核对，追加了分段比对——将 `/tmp/baton-m2-check/scripts/04-compare.sh` 改写为三段式比对（第 1–7 步重叠范围双库严格比对 + 级联设计精确两处传参差异与 V2 锁定核对 + 第 8 步新增 5 个版本与 4 个设计状态对照 `reference_library.py` 严格比对）加正式库护栏；原版脚本备份为 `/tmp/baton-m2-check/state/04-compare.sh.orig`，改动 `diff -u` 保存在 `/tmp/baton-m2-check/state/04-compare.sh.diff`。
 
 ---
 
@@ -74,21 +74,21 @@ diff -ruN /tmp/baton-m2-check/src-9213825/web/index.html /tmp/baton-m2-check/web
 
 ### 2.1 A1 计划对账（步骤 2.1–2.10）
 
-| 步骤 | 计划验收要求 | 合入提交（关联需求单） | 对应测试类 / 用例组 / 核对脚本 | 实测数字与出处 |
+| 步骤 | 计划验收要求 | 合入提交（关联需求单） | 对应测试类 / 用例组 / 核对脚本 | 实测数字与出处（均标明“合入时”或“当前 main 上”口径） |
 |---|---|---|---|---|
-| `2.1` 类型库的表 | 迁移在 MySQL 与 H2 上都能跑；旧表不动；种子数据读出后与 `builtin.json` 一致 | `6f68f62`（`REQ-20261211-020`、`REQ-20261212-001`） | `TypeLibraryMigrationTest`、`TypeLibraryRowMapperTest`、`docs/design/db/tools/roundtrip.py` | `TypeLibraryMigrationTest` `6/6` 通过（断言 `V5` 与 `type-library.sql`、`V6` 与生成器输出逐字节一致，H2 读出与 `builtin.json` 一致）；`TypeLibraryRowMapperTest` `3/3` 通过；正式库 `V5`、`V6` 迁移后旧表行数不变 |
-| `2.2` 存取（数据库版类型目录） | `TC-DB` 全部通过：全部样例和全部内置类型存入再读出，与原定义完全一致 | `c18b501`、`4cb7a6a`（`REQ-20261212-002`～`004`） | `TC-DB.json`、`JdbcTypeCatalogUnitTest`、`JdbcTypeCatalogCorpusRoundtripTest`、`MySqlTypeCatalogTest`、`db_corpus_manifest.py` | `TC-DB` `79/79` 通过（2.2 合入时 63 例，prep-2.6 增补列宽超长后 79 例）；`JdbcTypeCatalogUnitTest` `5/5`、`JdbcTransactionsTest` `6/6`、`JdbcTypeCatalogCorpusRoundtripTest` `1/1`（核对 `397` 份语料：`OK=357` 含 `finalized=26`、`REFERENCE_UNRESOLVED=13`、`STORAGE_CONFLICT=27`） |
-| `prep-2.3` 用例拆组 | `TC-VER` 按实现步骤机械拆为 `TC-V-DRAFT`、`TC-V-FINAL`、`TC-V-CASCADE`，计划升为 `v11` | `fd03495`、`fe39418`（`REQ-20261212-005`、`REQ-20261213-001`） | `docs/tests/tc-ver-split.tsv`、`casecheck.py` | 拆分时不改用例语义，`casecheck.py --reference` 覆盖矩阵无空格通过 |
-| `2.3` 设计与草稿 | `TC-V-DRAFT` 全部通过 | `99e99d6`、`4c81462`（`REQ-20261213-002`） | `TC-V-DRAFT.json`、`LibraryOperationsTest`、`MySqlTypeCatalogTest` | `TC-V-DRAFT` `72/72` 通过（含后向/自指引用字段草稿保存、删除、放弃及列宽超长用例） |
-| `2.4` 定稿 | `TC-V-FINAL` 全部通过 | `d278e88`（`REQ-20261213-003`） | `TC-V-FINAL.json`、`VersionLockerTest`、`LibraryOperationsTest` | `TC-V-FINAL` `58/58` 通过；`VersionLockerTest` `6/6` 通过 |
-| `2.5` 一律级联升级与预演 | `TC-V-CASCADE` 全部通过 | `ea061d4`（`REQ-20261213-004`） | `TC-V-CASCADE.json`、`LibraryReplayTest`、`library_fuzz.py` | `TC-V-CASCADE` `30/30` 通过；`LibraryOperationsTest` `27/27` 通过 |
-| `prep-2.6` 存取四处收尾 | 列宽超长归入 `STORAGE_CONFLICT`、MySQL 严格模式启动核对、并发唯一键兜底、回滚异常安全、级联失败回放 | `dcc8198`（`REQ-20261213-006`、`REQ-20261214-001`） | `MySqlStrictModeCheckerTest`、`library-ops-replay.jsonl`、`library-ops-replay-cascade-failed.jsonl` | `MySqlStrictModeCheckerTest` `4/4` 通过；`library-ops-replay.jsonl` `1204` 条、`library-ops-replay-cascade-failed.jsonl` `534` 条回放全部通过 |
-| `2.6` 类型库接口 | 接口测试 | `e1a04a9`、`f3d9936`（`REQ-20261214-002`～`004`） | `TypeLibraryControllerCaseTest`、`TypeLibraryConcurrencyTest`、`TypeLibraryRequestParserTest` | `TypeLibraryControllerCaseTest` `39/39` 通过（同源用例经 HTTP 接口执行、字面错误码状态码表全覆盖、`state` 等多余键拦截）；`TypeLibraryConcurrencyTest` `2/2` 通过；`TypeLibraryRequestParserTest` `1/1` 通过 |
-| `prep-2.7` & `2.7` 导入导出与 `ai-pack` | `TC-V-IO` 全部通过；导出再导入，内容不变 | `c509a55`、`57393e9`（`REQ-20261214-005`～`007`） | `TC-V-IO.json`、`RawJsonValuesTest`、`DesignLibraryIoTest`、`library-io-replay.jsonl`、`ai_instructions.py` | `TC-V-IO` `62/62` 通过；`RawJsonValuesTest` `5/5`、`DesignLibraryIoTest` `3/3` 通过；`library-io-replay.jsonl` `341` 条回放通过（`LibraryReplayTest` `3/3` 共回放 `2079` 条）；`ai_instructions.py --check` 说明文字与 5 段源摘录逐字一致 |
-| `2.8` 只读页面 | `./bin/check.sh` 通过 | `ff6470e`（`REQ-20261214-008`、`REQ-20261214-009`） | `TypeLibraryReadCrossVerifier`、`ConsoleSmokeTest`、`docs/design/type-library-pages.md`（`G1`–`G5`、`B1`–`B9`） | 只读接口三向交叉核对通过；`./bin/check.sh` 全部通过 |
-| `2.9a` 设计与草稿编辑页面 | `./bin/check.sh` 通过 | `a466413`（`REQ-20261214-010`、`REQ-20261214-012`） | `ConsoleSmokeTest`、`TypeLibraryControllerCaseTest`、`docs/design/type-library-pages.md`（`G6`–`G7`、`B10`–`B15`） | 破坏性操作确认依据防覆盖（`DRAFT_CHANGED` / `DESIGN_CHANGED`）与结构化表单往返通过；`./bin/check.sh` 通过 |
-| `2.9b` 定稿、`ai-pack` 与导入界面、不再推荐 | `./bin/check.sh` 通过 | `e0b6f21`、`932201c`（`REQ-20261214-011`） | `StaticCheckerUnitTest`、`TypeLibraryControllerCaseTest`、`ConsoleSmokeTest`、`docs/design/type-library-pages.md`（`G8`–`G10`、`B16`–`B20`） | `StaticCheckerUnitTest` `5/5`（S16 动态结构分类复用核对）；`./bin/check.sh` 通过 |
-| `2.10` 切换入口与旧模块只读 | 冒烟测试通过 | `9213825`（`REQ-20261215-001`） | `ConsoleSmokeTest`、`ConceptControllerTests`、`ConceptIoControllerTest`、`docs/design/type-library-pages.md`（`G11`、`B21`–`B22`） | 在 `src-9213825` 实测 `./bin/check.sh`：后端 `mvn test` `1634` 项通过（含 `LangCaseTest` `1410`、`ConceptControllerTests` `7`、`ConceptIoControllerTest` `3`），`ConsoleSmokeTest` `9` 项通过，0 失败；`casecheck.py --reference` 15 个用例组 `1410` 个用例、矩阵格子 `1395` 个、样例 `86` 处全部通过 |
+| `2.1` 类型库的表 | 迁移在 MySQL 与 H2 上都能跑；旧表不动；种子数据读出后与 `builtin.json` 一致 | `6f68f62`（`REQ-20261211-020`、`REQ-20261212-001`） | `TypeLibraryMigrationTest`、`TypeLibraryRowMapperTest`、`docs/design/db/tools/roundtrip.py` | `TypeLibraryMigrationTest`：合入时 `4/4` 通过、当前 `main` 上 `6/6` 通过（2.2 增补 2 项；断言 `V5` 与 `type-library.sql`、`V6` 与生成器输出逐字节一致，读出与 `builtin.json` 一致）；`TypeLibraryRowMapperTest`：合入时与当前 `main` 上均为 `3/3` 通过；合入时正式库执行 `V5`、`V6` 迁移后旧表行数不变 |
+| `2.2` 存取（数据库版类型目录） | `TC-DB` 全部通过：全部样例和全部内置类型存入再读出，与原定义完全一致 | `c18b501`、`4cb7a6a`（`REQ-20261212-002`～`004`） | `TC-DB.json`、`JdbcTypeCatalogUnitTest`、`JdbcTypeCatalogCorpusRoundtripTest`、`MySqlTypeCatalogTest`、`db_corpus_manifest.py` | `TC-DB`：合入时 `63/63` 通过、当前 `main` 上 `79/79` 通过（`prep-2.6` 增补 16 例列宽超长）；`JdbcTypeCatalogUnitTest`：合入时与当前 `main` 上均为 `5/5` 通过；`JdbcTypeCatalogCorpusRoundtripTest`：合入时与当前 `main` 上均为 `1/1` 通过（核对语料在合入时与当前 `main` 上均为 `397` 份：`OK=357`、`REFERENCE_UNRESOLVED=13`、`STORAGE_CONFLICT=27`，其中 `OK` 含带 `finalized` 的 `26` 份） |
+| `prep-2.3` 用例拆组 | `TC-VER` 按实现步骤机械拆为 `TC-V-DRAFT`、`TC-V-FINAL`、`TC-V-CASCADE`，计划升为 `v11` | `fd03495`、`fe39418`（`REQ-20261212-005`、`REQ-20261213-001`） | `docs/tests/tc-ver-split.tsv`、`casecheck.py` | 合入时将 `TC-VER` `147` 例拆为 `TC-V-DRAFT` `64` 例、`TC-V-FINAL` `56` 例、`TC-V-CASCADE` `27` 例（当前 `main` 上分别为 `72`、`58`、`30` 例）；合入时与当前 `main` 上 `casecheck.py --reference` 覆盖矩阵均 `0` 空格通过 |
+| `2.3` 设计与草稿 | `TC-V-DRAFT` 全部通过 | `99e99d6`、`4c81462`（`REQ-20261213-002`） | `TC-V-DRAFT.json`、`LibraryOperationsTest`、`MySqlTypeCatalogTest` | `TC-V-DRAFT`：合入时 `67/67` 通过（增补 3 例后向/自指引用字段草稿保存、删除、放弃）、当前 `main` 上 `72/72` 通过（`prep-2.6` 增补 5 例列宽超长）；`LibraryOperationsTest`：合入时 `25/25` 通过、当前 `main` 上 `27/27` 通过 |
+| `2.4` 定稿 | `TC-V-FINAL` 全部通过 | `d278e88`（`REQ-20261213-003`） | `TC-V-FINAL.json`、`VersionLockerTest`、`LibraryOperationsTest` | `TC-V-FINAL`：合入时 `56/56` 通过、当前 `main` 上 `58/58` 通过（`prep-2.6` 增补 2 例 V2 锁定超长）；`VersionLockerTest`：合入时 `5/5` 通过、当前 `main` 上 `6/6` 通过 |
+| `2.5` 一律级联升级与预演 | `TC-V-CASCADE` 全部通过 | `ea061d4`（`REQ-20261213-004`） | `TC-V-CASCADE.json`、`LibraryReplayTest`、`library_fuzz.py` | `TC-V-CASCADE`：合入时 `27/27` 通过、当前 `main` 上 `30/30` 通过（`prep-2.6` 增补 3 例级联超长）；`LibraryOperationsTest`：合入时 `25/25` 通过、当前 `main` 上 `27/27` 通过 |
+| `prep-2.6` 存取四处收尾 | 列宽超长归入 `STORAGE_CONFLICT`、MySQL 严格模式启动核对、并发唯一键兜底、回滚异常安全、级联失败回放 | `dcc8198`（`REQ-20261213-006`、`REQ-20261214-001`） | `MySqlStrictModeCheckerTest`、`JdbcTransactionsTest`、`library-ops-replay.jsonl`、`library-ops-replay-cascade-failed.jsonl` | 合入时与当前 `main` 上均为：`MySqlStrictModeCheckerTest` `4/4` 通过、`JdbcTransactionsTest` `6/6` 通过、`library-ops-replay.jsonl` `1204` 条与 `library-ops-replay-cascade-failed.jsonl` `534` 条回放全部通过 |
+| `2.6` 类型库接口 | 接口测试 | `e1a04a9`、`f3d9936`（`REQ-20261214-002`～`004`） | `TypeLibraryControllerCaseTest`、`TypeLibraryConcurrencyTest`、`TypeLibraryRequestParserTest` | `TypeLibraryControllerCaseTest`：合入时 `17/17` 通过（7 个测试方法含参数化展开）、当前 `main` 上 `39/39` 通过（25 个测试方法含参数化展开）；`TypeLibraryConcurrencyTest`：合入时与当前 `main` 上均为 `2/2` 通过；`TypeLibraryRequestParserTest`：合入时与当前 `main` 上均为 `1/1` 通过 |
+| `prep-2.7` & `2.7` 导入导出与 `ai-pack` | `TC-V-IO` 全部通过；导出再导入，内容不变 | `c509a55`、`57393e9`（`REQ-20261214-005`～`007`） | `TC-V-IO.json`、`RawJsonValuesTest`、`DesignLibraryIoTest`、`library-io-replay.jsonl`、`ai_instructions.py` | 合入时与当前 `main` 上均为：`TC-V-IO` `62/62` 通过、`RawJsonValuesTest` `5/5` 通过、`DesignLibraryIoTest` `3/3` 通过、`library-io-replay.jsonl` `341` 条回放通过（当前 `main` 上 `LibraryReplayTest` `3/3` 共回放 `2079` 条）、`ai_instructions.py --check` 说明文字与 `5` 段源摘录逐字一致；`TypeLibraryControllerCaseTest` 合入时增至 `22/22` 通过（当前 `main` 上 `39/39` 通过） |
+| `2.8` 只读页面 | `./bin/check.sh` 通过 | `ff6470e`（`REQ-20261214-008`、`REQ-20261214-009`） | `TypeLibraryReadCrossVerifier`、`ConsoleSmokeTest`、`docs/design/type-library-pages.md`（`G1`–`G5`、`B1`–`B9`） | `TypeLibraryControllerCaseTest` 合入时 `26/26` 通过（当前 `main` 上 `39/39` 通过）；`ConsoleSmokeTest` 合入时 `6/6` 通过（当前 `main` 上 `9/9` 通过）；合入时与当前 `main` 上 `./bin/check.sh` 均全部通过 |
+| `2.9a` 设计与草稿编辑页面 | `./bin/check.sh` 通过 | `a466413`（`REQ-20261214-010`、`REQ-20261214-012`） | `ConsoleSmokeTest`、`TypeLibraryControllerCaseTest`、`docs/design/type-library-pages.md`（`G6`–`G7`、`B10`–`B15`） | `TypeLibraryControllerCaseTest` 合入时 `32/32` 通过（当前 `main` 上 `39/39` 通过）；`ConsoleSmokeTest` 合入时 `8/8` 通过（当前 `main` 上 `9/9` 通过）；合入时与当前 `main` 上 `./bin/check.sh` 均全部通过 |
+| `2.9b` 定稿、`ai-pack` 与导入界面、不再推荐 | `./bin/check.sh` 通过 | `e0b6f21`、`932201c`（`REQ-20261214-011`） | `StaticCheckerUnitTest`、`TypeLibraryControllerCaseTest`、`ConsoleSmokeTest`、`docs/design/type-library-pages.md`（`G8`–`G10`、`B16`–`B20`） | 合入时与当前 `main` 上均为：`StaticCheckerUnitTest` `5/5` 通过、`TypeLibraryControllerCaseTest` `39/39` 通过、`ConsoleSmokeTest` `9/9` 通过、`./bin/check.sh` 全部通过 |
+| `2.10` 切换入口与旧模块只读 | 冒烟测试通过 | `9213825`（`REQ-20261215-001`） | `ConsoleSmokeTest`、`ConceptControllerTests`、`ConceptIoControllerTest`、`docs/design/type-library-pages.md`（`G11`、`B21`–`B22`） | 当前 `main`（即 `2.10` 合入提交 `9213825`，`src-9213825` 实测）上：`./bin/check.sh` 中后端常规 `mvn test` `1634` 项通过（含 `LangCaseTest` `1410`、`ConceptControllerTests` `7`、`ConceptIoControllerTest` `3`）、页面冒烟 `ConsoleSmokeTest` `9` 项通过（Surefire 合计 `1643` 项，`0` 失败）；`casecheck.py --reference` `15` 个用例组 `1410` 个用例、覆盖矩阵格子 `1395` 个、样例解析点 `86` 处全部通过 |
 
 ### 2.2 A2 存入再读出实测结果（`18082` / `baton_check_m2_auto`）
 
@@ -117,7 +117,7 @@ PROD_DB_UNTOUCHED_AFTER_A2=true
 
 通过专用 MCP 服务器 `baton-demo-browser`（固定视口 `1440×900`，拦截 `127.0.0.1:8081` 以外的一切地址，如访问 `http://127.0.0.1:18082/` 直接被拦截拒绝），完全基于屏幕截图视觉定位操作 `http://127.0.0.1:8081/#concepts` 完成第 1–7 步：
 
-- **第 1 步（只读）**：确认顶栏副标题为 `演示实例：临时库 baton_check_m2_demo（端口 8081）`，“类型浏览”总表 `显示 14 / 14 个类型` 且类别全为 `内置`，打开 `def/core/composite_type_def` 核对 7 个字段及定义句一致，“设计与草稿”列表为空。
+- **第 1 步（只读）**：确认顶栏副标题为 `演示实例：临时库 baton_check_m2_demo（端口 8081）`，顶栏 5 个页签依次为 `需求管理`、`概念定义`、`AI模型`、`验证台`、`旧概念（只读）`，“类型浏览”总表显示 `显示 14 / 14 个类型`，表格共 14 行且“类别”列全为 `内置`（“最新版本”“草稿”“落后状态”三列全为 `-`，前 7 行与后 7 行全名及名称逐一一致）。
 - **第 2–3 步（导入并定稿 `samples.json`）**：新建并导入 `语言样例集·构件样例`（12 项 `新增`），预演核对 `静态检查：通过（共 12 个概念可定稿）`、12 张卡片均为 `将成为 @1`、5 条 `运行时核验` 动态结构，确认定稿后 `def/sample/*@1` 共 12 个版本生成、无受影响上层类型。
 - **第 4 步（导入并定稿 `goal.json`）**：导入并预演定稿 `语言样例集·目标拆解`（6 个概念可定稿、2 条动态结构），确认定稿后生成 `def/goal/*@1` 共 6 个版本。
 - **第 5 步（编辑 `person` 底稿并定稿触发多层自动升级与级联设计）**：新建设计 `人员补充参数`，以 `def/sample/basic/person@1` 建立底稿（提示 `已以最新定稿版本建立底稿，并经服务端读回逐字核对一致。`），新增可选文本参数 `default_region`（`默认地区`）与第 2 条自然语言类型校验 `{$default_region} 有值时，口径按该地区习惯核对`，核验逐行差异（0 删除行、新增 `params` 8 行与第 2 条 `type_checks` 5 行、新规范文本共 119 行，`静态检查：通过`）并保存草稿（提示 `已保存并经服务端读回逐字核对一致。`）；预演并确认定稿生成 `def/sample/basic/person@2`，定稿完成报告“级联记录”依次列出 2 条 `检查不通过`（`event`、`team` 各报 `[S7]` 缺传 `$default_region`）、2 条 `已升级`（`task@2`、`milestone@2`）、3 条 `等待`（`project`、`appraisal`、`portfolio`）及级联设计 `级联：人员补充参数`。
@@ -305,7 +305,7 @@ PROD_UNTOUCHED_OK: port_8080=empty, prod_13_tables=matched
    - **结论**：
 
 9. **空态提示未提导入**
-   - **材料**：“设计管理”列表初始无任何设计时，空态文案只引导点击 `+ 新建设计`，未提及“导入设计包也需先新建并进入一个进行中设计”。
+   - **材料**：“设计管理”列表初始无任何设计时，空态提示只引导点击“+ 新建设计”，没有提到“导入设计包”。
    - **出处**：`web/type-library-designs.js`、`web/index.html`、本次里程碑页面走查第 2 步记录。
    - **结论**：
 
@@ -362,8 +362,8 @@ PROD_UNTOUCHED_OK: port_8080=empty, prod_13_tables=matched
    - **结论**：
 
 9. **比对点应由执行方在操作完成后自动触发，不靠人记得**
-   - **材料**：原方案约定“第 1–7 步结束后先执行 `04-compare.sh` 全库无例外比对，之后用户再做可选第 8 步”，但因比对动作依赖人工停顿衔接，用户在演示实例上顺手做完第 8 步定稿后才进入比对，导致两库状态不再同构、需临时改写分段比对脚本（见第 1.3 节偏差 b）。
-   - **出处**：本次里程碑第 1.3 节偏差 b、`/tmp/baton-m2-check/state/04-compare.sh.diff`。
+   - **材料**：第 1–7 步走查结束后，于 `18:07` 通过会话触发运行了原版 `04-compare.sh` 全库无例外比对并全部通过，但该比对点仍依赖人工发消息衔接触发且未自动固化独立快照；随后用户在清理前接着完成了第 8 步定稿，为把第 8 步的新增结果也纳入核对，又追加编写并运行了分段比对（见第 1.3 节偏差 2）。各阶段完成后的比对与快照归档应由执行脚本自动触发，不依赖人工衔接。
+   - **出处**：本次里程碑第 1.3 节偏差 2、`/tmp/baton-m2-check/state/04-compare.sh.orig`、`/tmp/baton-m2-check/state/04-compare.sh.diff`。
    - **结论**：
 
 ### 4.5 安全机制候选
