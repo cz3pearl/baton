@@ -855,13 +855,13 @@
     if (!matchingFinalDeps.length) {
       const otherNote =
         otherVersionCount > 0
-          ? `（另有 ${otherVersionCount} 个已定稿上层类型引用该类型的其他版本）`
+          ? `（另有 ${otherVersionCount} 个已定稿上层类型的最新版本引用该类型的其他版本）`
           : "";
-      finBox.innerHTML = `<div class="muted-note">当前没有已定稿上层类型直接引用 <code class="mono">@${esc(freshVer)}</code>${esc(otherNote)}</div>`;
+      finBox.innerHTML = `<div class="muted-note">当前没有已定稿上层类型的最新版本直接引用 <code class="mono">@${esc(freshVer)}</code>${esc(otherNote)}</div>`;
     } else {
       const otherNote =
         otherVersionCount > 0
-          ? `<div class="muted-note item-sub">另有 ${otherVersionCount} 个已定稿上层类型引用该类型的其他版本。</div>`
+          ? `<div class="muted-note item-sub">另有 ${otherVersionCount} 个已定稿上层类型的最新版本引用该类型的其他版本。</div>`
           : "";
       finBox.innerHTML =
         `<ul class="tl-relation-list" id="tl-deprecate-finalized-list">${matchingFinalDeps

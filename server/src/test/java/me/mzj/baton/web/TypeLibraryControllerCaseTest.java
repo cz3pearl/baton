@@ -2550,6 +2550,255 @@ class TypeLibraryControllerCaseTest {
         }
     }
 
+    @Test
+    void previewEmptyOpenDesignReturns409DesignEmptyWithAndWithoutIncludeConcepts() throws Exception {
+        resetCleanLibraryWithBuiltins();
+        String seedJson = """
+                {
+                  "finalized": [
+                    {
+                      "identifier": "def/emp9b/item",
+                      "version": 1,
+                      "name": "基线已定稿项",
+                      "sentence": "{v}。",
+                      "fields": [
+                        { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "基线" }
+                      ]
+                    }
+                  ],
+                  "designs": [
+                    {
+                      "name": "空进行中预演设计",
+                      "status": "进行中"
+                    }
+                  ]
+                }
+                """;
+        JsonNode before = LibraryStateSeeder.seed(dataSource, MAPPER.readTree(seedJson));
+
+        MvcResult defaultRes = mockMvc.perform(post("/api/type-library/designs/preview")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"design\":\"空进行中预演设计\"}"))
+                .andExpect(status().isConflict())
+                .andReturn();
+        ObjectNode defaultEnv = toCapabilityEnvelopeAndVerifyHttpContract("preview:empty:default", defaultRes);
+
+        MvcResult falseRes = mockMvc.perform(post("/api/type-library/designs/preview")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"design\":\"空进行中预演设计\",\"include_concepts\":false}"))
+                .andExpect(status().isConflict())
+                .andReturn();
+        ObjectNode falseEnv = toCapabilityEnvelopeAndVerifyHttpContract("preview:empty:false", falseRes);
+
+        MvcResult withConceptsRes = mockMvc.perform(post("/api/type-library/designs/preview")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"design\":\"空进行中预演设计\",\"include_concepts\":true}"))
+                .andExpect(status().isConflict())
+                .andReturn();
+        ObjectNode withConceptsEnv = toCapabilityEnvelopeAndVerifyHttpContract("preview:empty:concepts", withConceptsRes);
+
+        assertThat(defaultEnv.path("error").asText()).isEqualTo("DESIGN_EMPTY");
+        assertThat(withConceptsRes.getResponse().getStatus())
+                .isEqualTo(defaultRes.getResponse().getStatus())
+                .isEqualTo(falseRes.getResponse().getStatus())
+                .isEqualTo(409);
+        assertThat(withConceptsEnv.path("error").asText())
+                .isEqualTo(defaultEnv.path("error").asText())
+                .isEqualTo(falseEnv.path("error").asText())
+                .isEqualTo("DESIGN_EMPTY");
+        assertThat(JsonResultComparator.equalsStrict(before, LibraryStateExporter.read(dataSource))).isTrue();
+    }
+
+    @Test
+    void previewWithIncludeConceptsStrippedOfDesignAndConceptsStrictlyEqualsDefaultPreview() throws Exception {
+        resetCleanLibraryWithBuiltins();
+        String seedJson = """
+                {
+                  "finalized": [
+                    {
+                      "identifier": "def/eq9b/low_ok",
+                      "version": 1,
+                      "name": "可自动升版底层",
+                      "sentence": "{v}。",
+                      "fields": [
+                        { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "初版" }
+                      ]
+                    },
+                    {
+                      "identifier": "def/eq9b/up_ok",
+                      "version": 1,
+                      "name": "自动级联上层",
+                      "sentence": "{l}。",
+                      "fields": [
+                        { "identifier": "l", "name": "底层", "quantity": "必填", "type": "def/eq9b/low_ok@1" }
+                      ]
+                    },
+                    {
+                      "identifier": "def/eq9b/up_has_draft",
+                      "version": 1,
+                      "name": "已有草稿上层",
+                      "sentence": "{l}。",
+                      "fields": [
+                        { "identifier": "l", "name": "底层", "quantity": "必填", "type": "def/eq9b/low_ok@1" }
+                      ]
+                    },
+                    {
+                      "identifier": "def/eq9b/low_break",
+                      "version": 1,
+                      "name": "改类型底层",
+                      "sentence": "{v}。",
+                      "fields": [
+                        { "identifier": "v", "name": "数值", "quantity": "必填", "type": "def/core/number", "description": "初版数值" }
+                      ]
+                    },
+                    {
+                      "identifier": "def/eq9b/up_fail",
+                      "version": 1,
+                      "name": "级联失败上层",
+                      "sentence": "{l}。",
+                      "fields": [
+                        { "identifier": "l", "name": "底层", "quantity": "必填", "type": "def/eq9b/low_break@1" }
+                      ],
+                      "type_checks": [
+                        { "scope": "本身", "form": "表达式", "content": "{l.v} 不高于 100" }
+                      ]
+                    }
+                  ],
+                  "designs": [
+                    {
+                      "name": "通过且有级联预演设计",
+                      "status": "进行中",
+                      "types": [
+                        {
+                          "identifier": "def/eq9b/low_ok",
+                          "name": "可自动升版底层二版",
+                          "sentence": "{v}。",
+                          "fields": [
+                            { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "二版说明" }
+                          ]
+                        },
+                        {
+                          "identifier": "def/eq9b/low_break",
+                          "name": "改类型底层二版",
+                          "sentence": "{v}。",
+                          "fields": [
+                            { "identifier": "v", "name": "改为文本", "quantity": "必填", "type": "def/core/text", "description": "二版文本" }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "name": "旁路持有上层草稿",
+                      "status": "进行中",
+                      "types": [
+                        {
+                          "identifier": "def/eq9b/up_has_draft",
+                          "name": "正在改的上层",
+                          "sentence": "{l}。",
+                          "fields": [
+                            { "identifier": "l", "name": "底层", "quantity": "必填", "type": "def/eq9b/low_ok@1" }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "name": "静态检查不通过预演设计",
+                      "status": "进行中",
+                      "types": [
+                        {
+                          "identifier": "def/eq9b/bad_one",
+                          "name": "类型不匹配草稿",
+                          "sentence": "{n}。",
+                          "fields": [
+                            {
+                              "identifier": "n",
+                              "name": "数",
+                              "quantity": "必填",
+                              "type": "def/core/number",
+                              "description": "数值说明",
+                              "field_checks": [
+                                { "scope": "本身", "form": "表达式", "content": "{n} 等于 \\"文字\\"" }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "identifier": "def/eq9b/bad_two",
+                          "name": "未补齐引用草稿",
+                          "sentence": "{m}。",
+                          "fields": [
+                            { "identifier": "m", "name": "缺失", "quantity": "必填", "type": "def/eq9b/missing_type" }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+                """;
+        JsonNode initialState = LibraryStateSeeder.seed(dataSource, MAPPER.readTree(seedJson));
+
+        // 场景一：定稿通过且有级联（含已升级、已有草稿、检查不通过与 cascade_design）
+        JsonNode passDefault = MAPPER.readTree(mockMvc.perform(post("/api/type-library/designs/preview")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"design\":\"通过且有级联预演设计\"}"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8));
+        ObjectNode passWithConcepts = (ObjectNode) MAPPER.readTree(
+                mockMvc.perform(post("/api/type-library/designs/preview")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"design\":\"通过且有级联预演设计\",\"include_concepts\":true}"))
+                        .andExpect(status().isOk())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString(StandardCharsets.UTF_8));
+
+        assertThat(passDefault.path("finalized").asBoolean()).isTrue();
+        assertThat(passDefault.path("cascade")).isNotEmpty();
+        assertThat(passDefault.path("cascade_design").asText()).isEqualTo("级联：通过且有级联预演设计");
+        assertThat(passWithConcepts.path("design").asText()).isEqualTo("通过且有级联预演设计");
+        assertThat(passWithConcepts.path("concepts")).hasSize(2);
+
+        ObjectNode passStripped = passWithConcepts.deepCopy();
+        passStripped.remove("design");
+        passStripped.remove("concepts");
+        assertThat(JsonResultComparator.equalsStrict(passDefault, passStripped))
+                .as("定稿通过且有级联场景：去掉 design 与 concepts 后应与默认预演严格相等")
+                .isTrue();
+        assertThat(JsonResultComparator.equalsStrict(initialState, LibraryStateExporter.read(dataSource))).isTrue();
+
+        // 场景二：定稿不通过（含多份草稿的多条静态检查错误）
+        JsonNode failDefault = MAPPER.readTree(mockMvc.perform(post("/api/type-library/designs/preview")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"design\":\"静态检查不通过预演设计\"}"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8));
+        ObjectNode failWithConcepts = (ObjectNode) MAPPER.readTree(
+                mockMvc.perform(post("/api/type-library/designs/preview")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"design\":\"静态检查不通过预演设计\",\"include_concepts\":true}"))
+                        .andExpect(status().isOk())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString(StandardCharsets.UTF_8));
+
+        assertThat(failDefault.path("finalized").asBoolean()).isFalse();
+        assertThat(failDefault.path("errors")).hasSize(2);
+        assertThat(failWithConcepts.path("design").asText()).isEqualTo("静态检查不通过预演设计");
+        assertThat(failWithConcepts.path("concepts")).hasSize(2);
+
+        ObjectNode failStripped = failWithConcepts.deepCopy();
+        failStripped.remove("design");
+        failStripped.remove("concepts");
+        assertThat(JsonResultComparator.equalsStrict(failDefault, failStripped))
+                .as("定稿不通过场景：去掉 design 与 concepts 后应与默认预演严格相等")
+                .isTrue();
+        assertThat(JsonResultComparator.equalsStrict(initialState, LibraryStateExporter.read(dataSource))).isTrue();
+    }
+
     private static ArrayNode buildExpectedArrayFromPreview(JsonNode previewResp) {
         ArrayNode arr = NF.arrayNode();
         for (JsonNode c : previewResp.get("concepts")) {

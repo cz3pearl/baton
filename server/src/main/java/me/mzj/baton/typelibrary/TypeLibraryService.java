@@ -498,10 +498,11 @@ public class TypeLibraryService {
             }
             return JdbcTransactions.executeAndRollback(dataSource, conn -> {
                 DraftTableOps.DesignRecord rec = requireOpenDesignRow(conn, in.design());
-                TypePackage pkg = DraftTableOps.readDesignPackageAsCurrentVersion(conn, rec);
-                if (pkg.types().isEmpty()) {
+                List<DraftTableOps.DraftRecord> draftRecords = DraftTableOps.listDrafts(conn, rec.id());
+                if (draftRecords.isEmpty()) {
                     throw new LibraryException(LibraryErrorCode.DESIGN_EMPTY, "设计内没有草稿: " + rec.name());
                 }
+                TypePackage pkg = DraftTableOps.readDesignPackageAsCurrentVersion(conn, rec);
 
                 JdbcTypeCatalog catalogNoDrafts = JdbcTypeCatalog.onConnection(conn).withoutDrafts();
                 Map<String, String> canonicalByName = new LinkedHashMap<>();

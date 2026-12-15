@@ -1609,6 +1609,32 @@ class ConsoleSmokeTest {
                     "{\"design\":\"冒烟29b底座\"}");
             assertThat(baseFin.path("finalized").asBoolean()).isTrue();
 
+            // 让 dep_upper 保持最新定稿版本 @1 引用 dep_target@1，同时升级 dep_target 到 @2 并新增引用 @2 的 dep_upper_v2@1
+            httpPostJson200(http, baseUrl, "/api/type-library/designs", "{\"name\":\"暂挂挡上层\"}");
+            httpPostJson200(http, baseUrl, "/api/type-library/drafts",
+                    "{\"design\":\"暂挂挡上层\",\"identifier\":\"def/sm9b/dep_upper\"}");
+            httpPostJson200(http, baseUrl, "/api/type-library/designs", "{\"name\":\"目标升二版\"}");
+            httpPostJson200(http, baseUrl, "/api/type-library/drafts",
+                    "{\"design\":\"目标升二版\",\"identifier\":\"def/sm9b/dep_target\"}");
+            httpPostJson200(http, baseUrl, "/api/type-library/drafts", """
+                    {
+                      "design": "目标升二版",
+                      "entry": {
+                        "identifier": "def/sm9b/dep_upper_v2",
+                        "name": "二版上层已定稿引用者",
+                        "sentence": "{d}。",
+                        "fields": [
+                          { "identifier": "d", "name": "引用", "quantity": "必填", "type": "def/sm9b/dep_target" }
+                        ]
+                      }
+                    }
+                    """);
+            JsonNode v2Fin = httpPostJson200(http, baseUrl, "/api/type-library/designs/finalize",
+                    "{\"design\":\"目标升二版\"}");
+            assertThat(v2Fin.path("finalized").asBoolean()).isTrue();
+            httpPostJson200(http, baseUrl, "/api/type-library/designs/abandon",
+                    "{\"design\":\"暂挂挡上层\"}");
+
             httpPostJson200(http, baseUrl, "/api/type-library/designs", "{\"name\":\"被依赖引用草稿设计\"}");
             httpPostJson200(http, baseUrl, "/api/type-library/drafts", """
                     {
@@ -1816,6 +1842,25 @@ class ConsoleSmokeTest {
                             .contains("def/sm9b/dyn_consumer");
                     assertThat(page.locator("#btn-tl-confirm-import").isEnabled()).isTrue();
 
+                    // 4b) 预览后本地库状态变化（同名空设计已建，使 design_action 由“新建”变为“替换”触发 409 IMPORT_PREVIEW_STALE）：
+                    //     不生成“贴回模型”的问题清单，提示“预览已过期，请重新预览”，“确认导入”保持不可用
+                    httpPostJson200(http, baseUrl, "/api/type-library/designs", "{\"name\":\"外部协作导入\"}");
+                    lastImportConfirmReq.set(null);
+                    tracker.setSuppressNon2xxRecording(true);
+                    clickAndSettle(tracker, page.locator("#btn-tl-confirm-import"));
+                    tracker.setSuppressNon2xxRecording(false);
+                    assertThat(lastImportConfirmReq.get()).isNotNull();
+                    assertThat(page.locator("#tl-import-design-modal").isVisible()).isTrue();
+                    assertThat(page.locator("#tl-import-error").isVisible()).isTrue();
+                    assertThat(page.locator("#tl-import-error").innerText().trim()).isEqualTo("预览已过期，请重新预览");
+                    assertThat(page.locator("#tl-import-problems-box").isVisible()).isFalse();
+                    assertThat(page.locator("#tl-import-problem-text").textContent())
+                            .doesNotContain("请修正后重新输出完整的设计包");
+                    assertThat(page.locator("#btn-tl-confirm-import").isDisabled()).isTrue();
+
+                    // 重新点击预览导入刷新后再次确认导入 → 成功进入该设计工作台
+                    clickAndSettle(tracker, page.locator("#btn-tl-import-preview"));
+                    assertThat(page.locator("#btn-tl-confirm-import").isEnabled()).isTrue();
                     lastImportConfirmReq.set(null);
                     clickAndSettle(tracker, page.locator("#btn-tl-confirm-import"));
                     assertThat(lastImportConfirmReq.get()).isNotNull();
@@ -1922,13 +1967,19 @@ class ConsoleSmokeTest {
                             page.locator("#tab-type-library .subtab-nav button[data-tl-subtab='types']"));
                     clickAndRequireReaction(page, tracker,
                             page.locator("#tl-types-tbody tr.clickable-row[data-key='def/sm9b/dep_target']"));
+                    // 切换到 @1：此时最新定稿版本引用 @1 的上层为 dep_upper@1，另有 1 个上层 dep_upper_v2@1 最新版本引用其他版本 @2
+                    page.locator("#tl-detail-target-select").selectOption("v:1");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
                     assertThat(page.locator("#btn-tl-deprecate-version").isVisible()).isTrue();
 
                     clickAndSettle(tracker, page.locator("#btn-tl-deprecate-version"));
                     assertThat(page.locator("#tl-deprecate-modal").isVisible()).isTrue();
                     String depModalText = page.locator("#tl-deprecate-modal").innerText();
                     assertThat(depModalText)
+                            .contains("最新定稿版本引用该版本的已定稿上层类型")
                             .contains("def/sm9b/dep_upper@1")
+                            .contains("另有 1 个已定稿上层类型的最新版本引用该类型的其他版本")
                             .contains("引用该类型（不论哪个版本）的进行中草稿")
                             .contains("def/sm9b/dep_draft")
                             .contains("被依赖引用草稿设计");

@@ -776,6 +776,175 @@ public class MySqlTypeCatalogTest {
         }
     }
 
+    @Test
+    void finalizeWithExpectedReportsStorageConflictInsteadOfPreviewStaleOnRealMySql() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        try (var ignored = openCleanMySqlSession(true)) {
+            // 场景一：草稿校验原文恰好 2000 字符（落库合法、静态检查通过、expected 完全匹配），
+            // 定稿 V2 锁定补上 "@1" 后变为 2002 字符超过 MySQL type_check.content VARCHAR(2000) 上限 -> 409 STORAGE_CONFLICT
+            String prefix = "{x} 不属于 def/m9b_sc/low 且 {x} 不等于 \"";
+            String filler = "检".repeat(2000 - prefix.length() - 1);
+            String exact2000Check = prefix + filler + "\"";
+            assertThat(exact2000Check.length()).isEqualTo(2000);
+
+            ObjectNode seed1 = (ObjectNode) mapper.readTree("""
+                    {
+                      "designs": [
+                        {
+                          "name": "MySQL带依据定稿超长",
+                          "status": "进行中",
+                          "types": [
+                            {
+                              "identifier": "def/m9b_sc/low",
+                              "name": "底层",
+                              "sentence": "{x}。",
+                              "fields": [
+                                { "identifier": "x", "name": "项名", "quantity": "必填", "type": "def/core/text", "description": "说明" }
+                              ]
+                            },
+                            {
+                              "identifier": "def/m9b_sc/high",
+                              "name": "上层",
+                              "sentence": "{x}。",
+                              "fields": [
+                                { "identifier": "x", "name": "项名", "quantity": "必填", "type": "def/core/text", "description": "说明" }
+                              ],
+                              "type_checks": [
+                                { "scope": "本身", "form": "表达式", "content": "" }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                    """);
+            ((ObjectNode) seed1.path("designs").get(0).path("types").get(1).path("type_checks").get(0))
+                    .put("content", exact2000Check);
+
+            JsonNode before1 = LibraryStateSeeder.seed(mysqlDataSource, seed1);
+            TypeLibraryService service = new TypeLibraryService(mysqlDataSource);
+
+            String lowCanonical = service.getTypeDetail("def/m9b_sc/low", "draft").get("canonical_text").asText();
+            String highCanonical = service.getTypeDetail("def/m9b_sc/high", "draft").get("canonical_text").asText();
+
+            ObjectNode finReq1 = mapper.createObjectNode().put("design", "MySQL带依据定稿超长");
+            var expected1 = finReq1.putArray("expected");
+            expected1.add(mapper.createObjectNode()
+                    .put("identifier", "def/m9b_sc/low")
+                    .put("canonical_text", lowCanonical)
+                    .put("version", 1)
+                    .put("check_passed", true));
+            expected1.add(mapper.createObjectNode()
+                    .put("identifier", "def/m9b_sc/high")
+                    .put("canonical_text", highCanonical)
+                    .put("version", 1)
+                    .put("check_passed", true));
+
+            assertThatThrownBy(() -> service.finalizeDesign(mapper.writeValueAsBytes(finReq1)))
+                    .isInstanceOf(TypeLibraryApiException.class)
+                    .satisfies(ex -> {
+                        TypeLibraryApiException apiEx = (TypeLibraryApiException) ex;
+                        assertThat(apiEx.status().value()).isEqualTo(409);
+                        assertThat(apiEx.errorCode())
+                                .isNotEqualTo("FINALIZE_PREVIEW_STALE")
+                                .isEqualTo("STORAGE_CONFLICT");
+                    });
+            assertThat(me.mzj.baton.lang.cases.JsonResultComparator.equalsStrict(
+                    before1, LibraryStateExporter.read(mysqlDataSource))).isTrue();
+        }
+
+        try (var ignored = openCleanMySqlSession(true)) {
+            // 场景二：真实先经 include_concepts:true 预演通过拿到 expected（设计名 126 字符 <= 128），
+            // 随后外部上层定稿引用 low@1；带原 expected 定稿时本设计新版本已写入事务，级联阶段建 "级联：<126字>" 超出
+            // type_design.name VARCHAR(128) -> 409 STORAGE_CONFLICT（不误报 FINALIZE_PREVIEW_STALE），整单回滚库状态严格不变
+            String longDesignName = "长".repeat(126);
+            ObjectNode seed2 = (ObjectNode) mapper.readTree("""
+                    {
+                      "finalized": [
+                        {
+                          "identifier": "def/m9b_sc2/low",
+                          "version": 1,
+                          "name": "底层初版",
+                          "sentence": "{v}。",
+                          "fields": [
+                            { "identifier": "v", "name": "数值", "quantity": "必填", "type": "def/core/number", "description": "初版数值" }
+                          ]
+                        }
+                      ],
+                      "designs": [
+                        {
+                          "name": "",
+                          "status": "进行中",
+                          "types": [
+                            {
+                              "identifier": "def/m9b_sc2/low",
+                              "name": "底层改文本",
+                              "sentence": "{v}。",
+                              "fields": [
+                                { "identifier": "v", "name": "文本", "quantity": "必填", "type": "def/core/text", "description": "二版改文本" }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "name": "补建上层",
+                          "status": "进行中",
+                          "types": [
+                            {
+                              "identifier": "def/m9b_sc2/up",
+                              "name": "上层数值校验",
+                              "sentence": "{l}。",
+                              "fields": [
+                                { "identifier": "l", "name": "底", "quantity": "必填", "type": "def/m9b_sc2/low@1" }
+                              ],
+                              "type_checks": [
+                                { "scope": "本身", "form": "表达式", "content": "{l.v} 不高于 10" }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                    """);
+            ((ObjectNode) seed2.path("designs").get(0)).put("name", longDesignName);
+            LibraryStateSeeder.seed(mysqlDataSource, seed2);
+            TypeLibraryService service = new TypeLibraryService(mysqlDataSource);
+
+            ObjectNode prevReq = mapper.createObjectNode()
+                    .put("design", longDesignName)
+                    .put("include_concepts", true);
+            ObjectNode prevResp = service.previewDesign(mapper.writeValueAsBytes(prevReq));
+            assertThat(prevResp.path("finalized").asBoolean()).isTrue();
+
+            var expected2 = mapper.createArrayNode();
+            for (JsonNode c : prevResp.path("concepts")) {
+                expected2.add(mapper.createObjectNode()
+                        .put("identifier", c.get("identifier").asText())
+                        .put("canonical_text", c.get("canonical_text").asText())
+                        .put("version", c.get("target_version").asInt())
+                        .put("check_passed", c.get("check_result").get("passed").asBoolean()));
+            }
+
+            // 定稿「补建上层」，此时库中有了引用 low@1 的已定稿上层 def/m9b_sc2/up@1
+            service.finalizeDesign("{\"design\":\"补建上层\"}".getBytes(StandardCharsets.UTF_8));
+            JsonNode before2 = LibraryStateExporter.read(mysqlDataSource);
+
+            ObjectNode finReq2 = mapper.createObjectNode().put("design", longDesignName);
+            finReq2.set("expected", expected2);
+            assertThatThrownBy(() -> service.finalizeDesign(mapper.writeValueAsBytes(finReq2)))
+                    .isInstanceOf(TypeLibraryApiException.class)
+                    .satisfies(ex -> {
+                        TypeLibraryApiException apiEx = (TypeLibraryApiException) ex;
+                        assertThat(apiEx.status().value()).isEqualTo(409);
+                        assertThat(apiEx.errorCode())
+                                .isNotEqualTo("FINALIZE_PREVIEW_STALE")
+                                .isEqualTo("STORAGE_CONFLICT");
+                    });
+            assertThat(me.mzj.baton.lang.cases.JsonResultComparator.equalsStrict(
+                    before2, LibraryStateExporter.read(mysqlDataSource))).isTrue();
+        }
+    }
+
     private static DbCapabilities.SandboxSession openCleanMySqlSession(boolean seedBuiltins) throws SQLException {
         try (Connection conn = mysqlDataSource.getConnection()) {
             TypeLibraryTestCleaner.clearAllTypeTables(conn);

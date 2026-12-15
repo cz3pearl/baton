@@ -2072,8 +2072,16 @@
       await loadDesignsList();
       await openDesignWorkspace(targetDesign, null);
     } catch (err) {
-      setBoxMessage("tl-import-error", err.message);
       document.getElementById("btn-tl-confirm-import").disabled = true;
+      if (err && err.code === "IMPORT_PREVIEW_STALE") {
+        pendingImportState = null;
+        document.getElementById("tl-import-problems-box")?.classList.add("hidden");
+        const problemPre = document.getElementById("tl-import-problem-text");
+        if (problemPre) problemPre.textContent = "";
+        setBoxMessage("tl-import-error", "预览已过期，请重新预览");
+        return;
+      }
+      setBoxMessage("tl-import-error", err.message);
       const rawMsg =
         err.payload && err.payload.message ? err.payload.message : err.message;
       document.getElementById("tl-import-problem-text").textContent =
