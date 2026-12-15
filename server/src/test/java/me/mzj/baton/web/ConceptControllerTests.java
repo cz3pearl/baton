@@ -182,7 +182,15 @@ class ConceptControllerTests {
         assertThat(indexHtml)
                 .contains("data-tab=\"concepts\"")
                 .contains("概念定义")
-                .contains("./concepts.js?v=");
+                .contains("data-tab=\"legacy-concepts\"")
+                .contains("旧概念（只读）")
+                .contains("旧模块只读，新定义请在“概念定义”中进行。")
+                .contains("./concepts.js?v=")
+                .doesNotContain("data-tab=\"type-library\"")
+                .doesNotContain("id=\"btn-concept-import\"")
+                .doesNotContain("id=\"btn-concept-copy-ai-all\"")
+                .doesNotContain("id=\"btn-concept-copy-ai-one\"")
+                .doesNotContain("id=\"concept-import-modal\"");
 
         String conceptsJs = mockMvc.perform(get("/concepts.js"))
                 .andExpect(status().isOk())

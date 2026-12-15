@@ -38,7 +38,7 @@ baton/
 ├── scripts/             # 协作辅助工具：req-cli.py（需求登记与状态更新 CLI）
 ├── server/              # Spring Boot 3.5 + JDK 21 后端服务（Maven 工程）
 │   └── src/main/resources/db/migration/   # Flyway 版本化建表与初始数据迁移脚本 (V1, V2, V3...)
-├── web/                 # 独立前端静态控制台（index.html / styles.css / app.js / concepts.js）
+├── web/                 # 独立前端静态控制台（index.html / styles.css / app.js / type-library*.js / workbench.js / concepts.js）
 ├── logs/                # 运行态 PID 与日志文件（baton.log / console.log）
 ├── AGENTS.md            # 人机协作工作原则与交付闭环约定
 └── overview.html        # 目标与能力拆解交互式导览页
@@ -67,7 +67,7 @@ baton/
 ./bin/restart.sh
 ```
 
-启动成功后访问控制台：**`http://127.0.0.1:8080`**（含「需求管理」、「概念定义」与「AI模型：模型配置 / 模型实例 / 在线试调 / 调用日志」）。
+启动成功后访问控制台：**`http://127.0.0.1:8080`**（含「需求管理」、「概念定义（新类型库：类型浏览 / 设计与草稿）」、「AI模型：模型配置 / 模型实例 / 在线试调 / 调用日志」、「验证台」与「旧概念（只读）」）。
 
 ### 3. 常用环境变量
 

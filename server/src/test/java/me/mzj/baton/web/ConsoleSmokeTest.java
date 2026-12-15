@@ -28,6 +28,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
+import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -152,7 +153,8 @@ class ConsoleSmokeTest {
     @Order(1)
     void criticalConceptFlowNavigatesDetailAndDecompositionTree() {
         String baseUrl = "http://127.0.0.1:" + port;
-        try (BrowserContext context = browser.newContext();
+        try (BrowserContext context = browser.newContext(
+                new Browser.NewContextOptions().setAcceptDownloads(true));
              Page page = context.newPage()) {
             SmokeTracker tracker = new SmokeTracker(page, baseUrl);
 
@@ -162,19 +164,79 @@ class ConsoleSmokeTest {
                 tracker.waitForSettled();
                 tracker.assertHealthy();
 
-                // 1. 切到「概念定义」页签
+                // 1. B21 顶栏页签顺序与独立“类型库”页签移除核对
+                List<TabMeta> topTabs = discoverTopTabs(page);
+                assertThat(topTabs).extracting(TabMeta::key)
+                        .containsExactly("requirements", "concepts", "ai-models", "workbench", "legacy-concepts");
+                assertThat(topTabs).extracting(TabMeta::label)
+                        .containsExactly("需求管理", "概念定义", "AI模型", "验证台", "旧概念（只读）");
+                assertThat(page.locator("header .tab-nav button[data-tab='type-library']").count()).isZero();
+                assertThat(page.locator("#tab-type-library").count()).isZero();
+                assertThat(page.locator("header .tab-nav").innerText()).doesNotContain("类型库");
+
+                // 2. B21 点击顶栏「概念定义」打开新类型库，子页签切换写回 #concepts / #concepts/designs
                 tracker.setContext("顶部导航", "button.tab-btn[data-tab=\"concepts\"] (概念定义)");
-                Locator conceptsTabBtn = page.locator("header .tab-nav button[data-tab='concepts']");
-                clickAndRequireReaction(page, tracker, conceptsTabBtn);
+                clickAndRequireReaction(page, tracker, page.locator("header .tab-nav button[data-tab='concepts']"));
                 assertThat(page.locator("#tab-concepts").isVisible())
-                        .as("点击「概念定义」后 #tab-concepts 面板应变为可见")
+                        .as("点击「概念定义」后应打开新类型库面板 #tab-concepts")
+                        .isTrue();
+                assertThat(page.locator("#tl-subtab-types").isVisible()).isTrue();
+                assertThat(page.locator("#tab-legacy-concepts").isVisible()).isFalse();
+                assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#concepts");
+
+                clickAndRequireReaction(page, tracker,
+                        page.locator("#tab-concepts .subtab-nav button[data-tl-subtab='designs']"));
+                assertThat(page.locator("#tl-subtab-designs").isVisible()).isTrue();
+                assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#concepts/designs");
+
+                clickAndRequireReaction(page, tracker,
+                        page.locator("#tab-concepts .subtab-nav button[data-tl-subtab='types']"));
+                assertThat(page.locator("#tl-subtab-types").isVisible()).isTrue();
+                assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#concepts");
+
+                // 3. B21 & B22 切到顶栏末尾「旧概念（只读）」，核对只读横幅与写操作/AI 提示包入口彻底移除
+                tracker.setContext("顶部导航", "button.tab-btn[data-tab=\"legacy-concepts\"] (旧概念（只读）)");
+                clickAndRequireReaction(page, tracker,
+                        page.locator("header .tab-nav button[data-tab='legacy-concepts']"));
+                assertThat(page.locator("#tab-legacy-concepts").isVisible())
+                        .as("点击「旧概念（只读）」后 #tab-legacy-concepts 面板应可见")
                         .isTrue();
                 assertThat(page.locator("#concept-list-panel").isVisible())
                         .as("概念列表面板 #concept-list-panel 应可见")
                         .isTrue();
+                assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#legacy-concepts/list");
 
-                // 2. 点击「目标」行打开详情
-                tracker.setContext("概念定义 / 概念列表", "tr.clickable-row[data-concept-key=\"goal\"] (目标)");
+                Locator readonlyBanner = page.locator("#legacy-concepts-readonly-banner");
+                assertThat(readonlyBanner.isVisible()).isTrue();
+                assertThat(readonlyBanner.innerText().trim()).isEqualTo("旧模块只读，新定义请在“概念定义”中进行。");
+
+                assertThat(page.locator("#btn-concept-import").count()).isZero();
+                assertThat(page.locator("#btn-concept-copy-ai-all").count()).isZero();
+                assertThat(page.locator("#btn-concept-copy-ai-one").count()).isZero();
+                assertThat(page.locator("#concept-list-copy-tip").count()).isZero();
+                assertThat(page.locator("#concept-detail-copy-tip").count()).isZero();
+                assertThat(page.locator("#concept-import-modal").count()).isZero();
+                assertThat(page.locator("#tab-legacy-concepts button")
+                        .filter(new Locator.FilterOptions().setHasText("导入")).count()).isZero();
+                assertThat(page.locator("#tab-legacy-concepts button")
+                        .filter(new Locator.FilterOptions().setHasText("复制给 AI")).count()).isZero();
+
+                // 4. B22 核对“导出全部”正常下载且包含 goal 与 effect
+                tracker.setContext("旧概念（只读） / 概念列表", "button#btn-concept-export-all (导出全部)");
+                Download exportAllDl = page.waitForDownload(
+                        () -> page.locator("#btn-concept-export-all").click());
+                tracker.waitForSettled();
+                tracker.assertHealthy();
+                assertThat(exportAllDl.suggestedFilename())
+                        .startsWith("baton-concepts-")
+                        .endsWith(".json");
+                JsonNode exportedAllJson = JSON.readTree(
+                        Files.readString(exportAllDl.path(), StandardCharsets.UTF_8));
+                assertThat(exportedAllJson.path("format").asText()).isEqualTo("baton-concepts/1");
+                assertThat(exportedAllJson.path("concepts")).hasSize(2);
+
+                // 5. B22 点击「目标」行打开详情，核对版本历史、单个导出与横幅保持可见
+                tracker.setContext("旧概念（只读） / 概念列表", "tr.clickable-row[data-concept-key=\"goal\"] (目标)");
                 Locator goalRow = page.locator("#concepts-tbody tr.clickable-row")
                         .filter(new Locator.FilterOptions().setHasText("目标"))
                         .first();
@@ -184,11 +246,22 @@ class ConsoleSmokeTest {
                 assertThat(page.locator("#concept-detail-panel").isVisible())
                         .as("点击「目标」后应打开概念详情面板")
                         .isTrue();
+                assertThat(readonlyBanner.isVisible()).isTrue();
                 assertThat(page.locator("#concept-detail-name").innerText().trim()).isEqualTo("目标");
                 assertThat(page.locator("#concept-detail-key").innerText().trim()).isEqualTo("goal");
+                assertThat(page.locator("#concept-detail-versions-tbody").innerText()).contains("v1");
 
-                // 3. 在详情里点击 "作用 v1"，跳到「作用」的详情
-                tracker.setContext("概念定义 / 概念详情(目标)", "button.link-jump-btn (作用 v1)");
+                tracker.setContext("旧概念（只读） / 概念详情(目标)", "button#btn-concept-export-one (导出)");
+                Download exportOneDl = page.waitForDownload(
+                        () -> page.locator("#btn-concept-export-one").click());
+                tracker.waitForSettled();
+                tracker.assertHealthy();
+                assertThat(exportOneDl.suggestedFilename())
+                        .startsWith("baton-concepts-goal-")
+                        .endsWith(".json");
+
+                // 6. B22 在详情里点击 "作用 v1"，跳到「作用」的详情
+                tracker.setContext("旧概念（只读） / 概念详情(目标)", "button.link-jump-btn (作用 v1)");
                 Locator effectJumpBtn = page.locator("#concept-detail-elements-tbody button")
                         .filter(new Locator.FilterOptions().setHasText("作用 v1"))
                         .first();
@@ -199,14 +272,16 @@ class ConsoleSmokeTest {
                 assertThat(page.locator("#concept-detail-key").innerText().trim()).isEqualTo("effect");
                 assertThat(page.locator("#concept-detail-referenced-by").innerText()).contains("目标 v1");
 
-                // 4. 切到拆解树，看到 目标 -> 作用 -> 现状、期望
-                tracker.setContext("概念定义", "button[data-concept-subtab=\"tree\"] (拆解树)");
-                Locator treeSubtabBtn = page.locator("#tab-concepts button[data-concept-subtab='tree']");
+                // 7. B21 & B22 切到拆解树，看到 目标 -> 作用 -> 现状、期望，且横幅保持可见、地址写回 #legacy-concepts/tree
+                tracker.setContext("旧概念（只读）", "button[data-concept-subtab=\"tree\"] (拆解树)");
+                Locator treeSubtabBtn = page.locator("#tab-legacy-concepts button[data-concept-subtab='tree']");
                 clickAndRequireReaction(page, tracker, treeSubtabBtn);
 
                 assertThat(page.locator("#concept-subtab-tree").isVisible())
                         .as("点击「拆解树」后 #concept-subtab-tree 面板应可见")
                         .isTrue();
+                assertThat(readonlyBanner.isVisible()).isTrue();
+                assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#legacy-concepts/tree");
                 String treeText = page.locator("#concept-tree-container").innerText();
                 int idxGoal = treeText.indexOf("目标");
                 int idxEffect = treeText.indexOf("作用", idxGoal + 1);
@@ -216,6 +291,10 @@ class ConsoleSmokeTest {
                 assertThat(idxEffect).as("拆解树应在「目标」下包含「作用」: " + treeText).isGreaterThan(idxGoal);
                 assertThat(idxCurrent).as("拆解树应在「作用」下包含「现状」: " + treeText).isGreaterThan(idxEffect);
                 assertThat(idxExpected).as("拆解树应在「作用」下包含「期望」: " + treeText).isGreaterThan(idxCurrent);
+
+                clickAndRequireReaction(page, tracker,
+                        page.locator("#tab-legacy-concepts button[data-concept-subtab='list']"));
+                assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#legacy-concepts/list");
 
                 tracker.assertHealthy();
             } catch (Throwable t) {
@@ -331,131 +410,190 @@ class ConsoleSmokeTest {
 
     @Test
     @Order(3)
-    void conceptImportModalEnforcesPreviewBeforeConfirmAndUpdatesConceptList() {
+    void entrySwitchInitialHashRoutesAndLegacyWriteEndpointsReturn410WithoutMutatingConceptTables() throws Exception {
+        verifyIsolatedH2SmokeGuard();
         String baseUrl = "http://127.0.0.1:" + port;
-        try (BrowserContext context = browser.newContext();
-             Page page = context.newPage()) {
-            SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+        HttpClient http = HttpClient.newHttpClient();
 
-            try {
-                tracker.setContext("初始加载", "document");
-                page.navigate(baseUrl + "/index.html");
-                tracker.waitForSettled();
-                tracker.assertHealthy();
-
-                // 1. 切换到「概念定义」并点击「导入」打开弹窗
-                page.locator("header .tab-nav button[data-tab='concepts']").click();
-                tracker.waitForSettled();
-                page.locator("#btn-concept-import").click();
-                tracker.waitForSettled();
-
-                Locator modal = page.locator("#concept-import-modal");
-                Locator textarea = page.locator("#concept-import-textarea");
-                Locator previewBtn = page.locator("#btn-concept-import-preview");
-                Locator confirmBtn = page.locator("#btn-concept-import-confirm");
-
-                assertThat(modal.isVisible()).as("点击「导入」后导入弹窗应打开").isTrue();
-                assertThat(confirmBtn.isDisabled()).as("尚未预览时「确认导入」按钮必须禁用").isTrue();
-
-                // 2. 填入带错误的内容预览 -> 列出问题 + 复制问题按钮，确认导入仍禁用
-                textarea.fill("{\"format\": \"wrong-format\", \"concepts\": []}");
-                previewBtn.click();
-                tracker.waitForSettled();
-                tracker.assertHealthy();
-
-                assertThat(page.locator("#concept-import-issues-box").isVisible())
-                        .as("校验失败时应展示问题列表")
-                        .isTrue();
-                assertThat(page.locator("#btn-concept-copy-issues").isVisible())
-                        .as("存在问题时应展示「复制问题」按钮")
-                        .isTrue();
-                assertThat(confirmBtn.isDisabled()).as("预览未通过时「确认导入」必须禁用").isTrue();
-
-                // 3. 填入模拟外部 AI 代码块回复（修改 effect 现状判据 + changeNote）并预览
-                String aiReplyPayload = """
-                        我已为你细化了「作用」概念中现状要素的判据：
-
-                        ```json
-                        {
-                          "format": "baton-concepts/1",
-                          "concepts": [
-                            {
-                              "key": "effect",
-                              "name": "作用",
-                              "baseVersion": 1,
-                              "changeNote": "页面冒烟测试细化现状判据",
-                              "template": "从{current_state}到{expected_state}的可观察变化。",
-                              "elements": [
-                                {
-                                  "key": "current_state",
-                                  "name": "现状",
-                                  "kind": "DESCRIBED",
-                                  "description": "变化的起点",
-                                  "criterion": "只写可核查事实记录，不带评价词",
-                                  "termination": "UNDECIDED"
-                                },
-                                {
-                                  "key": "expected_state",
-                                  "name": "期望",
-                                  "kind": "DESCRIBED",
-                                  "description": "变化的终点",
-                                  "criterion": "能度量，衡量方式与现状一致",
-                                  "termination": "UNDECIDED"
-                                }
-                              ]
-                            }
-                          ]
-                        }
-                        ```
-
-                        如有其他修改需求请继续告诉我。
-                        """;
-                textarea.fill(aiReplyPayload);
-                previewBtn.click();
-                tracker.waitForSettled();
-                tracker.assertHealthy();
-
-                assertThat(page.locator("#concept-import-preview-box").isVisible())
-                        .as("预览通过后应展示预览结果表")
-                        .isTrue();
-                String previewTableText = page.locator("#concept-import-preview-tbody").innerText();
-                assertThat(previewTableText)
-                        .contains("作用")
-                        .contains("生成 v2")
-                        .contains("只写事实，不带评价词")
-                        .contains("只写可核查事实记录，不带评价词");
-                assertThat(confirmBtn.isDisabled()).as("预览通过且未改动文本时「确认导入」应可点击").isFalse();
-
-                // 4. 预览后改动文本 -> 「确认导入」立即禁用并出现改动提示
-                textarea.fill(aiReplyPayload + "\n ");
-                assertThat(confirmBtn.isDisabled())
-                        .as("预览之后文本发生改动时「确认导入」必须立即禁用")
-                        .isTrue();
-                assertThat(page.locator("#concept-import-dirty-hint").isVisible())
-                        .as("预览后改动文本应显示需重新预览提示")
-                        .isTrue();
-
-                // 5. 重新预览并确认导入 -> 关闭弹窗、刷新列表为 v2 并显示导入成功提示
-                previewBtn.click();
-                tracker.waitForSettled();
-                tracker.assertHealthy();
-                assertThat(confirmBtn.isDisabled()).isFalse();
-
-                confirmBtn.click();
-                tracker.waitForSettled();
-                tracker.assertHealthy();
-
-                assertThat(modal.isVisible()).as("导入成功后应自动关闭弹窗").isFalse();
-                Locator effectRow = page.locator("#concepts-tbody tr.clickable-row[data-concept-key='effect']");
-                assertThat(effectRow.innerText()).contains("v2");
-                assertThat(page.locator("#concept-list-copy-tip").innerText())
-                        .contains("导入成功")
-                        .contains("作用 生成 v2");
-
-                tracker.assertHealthy();
-            } catch (Throwable t) {
-                throw failWithScreenshot(page, tracker, "concept-import-flow", t);
+        try (BrowserContext context = browser.newContext()) {
+            // 1. B21 初次加载地址路由表核对（每个地址以全新 Page 初次加载）
+            for (String hash : List.of(
+                    "#concepts",
+                    "#concepts/types",
+                    "#concepts/list",
+                    "#concepts/tree",
+                    "#type-library",
+                    "#type-library/types")) {
+                assertInitialHashOpensNewTypeLibrarySubtab(context, baseUrl, hash, "types");
             }
+            for (String hash : List.of("#concepts/designs", "#type-library/designs")) {
+                assertInitialHashOpensNewTypeLibrarySubtab(context, baseUrl, hash, "designs");
+            }
+            for (String hash : List.of("#legacy-concepts", "#legacy-concepts/list")) {
+                assertInitialHashOpensLegacyConceptsSubtab(context, baseUrl, hash, "list");
+            }
+            assertInitialHashOpensLegacyConceptsSubtab(context, baseUrl, "#legacy-concepts/tree", "tree");
+
+            // 2. B21 地址只在初次加载时解析（无 hashchange 监听）
+            try (Page page = context.newPage()) {
+                SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+                try {
+                    tracker.setContext("初次加载 #concepts", "window.location.hash");
+                    page.navigate(baseUrl + "/index.html#concepts");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
+                    assertThat(page.locator("#tab-concepts").isVisible()).isTrue();
+                    assertThat(page.locator("#tab-legacy-concepts").isVisible()).isFalse();
+
+                    page.evaluate("() => { window.location.hash = '#legacy-concepts/tree'; }");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
+                    assertThat(page.locator("#tab-concepts").isVisible())
+                            .as("页面已加载后直接改 hash 不应触发跨页签跳转（不监听 hashchange）")
+                            .isTrue();
+                    assertThat(page.locator("#tab-legacy-concepts").isVisible()).isFalse();
+                } catch (Throwable t) {
+                    throw failWithScreenshot(page, tracker, "initial-hash-only", t);
+                }
+            }
+        }
+
+        // 3. B22 服务端三个关闭接口一律返回 410 Gone (LEGACY_CONCEPT_READ_ONLY)，且 concept_* 三表行数零变化
+        long defBefore = countTableRows("concept_definition");
+        long verBefore = countTableRows("concept_version");
+        long elemBefore = countTableRows("concept_element");
+        assertThat(defBefore).isEqualTo(2L);
+        assertThat(verBefore).isEqualTo(2L);
+        assertThat(elemBefore).isEqualTo(9L);
+
+        String attemptImportBody = """
+                {
+                  "text": "{\"format\":\"baton-concepts/1\",\"concepts\":[{\"key\":\"effect\",\"name\":\"作用\",\"baseVersion\":1,\"changeNote\":\"尝试写入已只读旧概念\",\"template\":\"从{current_state}到{expected_state}的可观察变化。\",\"elements\":[{\"key\":\"current_state\",\"name\":\"现状\",\"kind\":\"DESCRIBED\",\"description\":\"变化的起点\",\"criterion\":\"篡改判据\",\"termination\":\"UNDECIDED\"},{\"key\":\"expected_state\",\"name\":\"期望\",\"kind\":\"DESCRIBED\",\"description\":\"变化的终点\",\"criterion\":\"能度量\",\"termination\":\"UNDECIDED\"}]}]}"
+                }
+                """;
+
+        assertLegacyEndpointReturns410Gone(http,
+                HttpRequest.newBuilder(URI.create(baseUrl + "/api/concept-io/ai-pack")).GET().build(),
+                "/api/concept-io/ai-pack");
+        assertLegacyEndpointReturns410Gone(http,
+                HttpRequest.newBuilder(URI.create(baseUrl + "/api/concept-io/ai-pack?concept=effect")).GET().build(),
+                "/api/concept-io/ai-pack");
+        assertLegacyEndpointReturns410Gone(http,
+                HttpRequest.newBuilder(URI.create(baseUrl + "/api/concept-io/import/preview"))
+                        .header("Content-Type", "application/json;charset=UTF-8")
+                        .POST(HttpRequest.BodyPublishers.ofString(attemptImportBody, StandardCharsets.UTF_8))
+                        .build(),
+                "/api/concept-io/import/preview");
+        assertLegacyEndpointReturns410Gone(http,
+                HttpRequest.newBuilder(URI.create(baseUrl + "/api/concept-io/import"))
+                        .header("Content-Type", "application/json;charset=UTF-8")
+                        .POST(HttpRequest.BodyPublishers.ofString(attemptImportBody, StandardCharsets.UTF_8))
+                        .build(),
+                "/api/concept-io/import");
+
+        assertThat(countTableRows("concept_definition")).isEqualTo(defBefore);
+        assertThat(countTableRows("concept_version")).isEqualTo(verBefore);
+        assertThat(countTableRows("concept_element")).isEqualTo(elemBefore);
+    }
+
+    private static void assertInitialHashOpensNewTypeLibrarySubtab(
+            BrowserContext context,
+            String baseUrl,
+            String hash,
+            String expectedSubtab) {
+        try (Page page = context.newPage()) {
+            SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+            try {
+                tracker.setContext("初次加载路由 " + hash, "document");
+                page.navigate(baseUrl + "/index.html" + hash);
+                tracker.waitForSettled();
+                tracker.assertHealthy();
+
+                assertThat(isElementActive(page, "header .tab-nav button[data-tab='concepts']"))
+                        .as("初次加载 " + hash + " 应激活顶栏「概念定义」").isTrue();
+                assertThat(page.locator("#tab-concepts").isVisible())
+                        .as("初次加载 " + hash + " 应打开新类型库 #tab-concepts").isTrue();
+                assertThat(page.locator("#tab-legacy-concepts").isVisible())
+                        .as("初次加载 " + hash + " 不应显示旧概念面板").isFalse();
+                if ("designs".equals(expectedSubtab)) {
+                    assertThat(page.locator("#tl-subtab-designs").isVisible())
+                            .as("初次加载 " + hash + " 应显示设计与草稿子页签").isTrue();
+                    assertThat(page.locator("#tl-subtab-types").isVisible()).isFalse();
+                } else {
+                    assertThat(page.locator("#tl-subtab-types").isVisible())
+                            .as("初次加载 " + hash + " 应显示类型浏览子页签").isTrue();
+                    assertThat(page.locator("#tl-subtab-designs").isVisible()).isFalse();
+                }
+            } catch (Throwable t) {
+                throw failWithScreenshot(page, tracker, "initial-route-tl", t);
+            }
+        }
+    }
+
+    private static void assertInitialHashOpensLegacyConceptsSubtab(
+            BrowserContext context,
+            String baseUrl,
+            String hash,
+            String expectedSubtab) {
+        try (Page page = context.newPage()) {
+            SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+            try {
+                tracker.setContext("初次加载路由 " + hash, "document");
+                page.navigate(baseUrl + "/index.html" + hash);
+                tracker.waitForSettled();
+                tracker.assertHealthy();
+
+                assertThat(isElementActive(page, "header .tab-nav button[data-tab='legacy-concepts']"))
+                        .as("初次加载 " + hash + " 应激活顶栏「旧概念（只读）」").isTrue();
+                assertThat(page.locator("#tab-legacy-concepts").isVisible())
+                        .as("初次加载 " + hash + " 应打开旧概念面板 #tab-legacy-concepts").isTrue();
+                assertThat(page.locator("#tab-concepts").isVisible())
+                        .as("初次加载 " + hash + " 不应显示新类型库面板").isFalse();
+                assertThat(page.locator("#legacy-concepts-readonly-banner").isVisible()).isTrue();
+                assertThat(page.locator("#legacy-concepts-readonly-banner").innerText().trim())
+                        .isEqualTo("旧模块只读，新定义请在“概念定义”中进行。");
+                if ("tree".equals(expectedSubtab)) {
+                    assertThat(page.locator("#concept-subtab-tree").isVisible())
+                            .as("初次加载 " + hash + " 应显示拆解树子页签").isTrue();
+                    assertThat(page.locator("#concept-subtab-list").isVisible()).isFalse();
+                    assertThat(page.locator("#concept-tree-container").innerText()).contains("目标");
+                } else {
+                    assertThat(page.locator("#concept-subtab-list").isVisible())
+                            .as("初次加载 " + hash + " 应显示概念列表子页签").isTrue();
+                    assertThat(page.locator("#concept-subtab-tree").isVisible()).isFalse();
+                }
+            } catch (Throwable t) {
+                throw failWithScreenshot(page, tracker, "initial-route-legacy", t);
+            }
+        }
+    }
+
+    private static void assertLegacyEndpointReturns410Gone(
+            HttpClient http,
+            HttpRequest request,
+            String expectedPath) throws Exception {
+        HttpResponse<String> resp = http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        assertThat(resp.statusCode()).as(request.method() + " " + request.uri() + " 应返回 410 Gone").isEqualTo(410);
+        assertThat(resp.headers().firstValue("Content-Type").orElse(""))
+                .containsIgnoringCase("application/json")
+                .containsIgnoringCase("UTF-8");
+        JsonNode body = JSON.readTree(resp.body());
+        List<String> keys = new ArrayList<>();
+        body.fieldNames().forEachRemaining(keys::add);
+        assertThat(keys).containsExactly("code", "error", "status", "path", "requestId");
+        assertThat(body.get("code").asText()).isEqualTo(ConceptIoController.READ_ONLY_ERROR_CODE);
+        assertThat(body.get("error").asText()).isEqualTo(ConceptIoController.READ_ONLY_ERROR_MESSAGE);
+        assertThat(body.get("status").asInt()).isEqualTo(410);
+        assertThat(body.get("path").asText()).isEqualTo(expectedPath);
+        assertThat(body.get("requestId").asText()).isNotBlank();
+    }
+
+    private long countTableRows(String tableName) throws Exception {
+        try (Connection conn = dataSource.getConnection();
+             Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM " + tableName)) {
+            assertThat(rs.next()).isTrue();
+            return rs.getLong(1);
         }
     }
 
@@ -792,9 +930,9 @@ class ConsoleSmokeTest {
                     tracker.assertHealthy();
 
                     // ==================== B1 类型总表与筛选栏（G1） ====================
-                    tracker.setContext("顶部导航", "button.tab-btn[data-tab='type-library'] (类型库)");
-                    clickAndRequireReaction(page, tracker, page.locator("header .tab-nav button[data-tab='type-library']"));
-                    assertThat(page.locator("#tab-type-library").isVisible()).isTrue();
+                    tracker.setContext("顶部导航", "button.tab-btn[data-tab='concepts'] (概念定义)");
+                    clickAndRequireReaction(page, tracker, page.locator("header .tab-nav button[data-tab='concepts']"));
+                    assertThat(page.locator("#tab-concepts").isVisible()).isTrue();
                     assertThat(page.locator("#tl-list-panel").isVisible()).isTrue();
 
                     int totalTypesCount = apiTypes.path("types").size();
@@ -1272,10 +1410,10 @@ class ConsoleSmokeTest {
                     tracker.assertHealthy();
 
                     // ==================== B10 设计列表与新建设计（G6） ====================
-                    tracker.setContext("类型库 / 子页签切换", "设计与草稿");
-                    clickAndRequireReaction(page, tracker, page.locator("header .tab-nav button[data-tab='type-library']"));
+                    tracker.setContext("概念定义 / 子页签切换", "设计与草稿");
+                    clickAndRequireReaction(page, tracker, page.locator("header .tab-nav button[data-tab='concepts']"));
                     clickAndRequireReaction(page, tracker,
-                            page.locator("#tab-type-library .subtab-nav button[data-tl-subtab='designs']"));
+                            page.locator("#tab-concepts .subtab-nav button[data-tl-subtab='designs']"));
                     assertThat(page.locator("#tl-subtab-designs").isVisible()).isTrue();
                     assertThat(page.locator("#tl-designs-list-panel").isVisible()).isTrue();
 
@@ -1486,7 +1624,7 @@ class ConsoleSmokeTest {
                     clickAndSettle(tracker, page.locator("header .tab-nav button[data-tab='requirements']"));
                     assertThat(page.locator("#tl-unsaved-confirm-modal").isVisible()).isTrue();
                     clickAndSettle(tracker, page.locator("#btn-tl-unsaved-stay"));
-                    assertThat(page.locator("#tab-type-library").isVisible()).isTrue();
+                    assertThat(page.locator("#tab-concepts").isVisible()).isTrue();
 
                     clickAndSettle(tracker,
                             page.locator("#tl-design-drafts-list button[data-draft-id='def/sample/basic/person']"));
@@ -1715,9 +1853,9 @@ class ConsoleSmokeTest {
                 try {
                     page.navigate(baseUrl + "/index.html");
                     tracker.waitForSettled();
-                    clickAndRequireReaction(page, tracker, page.locator("header .tab-nav button[data-tab='type-library']"));
+                    clickAndRequireReaction(page, tracker, page.locator("header .tab-nav button[data-tab='concepts']"));
                     clickAndRequireReaction(page, tracker,
-                            page.locator("#tab-type-library .subtab-nav button[data-tl-subtab='designs']"));
+                            page.locator("#tab-concepts .subtab-nav button[data-tl-subtab='designs']"));
 
                     // ==================== B19 导入代码块提取（0 个 / 多个 / 恰好 1 个）与问题清单 ====================
                     clickAndSettle(tracker, page.locator("#btn-tl-open-import"));
@@ -1964,7 +2102,7 @@ class ConsoleSmokeTest {
 
                     // ==================== B20 单类型详情标为不再推荐与被依赖弹窗 ====================
                     clickAndRequireReaction(page, tracker,
-                            page.locator("#tab-type-library .subtab-nav button[data-tl-subtab='types']"));
+                            page.locator("#tab-concepts .subtab-nav button[data-tl-subtab='types']"));
                     clickAndRequireReaction(page, tracker,
                             page.locator("#tl-types-tbody tr.clickable-row[data-key='def/sm9b/dep_target']"));
                     // 切换到 @1：此时最新定稿版本引用 @1 的上层为 dep_upper@1，另有 1 个上层 dep_upper_v2@1 最新版本引用其他版本 @2

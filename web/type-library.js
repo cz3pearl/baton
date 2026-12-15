@@ -905,7 +905,7 @@
 
   function applySubtabSwitch(subtabName, updateHash) {
     activeSubtab = subtabName === "designs" ? "designs" : "types";
-    document.querySelectorAll("#tab-type-library .subtab-nav button[data-tl-subtab]").forEach((btn) => {
+    document.querySelectorAll("#tab-concepts .subtab-nav button[data-tl-subtab]").forEach((btn) => {
       btn.classList.toggle("active", btn.getAttribute("data-tl-subtab") === activeSubtab);
     });
     const typesPane = document.getElementById("tl-subtab-types");
@@ -917,7 +917,7 @@
       designsPane.classList.toggle("hidden", activeSubtab !== "designs");
     }
     if (updateHash) {
-      window.location.hash = activeSubtab === "designs" ? "type-library/designs" : "type-library";
+      window.location.hash = activeSubtab === "designs" ? "concepts/designs" : "concepts";
     }
     showGlobalError("");
     if (activeSubtab === "designs") {
@@ -960,7 +960,7 @@
   }
 
   function bindEvents() {
-    document.querySelectorAll("#tab-type-library .subtab-nav button[data-tl-subtab]").forEach((btn) => {
+    document.querySelectorAll("#tab-concepts .subtab-nav button[data-tl-subtab]").forEach((btn) => {
       btn.addEventListener("click", () => requestSubtabSwitch(btn.getAttribute("data-tl-subtab")));
     });
 
@@ -1083,6 +1083,7 @@
   window.BatonTypeLibrary = {
     activate,
     refresh,
+    getActiveSubtab: () => activeSubtab,
     confirmBeforeLeave,
     navigateToTypeDetail,
     buildStructuredDefinitionHtml,

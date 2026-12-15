@@ -140,13 +140,13 @@
     }
   }
 
-  function switchTab(tabName, subtabName) {
+  function switchTab(tabName, subtabName, updateHash = true) {
     if (tabName === "ai-models" || tabName === "models") {
       activeTab = "ai-models";
-    } else if (tabName === "type-library") {
-      activeTab = "type-library";
-    } else if (tabName === "concepts") {
+    } else if (tabName === "concepts" || tabName === "type-library") {
       activeTab = "concepts";
+    } else if (tabName === "legacy-concepts") {
+      activeTab = "legacy-concepts";
     } else if (tabName === "workbench") {
       activeTab = "workbench";
     } else {
@@ -157,13 +157,13 @@
       btn.classList.toggle("active", btn.getAttribute("data-tab") === activeTab);
     });
     document.getElementById("tab-requirements").classList.toggle("hidden", activeTab !== "requirements");
-    const typeLibTabEl = document.getElementById("tab-type-library");
-    if (typeLibTabEl) {
-      typeLibTabEl.classList.toggle("hidden", activeTab !== "type-library");
-    }
     const conceptsTabEl = document.getElementById("tab-concepts");
     if (conceptsTabEl) {
       conceptsTabEl.classList.toggle("hidden", activeTab !== "concepts");
+    }
+    const legacyConceptsTabEl = document.getElementById("tab-legacy-concepts");
+    if (legacyConceptsTabEl) {
+      legacyConceptsTabEl.classList.toggle("hidden", activeTab !== "legacy-concepts");
     }
     document.getElementById("tab-ai-models").classList.toggle("hidden", activeTab !== "ai-models");
     const workbenchTabEl = document.getElementById("tab-workbench");
@@ -172,23 +172,32 @@
     }
 
     if (activeTab === "ai-models") {
-      switchAiSubtab(subtabName || activeAiSubtab, true);
-    } else if (activeTab === "type-library") {
+      switchAiSubtab(subtabName || activeAiSubtab, updateHash);
+    } else if (activeTab === "concepts") {
       const tlSub = subtabName === "designs" ? "designs" : subtabName === "types" ? "types" : undefined;
-      window.location.hash = tlSub === "designs" ? "type-library/designs" : "type-library";
+      if (updateHash) {
+        const resolvedSub =
+          tlSub ||
+          (window.BatonTypeLibrary && typeof window.BatonTypeLibrary.getActiveSubtab === "function"
+            ? window.BatonTypeLibrary.getActiveSubtab()
+            : "types");
+        window.location.hash = resolvedSub === "designs" ? "concepts/designs" : "concepts";
+      }
       if (window.BatonTypeLibrary && typeof window.BatonTypeLibrary.activate === "function") {
         window.BatonTypeLibrary.activate(tlSub);
       }
-    } else if (activeTab === "concepts") {
+    } else if (activeTab === "legacy-concepts") {
       if (window.BatonConcepts && typeof window.BatonConcepts.activate === "function") {
-        window.BatonConcepts.activate(subtabName);
+        window.BatonConcepts.activate(subtabName, updateHash);
       }
     } else if (activeTab === "workbench") {
-      window.location.hash = "workbench";
+      if (updateHash) {
+        window.location.hash = "workbench";
+      }
       if (window.BatonWorkbench && typeof window.BatonWorkbench.activate === "function") {
         window.BatonWorkbench.activate();
       }
-    } else {
+    } else if (updateHash) {
       window.location.hash = "requirements";
     }
   }
@@ -256,10 +265,10 @@
     showAlert("");
     try {
       const tasks = [loadRequirements(false), loadModels()];
-      if (activeTab === "type-library" && window.BatonTypeLibrary && typeof window.BatonTypeLibrary.refresh === "function") {
+      if (activeTab === "concepts" && window.BatonTypeLibrary && typeof window.BatonTypeLibrary.refresh === "function") {
         tasks.push(window.BatonTypeLibrary.refresh());
       }
-      if (activeTab === "concepts" && window.BatonConcepts && typeof window.BatonConcepts.refresh === "function") {
+      if (activeTab === "legacy-concepts" && window.BatonConcepts && typeof window.BatonConcepts.refresh === "function") {
         tasks.push(window.BatonConcepts.refresh());
       }
       if (activeTab === "workbench" && window.BatonWorkbench && typeof window.BatonWorkbench.refresh === "function") {
@@ -659,8 +668,8 @@
     btn.addEventListener("click", () => {
       const targetTab = btn.getAttribute("data-tab");
       if (
-        activeTab === "type-library" &&
-        targetTab !== "type-library" &&
+        activeTab === "concepts" &&
+        targetTab !== "concepts" &&
         window.BatonTypeLibrary &&
         typeof window.BatonTypeLibrary.confirmBeforeLeave === "function"
       ) {
@@ -973,16 +982,25 @@
     switchTab("ai-models", "providers");
   } else if (initialHash.startsWith("ai-models/")) {
     switchTab("ai-models", initialHash.slice("ai-models/".length));
-  } else if (initialHash === "type-library") {
-    switchTab("type-library", "types");
-  } else if (initialHash.startsWith("type-library/")) {
-    switchTab("type-library", initialHash.slice("type-library/".length));
   } else if (initialHash === "concepts") {
-    switchTab("concepts", "list");
+    switchTab("concepts", "types", false);
   } else if (initialHash.startsWith("concepts/")) {
-    switchTab("concepts", initialHash.slice("concepts/".length));
+    const sub = initialHash.slice("concepts/".length);
+    switchTab("concepts", sub === "designs" ? "designs" : "types", false);
+  } else if (initialHash === "type-library") {
+    switchTab("concepts", "types", false);
+  } else if (initialHash.startsWith("type-library/")) {
+    const sub = initialHash.slice("type-library/".length);
+    switchTab("concepts", sub === "designs" ? "designs" : "types", false);
+  } else if (initialHash === "legacy-concepts") {
+    switchTab("legacy-concepts", "list", false);
+  } else if (initialHash.startsWith("legacy-concepts/")) {
+    const sub = initialHash.slice("legacy-concepts/".length);
+    switchTab("legacy-concepts", sub === "tree" ? "tree" : "list", false);
   } else if (initialHash === "workbench" || initialHash.startsWith("workbench/")) {
-    switchTab("workbench");
+    switchTab("workbench", undefined, false);
+  } else if (initialHash === "requirements") {
+    switchTab("requirements", undefined, false);
   } else {
     switchTab("requirements");
   }

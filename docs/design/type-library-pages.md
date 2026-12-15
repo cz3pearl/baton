@@ -1,14 +1,14 @@
 # 类型库页面设计
 
-> 日期：2026-12-14
+> 日期：2026-12-15
 > 依据：《元逻辑》（版本见 `AGENTS.md` 第 5 节）二、5，三，四，七，附录 A；交换格式 `docs/design/exchange-format.md`；类型库接口设计 `docs/design/type-library-api.md`
-> 对应计划：`docs/implementation-plan-v11.md` 第四节第 2.8、2.9a、2.9b 步
+> 对应计划：`docs/implementation-plan-v11.md` 第四节第 2.8、2.9a、2.9b、2.10 步
 
 ---
 
 ## 一、只读浏览页面定位与五个目标（计划 2.8）
 
-顶层导航 **`类型库`**（面板 `#tab-type-library`）下设两个二级子页签：**`类型浏览`**（`#tl-subtab-types`，脚本 `web/type-library.js`，只读浏览与版本维护）与 **`设计与草稿`**（`#tl-subtab-designs`，脚本 `web/type-library-form-model.js`、`web/type-library-designs.js`，计划 2.9a 设计管理与草稿编辑见第四至六节，计划 2.9b 定稿与外部模型协作见第七至九节）。“概念定义”入口切换留到第 2.10 步。
+顶层导航 **`概念定义`**（`button[data-tab="concepts"]` → 面板 `#tab-concepts`，地址 `#concepts` 与 `#concepts/designs`，兼容原 `#type-library` 与 `#type-library/designs`；计划 2.10 入口切换与旧概念模块只读收口见第十节）下设两个二级子页签：**`类型浏览`**（`#tl-subtab-types`，脚本 `web/type-library.js`，只读浏览与版本维护）与 **`设计与草稿`**（`#tl-subtab-designs`，脚本 `web/type-library-form-model.js`、`web/type-library-designs.js`，计划 2.9a 设计管理与草稿编辑见第四至六节，计划 2.9b 定稿与外部模型协作见第七至九节）。
 
 只读页面围绕以下五个目标组织区块：
 
@@ -151,3 +151,20 @@
      - [<error>] <message>
      ```
    - **例外（导入确认返回 `HTTP 409 IMPORT_PREVIEW_STALE`）**：预览过期是本地类型库状态在预览后发生了变化，并非设计包本身有问题；此时**不生成“贴回模型”的问题清单**（隐藏问题清单区域），直接提示 **`预览已过期，请重新预览`**，并保持 **`确认导入`** 不可用。
+
+---
+
+## 十、入口切换与旧概念模块只读收口（计划 2.10，G11、B21–B22）
+
+### 1. 目标（G11）
+
+| 目标编号 | 目标 | 核心回答与解决的问题 |
+|---|---|---|
+| **G11** | **切换入口与旧模块只读收口** | 顶栏主入口“概念定义”统一指向新类型库（兼容原 `#concepts*` 与 `#type-library*` 初次加载地址）；原概念模块退居顶栏末尾“旧概念（只读）”并换用 `#legacy-concepts*` 地址，在保留历史概念列表、详情、版本历史、拆解树与导出的同时，移除页面写操作及 AI 提示包入口，并由服务端对三个已关闭接口以 `410 Gone`（`LEGACY_CONCEPT_READ_ONLY`）直接拒绝，确保旧表数据不再被写入且不做任何数据迁移，留待计划 9.1 整体删除。 |
+
+### 2. 区块划分、路由规则与接口映射（B21–B22）
+
+| 区块 | DOM 标识 | 服务目标 | 展示内容、路由与交互规则 | 数据来源与服务端边界 |
+|---|---|---|---|---|
+| **B21 顶栏入口与地址映射** | `header .tab-nav`<br>（`button[data-tab="concepts"]` → `#tab-concepts`；`button[data-tab="legacy-concepts"]` → `#tab-legacy-concepts`） | **G11** | 1. **顶栏顺序（共 5 个页签）**：`需求管理`（`requirements`）→ **`概念定义`**（`concepts`，打开新类型库；原独立“类型库”页签移除）→ `AI模型`（`ai-models`）→ `验证台`（`workbench`）→ **`旧概念（只读）`**（`legacy-concepts`，位于顶栏末尾）。<br>2. **地址只在初次加载时解析**（不监听 `hashchange`，与 2.9a 未保存修改离开保护保持解耦）：<br>   • `#concepts`、`#concepts/types` 及 `#concepts/<其他子路径>`（含历史书签 `#concepts/list`、`#concepts/tree`）→ 新类型库 `#tab-concepts` 的 `类型浏览`（`#tl-subtab-types`）；<br>   • `#concepts/designs` → 新类型库 `#tab-concepts` 的 `设计与草稿`（`#tl-subtab-designs`）；<br>   • `#type-library`、`#type-library/types`、`#type-library/<其他子路径>` → 新类型库 `#tab-concepts` 的 `类型浏览`（现有 `#type-library` 地址继续有效）；<br>   • `#type-library/designs` → 新类型库 `#tab-concepts` 的 `设计与草稿`；<br>   • `#legacy-concepts`、`#legacy-concepts/list`、`#legacy-concepts/<其他子路径>` → 旧概念模块 `#tab-legacy-concepts` 的 `概念列表`（`#concept-subtab-list`）；<br>   • `#legacy-concepts/tree` → 旧概念模块 `#tab-legacy-concepts` 的 `拆解树`（`#concept-subtab-tree`）。<br>3. **页内切换写回地址**：页内切换“概念定义”及其子页签时写回 `#concepts` 或 `#concepts/designs`；页内切换“旧概念（只读）”及其子页签时写回 `#legacy-concepts/list` 或 `#legacy-concepts/tree`。 | 新类型库全部接口保持 `/api/type-library/*` 零改动；`me.mzj.baton.lang.*` 与 `me.mzj.baton.typelibrary.*` 零改动。 |
+| **B22 旧概念（只读）面板与写接口关闭** | `#tab-legacy-concepts`<br>（含顶部固定提示 `#legacy-concepts-readonly-banner`、`#concept-subtab-list`、`#concept-subtab-tree`、`#btn-concept-export-all`、`#btn-concept-export-one`） | **G11** | 1. **顶部固定只读提示**：`#tab-legacy-concepts` 顶部固定展示 `#legacy-concepts-readonly-banner`，文案为 **`旧模块只读，新定义请在“概念定义”中进行。`**，在概念列表、概念详情与拆解树切换时始终可见。<br>2. **保留的只读与导出能力**：概念列表、单概念版本详情、版本历史切换、链接上下层跳转、拆解树按根概念与版本展开，以及“导出全部”（`#btn-concept-export-all`）与详情页单个“导出”（`#btn-concept-export-one`）。<br>3. **页面入口直接移除（非隐藏）**：从 DOM 与 `web/concepts.js` 中彻底移除 `#btn-concept-import`（导入）、`#btn-concept-copy-ai-all` / `#btn-concept-copy-ai-one`（复制给 AI）、对应复制提示标签、`#concept-import-modal` 导入弹窗及其全部事件与处理函数（通用剪贴板降级弹窗 `#ai-pack-modal` 保留供新类型库 B19 使用）。<br>4. **旧数据不迁移**：不做任何 `concept_*` 到 `type_*` 的数据转换，不改动任何数据库表或 Flyway 迁移脚本。 | 1. **保留接口（`200`）**：<br>• `GET /api/concepts`<br>• `GET /api/concepts/{conceptKey}/versions`<br>• `GET /api/concepts/{conceptKey}/versions/{versionNo}`<br>• `GET /api/concepts/{conceptKey}/versions/{versionNo}/tree`<br>• `GET /api/concept-io/export[?concept=…]`<br>2. **服务端直接拒绝（`HTTP 410 Gone`）**：<br>• `GET /api/concept-io/ai-pack`<br>• `POST /api/concept-io/import/preview`<br>• `POST /api/concept-io/import`<br>不调用旧导入服务或 `buildAiPromptPack`，固定返回 `application/json;charset=UTF-8` 的 `{code: "LEGACY_CONCEPT_READ_ONLY", error: "旧概念模块已改为只读，新定义请在“概念定义”中进行", status: 410, path, requestId}`，直至计划 9.1 整体删除。 |

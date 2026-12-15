@@ -13,7 +13,7 @@
    - 类型库的 8 个只读查询与导出接口、全部写操作（新建设计、放弃设计、新建草稿、保存草稿、删除草稿、定稿、标为不再推荐、删除版本、导入确认）以及回滚预演/核验（草稿保存前核验、级联预演、导入预览），在服务层共用同一把进程内公平锁（`libraryLock`）串行执行：**写操作与预演/核验拿到锁之后才从数据源获取连接开启数据库事务，数据库事务提交或回滚并关闭连接之后才释放锁；只读查询与导出同样在锁内获取连接执行读取，全部查询语句读完并关闭连接之后才释放锁**（避免跨多条语句读取类型总表、单类型详情、设计详情、导出设计包或版本列表时读到并发改写、删除草稿的中间状态）。
    - 语言与存储内核（`me.mzj.baton.lang.*`）保持纯 Java / JDBC 实现，零 Spring 依赖。
 2. **基础路径与鉴权**：
-   - 所有接口统一挂载在 `/api/type-library` 下，与旧概念模块（`/api/concepts`，留到 2.10 改只读、9.1 下线）并行。
+   - 所有接口统一挂载在 `/api/type-library` 下，与已改为只读的旧概念模块（`/api/concepts` 与只读导出 `/api/concept-io/export`，计划 2.10 已关闭写接口与 `ai-pack`，留到 9.1 下线）并行。
    - 沿用 `/api/*` 统一鉴权（配置 `baton.security.api-token` 时须携带 `X-Baton-Token` 或 `Authorization: Bearer <token>`，未通过返回 `401`）与 `X-Request-Id` 请求追踪日志。
 3. **路径与参数位置**：
    - 类型全名含 `/`（如 `def/goal/effect`、`def/goal/effect@1`），设计名称为任意纯文本（可含 `/`、空格或符号），**一律不放进 URL 路径段**（避免容器拒绝路径中转义过的 `%2F`）。
@@ -815,4 +815,4 @@
 - **计划 2.9a（设计与草稿编辑页面，已落地）**：
   - 保存前只读核验 `POST /api/type-library/drafts/verify`、草稿详情 `canonical_text` 以及三项破坏性操作确认依据防覆盖（`PUT /drafts` 与 `POST /drafts/delete` 的 `expected_text` → `409 DRAFT_CHANGED`、`POST /designs/abandon` 的 `expected_drafts` → `409 DESIGN_CHANGED`）均已在本步实现，页面目标 G6–G7 与区块 B10–B15 映射见 `docs/design/type-library-pages.md`。
 - **计划 2.9b（定稿与外部模型协作，已落地）**：定稿 `POST /api/type-library/designs/finalize` 增加可选 `expected` 依据校验（`409 FINALIZE_PREVIEW_STALE`）、预演 `POST /api/type-library/designs/preview` 增加可选 `include_concepts` 按概念返回审阅数据（含动态结构 S16 只读解析），前端完成预演确认定稿、直接定稿二次确认、定稿报告（含级联记录）、导出与 `ai-pack`/导入（含单一 JSON 代码块提取与问题清单）以及版本标为不再推荐，页面目标 G8–G10 与区块 B16–B20 映射见 `docs/design/type-library-pages.md`。
-- **计划 2.10（切换入口）**：将“概念定义”指向新类型库，旧概念模块（`/api/concepts`）改为只读。
+- **计划 2.10（切换入口与旧模块只读，已落地）**：顶栏“概念定义”（`#concepts`）已切换指向新类型库（现有 `#type-library` 初次加载地址继续有效），旧概念模块改名为“旧概念（只读）”（`#legacy-concepts`）移至顶栏末尾；`GET /api/concept-io/ai-pack`、`POST /api/concept-io/import/preview`、`POST /api/concept-io/import` 由服务端直接返回 `410 LEGACY_CONCEPT_READ_ONLY`（错误体 `{code, error, status, path, requestId}`，`status` 为 `410`）拒绝，`/api/type-library/*` 保持零改动，详见 `docs/design/type-library-pages.md` 第十节。
