@@ -32,9 +32,11 @@ from auto_pipeline.guards import (
     capture_readonly_git_snapshot,
     check_protected_paths,
     derive_latest_flyway_version,
+    has_new_flyway_migrations,
     inspect_live_java_listeners,
     list_temp_check_databases,
     parse_casecheck_total_cases,
+    parse_git_diff_name_status_z,
     parse_lsof_java_listeners,
     parse_surefire_summaries,
     verify_db_snapshot_unchanged,
@@ -744,6 +746,78 @@ class TestGitGuardsWithLocalBareRemote(unittest.TestCase):
             ),
         )
         self.assertEqual(len(touched), 2)
+        remove_worktree_if_exists(self.repo, step_wt, force=True)
+
+    def test_non_ascii_quoted_paths_and_malformed_diff_z_records(self):
+        step_wt, _ = prepare_step_worktree(self.repo, "3.2", self.base_sha)
+
+        # 1. 反例：新增带中文后缀的规范副本文件 -> PROTECTED_SPEC_MODIFIED
+        cn_spec_rel = "docs/" + "meta-logic-" + "v" + "9.16副本.md"
+        (step_wt / cn_spec_rel).write_text("# spec copy\n", encoding="utf-8")
+        self._git(step_wt, ["add", "-A"])
+        self._git(step_wt, ["commit", "-m", "add cn spec copy 3.2"])
+        h_spec = self._git_out(step_wt, ["rev-parse", "HEAD"])
+        with self.assertRaises(PipelineHaltError) as c_spec:
+            check_protected_paths(step_wt, self.base_sha, h_spec)
+        self.assertEqual(c_spec.exception.category, 1)
+        self.assertEqual(c_spec.exception.code, "PROTECTED_SPEC_MODIFIED")
+
+        # 2. 反例：新增 scripts/auto_pipeline/中文.py -> PROTECTED_PATH_MODIFIED
+        self._git(step_wt, ["reset", "--hard", self.base_sha])
+        (step_wt / "scripts/auto_pipeline/中文.py").write_text("# cn mod\n", encoding="utf-8")
+        self._git(step_wt, ["add", "-A"])
+        self._git(step_wt, ["commit", "-m", "add cn pipeline file 3.2"])
+        h_fw = self._git_out(step_wt, ["rev-parse", "HEAD"])
+        with self.assertRaises(PipelineHaltError) as c_fw:
+            check_protected_paths(step_wt, self.base_sha, h_fw)
+        self.assertEqual(c_fw.exception.code, "PROTECTED_PATH_MODIFIED")
+
+        # 3. 反例：把受保护用例重命名为中文名 -> 被拦
+        self._git(step_wt, ["reset", "--hard", self.base_sha])
+        self._git(
+            step_wt,
+            ["mv", "server/src/test/resources/lang/TC-NAME.json", "server/src/test/resources/lang/中文用例.json"],
+        )
+        self._git(step_wt, ["commit", "-m", "rename case to cn 3.2"])
+        h_ren = self._git_out(step_wt, ["rev-parse", "HEAD"])
+        with self.assertRaises(PipelineHaltError) as c_ren:
+            check_protected_paths(step_wt, self.base_sha, h_ren)
+        self.assertEqual(c_ren.exception.code, "PROTECTED_CASE_OR_TOOL_MODIFIED")
+
+        # 4. 新增迁移文件 server/src/main/resources/db/migration/V7__中文.sql -> has_new_flyway_migrations 返回 True
+        self._git(step_wt, ["reset", "--hard", self.base_sha])
+        (step_wt / "server/src/main/resources/db/migration/V7__中文.sql").write_text("-- cn mig\n", encoding="utf-8")
+        self._git(step_wt, ["add", "-A"])
+        self._git(step_wt, ["commit", "-m", "add cn migration 3.2"])
+        h_mig = self._git_out(step_wt, ["rev-parse", "HEAD"])
+        self.assertTrue(has_new_flyway_migrations(step_wt, self.base_sha, h_mig))
+
+        # 5. 正例：普通中文文件 docs/design/说明.md -> 不拦，且无新迁移
+        self._git(step_wt, ["reset", "--hard", self.base_sha])
+        (step_wt / "docs/design/说明.md").write_text("# 说明\n", encoding="utf-8")
+        self._git(step_wt, ["add", "-A"])
+        self._git(step_wt, ["commit", "-m", "add normal cn doc 3.2"])
+        h_ok = self._git_out(step_wt, ["rev-parse", "HEAD"])
+        touched = check_protected_paths(step_wt, self.base_sha, h_ok)
+        self.assertEqual(touched, [("A", "docs/design/说明.md")])
+        self.assertFalse(has_new_flyway_migrations(step_wt, self.base_sha, h_ok))
+
+        # 6. 反例：不认识的状态码或记录结构不完整 -> 一律第 7 类停机
+        with self.assertRaises(PipelineHaltError) as c_unk:
+            parse_git_diff_name_status_z("X\x00docs/design/说明.md\x00")
+        self.assertEqual(c_unk.exception.category, 7)
+        self.assertEqual(c_unk.exception.code, "GIT_DIFF_UNKNOWN_STATUS")
+
+        with self.assertRaises(PipelineHaltError) as c_inc:
+            parse_git_diff_name_status_z("R100\x00only_one_path.json\x00")
+        self.assertEqual(c_inc.exception.category, 7)
+        self.assertEqual(c_inc.exception.code, "GIT_DIFF_Z_INCOMPLETE")
+
+        with self.assertRaises(PipelineHaltError) as c_mal:
+            parse_git_diff_name_status_z("A\x00missing_trailing_nul")
+        self.assertEqual(c_mal.exception.category, 7)
+        self.assertEqual(c_mal.exception.code, "GIT_DIFF_Z_MALFORMED")
+
         remove_worktree_if_exists(self.repo, step_wt, force=True)
 
     def test_main_moved_and_readonly_snapshot_ignores_remotes_fetch(self):

@@ -165,13 +165,78 @@ def verify_main_anchored(
         )
 
 
+_SINGLE_PATH_DIFF_STATUSES = frozenset({"A", "D", "M", "T"})
+_TWO_PATH_DIFF_STATUS_RE = re.compile(r"^[RC][0-9]{0,3}$")
+
+
+def parse_git_diff_name_status_z(raw_stdout: str) -> List[Tuple[str, str]]:
+    """R5、R17：按 NUL 解析 git diff --name-status -M -z 输出；未知状态码或结构不完整一律判第 7 类停机。"""
+    if not raw_stdout:
+        return []
+    if not raw_stdout.endswith("\x00"):
+        raise PipelineHaltError(
+            7,
+            "GIT_DIFF_Z_MALFORMED",
+            f"git diff -z 输出未以 NUL 结尾，结构不完整: {raw_stdout[-80:]!r}",
+        )
+    tokens = raw_stdout[:-1].split("\x00")
+    touched: List[Tuple[str, str]] = []
+    idx = 0
+    total = len(tokens)
+    while idx < total:
+        status_code = tokens[idx]
+        if not status_code:
+            raise PipelineHaltError(7, "GIT_DIFF_Z_MALFORMED", f"git diff -z 第 {idx} 项状态码为空")
+        if _TWO_PATH_DIFF_STATUS_RE.match(status_code):
+            if idx + 2 >= total:
+                raise PipelineHaltError(
+                    7,
+                    "GIT_DIFF_Z_INCOMPLETE",
+                    f"git diff -z 状态码 {status_code!r} 后缺少源路径或目标路径",
+                )
+            old_p = tokens[idx + 1]
+            new_p = tokens[idx + 2]
+            if not old_p or not new_p:
+                raise PipelineHaltError(
+                    7,
+                    "GIT_DIFF_Z_EMPTY_PATH",
+                    f"git diff -z 状态码 {status_code!r} 包含空路径: old={old_p!r}, new={new_p!r}",
+                )
+            touched.append((status_code, old_p))
+            touched.append((status_code, new_p))
+            idx += 3
+        elif status_code in _SINGLE_PATH_DIFF_STATUSES:
+            if idx + 1 >= total:
+                raise PipelineHaltError(
+                    7,
+                    "GIT_DIFF_Z_INCOMPLETE",
+                    f"git diff -z 状态码 {status_code!r} 后缺少路径",
+                )
+            rel_p = tokens[idx + 1]
+            if not rel_p:
+                raise PipelineHaltError(
+                    7,
+                    "GIT_DIFF_Z_EMPTY_PATH",
+                    f"git diff -z 状态码 {status_code!r} 路径为空",
+                )
+            touched.append((status_code, rel_p))
+            idx += 2
+        else:
+            raise PipelineHaltError(
+                7,
+                "GIT_DIFF_UNKNOWN_STATUS",
+                f"git diff -z 出现未列入白名单的状态码: {status_code!r}",
+            )
+    return touched
+
+
 def check_protected_paths(
     repo_or_wt: pathlib.Path,
     base_sha: str,
     head_sha: str,
     allow_paths: Sequence[str] = (),
 ) -> List[Tuple[str, str]]:
-    """R5、R17：用 git diff --name-status -M 检查 base_sha..head_sha 是否触碰受保护路径（含删除与重命名）。"""
+    """R5、R17：用 git -c core.quotePath=false diff --name-status -M -z 检查是否触碰受保护路径。"""
     # 先校验 allow_paths 本身没有企图覆盖永久不可放行路径
     forbidden_probes = (
         "docs/" + "meta-logic-" + "v" + "0.md",
@@ -191,22 +256,22 @@ def check_protected_paths(
                 f"allow_paths 非法覆盖了永久受保护路径: {ap!r}",
             )
 
-    res = _run_cmd(["git", "-C", str(repo_or_wt), "diff", "--name-status", "-M", f"{base_sha}..{head_sha}"])
+    res = _run_cmd([
+        "git",
+        "-C",
+        str(repo_or_wt),
+        "-c",
+        "core.quotePath=false",
+        "diff",
+        "--name-status",
+        "-M",
+        "-z",
+        f"{base_sha}..{head_sha}",
+    ])
     if res.returncode != 0:
         raise PipelineHaltError(4, "GIT_DIFF_NAME_STATUS_FAILED", res.stderr.strip())
 
-    touched: List[Tuple[str, str]] = []
-    for raw_ln in res.stdout.splitlines():
-        ln = raw_ln.strip()
-        if not ln:
-            continue
-        parts = ln.split("\t")
-        status_code = parts[0]
-        paths_in_line = [p.strip() for p in parts[1:] if p.strip()]
-        if not paths_in_line:
-            raise PipelineHaltError(7, "GIT_DIFF_PARSE_UNKNOWN", f"无法解析 git diff --name-status 行: {ln!r}")
-        for rel_p in paths_in_line:
-            touched.append((status_code, rel_p))
+    touched = parse_git_diff_name_status_z(res.stdout)
 
     spec_pattern = NEVER_ALLOW_PATH_PATTERNS[0]  # docs/meta-logic-*.md
     for st_code, rel_p in touched:
@@ -736,15 +801,20 @@ def has_new_flyway_migrations(repo_or_wt: pathlib.Path, base_sha: str, head_sha:
         "git",
         "-C",
         str(repo_or_wt),
+        "-c",
+        "core.quotePath=false",
         "diff",
-        "--name-only",
+        "--name-status",
+        "-M",
+        "-z",
         f"{base_sha}..{head_sha}",
         "--",
         "server/src/main/resources/db/migration/",
     ])
     if res.returncode != 0:
         raise PipelineHaltError(4, "GIT_DIFF_MIGRATION_FAILED", res.stderr.strip())
-    return any(ln.strip().endswith(".sql") for ln in res.stdout.splitlines())
+    entries = parse_git_diff_name_status_z(res.stdout)
+    return any(rel_p.endswith(".sql") for _, rel_p in entries)
 
 
 def verify_report_has_discrepancy_section(markdown_text: str, label: str = "") -> None:
