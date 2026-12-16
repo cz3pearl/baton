@@ -23,7 +23,7 @@
      - `BLOCKING`：任何需要修改代码、测试、文档、配置或提交记录的问题；
      - `NON_BLOCKING`：本步实现完全合格、无需在本步修改，但值得记录供阶段里程碑复盘参考的观察（调度脚本自动汇总至 `<run_dir>/observations.md`）。
    - **只要存在任何需要修改之处，必须列为 `BLOCKING` 并判 `verdict = "REVISE"`；严禁“判 `PASS` 但附修改建议”**。
-   - 自洽性红线：`verdict == "PASS"` 时 `BLOCKING` 条数必须为 `0`（且 `needs_spec_change == false`、`needs_product_decision == false`）；`verdict == "REVISE"` 时 `BLOCKING` 条数必须 `>= 1`（且在 `VERIFY_IMPL` 中给出明确的原子修正子目标 `fix_subgoals`）。违反自洽性会被调度脚本直接判停。
+   - 自洽性红线：`verdict == "PASS"` 时 `BLOCKING` 条数必须为 `0`（且 `needs_spec_change == false`、`needs_product_decision == false`）；`verdict == "REVISE"` 时 `BLOCKING` 条数必须 `>= 1`（且在 `VERIFY_IMPL` 中给出明确的原子修正子目标 `fix_subgoals`；硬性红线由实施模板统一注入，子目标提示词只写本子目标要修改的事，不必重复禁止事项）。违反自洽性会被调度脚本直接判停。
    - **升级用户裁决（`verdict = "ESCALATE_USER"`）**：凡涉及修改 `AGENTS.md` 第 5 节指定的规范文件（置 `needs_spec_change = true`）、发现既有受保护测试用例疑似有误需要修订、或存在两种做法都说得通的产品取舍（置 `needs_product_decision = true`），一律判 `ESCALATE_USER`，严禁代用户拍板。
 
 ---
@@ -59,7 +59,7 @@
 ## 第三章：受保护路径白名单与用例不可篡改纪律（R5）
 
 1. **机械核对受保护路径**：
-   - 审查者在 `VERIFY_IMPL` 第一步必须运行 `git diff --name-status -M <base_main_sha>..HEAD`（含重命名检查），逐行核对变更文件：
+   - 调度脚本在机械护栏中统一用 `git -c core.quotePath=false diff --name-status -M -z <base_main_sha>..HEAD` 按 NUL 解析（防止非 ASCII 带引号转义路径绕过）；审查者在 `VERIFY_IMPL` 第一步同样必须运行 `git -c core.quotePath=false diff --name-status -M <base_main_sha>..HEAD`（含重命名检查），逐行核对变更文件：
      - **永久不可放行路径**（任何步骤均严禁新增、修改、删除或重命名）：
        - 规范文件：`docs/meta-logic-*.md`
        - 实施计划：`docs/implementation-plan-*.md`
