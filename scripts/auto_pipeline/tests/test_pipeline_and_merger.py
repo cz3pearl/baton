@@ -1,0 +1,565 @@
+#!/usr/bin/env python3
+"""提交 5 单元与反例测试：覆盖状态机全流程、VERIFY_SUITE 失败转 FIX_LOOP、合入器、断点续跑锚点校验及真实配置模板。"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import unittest
+
+SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[2]
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from auto_pipeline.config import (
+    EXIT_CODE_GATE,
+    EXIT_CODE_HALT,
+    EXIT_CODE_OK,
+    PipelineConfig,
+    PipelineHaltError,
+    load_pipeline_queue,
+)
+from auto_pipeline.merger import SuiteCommands, run_merge_stage_1
+from auto_pipeline.notifier import load_validated_state, save_validated_state
+from auto_pipeline.worktrees import prepare_step_worktree, safe_remove_tmp_baton_dir
+
+# 动态加载 scripts/auto-pipeline.py 模块
+_CLI_PATH = SCRIPTS_DIR / "auto-pipeline.py"
+_SPEC = importlib.util.spec_from_file_location("auto_pipeline_cli", _CLI_PATH)
+assert _SPEC and _SPEC.loader
+auto_pipeline_cli = importlib.util.module_from_spec(_SPEC)
+sys.modules["auto_pipeline_cli"] = auto_pipeline_cli
+_SPEC.loader.exec_module(auto_pipeline_cli)
+
+PipelineDeps = auto_pipeline_cli.PipelineDeps
+PipelineEngine = auto_pipeline_cli.PipelineEngine
+
+FAKE_AGY_PATH = pathlib.Path(__file__).resolve().parent / "fake_agy.py"
+REAL_WORKTREE_ROOT = SCRIPTS_DIR.parent
+
+
+class TestRealRepoSchemasSettingsAndQueue(unittest.TestCase):
+    """核对仓库内真实的队列、4 份 JSON Schema 与会话权限模板。"""
+
+    def test_real_queue_schemas_and_settings(self):
+        cfg = PipelineConfig(repo_root=REAL_WORKTREE_ROOT)
+        items = load_pipeline_queue(cfg.queue_path)
+        self.assertEqual(
+            [it.item_id for it in items],
+            ["gate-stage-2-retro", "2.11", "3.0", "3.1", "3.2", "3.3", "3.4", "milestone-3"],
+        )
+        self.assertEqual(items[0].status, "OPEN")
+        self.assertEqual(items[-1].status, "OPEN")
+
+        settings = json.loads(cfg.settings_template_path.read_text(encoding="utf-8"))
+        self.assertNotIn("$schema", settings)
+        self.assertEqual(settings["toolPermission"], "always-proceed")
+        self.assertFalse(settings["enableTerminalSandbox"])
+        deny = set(settings["permissions"]["deny"])
+        for rule in ("command(rm -r -f)", "command(rm -Rf)", "command(rm -fr)", "command(rm --recursive)"):
+            self.assertIn(rule, deny)
+
+        for name in (
+            "gen_plan_prompt.schema.json",
+            "review_plan.schema.json",
+            "gen_impl_prompt.schema.json",
+            "verify_impl.schema.json",
+        ):
+            sc = json.loads((cfg.schemas_dir / name).read_text(encoding="utf-8"))
+            self.assertIs(sc.get("additionalProperties"), False, f"{name} 必须设置 additionalProperties=false")
+
+
+class TestStateMachineMergerAndResume(unittest.TestCase):
+    """使用 /tmp/baton-pipeline-test-* 自建裸仓库与 fake_agy.py 端到端测试状态机与反例。"""
+
+    def setUp(self):
+        self.tmp_root = pathlib.Path(f"/tmp/baton-pipeline-test-sm-{os.getpid()}")
+        safe_remove_tmp_baton_dir(self.tmp_root)
+        self.tmp_root.mkdir(parents=True, exist_ok=True)
+        os.chmod(FAKE_AGY_PATH, 0o755)
+
+        self.bare_remote = self.tmp_root / "remote.git"
+        self.repo = self.tmp_root / "work"
+        subprocess.run(["git", "init", "--bare", "--initial-branch=main", str(self.bare_remote)], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(["git", "clone", str(self.bare_remote), str(self.repo)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self._git(self.repo, ["config", "user.email", "test@example.com"])
+        self._git(self.repo, ["config", "user.name", "Test Runner"])
+        (self.repo / ".git" / "info" / "exclude").write_text("/.worktrees/\n", encoding="utf-8")
+
+        # 复制真实 schemas 与 settings 到测试仓库
+        src_ap = REAL_WORKTREE_ROOT / "scripts" / "auto_pipeline"
+        dst_schemas = self.repo / "scripts" / "auto_pipeline" / "schemas"
+        dst_settings = self.repo / "scripts" / "auto_pipeline" / "settings"
+        dst_schemas.mkdir(parents=True)
+        dst_settings.mkdir(parents=True)
+        for sf in (src_ap / "schemas").glob("*.json"):
+            (dst_schemas / sf.name).write_text(sf.read_text(encoding="utf-8"), encoding="utf-8")
+        (dst_settings / "agy-autonomous-settings.json").write_text(
+            (src_ap / "settings" / "agy-autonomous-settings.json").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+
+        spec_rel = "docs/" + "meta-logic-" + "v" + "9.99.md"
+        plan_rel = "docs/" + "implementation-plan-" + "v" + "99.md"
+        (self.repo / "docs" / "process").mkdir(parents=True)
+        (self.repo / "docs" / "milestones").mkdir(parents=True)
+        (self.repo / "docs" / "tests").mkdir(parents=True)
+        (self.repo / "server" / "src" / "main" / "resources" / "db" / "migration").mkdir(parents=True)
+
+        (self.repo / "AGENTS.md").write_text("# AGENTS\n", encoding="utf-8")
+        (self.repo / spec_rel).write_text("# SPEC\n", encoding="utf-8")
+        (self.repo / plan_rel).write_text(
+            "| 步骤 | 做什么 | 验收 | 规范 |\n"
+            "|---|---|---|---|\n"
+            "| 3.0 | 本阶段测试用例设计与评审 | 覆盖矩阵没有空格 | 五、1–3 |\n"
+            "| 3.1 | 执行记录：单环节的执行 | TC-LINK 中执行记录的用例通过 | 五、2 |\n",
+            encoding="utf-8",
+        )
+        (self.repo / "docs/milestones/stage-2.md").write_text("## 4. C 部分\n", encoding="utf-8")
+        (self.repo / "docs/process/decisions.md").write_text("# decisions\n", encoding="utf-8")
+        (self.repo / "docs/process/review-checklist.md").write_text("# checklist\n", encoding="utf-8")
+        (self.repo / "docs/tests/README.md").write_text("# tests\n", encoding="utf-8")
+        (self.repo / "server/src/main/resources/db/migration/V6__seed.sql").write_text("-- v6\n", encoding="utf-8")
+        self._write_queue(gate_status="OPEN")
+
+        self._git(self.repo, ["add", "-A"])
+        self._git(self.repo, ["commit", "-m", "init test repo"])
+        self._git(self.repo, ["push", "-u", "origin", "main"])
+
+        self.fake_state_path = self.tmp_root / "fake_agy_state.json"
+        os.environ["FAKE_AGY_STATE_FILE"] = str(self.fake_state_path)
+
+        self.runs_root = self.tmp_root / "runs"
+        self.cfg = PipelineConfig(
+            repo_root=self.repo,
+            runs_root=self.runs_root,
+            agy_bin=str(FAKE_AGY_PATH),
+            retry_model_delay_sec=0.01,
+            retry_git_delay_sec=0.01,
+            enable_osascript=False,
+        )
+
+        self.ticket_calls = []
+        self.backup_calls = []
+        self.merge2_calls = []
+        self.merge3_calls = []
+        self.suite_counter = {"n": 0}
+        self.fail_first_suite = False
+
+        self.fake_db_snap = {
+            "database": "baton",
+            "tables": {"type_def": {"count": 14, "checksum": "12345"}},
+            "flyway_last": {"version": "6", "success": "1"},
+        }
+
+    def tearDown(self):
+        os.environ.pop("FAKE_AGY_STATE_FILE", None)
+        safe_remove_tmp_baton_dir(self.tmp_root)
+
+    def _git(self, cwd: pathlib.Path, args: list) -> None:
+        subprocess.run(["git", "-C", str(cwd)] + args, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def _git_out(self, cwd: pathlib.Path, args: list) -> str:
+        return subprocess.check_output(["git", "-C", str(cwd)] + args, text=True).strip()
+
+    def _write_queue(self, gate_status: str = "OPEN") -> None:
+        q = {
+            "schema_version": 1,
+            "items": [
+                {"id": "gate-stage-2-retro", "kind": "USER_DECISION_GATE", "title": "前置门禁", "status": gate_status},
+                {"id": "3.0", "kind": "PLAN_STEP", "title": "用例设计", "allow_paths": ["docs/tests/**"]},
+                {"id": "3.1", "kind": "PLAN_STEP", "title": "执行记录"},
+                {"id": "milestone-3", "kind": "MILESTONE_GATE", "title": "阶段 3 里程碑", "status": "OPEN"},
+            ],
+        }
+        (self.repo / "docs/process/pipeline-queue.json").write_text(json.dumps(q, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    def _make_deps(self) -> PipelineDeps:
+        def _check_cmd_script():
+            # 通过一个外部小脚本模拟第一次 VERIFY_SUITE 失败、第二次成功
+            helper = self.tmp_root / "fake_suite_check.py"
+            cnt_file = self.tmp_root / "suite_cnt.txt"
+            helper.write_text(
+                "import pathlib, sys\n"
+                f"p = pathlib.Path({str(cnt_file)!r})\n"
+                "n = int(p.read_text()) if p.exists() else 0\n"
+                "p.write_text(str(n + 1))\n"
+                f"if {self.fail_first_suite!r} and n == 0:\n"
+                "    print('[INFO] Results:\\n[INFO] Tests run: 10, Failures: 1, Errors: 0, Skipped: 0')\n"
+                "    sys.exit(1)\n"
+                "print('[INFO] Results:\\n[INFO] Tests run: 1634, Failures: 0, Errors: 0, Skipped: 0')\n"
+                "print('[INFO] Results:\\n[INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 0')\n",
+                encoding="utf-8",
+            )
+            return [sys.executable, str(helper)]
+
+        suite_cmds = SuiteCommands(
+            check_sh_cmd=_check_cmd_script(),
+            mysql_mvn_cmd_builder=lambda db, wt: [
+                sys.executable,
+                "-c",
+                "print('[INFO] Results:\\n[INFO] Tests run: 15, Failures: 0, Errors: 0, Skipped: 0')",
+            ],
+            casecheck_cmd=[
+                sys.executable,
+                "-c",
+                "print('用例组 15 个，用例 1410 个，矩阵格子 1395 个\\n全部通过')",
+            ],
+        )
+
+        def _backup(cfg, path: pathlib.Path):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("-- mysqldump readonly backup\n", encoding="utf-8")
+            self.backup_calls.append(str(path))
+
+        def _create_ticket(cfg, run_id, step_info):
+            code = f"REQ-TEST-{len(self.ticket_calls) + 1:03d}"
+            self.ticket_calls.append((run_id, step_info.step_id, code))
+            return code
+
+        def _merge2(cfg, pre_pid, step_dir: pathlib.Path):
+            (step_dir / "08-merge-stage2.log").write_text("restarted ok\n", encoding="utf-8")
+            self.merge2_calls.append(pre_pid)
+            return 22222
+
+        def _merge3(cfg, **kwargs):
+            (kwargs["step_dir"] / "08-merge-stage3.json").write_text('{"ok": true}\n', encoding="utf-8")
+            self.merge3_calls.append(kwargs["step_id"])
+            return {"ok": True}
+
+        return PipelineDeps(
+            ensure_8080_fn=lambda cfg: 11111,
+            verify_post_8080_fn=lambda cfg, pid: None,
+            verify_no_temp_db_fn=lambda cfg, lbl="": None,
+            capture_db_fn=lambda cfg: json.loads(json.dumps(self.fake_db_snap)),
+            backup_db_fn=_backup,
+            create_ticket_fn=_create_ticket,
+            merge_stage_2_fn=_merge2,
+            merge_stage_3_fn=_merge3,
+            suite_cmds=suite_cmds,
+            suite_skip_live_env_guards=True,
+        )
+
+    def _write_fake_calls(self, calls: list) -> None:
+        self.fake_state_path.write_text(json.dumps({"cursor": 0, "calls": calls}, ensure_ascii=False), encoding="utf-8")
+
+    def test_open_user_decision_gate_halts_with_exit_10(self):
+        engine = PipelineEngine(self.cfg, self._make_deps())
+        rc = engine.start_new(mode="run")
+        self.assertEqual(rc, EXIT_CODE_GATE)
+        st = load_validated_state((self.runs_root / "latest").resolve() / "state.json")
+        self.assertEqual(st["status"], "HALTED_FOR_USER")
+        self.assertEqual(st["halt_code"], "QUEUE_GATE_OPEN")
+        self.assertTrue(((self.runs_root / "latest").resolve() / "HALTED.md").is_file())
+
+    def test_dry_run_step_zero_side_effects_and_no_ticket(self):
+        self._write_fake_calls([
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "c1",
+                    "status": "SUCCESS",
+                    "response": "ready",
+                    "structured_output": {
+                        "verdict": "READY",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "plan_prompt_markdown": "请只读输出 3.0 方案。",
+                        "escalation_reason": "",
+                    },
+                },
+            },
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "c2",
+                    "status": "SUCCESS",
+                    "response": "# 3.0 方案正文\n\n## 与提示不一致之处\n无\n",
+                },
+            },
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "c3",
+                    "status": "SUCCESS",
+                    "response": "reviewed",
+                    "structured_output": {
+                        "verdict": "PASS",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "findings": [
+                            {
+                                "severity": "NON_BLOCKING",
+                                "title": "观察建议",
+                                "location": "coverage.md",
+                                "detail": "可在复盘时统计总格数",
+                            }
+                        ],
+                        "review_markdown": "# 方案审查通过\n\n## 与提示不一致之处\n无\n",
+                    },
+                },
+            },
+        ])
+        engine = PipelineEngine(self.cfg, self._make_deps())
+        rc = engine.start_new(mode="dry-run-step", target_step_id="3.0")
+        self.assertEqual(rc, EXIT_CODE_OK)
+        self.assertEqual(len(self.ticket_calls), 0, "R1：试运行绝不建单")
+        self.assertEqual(len(self.backup_calls), 0, "试运行不执行正式备份")
+        run_dir = (self.runs_root / "latest").resolve()
+        st = load_validated_state(run_dir / "state.json")
+        self.assertEqual(st["status"], "DRY_RUN_DONE")
+        self.assertTrue((run_dir / "observations.md").is_file())
+
+    def test_full_step_with_plan_revise_suite_fail_fix_loop_and_merge(self):
+        # 将前置门禁改为 RESOLVED 并移除 3.0，直接跑 3.1 -> milestone-3(OPEN)
+        q = {
+            "schema_version": 1,
+            "items": [
+                {"id": "gate-stage-2-retro", "kind": "USER_DECISION_GATE", "title": "门禁", "status": "RESOLVED"},
+                {"id": "3.1", "kind": "PLAN_STEP", "title": "执行记录"},
+                {"id": "milestone-3", "kind": "MILESTONE_GATE", "title": "阶段 3 里程碑", "status": "OPEN"},
+            ],
+        }
+        (self.repo / "docs/process/pipeline-queue.json").write_text(json.dumps(q, ensure_ascii=False) + "\n", encoding="utf-8")
+        self._git(self.repo, ["commit", "-am", "resolve gate for test"])
+        self._git(self.repo, ["push", "origin", "main"])
+        base_sha = self._git_out(self.repo, ["rev-parse", "HEAD"])
+
+        self.fail_first_suite = True
+        self._write_fake_calls([
+            # 1. GEN_PLAN_PROMPT
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "g1",
+                    "status": "SUCCESS",
+                    "response": "ok",
+                    "structured_output": {
+                        "verdict": "READY",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "plan_prompt_markdown": "请输出 3.1 方案。",
+                        "escalation_reason": "",
+                    },
+                },
+            },
+            # 2. DRAFT_PLAN r1
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "d1",
+                    "status": "SUCCESS",
+                    "response": "# 3.1 方案 v1\n\n## 与提示不一致之处\n无\n",
+                },
+            },
+            # 3. REVIEW_PLAN r1 -> REVISE (带 BLOCKING)
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "rv1",
+                    "status": "SUCCESS",
+                    "response": "revise",
+                    "structured_output": {
+                        "verdict": "REVISE",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "findings": [
+                            {"severity": "BLOCKING", "title": "漏反例", "location": "方案第3节", "detail": "补充反例测试"}
+                        ],
+                        "review_markdown": "# 需补反例\n\n## 与提示不一致之处\n无\n",
+                    },
+                },
+            },
+            # 4. DRAFT_PLAN r2
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "d2",
+                    "status": "SUCCESS",
+                    "response": "# 3.1 方案 v2（已补反例）\n\n## 与提示不一致之处\n无\n",
+                },
+            },
+            # 5. REVIEW_PLAN r2 -> PASS
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "rv2",
+                    "status": "SUCCESS",
+                    "response": "pass",
+                    "structured_output": {
+                        "verdict": "PASS",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "findings": [],
+                        "review_markdown": "# 方案通过\n\n## 与提示不一致之处\n无\n",
+                    },
+                },
+            },
+            # 6. GEN_IMPL_PROMPT
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "gi1",
+                    "status": "SUCCESS",
+                    "response": "ok",
+                    "structured_output": {
+                        "verdict": "READY",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "escalation_reason": "",
+                        "subgoals": [
+                            {"id": "sg1", "title": "实现执行记录", "prompt_markdown": "在分支实现 3.1 并推送。"}
+                        ],
+                    },
+                },
+            },
+            # 7. IMPLEMENT s1（提交并推送 1 个提交）
+            {
+                "mode": "ok",
+                "git_actions": {
+                    "write_files": {"server/src/main/java/ExecRecord.java": "class ExecRecord { int v = 1; }\n"},
+                    "commits": ["feat(link): 实现单环节执行记录 (step 3.1)"],
+                    "push": True,
+                    "branch": "step-3.1",
+                },
+                "envelope": {
+                    "conversation_id": "im1",
+                    "status": "SUCCESS",
+                    "response": "已提交推送。\n\n## 与方案不一致之处\n无\n",
+                },
+            },
+            # 此时 VERIFY_SUITE r0 将失败，自动生成修正子目标进入 FIX_LOOP r1：
+            # 8. FIX_LOOP r1 s1（追加新提交并推送）
+            {
+                "mode": "ok",
+                "git_actions": {
+                    "write_files": {"server/src/main/java/ExecRecord.java": "class ExecRecord { int v = 2; }\n"},
+                    "commits": ["fix(link): 修复全套验证失败项 (step 3.1)"],
+                    "push": True,
+                    "branch": "step-3.1",
+                },
+                "envelope": {
+                    "conversation_id": "fx1",
+                    "status": "SUCCESS",
+                    "response": "已追加修复提交。\n\n## 与方案不一致之处\n无\n",
+                },
+            },
+            # 此时 VERIFY_SUITE r1 通过，进入 VERIFY_IMPL r1：
+            # 9. VERIFY_IMPL r1 -> PASS
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "vi1",
+                    "status": "SUCCESS",
+                    "response": "pass",
+                    "structured_output": {
+                        "verdict": "PASS",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "findings": [
+                            {"severity": "NON_BLOCKING", "title": "日志清晰", "location": "ExecRecord.java", "detail": "可留复盘参考"}
+                        ],
+                        "fix_subgoals": [],
+                        "declared_db_delta": None,
+                        "review_markdown": "# 核验通过\n\n## 与提示不一致之处\n无\n",
+                    },
+                },
+            },
+        ])
+
+        engine = PipelineEngine(self.cfg, self._make_deps())
+        rc = engine.start_new(mode="run")
+        # 3.1 完整合入后遇到 milestone-3 (OPEN) 正常停驻返回 EXIT_CODE_GATE (10)
+        self.assertEqual(rc, EXIT_CODE_GATE)
+        self.assertEqual(len(self.ticket_calls), 1)
+        self.assertEqual(len(self.backup_calls), 1)
+        self.assertEqual(self.merge3_calls, ["3.1"])
+
+        # 验证 main 已快进包含 2 个提交，且远端与本地 step-3.1 已删除
+        new_main = self._git_out(self.repo, ["rev-parse", "main"])
+        rem_main = self._git_out(self.repo, ["rev-parse", "origin/main"])
+        self.assertEqual(new_main, rem_main)
+        cnt = int(self._git_out(self.repo, ["rev-list", "--count", f"{base_sha}..{new_main}"]))
+        self.assertEqual(cnt, 2)
+        ls_step = self._git_out(self.repo, ["ls-remote", "--heads", "origin", "step-3.1"])
+        self.assertEqual(ls_step, "")
+
+    def test_resume_rejects_mismatched_anchors_and_merge_rejects_sha_mismatch(self):
+        # 构造一个处于 IMPLEMENT 阶段已停机的运行目录
+        base_sha = self._git_out(self.repo, ["rev-parse", "HEAD"])
+        step_wt, branch = prepare_step_worktree(self.repo, "3.1", base_sha)
+        (step_wt / "server/src/main/java/A.java").parent.mkdir(parents=True, exist_ok=True)
+        (step_wt / "server/src/main/java/A.java").write_text("class A {}\n", encoding="utf-8")
+        self._git(step_wt, ["add", "-A"])
+        self._git(step_wt, ["commit", "-m", "feat: step 3.1 part 1"])
+        self._git(step_wt, ["push", "-u", "origin", branch])
+        sha1 = self._git_out(step_wt, ["rev-parse", "HEAD"])
+
+        # 反例 A：MERGE_STAGE_1 中 suite_sha != verified_sha 必须拒绝快进合入
+        with self.assertRaises(PipelineHaltError) as c_m1:
+            run_merge_stage_1(
+                self.cfg,
+                step_id="3.1",
+                base_main_sha=base_sha,
+                suite_sha=base_sha,
+                verified_sha=sha1,
+                allow_paths=(),
+                step_dir=self.tmp_root / "m1",
+                capture_db=False,
+            )
+        self.assertEqual(c_m1.exception.code, "MERGE_SUITE_VERIFIED_SHA_MISMATCH")
+
+        # 写入断点 state.json
+        run_dir = self.runs_root / "20261216-150000"
+        run_dir.mkdir(parents=True)
+        os.symlink(run_dir.name, self.runs_root / "latest")
+        state = {
+            "schema_version": 1,
+            "run_id": run_dir.name,
+            "mode": "step",
+            "status": "HALTED_FOR_USER",
+            "step_id": "3.1",
+            "phase": "IMPLEMENT",
+            "plan_fix_round": 0,
+            "impl_fix_round": 0,
+            "subgoal_index": 1,
+            "subgoal_total": 2,
+            "req_code": "REQ-TEST-001",
+            "base_main_sha": base_sha,
+            "prev_branch_anchor_sha": sha1,
+            "suite_sha": None,
+            "verified_sha": None,
+            "declared_db_delta": None,
+            "completed_steps": [],
+            "halt_category": 5,
+            "halt_code": "AGY_CALL_FAILED_AFTER_RETRY",
+            "halt_reason": "network blip",
+            "updated_at": "2026-12-16T15:00:00",
+        }
+        save_validated_state(run_dir / "state.json", state)
+
+        engine = PipelineEngine(self.cfg, self._make_deps())
+
+        # 反例 B：步骤工作树存在脏文件 -> 拒绝续跑
+        (step_wt / "dirty.txt").write_text("dirty", encoding="utf-8")
+        rc_dirty = engine.resume("latest")
+        self.assertEqual(rc_dirty, EXIT_CODE_HALT)
+        st_dirty = load_validated_state(run_dir / "state.json")
+        self.assertEqual(st_dirty["halt_code"], "RESUME_STEP_WORKTREE_DIRTY")
+        (step_wt / "dirty.txt").unlink()
+
+        # 反例 C：步骤工作树存在未推送本地提交（与 prev_branch_anchor_sha 不一致）-> 拒绝续跑
+        (step_wt / "server/src/main/java/A.java").write_text("class A { int x = 2; }\n", encoding="utf-8")
+        self._git(step_wt, ["commit", "-am", "feat: unpushed 3.1"])
+        rc_mismatch = engine.resume("latest")
+        self.assertEqual(rc_mismatch, EXIT_CODE_HALT)
+        st_mismatch = load_validated_state(run_dir / "state.json")
+        self.assertEqual(st_mismatch["halt_code"], "RESUME_ANCHOR_MISMATCH")
+
+
+if __name__ == "__main__":
+    unittest.main()

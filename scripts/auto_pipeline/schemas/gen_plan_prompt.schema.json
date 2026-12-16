@@ -1,0 +1,29 @@
+{
+  "type": "object",
+  "required": [
+    "verdict",
+    "needs_spec_change",
+    "needs_product_decision",
+    "plan_prompt_markdown",
+    "escalation_reason"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "verdict": {
+      "type": "string",
+      "enum": ["READY", "ESCALATE_USER"]
+    },
+    "needs_spec_change": {
+      "type": "boolean"
+    },
+    "needs_product_decision": {
+      "type": "boolean"
+    },
+    "plan_prompt_markdown": {
+      "type": "string"
+    },
+    "escalation_reason": {
+      "type": "string"
+    }
+  }
+}

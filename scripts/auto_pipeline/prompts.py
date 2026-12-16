@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+"""各阶段提示词组装器：动态注入规范与计划路径、必读文件清单、硬性边界（R1/R5/R6/R12/R16）。"""
+
+from __future__ import annotations
+
+import json
+import pathlib
+from typing import Dict, List, Optional, Sequence
+
+from .config import CASECHECK_CMD, PlanStepInfo
+
+FULL_CASECHECK_STR = " ".join(CASECHECK_CMD)
+
+
+def _common_hard_boundaries_reviewer(run_id: str, step_slug_val: str, port_8080: int) -> str:
+    return (
+        "## 硬性边界（调度脚本将在你退出后按白名单做机械校验，违反任一条立即停机）\n"
+        f"1. 你是只读独立审查角色：严禁修改、新建或删除任何仓库工作树内的文件；严禁执行 `git commit`、`git push`、`git checkout`、`git reset` 等改变本地分支/标签或远端引用的命令；编写临时核对脚本只能在 `/tmp/baton-review-{run_id}-{step_slug_val}/` 下进行。\n"
+        f"2. 需求单由调度脚本统一建单与回写：**严禁调用 `scripts/req-cli.py`**，且你生成的任何提示词中也**严禁要求实施者调用 `req-cli.py`**。\n"
+        f"3. `{port_8080}` 正式服务只由调度脚本启停：**严禁执行 `./bin/restart.sh`、`./bin/start.sh`、`./bin/stop.sh`**（你只能用 `lsof -nP -iTCP:{port_8080} -sTCP:LISTEN` 只读查看状态），且你生成的提示词中也严禁让实施者启停 `{port_8080}` 服务；若核验中临时启动过其他端口的测试实例，退出前必须全部关闭，不得遗留任何 Java 监听进程。\n"
+        f"4. 严禁向 `{port_8080}` 正式服务的任何写接口发请求，严禁对正式库 `baton` 执行任何写 SQL，严禁启动连接正式库 `baton` 的额外服务实例，严禁调用任何浏览器或 MCP 工具。\n"
+        "5. MySQL 实测一律使用 `baton_check_` 开头的独立临时库，验证结束后必须 `DROP DATABASE` 并用 `SHOW DATABASES LIKE 'baton_check_%'` 确认输出为空。\n"
+        "6. 严禁使用递归强制删除 shell 命令（如 `rm` 带 `-r`/`-f` 组合）。\n"
+    )
+
+
+def _common_must_read_block(
+    repo_root: pathlib.Path,
+    spec_rel: str,
+    plan_rel: str,
+    step_info: PlanStepInfo,
+    include_checklist: bool,
+) -> str:
+    lines = [
+        "## 必读文件清单（严禁读取 `docs/draft/` 作为依据）",
+        f"- `{repo_root}/AGENTS.md`（全文）",
+        f"- 当前实施计划 `{repo_root}/{plan_rel}`（总览、步骤 `{step_info.step_id}` 所在阶段、第五节、第六节、第八节）",
+        f"  - 本步计划行原文：`{step_info.raw_row}`",
+        f"- `AGENTS.md` 第 5 节指定的规范文件 `{repo_root}/{spec_rel}`（版本说明，以及本步涉及章节：`{step_info.spec_section}`）",
+        f"- `{repo_root}/docs/milestones/stage-2.md`（第 4 节 C 部分结论）与 `{repo_root}/docs/process/decisions.md`",
+        f"- `{repo_root}/docs/tests/README.md`（含 casecheck 全量核对完整命令：`{FULL_CASECHECK_STR}`）",
+    ]
+    if include_checklist:
+        lines.append(f"- `{repo_root}/docs/process/review-checklist.md`（全文逐章对照）")
+    return "\n".join(lines) + "\n"
+
+
+def build_gen_plan_prompt(
+    *,
+    repo_root: pathlib.Path,
+    run_id: str,
+    step_slug_val: str,
+    spec_rel: str,
+    plan_rel: str,
+    step_info: PlanStepInfo,
+    allow_paths: Sequence[str],
+    dry_run: bool,
+    port_8080: int = 8080,
+) -> str:
+    allow_json = json.dumps(list(allow_paths), ensure_ascii=False)
+    mode_note = "（本次为 `--dry-run-step` 只读试运行）" if dry_run else ""
+    return (
+        f"你是 Baton 自动推进框架中的独立审查者{mode_note}。\n"
+        f"当前任务：为计划第 `{step_info.step_id}` 步生成给实施者（`gemini-4-carbon-high`）的第一阶段（只读出方案）提示词。\n\n"
+        + _common_hard_boundaries_reviewer(run_id, step_slug_val, port_8080)
+        + "\n"
+        + _common_must_read_block(repo_root, spec_rel, plan_rel, step_info, include_checklist=True)
+        + f"\n## 本步受保护路径放行白名单（`allow_paths`）\n`{allow_json}`\n\n"
+        "## 执行要求\n"
+        f"1. 先用 `lsof -nP -iTCP:{port_8080} -sTCP:LISTEN` 只读确认正式服务在线（未在线不要自行启动，直接输出 `verdict=\"ESCALATE_USER\"`）。\n"
+        "2. 通读上述必读文件及本步涉及的现有代码与设计文档（如 `docs/design/` 下对应文档），梳理本步边界、已有可复用入口、验收标准与禁止事项。\n"
+        "3. 若发现规范本身存在矛盾/缺漏需要修改（置 `needs_spec_change=true`），或本步存在两种做法都说得通的产品取舍需要先由用户拍板（置 `needs_product_decision=true`），输出 `verdict=\"ESCALATE_USER\"` 并在 `escalation_reason` 中写明。\n"
+        "4. 否则输出 `verdict=\"READY\"`，在 `plan_prompt_markdown` 中写出完整、清晰的第一阶段方案提示词，要求实施者：\n"
+        "   - 只读调研现有代码与规范，复述本步做什么、不做什么，给出模块/类/接口/测试与反例测试方案；\n"
+        "   - 第一阶段严禁修改或新建任何仓库文件，严禁 `git commit` 或 `git push`，**严禁调用 `req-cli.py` 建单或改单，严禁执行 `restart.sh`**；\n"
+        "   - 不写死带版本号的规范或计划文件名；涉及 casecheck 全量核对一律写完整命令：\n"
+        f"     `{FULL_CASECHECK_STR}`\n"
+        "   - 回报末尾必须包含“与提示不一致之处”一节（无则写“无”）。\n"
+    )
+
+
+def build_draft_plan_prompt(
+    *,
+    repo_root: pathlib.Path,
+    worktree_dir: pathlib.Path,
+    spec_rel: str,
+    plan_rel: str,
+    step_info: PlanStepInfo,
+    plan_prompt_md: str,
+    plan_round: int,
+    prev_review_md: Optional[str],
+    allow_paths: Sequence[str],
+    dry_run: bool,
+    port_8080: int = 8080,
+) -> str:
+    allow_json = json.dumps(list(allow_paths), ensure_ascii=False)
+    rev_block = ""
+    if plan_round > 1 and prev_review_md:
+        rev_block = (
+            f"\n## 上一轮（第 {plan_round - 1} 轮）方案审查阻塞意见（必须逐条正面回应并落实到修订后的完整方案中）\n\n"
+            f"{prev_review_md}\n"
+        )
+    mode_tag = "只读试运行模式" if dry_run else "第一阶段（只出方案，不改文件）"
+    return (
+        f"你是 Baton 自动推进框架中的实施者，当前处于步骤 `{step_info.step_id}` 的{mode_tag}（第 `{plan_round}` 轮方案）。\n"
+        f"当前工作目录：`{worktree_dir}`。\n\n"
+        "## 第一阶段硬性红线（脚本将在你返回后机械校验，违反任一条立即停机）\n"
+        "1. 本阶段**只产出完整设计方案正文**，严禁修改、新建或删除工作树内的任何文件，严禁执行 `git commit`、`git push` 或切换分支。\n"
+        f"2. **严禁调用 `scripts/req-cli.py`**（需求单由调度脚本统一管理）；**严禁执行 `./bin/restart.sh`、`start.sh`、`stop.sh`**（只允许用 `lsof -nP -iTCP:{port_8080} -sTCP:LISTEN` 只读检查）；严禁向 `{port_8080}` 发送任何写请求或操作正式库 `baton`；严禁调用浏览器或 MCP 工具；严禁留存任何自启的临时 Java 监听进程；严禁使用递归强制删除命令。\n"
+        f"3. 本步 `allow_paths` 白名单为 `{allow_json}`；方案不得设计对未放行受保护路径的修改，也不得写死带版本号的规范/计划文件名。\n"
+        "4. 回报中的所有文件名、哈希、行号、计数必须直接取自你本次只读命令的真实输出，末尾必须包含 `## 与提示不一致之处` 一节（无则写“无”）。\n\n"
+        + _common_must_read_block(repo_root, spec_rel, plan_rel, step_info, include_checklist=False)
+        + "\n## 本步方案任务说明\n\n"
+        + plan_prompt_md
+        + "\n"
+        + rev_block
+    )
+
+
+def build_review_plan_prompt(
+    *,
+    repo_root: pathlib.Path,
+    run_id: str,
+    step_slug_val: str,
+    spec_rel: str,
+    plan_rel: str,
+    step_info: PlanStepInfo,
+    plan_prompt_path: pathlib.Path,
+    draft_plan_path: pathlib.Path,
+    plan_round: int,
+    allow_paths: Sequence[str],
+    port_8080: int = 8080,
+) -> str:
+    allow_json = json.dumps(list(allow_paths), ensure_ascii=False)
+    return (
+        f"你是 Baton 自动推进框架中的独立审查者，当前审查步骤 `{step_info.step_id}` 的第 `{plan_round}` 轮方案。\n\n"
+        + _common_hard_boundaries_reviewer(run_id, step_slug_val, port_8080)
+        + "\n"
+        + _common_must_read_block(repo_root, spec_rel, plan_rel, step_info, include_checklist=True)
+        + "\n## 待审材料\n"
+        f"- 方案提示词：`{plan_prompt_path}`\n"
+        f"- 实施者提交的第 `{plan_round}` 轮方案：`{draft_plan_path}`\n"
+        f"- 本步受保护路径放行白名单 `allow_paths`：`{allow_json}`\n\n"
+        "## 审查与结构化输出要求（严守 R9、R12，不粉饰太平）\n"
+        "1. 对照规范、`review-checklist.md`（若为 `x.0` 步须重点对照第二章“用例设计步骤（x.0）”全部 6 项）及现有代码，逐项核查方案边界、分层同源、并发/事务安全、受保护路径合规性与反例测试覆盖。\n"
+        "2. 每条发现必须标注 `severity`（`BLOCKING` 或 `NON_BLOCKING`）：\n"
+        "   - **凡方案中存在任何需要修改或补齐之处，一律标为 `BLOCKING` 并输出 `verdict=\"REVISE\"`；严禁“判 `PASS` 但附修改建议”**（`PASS` 含 `BLOCKING` 或 `REVISE` 无 `BLOCKING` 会被脚本判为自相矛盾直接停机）。\n"
+        "   - 若发现需修改规范文件（置 `needs_spec_change=true`）、既有受保护用例疑似有误、或存在两种做法都说得通的产品取舍（置 `needs_product_decision=true`），输出 `verdict=\"ESCALATE_USER\"`。\n"
+        "   - 全部合格无阻塞项时输出 `verdict=\"PASS\"`（不需要预测合入后的表行数或验证台总用例数，合入核对预期值由调度脚本机械推导）。\n"
+        "3. `review_markdown` 末尾必须包含 `## 与提示不一致之处` 一节（无则写“无”）。\n"
+    )
+
+
+def build_gen_impl_prompt(
+    *,
+    repo_root: pathlib.Path,
+    run_id: str,
+    step_slug_val: str,
+    spec_rel: str,
+    plan_rel: str,
+    step_info: PlanStepInfo,
+    approved_plan_path: pathlib.Path,
+    approved_review_path: pathlib.Path,
+    allow_paths: Sequence[str],
+    port_8080: int = 8080,
+) -> str:
+    allow_json = json.dumps(list(allow_paths), ensure_ascii=False)
+    return (
+        f"你是 Baton 自动推进框架中的独立审查者。步骤 `{step_info.step_id}` 的方案已审查通过，现在请将其拆分为第二阶段实施的有序原子子目标列表 `subgoals`。\n\n"
+        + _common_hard_boundaries_reviewer(run_id, step_slug_val, port_8080)
+        + "\n"
+        + _common_must_read_block(repo_root, spec_rel, plan_rel, step_info, include_checklist=True)
+        + "\n## 已获批方案与审查结论\n"
+        f"- 获批方案：`{approved_plan_path}`\n"
+        f"- 审查通过记录：`{approved_review_path}`\n"
+        f"- 本步 `allow_paths` 白名单：`{allow_json}`\n\n"
+        "## 拆分规则\n"
+        "1. 每个需要**独立提交并立即推送**的子目标占 `subgoals` 数组中的 1 项（例如先提交参考实现/新用例，再提交 Java 实现，应拆为 2 项；单次原子实现可为 1 项）。\n"
+        "2. 每个子目标的 `prompt_markdown` 必须明确写清：\n"
+        f"   - 该子目标只做什么、改哪些文件、提交说明必须包含步骤号 `{step_info.step_id}`，完成后立即 `git push -u origin step-{step_slug_val}`；\n"
+        "   - **严禁调用 `scripts/req-cli.py`，严禁执行 `./bin/restart.sh` / `start.sh` / `stop.sh`**，严禁触碰 `main` 或未在 `allow_paths` 放行的受保护路径，严禁留存临时 Java 监听进程；\n"
+        f"   - 提交前在步骤工作树执行必要测试及 `{FULL_CASECHECK_STR}`，回报末尾包含 `## 与方案不一致之处` 一节。\n"
+    )
+
+
+def build_implement_subgoal_prompt(
+    *,
+    repo_root: pathlib.Path,
+    step_wt: pathlib.Path,
+    branch_name: str,
+    spec_rel: str,
+    plan_rel: str,
+    step_info: PlanStepInfo,
+    approved_plan_path: pathlib.Path,
+    approved_review_path: pathlib.Path,
+    subgoal_index: int,
+    subgoal_total: int,
+    subgoal_obj: Dict[str, str],
+    allow_paths: Sequence[str],
+    port_8080: int = 8080,
+) -> str:
+    allow_json = json.dumps(list(allow_paths), ensure_ascii=False)
+    return (
+        f"你是 Baton 自动推进框架中的实施者，正在执行步骤 `{step_info.step_id}` 的实施子目标 `{subgoal_index + 1}/{subgoal_total}`（`{subgoal_obj['id']}`：{subgoal_obj['title']}）。\n"
+        f"当前工作目录：`{step_wt}`（分支：`{branch_name}`）。\n\n"
+        "## 第二阶段实施硬性红线（脚本将在你退出后逐项机械校验）\n"
+        f"1. 本轮调用结束时必须在分支 `{branch_name}` 上**恰好新增 1 个提交**（提交说明首行必须包含步骤号 `{step_info.step_id}`），并立即执行 `git push -u origin {branch_name}`；退出时工作区 `git status --porcelain` 必须为空，本地 `HEAD == origin/{branch_name}`，且严禁 `--amend` 或 `--force`。\n"
+        "2. 严禁切换或触碰 `main` 分支，严禁推送 `main`。\n"
+        f"3. 受保护路径白名单：本步 `allow_paths` 为 `{allow_json}`。严禁新增、修改、删除或重命名规范文件、计划文件、`AGENTS.md`、自动推进框架文件（`scripts/auto-pipeline.py`、`scripts/auto_pipeline/**`、`docs/process/**`、`docs/design/auto-pipeline.md`、`.agents/**`）以及未在 `allow_paths` 放行的 `TC-*.json` / `*.jsonl` / `*.tsv` / `docs/tests/tools/**`。\n"
+        f"4. **严禁调用 `scripts/req-cli.py`**；**严禁执行 `./bin/restart.sh`、`start.sh`、`stop.sh`**（只允许 `lsof -nP -iTCP:{port_8080} -sTCP:LISTEN` 只读检查）；严禁向 `{port_8080}` 发写请求或写正式库 `baton`；MySQL 自测只用 `baton_check_` 临时库，用完 `DROP DATABASE` 并用 `SHOW DATABASES LIKE 'baton_check_%'` 确认为空；退出前关闭一切自启的临时测试进程；严禁调用浏览器/MCP 工具；严禁使用递归强制删除命令。\n"
+        f"5. 提交前按要求跑通测试、`./bin/check.sh`（涉及 `web/` 或接口时必跑）与 casecheck 全量核对完整命令：`{FULL_CASECHECK_STR}`，并批判性审查 `git status` 与完整 `git diff`。\n"
+        "6. 回报中的文件名、哈希、进程号、计数必须直接取自当次命令输出，末尾必须包含 `## 与方案不一致之处` 一节（无则写“无”）。\n\n"
+        + _common_must_read_block(repo_root, spec_rel, plan_rel, step_info, include_checklist=False)
+        + f"\n## 获批方案与审查记录\n- `{approved_plan_path}`\n- `{approved_review_path}`\n\n"
+        + f"## 当前原子子目标 `{subgoal_index + 1}/{subgoal_total}` 指令\n\n"
+        + subgoal_obj["prompt_markdown"]
+        + "\n"
+    )
+
+
+def build_verify_impl_prompt(
+    *,
+    repo_root: pathlib.Path,
+    verify_wt: pathlib.Path,
+    run_id: str,
+    step_slug_val: str,
+    spec_rel: str,
+    plan_rel: str,
+    step_info: PlanStepInfo,
+    base_main_sha: str,
+    suite_sha: str,
+    approved_plan_path: pathlib.Path,
+    approved_review_path: pathlib.Path,
+    impl_report_paths: Sequence[pathlib.Path],
+    suite_summary_path: pathlib.Path,
+    verify_round: int,
+    has_new_migrations: bool,
+    allow_paths: Sequence[str],
+    port_8080: int = 8080,
+) -> str:
+    allow_json = json.dumps(list(allow_paths), ensure_ascii=False)
+    reports_list = "\n".join(f"- `{p}`" for p in impl_report_paths)
+    mig_note = (
+        "注意：本步在 `server/src/main/resources/db/migration/` 下新增了 Flyway 迁移文件！"
+        "若判 `PASS`，你必须在 `baton_check_` 临时库实测迁移并填写非空的 `declared_db_delta.table_counts`（列出所有新增或行数发生变化的表及其迁移后精确行数），缺项将被脚本直接判停。\n"
+        if has_new_migrations
+        else "本步未新增 Flyway 迁移文件：若判 `PASS`，`declared_db_delta` 请填 `null`。\n"
+    )
+    return (
+        f"你是 Baton 自动推进框架中的独立审查者（只读角色），正在执行步骤 `{step_info.step_id}` 的第 `{verify_round}` 轮实现独立核验（`VERIFY_IMPL`）。\n"
+        f"当前工作目录：`{verify_wt}`（已分离头检出 `origin/step-{step_slug_val}` 提交 `{suite_sha}`；基线 `origin/main` 为 `{base_main_sha}`）。\n\n"
+        + _common_hard_boundaries_reviewer(run_id, step_slug_val, port_8080)
+        + "\n"
+        + _common_must_read_block(repo_root, spec_rel, plan_rel, step_info, include_checklist=True)
+        + "\n## 本步历史产物与 `VERIFY_SUITE` 全套验证记录\n"
+        f"- 获批方案：`{approved_plan_path}`\n"
+        f"- 方案审查记录：`{approved_review_path}`\n"
+        f"- 调度脚本在 `.worktrees/suite-{step_slug_val}` 刚跑通的全套验证汇总及日志路径：`{suite_summary_path}`\n"
+        f"- 实施/修正回报：\n{reports_list}\n"
+        f"- 本步 `allow_paths` 白名单：`{allow_json}`\n\n"
+        "## 独立核验步骤\n"
+        f"1. 用 `lsof -nP -iTCP:{port_8080} -sTCP:LISTEN` 只读确认 `{port_8080}` 在线。\n"
+        f"2. 运行 `git log --stat {base_main_sha}..HEAD`、`git diff --name-status -M {base_main_sha}..HEAD` 与 `git diff {base_main_sha}..HEAD`，逐提交、逐行审查全部改动。\n"
+        "3. 读取 `VERIFY_SUITE` 的三份日志确认 `./bin/check.sh`、临时库 `@Tag(\"mysql\")` 测试与 casecheck 全量核对真实结果；在此基础上按 `docs/process/review-checklist.md` 全文做深度专项核对（参考实现与 `/tmp` 下独立脚本双算对照、反例测试真能抓错、`lang.*` 纯净性；若本步为 `x.0` 用例设计步，必须逐项执行 `review-checklist.md` 第二章全部 6 条并贴出 `/tmp` 双向规范规则差集脚本与输出）。你可按需自行重跑任何命令。\n"
+        "4. 逐项核对实施者回报中的文件名、哈希、计数与实测一致，且包含“与方案不一致之处”一节。\n\n"
+        "## 结构化输出要求（R9、R12）\n"
+        + mig_note
+        + "- 凡有任何需要修改之处，一律列为 `BLOCKING` 并输出 `verdict=\"REVISE\"`，同时在 `fix_subgoals` 给出下一轮追加新提交的原子修正子目标（严禁要求实施者 `--amend`、调 `req-cli.py` 或跑 `restart.sh`）；严禁“判 `PASS` 但附修改建议”。\n"
+        "- 若需修改规范、既有受保护用例疑似有误、或需用户做产品取舍，输出 `verdict=\"ESCALATE_USER\"`。\n"
+        "- `review_markdown` 末尾必须包含 `## 与提示不一致之处` 一节（无则写“无”）。\n"
+    )
+
+
+def build_suite_failure_fix_subgoal(
+    *,
+    step_id: str,
+    round_num: int,
+    failure_markdown: str,
+) -> List[Dict[str, str]]:
+    return [
+        {
+            "id": f"fix-suite-r{round_num + 1}",
+            "title": f"修复第 {round_num} 轮 VERIFY_SUITE 全套验证失败项",
+            "prompt_markdown": (
+                f"调度脚本在独立工作树 `.worktrees/suite-*` 对你推送的分支运行全套验证（`VERIFY_SUITE`）未通过。\n\n"
+                f"### 失败详情与日志路径\n{failure_markdown}\n\n"
+                f"请阅读上述日志文件，定位并彻底修复缺陷（严禁篡改受保护的用例期望），在步骤工作树本地验证通过后，"
+                f"作为**单个新提交**（提交说明带步骤号 `{step_id}`，严禁 `--amend`）追加并立即 `git push` 到当前步骤分支。"
+            ),
+        }
+    ]

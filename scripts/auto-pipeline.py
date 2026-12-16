@@ -1,0 +1,1556 @@
+#!/usr/bin/env python3
+"""Baton 自动推进框架入口与状态机（仅依赖 Python 3 标准库）。
+
+支持命令：
+  python3 scripts/auto-pipeline.py --selftest
+  python3 scripts/auto-pipeline.py --status
+  python3 scripts/auto-pipeline.py --dry-run-step 3.0
+  caffeinate -i python3 scripts/auto-pipeline.py --run
+  caffeinate -i python3 scripts/auto-pipeline.py --step 2.11
+  caffeinate -i python3 scripts/auto-pipeline.py --resume latest
+"""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+import datetime
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+from typing import Any, Callable, Dict, List, Optional
+
+THIS_FILE = pathlib.Path(__file__).resolve()
+SCRIPTS_DIR = THIS_FILE.parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from auto_pipeline.agy_runner import (
+    AgyCallResult,
+    AgyRunner,
+    validate_structured_semantics,
+)
+from auto_pipeline.config import (
+    CASECHECK_CMD,
+    EXIT_CODE_OK,
+    IMPLEMENTER_MODEL,
+    MAX_IMPL_FIX_ROUNDS,
+    MAX_PLAN_FIX_ROUNDS,
+    REVIEWER_MODEL,
+    TIMEOUT_GEN_PROMPT_SEC,
+    TIMEOUT_IMPL_VERIFY_SEC,
+    TIMEOUT_PLAN_SEC,
+    VALID_PHASES,
+    PipelineConfig,
+    PipelineHaltError,
+    PlanStepInfo,
+    QueueItem,
+    build_subprocess_env,
+    discover_spec_and_plan,
+    extract_plan_step_row,
+    load_pipeline_queue,
+    step_slug,
+)
+from auto_pipeline.guards import (
+    backup_formal_db,
+    capture_db_snapshot,
+    capture_readonly_git_snapshot,
+    derive_latest_flyway_version,
+    ensure_8080_online,
+    git_fetch_origin,
+    has_new_flyway_migrations,
+    http_json_request,
+    inspect_live_java_listeners,
+    parse_casecheck_total_cases,
+    verify_db_snapshot_unchanged,
+    verify_java_listeners_guard,
+    verify_main_anchored,
+    verify_no_temp_check_databases,
+    verify_readonly_git_unchanged,
+    verify_report_has_discrepancy_section,
+    verify_step_commit_and_push,
+)
+from auto_pipeline.merger import (
+    SuiteCommands,
+    create_step_requirement_ticket,
+    run_merge_stage_1,
+    run_merge_stage_2,
+    run_merge_stage_3,
+    run_verify_suite,
+)
+from auto_pipeline.notifier import (
+    PipelineLock,
+    append_non_blocking_observations,
+    atomic_write_json,
+    is_pid_alive_via_ps,
+    load_validated_state,
+    save_validated_state,
+    send_macos_notification,
+    write_halted_markdown,
+)
+from auto_pipeline.prompts import (
+    build_draft_plan_prompt,
+    build_gen_impl_prompt,
+    build_gen_plan_prompt,
+    build_implement_subgoal_prompt,
+    build_review_plan_prompt,
+    build_suite_failure_fix_subgoal,
+    build_verify_impl_prompt,
+)
+from auto_pipeline.worktrees import (
+    prepare_detached_worktree,
+    prepare_step_worktree,
+    remove_worktree_if_exists,
+    safe_remove_tmp_baton_dir,
+)
+
+
+@dataclass
+class PipelineDeps:
+    """运行环境依赖钩子：生产环境使用真实实现，单元测试可注入替身以避免写正式库或重启正式 8080。"""
+
+    ensure_8080_fn: Optional[Callable[[PipelineConfig], int]] = None
+    verify_post_8080_fn: Optional[Callable[[PipelineConfig, int], None]] = None
+    verify_no_temp_db_fn: Optional[Callable[[PipelineConfig, str], None]] = None
+    capture_db_fn: Optional[Callable[[PipelineConfig], Dict[str, Any]]] = None
+    backup_db_fn: Optional[Callable[[PipelineConfig, pathlib.Path], None]] = None
+    create_ticket_fn: Optional[Callable[[PipelineConfig, str, PlanStepInfo], str]] = None
+    merge_stage_2_fn: Optional[Callable[[PipelineConfig, Optional[int], pathlib.Path], int]] = None
+    merge_stage_3_fn: Optional[Callable[..., Dict[str, Any]]] = None
+    suite_cmds: Optional[SuiteCommands] = None
+    suite_skip_live_env_guards: bool = False
+
+
+class PipelineEngine:
+    """自动推进核心状态机（严格按 R1–R17 白名单运转）。"""
+
+    def __init__(self, cfg: PipelineConfig, deps: Optional[PipelineDeps] = None):
+        self.cfg = cfg
+        self.deps = deps or PipelineDeps()
+        self.agy = AgyRunner(cfg)
+
+    # --- 环境钩子委派 ---
+    def _ensure_8080(self) -> int:
+        if self.deps.ensure_8080_fn is not None:
+            return self.deps.ensure_8080_fn(self.cfg)
+        return ensure_8080_online(self.cfg)
+
+    def _verify_post_8080(self, expected_pid: int) -> None:
+        if self.deps.verify_post_8080_fn is not None:
+            self.deps.verify_post_8080_fn(self.cfg, expected_pid)
+            return
+        listeners = inspect_live_java_listeners()
+        verify_java_listeners_guard(listeners, port_8080=self.cfg.port_8080, expected_pid=expected_pid)
+
+    def _verify_no_temp_dbs(self, label: str = "") -> None:
+        if self.deps.verify_no_temp_db_fn is not None:
+            self.deps.verify_no_temp_db_fn(self.cfg, label)
+            return
+        verify_no_temp_check_databases(self.cfg, label=label)
+
+    def _capture_db(self) -> Dict[str, Any]:
+        if self.deps.capture_db_fn is not None:
+            return self.deps.capture_db_fn(self.cfg)
+        return capture_db_snapshot(self.cfg)
+
+    def _backup_db(self, out_path: pathlib.Path) -> None:
+        if self.deps.backup_db_fn is not None:
+            self.deps.backup_db_fn(self.cfg, out_path)
+            return
+        backup_formal_db(self.cfg, out_path)
+
+    def _create_ticket(self, run_id: str, step_info: PlanStepInfo) -> str:
+        if self.deps.create_ticket_fn is not None:
+            return self.deps.create_ticket_fn(self.cfg, run_id, step_info)
+        return create_step_requirement_ticket(self.cfg, run_id=run_id, step_info=step_info)
+
+    def _log(self, run_dir: pathlib.Path, msg: str) -> None:
+        ts = datetime.datetime.now().isoformat(timespec="seconds")
+        line = f"[{ts}] {msg}\n"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        with open(run_dir / "pipeline.log", "a", encoding="utf-8") as f:
+            f.write(line)
+
+    def _append_call_index(self, run_dir: pathlib.Path, record: Dict[str, Any]) -> None:
+        with open(run_dir / "calls.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    def _update_latest_symlink(self, run_dir: pathlib.Path) -> None:
+        latest = self.cfg.runs_root / "latest"
+        tmp_link = self.cfg.runs_root / f".latest.{os.getpid()}.tmp"
+        if tmp_link.exists() or tmp_link.is_symlink():
+            tmp_link.unlink()
+        os.symlink(run_dir.name, tmp_link)
+        os.replace(tmp_link, latest)
+
+    def _init_new_run(self, mode: str, initial_step_id: str, suffix: str = "") -> tuple[pathlib.Path, Dict[str, Any]]:
+        ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        run_id = f"{ts}{suffix}"
+        run_dir = self.cfg.runs_root / run_id
+        idx = 1
+        while run_dir.exists():
+            run_id = f"{ts}-{idx}{suffix}"
+            run_dir = self.cfg.runs_root / run_id
+            idx += 1
+        run_dir.mkdir(parents=True, exist_ok=True)
+        self._update_latest_symlink(run_dir)
+
+        spec_rel, plan_rel = discover_spec_and_plan(self.cfg.repo_root)
+        atomic_write_json(
+            run_dir / "run-config.json",
+            {
+                "run_id": run_id,
+                "mode": mode,
+                "repo_root": str(self.cfg.repo_root),
+                "spec_rel": spec_rel,
+                "plan_rel": plan_rel,
+                "reviewer_model": REVIEWER_MODEL,
+                "implementer_model": IMPLEMENTER_MODEL,
+                "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
+            },
+        )
+        state = {
+            "schema_version": 1,
+            "run_id": run_id,
+            "mode": mode,
+            "status": "RUNNING",
+            "step_id": initial_step_id,
+            "phase": "PREFLIGHT",
+            "plan_fix_round": 0,
+            "impl_fix_round": 0,
+            "subgoal_index": 0,
+            "subgoal_total": 0,
+            "req_code": None,
+            "base_main_sha": None,
+            "prev_branch_anchor_sha": None,
+            "suite_sha": None,
+            "verified_sha": None,
+            "declared_db_delta": None,
+            "completed_steps": [],
+            "halt_category": None,
+            "halt_code": None,
+            "halt_reason": None,
+            "updated_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        }
+        save_validated_state(run_dir / "state.json", state)
+        return run_dir, state
+
+    # --- 顶层入口 ---
+    def start_new(self, *, mode: str, target_step_id: Optional[str] = None) -> int:
+        queue = load_pipeline_queue(self.cfg.queue_path)
+        first_id = target_step_id or queue[0].item_id
+        suffix = f"-dryrun-{step_slug(target_step_id)}" if (mode == "dry-run-step" and target_step_id) else ""
+
+        with PipelineLock(self.cfg.runs_root, f"starting-{mode}") as lock:
+            run_dir, state = self._init_new_run(mode, first_id, suffix=suffix)
+            if lock.taken_over_stale_pid is not None:
+                self._log(run_dir, f"检测到已退出的残留锁进程 PID={lock.taken_over_stale_pid}，已按 R11 记录并接管")
+            return self._drive(run_dir, state, queue, target_step_id=target_step_id)
+
+    def resume(self, run_target: str) -> int:
+        if run_target == "latest":
+            latest = self.cfg.runs_root / "latest"
+            if not latest.exists():
+                raise PipelineHaltError(7, "LATEST_RUN_MISSING", f"未找到 latest 运行目录软链: {latest}")
+            run_dir = latest.resolve()
+        else:
+            run_dir = pathlib.Path(run_target).expanduser().resolve()
+
+        with PipelineLock(self.cfg.runs_root, f"resume-{run_dir.name}") as lock:
+            state = load_validated_state(run_dir / "state.json")
+            if lock.taken_over_stale_pid is not None:
+                self._log(run_dir, f"续跑时接管残留锁进程 PID={lock.taken_over_stale_pid}")
+
+            if state["status"] in ("COMPLETED", "DRY_RUN_DONE"):
+                self._log(run_dir, f"运行已处于终态 {state['status']}，无需续跑")
+                return EXIT_CODE_OK
+
+            queue = load_pipeline_queue(self.cfg.queue_path)
+            try:
+                self._verify_and_prepare_resume_anchors(run_dir, state, queue)
+            except PipelineHaltError as err:
+                return self._halt(run_dir, state, err)
+
+            state["status"] = "RUNNING"
+            state["halt_category"] = None
+            state["halt_code"] = None
+            state["halt_reason"] = None
+            save_validated_state(run_dir / "state.json", state)
+            target_step = state["step_id"] if state["mode"] in ("step", "dry-run-step") else None
+            return self._drive(run_dir, state, queue, target_step_id=target_step)
+
+    def _verify_and_prepare_resume_anchors(
+        self,
+        run_dir: pathlib.Path,
+        state: Dict[str, Any],
+        queue: List[QueueItem],
+    ) -> None:
+        """R11、R14、R17：断点续跑前的白名单现场核对；现场与锚点不一致一律拒绝续跑。"""
+        phase = state["phase"]
+        if phase not in VALID_PHASES:
+            raise PipelineHaltError(7, "RESUME_UNKNOWN_PHASE", f"未知阶段: {phase!r}")
+
+        self._verify_no_temp_dbs(label="续跑前检查")
+        git_fetch_origin(self.cfg.repo_root, retry_delay_sec=self.cfg.retry_git_delay_sec)
+
+        sym = subprocess.run(
+            ["git", "-C", str(self.cfg.repo_root), "symbolic-ref", "--short", "HEAD"],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        st_main = subprocess.run(
+            ["git", "-C", str(self.cfg.repo_root), "status", "--porcelain"],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        if sym.returncode != 0 or sym.stdout.strip() != "main" or st_main.stdout.strip() != "":
+            raise PipelineHaltError(7, "RESUME_MAIN_DIRTY", "主工作区不在干净的 main 分支上，拒绝续跑")
+
+        loc_main = subprocess.check_output(["git", "-C", str(self.cfg.repo_root), "rev-parse", "main"], text=True).strip()
+        rem_main = subprocess.check_output(["git", "-C", str(self.cfg.repo_root), "rev-parse", "origin/main"], text=True).strip()
+        if loc_main != rem_main:
+            raise PipelineHaltError(7, "RESUME_MAIN_NOT_SYNCED", f"本地 main ({loc_main}) != origin/main ({rem_main})，拒绝续跑")
+
+        q_map = {it.item_id: it for it in queue}
+        cur_id = state["step_id"]
+        if cur_id not in q_map:
+            raise PipelineHaltError(7, "RESUME_STEP_NOT_IN_QUEUE", f"状态文件中的步骤 {cur_id!r} 不在当前队列中")
+        cur_item = q_map[cur_id]
+
+        # 门禁项恢复
+        if cur_item.kind in ("USER_DECISION_GATE", "MILESTONE_GATE"):
+            state["base_main_sha"] = rem_main
+            state["prev_branch_anchor_sha"] = rem_main
+            return
+
+        slug = step_slug(cur_id)
+        step_wt = self.cfg.worktrees_dir / f"step-{slug}"
+        pre_impl_phases = {"PREFLIGHT", "GEN_PLAN_PROMPT", "DRAFT_PLAN", "REVIEW_PLAN", "GEN_IMPL_PROMPT"}
+        base_sha = state.get("base_main_sha")
+        prev_anchor = state.get("prev_branch_anchor_sha")
+
+        if phase in pre_impl_phases and (base_sha is None or prev_anchor == base_sha):
+            # 尚无任何步骤提交：检查步骤工作树若存在必须干净且无提交；若 main 因用户写入决定前进了则同步新基线
+            if step_wt.exists():
+                wt_st = subprocess.check_output(["git", "-C", str(step_wt), "status", "--porcelain"], text=True).strip()
+                wt_head = subprocess.check_output(["git", "-C", str(step_wt), "rev-parse", "HEAD"], text=True).strip()
+                if wt_st != "" or (base_sha and wt_head != base_sha):
+                    raise PipelineHaltError(
+                        7,
+                        "RESUME_PRE_IMPL_WORKTREE_DIRTY",
+                        f"实施前阶段但步骤工作树已被改动 (status={wt_st!r}, head={wt_head})，拒绝续跑",
+                    )
+                if base_sha and rem_main != base_sha:
+                    remove_worktree_if_exists(self.cfg.repo_root, step_wt, force=True)
+                    subprocess.run(["git", "-C", str(self.cfg.repo_root), "branch", "-D", f"step-{slug}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if base_sha and rem_main != base_sha:
+                self._log(run_dir, f"实施前阶段检测到 main 更新 ({base_sha[:7]} -> {rem_main[:7]})，更新基线继续")
+                state["base_main_sha"] = rem_main
+                state["prev_branch_anchor_sha"] = rem_main
+                if state.get("halt_category") in (1, 2) and phase == "REVIEW_PLAN":
+                    state["phase"] = "DRAFT_PLAN"
+            return
+
+        # 实施及合入阶段：严格核对现场锚点
+        if phase in ("IMPLEMENT", "VERIFY_SUITE", "VERIFY_IMPL", "FIX_LOOP", "MERGE_STAGE_1"):
+            if rem_main != base_sha:
+                raise PipelineHaltError(
+                    4,
+                    "RESUME_MAIN_ADVANCED_DURING_STEP",
+                    f"步骤已有提交期间 origin/main 前进了 ({base_sha} -> {rem_main})，按 R14 拒绝自动续跑，交交互会话重建分支",
+                )
+            if not step_wt.exists():
+                raise PipelineHaltError(7, "RESUME_STEP_WORKTREE_MISSING", f"找不到步骤工作树 {step_wt}，拒绝续跑")
+            wt_st = subprocess.check_output(["git", "-C", str(step_wt), "status", "--porcelain"], text=True).strip()
+            if wt_st != "":
+                raise PipelineHaltError(7, "RESUME_STEP_WORKTREE_DIRTY", f"步骤工作树有未提交脏文件: {wt_st}，拒绝续跑")
+            wt_head = subprocess.check_output(["git", "-C", str(step_wt), "rev-parse", "HEAD"], text=True).strip()
+            rem_br = subprocess.run(
+                ["git", "-C", str(self.cfg.repo_root), "rev-parse", f"refs/remotes/origin/step-{slug}"],
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+            rem_br_sha = rem_br.stdout.strip() if rem_br.returncode == 0 else None
+            # 首轮子目标尚未产出提交时远端分支可能还不存在，此时 wt_head 必须等于 base_sha == prev_anchor
+            if prev_anchor == base_sha and rem_br_sha is None:
+                if wt_head != base_sha:
+                    raise PipelineHaltError(7, "RESUME_ANCHOR_MISMATCH", f"存在未推送本地提交 ({wt_head} != {base_sha})，拒绝续跑")
+            else:
+                if wt_head != prev_anchor or rem_br_sha != prev_anchor:
+                    raise PipelineHaltError(
+                        7,
+                        "RESUME_ANCHOR_MISMATCH",
+                        f"步骤分支头与 state.json 锚点不一致: local={wt_head}, remote={rem_br_sha}, anchor={prev_anchor}",
+                    )
+            return
+
+        if phase in ("MERGE_STAGE_2", "MERGE_STAGE_3"):
+            verified = state.get("verified_sha")
+            if not verified or rem_main != verified:
+                raise PipelineHaltError(
+                    7,
+                    "RESUME_MERGE_ANCHOR_MISMATCH",
+                    f"合入后阶段 {phase} 但 origin/main ({rem_main}) != verified_sha ({verified})，拒绝续跑",
+                )
+            return
+
+        if phase == "NEXT_STEP":
+            return
+
+        raise PipelineHaltError(7, "RESUME_PHASE_UNHANDLED", f"白名单拒绝在此状态续跑: {phase!r}")
+
+    def _halt(self, run_dir: pathlib.Path, state: Dict[str, Any], err: PipelineHaltError) -> int:
+        state["status"] = "HALTED_FOR_USER"
+        state["halt_category"] = err.category
+        state["halt_code"] = err.code
+        state["halt_reason"] = err.detail
+        save_validated_state(run_dir / "state.json", state)
+        write_halted_markdown(run_dir, state, err)
+        self._log(run_dir, f"HALT [cat={err.category} code={err.code} exit={err.exit_code}]: {err.detail}")
+        send_macos_notification(
+            f"步骤 {state.get('step_id')}: {err.detail}",
+            title="Baton 自动推进已停下",
+            subtitle=f"第 {err.category} 类 · {err.code}",
+            enabled=self.cfg.enable_osascript,
+        )
+        return err.exit_code
+
+    def _drive(
+        self,
+        run_dir: pathlib.Path,
+        state: Dict[str, Any],
+        queue: List[QueueItem],
+        *,
+        target_step_id: Optional[str],
+    ) -> int:
+        try:
+            if state["mode"] == "dry-run-step":
+                if not target_step_id:
+                    raise PipelineHaltError(7, "DRY_RUN_MISSING_STEP", "--dry-run-step 缺少步骤号")
+                q_item = self._find_step_item(queue, target_step_id, check_open_decision_gate=False)
+                self._run_dry_run_step(run_dir, state, q_item)
+                return EXIT_CODE_OK
+
+            if state["mode"] == "step":
+                if not target_step_id:
+                    raise PipelineHaltError(7, "STEP_MODE_MISSING_ID", "--step 缺少步骤号")
+                q_item = self._find_step_item(queue, target_step_id, check_open_decision_gate=True)
+                self._run_full_plan_step(run_dir, state, q_item)
+                state["status"] = "COMPLETED"
+                state["phase"] = "COMPLETED"
+                save_validated_state(run_dir / "state.json", state)
+                self._log(run_dir, f"单步模式步骤 {target_step_id} 已完成并合入")
+                return EXIT_CODE_OK
+
+            # --run 模式：按队列顺序推进
+            completed = set(state.get("completed_steps", []))
+            started = False
+            for item in queue:
+                if item.item_id in completed and not (not started and item.item_id == state["step_id"] and state["phase"] != "COMPLETED"):
+                    continue
+                if not started:
+                    if state["step_id"] and item.item_id != state["step_id"] and state["step_id"] not in completed:
+                        # 定位到当前断点所在的队列项
+                        continue
+                    started = True
+
+                state["step_id"] = item.item_id
+                if item.kind in ("USER_DECISION_GATE", "MILESTONE_GATE"):
+                    if item.status == "RESOLVED":
+                        if item.item_id not in state["completed_steps"]:
+                            state["completed_steps"].append(item.item_id)
+                        state["phase"] = "PREFLIGHT"
+                        save_validated_state(run_dir / "state.json", state)
+                        self._log(run_dir, f"门禁 {item.item_id} ({item.kind}) 已为 RESOLVED，放行继续")
+                        continue
+                    if item.status == "OPEN":
+                        raise PipelineHaltError(
+                            6,
+                            "QUEUE_GATE_OPEN",
+                            f"到达队列门禁 {item.item_id} ({item.kind}: {item.title})，状态为 OPEN，停下等待用户把关",
+                        )
+                    raise PipelineHaltError(7, "UNKNOWN_GATE_STATUS", f"未知门禁状态: {item.status!r}")
+
+                if item.kind != "PLAN_STEP":
+                    raise PipelineHaltError(7, "UNKNOWN_QUEUE_KIND", f"未知队列类型: {item.kind!r}")
+
+                self._run_full_plan_step(run_dir, state, item)
+                if item.item_id not in state["completed_steps"]:
+                    state["completed_steps"].append(item.item_id)
+                # 重置为下一步初始状态
+                state["phase"] = "PREFLIGHT"
+                state["plan_fix_round"] = 0
+                state["impl_fix_round"] = 0
+                state["subgoal_index"] = 0
+                state["subgoal_total"] = 0
+                state["req_code"] = None
+                state["base_main_sha"] = None
+                state["prev_branch_anchor_sha"] = None
+                state["suite_sha"] = None
+                state["verified_sha"] = None
+                state["declared_db_delta"] = None
+                save_validated_state(run_dir / "state.json", state)
+
+            state["status"] = "COMPLETED"
+            state["phase"] = "COMPLETED"
+            save_validated_state(run_dir / "state.json", state)
+            send_macos_notification(
+                "当前队列全部步骤已完成",
+                title="Baton 自动推进完成",
+                subtitle=run_dir.name,
+                enabled=self.cfg.enable_osascript,
+            )
+            return EXIT_CODE_OK
+        except PipelineHaltError as err:
+            return self._halt(run_dir, state, err)
+
+    def _find_step_item(
+        self,
+        queue: List[QueueItem],
+        step_id: str,
+        *,
+        check_open_decision_gate: bool,
+    ) -> QueueItem:
+        for it in queue:
+            if check_open_decision_gate and it.kind == "USER_DECISION_GATE" and it.status == "OPEN":
+                raise PipelineHaltError(
+                    6,
+                    "QUEUE_GATE_OPEN",
+                    f"前置用户决定门禁 {it.item_id} 仍为 OPEN，拒绝跳过门禁正式运行步骤 {step_id}",
+                )
+            if it.item_id == step_id:
+                if it.kind != "PLAN_STEP":
+                    raise PipelineHaltError(7, "TARGET_NOT_PLAN_STEP", f"{step_id} 不是 PLAN_STEP（实际为 {it.kind}）")
+                return it
+        raise PipelineHaltError(7, "STEP_NOT_FOUND_IN_QUEUE", f"队列中未找到步骤 {step_id!r}")
+
+    # --- 只读试运行 (--dry-run-step) ---
+    def _run_dry_run_step(self, run_dir: pathlib.Path, state: Dict[str, Any], item: QueueItem) -> None:
+        slug = step_slug(item.item_id)
+        step_dir = run_dir / "steps" / slug
+        step_dir.mkdir(parents=True, exist_ok=True)
+
+        spec_rel, plan_rel = discover_spec_and_plan(self.cfg.repo_root)
+        step_info = extract_plan_step_row(self.cfg.repo_root / plan_rel, item.item_id)
+
+        pid_8080 = self._ensure_8080()
+        self._verify_no_temp_dbs(label="试运行开始前")
+        git_fetch_origin(self.cfg.repo_root, retry_delay_sec=self.cfg.retry_git_delay_sec)
+        base_sha = subprocess.check_output(["git", "-C", str(self.cfg.repo_root), "rev-parse", "origin/main"], text=True).strip()
+        verify_main_anchored(self.cfg.repo_root, base_sha, do_fetch=False)
+
+        init_db = self._capture_db()
+        review_wt = prepare_detached_worktree(self.cfg.repo_root, "review-ro", base_sha)
+        dry_wt = prepare_detached_worktree(self.cfg.repo_root, "dryrun-ro", base_sha)
+        init_git = capture_readonly_git_snapshot(self.cfg.repo_root, [review_wt, dry_wt], retry_delay_sec=self.cfg.retry_git_delay_sec)
+
+        state["base_main_sha"] = base_sha
+        state["prev_branch_anchor_sha"] = base_sha
+        atomic_write_json(
+            step_dir / "00-preflight.json",
+            {
+                "mode": "dry-run-step",
+                "step_id": item.item_id,
+                "base_main_sha": base_sha,
+                "pid_8080": pid_8080,
+                "spec_rel": spec_rel,
+                "plan_rel": plan_rel,
+                "plan_row": step_info.raw_row,
+            },
+        )
+
+        try:
+            # 1. GEN_PLAN_PROMPT
+            state["phase"] = "GEN_PLAN_PROMPT"
+            save_validated_state(run_dir / "state.json", state)
+            p1_text = build_gen_plan_prompt(
+                repo_root=self.cfg.repo_root,
+                run_id=state["run_id"],
+                step_slug_val=slug,
+                spec_rel=spec_rel,
+                plan_rel=plan_rel,
+                step_info=step_info,
+                allow_paths=item.allow_paths,
+                dry_run=True,
+                port_8080=self.cfg.port_8080,
+            )
+            r1 = self._call_readonly_role(
+                run_dir=run_dir,
+                prompt_text=p1_text,
+                model=REVIEWER_MODEL,
+                cwd=review_wt,
+                worktrees_to_guard=[review_wt, dry_wt],
+                artifact_prefix=step_dir / "01-gen-plan-prompt",
+                timeout_sec=TIMEOUT_GEN_PROMPT_SEC,
+                schema_name="gen_plan_prompt.schema.json",
+                phase_label="GEN_PLAN_PROMPT",
+            )
+            so1 = r1.structured_output or {}
+            validate_structured_semantics(so1, "GEN_PLAN_PROMPT")
+            self._check_escalation_flags(so1, "GEN_PLAN_PROMPT")
+            plan_prompt_path = step_dir / "01-plan-prompt.md"
+            plan_prompt_path.write_text(so1["plan_prompt_markdown"], encoding="utf-8")
+
+            # 2. DRAFT_PLAN
+            state["phase"] = "DRAFT_PLAN"
+            save_validated_state(run_dir / "state.json", state)
+            p2_text = build_draft_plan_prompt(
+                repo_root=self.cfg.repo_root,
+                worktree_dir=dry_wt,
+                spec_rel=spec_rel,
+                plan_rel=plan_rel,
+                step_info=step_info,
+                plan_prompt_md=so1["plan_prompt_markdown"],
+                plan_round=1,
+                prev_review_md=None,
+                allow_paths=item.allow_paths,
+                dry_run=True,
+                port_8080=self.cfg.port_8080,
+            )
+            r2 = self._call_readonly_role(
+                run_dir=run_dir,
+                prompt_text=p2_text,
+                model=IMPLEMENTER_MODEL,
+                cwd=dry_wt,
+                worktrees_to_guard=[review_wt, dry_wt],
+                artifact_prefix=step_dir / "02-draft-plan-r1",
+                timeout_sec=TIMEOUT_PLAN_SEC,
+                schema_name=None,
+                phase_label="DRAFT_PLAN",
+            )
+            verify_report_has_discrepancy_section(r2.response, label="DRAFT_PLAN")
+            draft_plan_path = step_dir / "02-plan-r1.md"
+            draft_plan_path.write_text(r2.response, encoding="utf-8")
+
+            # 3. REVIEW_PLAN（试运行到此截断）
+            state["phase"] = "REVIEW_PLAN"
+            save_validated_state(run_dir / "state.json", state)
+            p3_text = build_review_plan_prompt(
+                repo_root=self.cfg.repo_root,
+                run_id=state["run_id"],
+                step_slug_val=slug,
+                spec_rel=spec_rel,
+                plan_rel=plan_rel,
+                step_info=step_info,
+                plan_prompt_path=plan_prompt_path,
+                draft_plan_path=draft_plan_path,
+                plan_round=1,
+                allow_paths=item.allow_paths,
+                port_8080=self.cfg.port_8080,
+            )
+            r3 = self._call_readonly_role(
+                run_dir=run_dir,
+                prompt_text=p3_text,
+                model=REVIEWER_MODEL,
+                cwd=review_wt,
+                worktrees_to_guard=[review_wt, dry_wt],
+                artifact_prefix=step_dir / "03-review-plan-r1",
+                timeout_sec=TIMEOUT_PLAN_SEC,
+                schema_name="review_plan.schema.json",
+                phase_label="REVIEW_PLAN",
+            )
+            so3 = r3.structured_output or {}
+            validate_structured_semantics(so3, "REVIEW_PLAN")
+            verify_report_has_discrepancy_section(so3["review_markdown"], label="REVIEW_PLAN")
+            (step_dir / "03-review-plan-r1.md").write_text(so3["review_markdown"], encoding="utf-8")
+            append_non_blocking_observations(
+                run_dir,
+                step_id=item.item_id,
+                phase="REVIEW_PLAN",
+                round_num=1,
+                findings=so3["findings"],
+            )
+
+            # 试运行最终零副作用断言
+            verify_readonly_git_unchanged(
+                init_git,
+                capture_readonly_git_snapshot(self.cfg.repo_root, [review_wt, dry_wt], retry_delay_sec=self.cfg.retry_git_delay_sec),
+                label="试运行结束",
+            )
+            verify_db_snapshot_unchanged(init_db, self._capture_db(), label="试运行结束（含 requirement 表）")
+        finally:
+            remove_worktree_if_exists(self.cfg.repo_root, review_wt, force=True)
+            remove_worktree_if_exists(self.cfg.repo_root, dry_wt, force=True)
+
+        state["phase"] = "DRY_RUN_DONE"
+        state["status"] = "DRY_RUN_DONE"
+        save_validated_state(run_dir / "state.json", state)
+        self._log(run_dir, f"试运行步骤 {item.item_id} 已正常结束于 REVIEW_PLAN")
+
+    # --- 正式单步骤完整状态机 ---
+    def _run_full_plan_step(self, run_dir: pathlib.Path, state: Dict[str, Any], item: QueueItem) -> None:
+        slug = step_slug(item.item_id)
+        step_dir = run_dir / "steps" / slug
+        step_dir.mkdir(parents=True, exist_ok=True)
+        state_path = run_dir / "state.json"
+
+        spec_rel, plan_rel = discover_spec_and_plan(self.cfg.repo_root)
+        step_info = extract_plan_step_row(self.cfg.repo_root / plan_rel, item.item_id)
+
+        # 0. PREFLIGHT
+        if state["phase"] == "PREFLIGHT":
+            pid_8080 = self._ensure_8080()
+            self._verify_no_temp_dbs(label="PREFLIGHT")
+            git_fetch_origin(self.cfg.repo_root, retry_delay_sec=self.cfg.retry_git_delay_sec)
+            base_sha = subprocess.check_output(
+                ["git", "-C", str(self.cfg.repo_root), "rev-parse", "origin/main"],
+                text=True,
+            ).strip()
+            verify_main_anchored(self.cfg.repo_root, base_sha, do_fetch=False)
+
+            # R4：mysqldump 只读备份正式库
+            self._backup_db(step_dir / "00-prod-backup.sql")
+            # R1：脚本自动建需求单（若断点已有 req_code 则不重复建单）
+            if not state.get("req_code"):
+                state["req_code"] = self._create_ticket(state["run_id"], step_info)
+            db_snap = self._capture_db()
+
+            prepare_detached_worktree(self.cfg.repo_root, "review-ro", base_sha)
+            prepare_step_worktree(self.cfg.repo_root, item.item_id, base_sha)
+
+            state["base_main_sha"] = base_sha
+            state["prev_branch_anchor_sha"] = base_sha
+            atomic_write_json(
+                step_dir / "00-preflight.json",
+                {
+                    "step_id": item.item_id,
+                    "req_code": state["req_code"],
+                    "base_main_sha": base_sha,
+                    "pid_8080": pid_8080,
+                    "spec_rel": spec_rel,
+                    "plan_rel": plan_rel,
+                    "plan_row": step_info.raw_row,
+                    "spec_section": step_info.spec_section,
+                    "case_groups": list(step_info.case_groups),
+                    "db_snapshot": db_snap,
+                },
+            )
+            state["phase"] = "GEN_PLAN_PROMPT"
+            save_validated_state(state_path, state)
+
+        base_sha = state["base_main_sha"]
+        review_wt = self.cfg.worktrees_dir / "review-ro"
+        step_wt = self.cfg.worktrees_dir / f"step-{slug}"
+        branch_name = f"step-{slug}"
+
+        # 1. GEN_PLAN_PROMPT
+        if state["phase"] == "GEN_PLAN_PROMPT":
+            review_wt = prepare_detached_worktree(self.cfg.repo_root, "review-ro", base_sha)
+            p1_text = build_gen_plan_prompt(
+                repo_root=self.cfg.repo_root,
+                run_id=state["run_id"],
+                step_slug_val=slug,
+                spec_rel=spec_rel,
+                plan_rel=plan_rel,
+                step_info=step_info,
+                allow_paths=item.allow_paths,
+                dry_run=False,
+                port_8080=self.cfg.port_8080,
+            )
+            r1 = self._call_readonly_role(
+                run_dir=run_dir,
+                prompt_text=p1_text,
+                model=REVIEWER_MODEL,
+                cwd=review_wt,
+                worktrees_to_guard=[review_wt, step_wt],
+                artifact_prefix=step_dir / "01-gen-plan-prompt",
+                timeout_sec=TIMEOUT_GEN_PROMPT_SEC,
+                schema_name="gen_plan_prompt.schema.json",
+                phase_label="GEN_PLAN_PROMPT",
+            )
+            so1 = r1.structured_output or {}
+            validate_structured_semantics(so1, "GEN_PLAN_PROMPT")
+            self._check_escalation_flags(so1, "GEN_PLAN_PROMPT")
+            (step_dir / "01-plan-prompt.md").write_text(so1["plan_prompt_markdown"], encoding="utf-8")
+            state["phase"] = "DRAFT_PLAN"
+            save_validated_state(state_path, state)
+
+        # 2 & 3. DRAFT_PLAN <-> REVIEW_PLAN 循环
+        while state["phase"] in ("DRAFT_PLAN", "REVIEW_PLAN"):
+            p_round = state["plan_fix_round"] + 1
+            plan_prompt_path = step_dir / "01-plan-prompt.md"
+            draft_plan_path = step_dir / f"02-plan-r{p_round}.md"
+
+            if state["phase"] == "DRAFT_PLAN":
+                step_wt, _ = prepare_step_worktree(self.cfg.repo_root, item.item_id, base_sha, allow_existing_clean=True)
+                prev_rev = (
+                    (step_dir / f"03-review-plan-r{p_round - 1}.md").read_text(encoding="utf-8")
+                    if p_round > 1
+                    else None
+                )
+                p2_text = build_draft_plan_prompt(
+                    repo_root=self.cfg.repo_root,
+                    worktree_dir=step_wt,
+                    spec_rel=spec_rel,
+                    plan_rel=plan_rel,
+                    step_info=step_info,
+                    plan_prompt_md=plan_prompt_path.read_text(encoding="utf-8"),
+                    plan_round=p_round,
+                    prev_review_md=prev_rev,
+                    allow_paths=item.allow_paths,
+                    dry_run=False,
+                    port_8080=self.cfg.port_8080,
+                )
+                r2 = self._call_readonly_role(
+                    run_dir=run_dir,
+                    prompt_text=p2_text,
+                    model=IMPLEMENTER_MODEL,
+                    cwd=step_wt,
+                    worktrees_to_guard=[review_wt, step_wt],
+                    artifact_prefix=step_dir / f"02-draft-plan-r{p_round}",
+                    timeout_sec=TIMEOUT_PLAN_SEC,
+                    schema_name=None,
+                    phase_label=f"DRAFT_PLAN(r{p_round})",
+                )
+                verify_main_anchored(self.cfg.repo_root, base_sha, do_fetch=True, retry_delay_sec=self.cfg.retry_git_delay_sec)
+                verify_report_has_discrepancy_section(r2.response, label=f"DRAFT_PLAN(r{p_round})")
+                draft_plan_path.write_text(r2.response, encoding="utf-8")
+                state["phase"] = "REVIEW_PLAN"
+                save_validated_state(state_path, state)
+
+            if state["phase"] == "REVIEW_PLAN":
+                review_wt = prepare_detached_worktree(self.cfg.repo_root, "review-ro", base_sha)
+                p3_text = build_review_plan_prompt(
+                    repo_root=self.cfg.repo_root,
+                    run_id=state["run_id"],
+                    step_slug_val=slug,
+                    spec_rel=spec_rel,
+                    plan_rel=plan_rel,
+                    step_info=step_info,
+                    plan_prompt_path=plan_prompt_path,
+                    draft_plan_path=draft_plan_path,
+                    plan_round=p_round,
+                    allow_paths=item.allow_paths,
+                    port_8080=self.cfg.port_8080,
+                )
+                r3 = self._call_readonly_role(
+                    run_dir=run_dir,
+                    prompt_text=p3_text,
+                    model=REVIEWER_MODEL,
+                    cwd=review_wt,
+                    worktrees_to_guard=[review_wt, step_wt],
+                    artifact_prefix=step_dir / f"03-review-plan-r{p_round}",
+                    timeout_sec=TIMEOUT_PLAN_SEC,
+                    schema_name="review_plan.schema.json",
+                    phase_label=f"REVIEW_PLAN(r{p_round})",
+                )
+                so3 = r3.structured_output or {}
+                validate_structured_semantics(so3, "REVIEW_PLAN")
+                verify_report_has_discrepancy_section(so3["review_markdown"], label=f"REVIEW_PLAN(r{p_round})")
+                (step_dir / f"03-review-plan-r{p_round}.md").write_text(so3["review_markdown"], encoding="utf-8")
+                append_non_blocking_observations(
+                    run_dir,
+                    step_id=item.item_id,
+                    phase="REVIEW_PLAN",
+                    round_num=p_round,
+                    findings=so3["findings"],
+                )
+                self._check_escalation_flags(so3, f"REVIEW_PLAN(r{p_round})")
+
+                if so3["verdict"] == "PASS":
+                    state["phase"] = "GEN_IMPL_PROMPT"
+                    save_validated_state(state_path, state)
+                elif so3["verdict"] == "REVISE":
+                    if state["plan_fix_round"] >= MAX_PLAN_FIX_ROUNDS:
+                        raise PipelineHaltError(
+                            3,
+                            "PLAN_FIX_ROUNDS_EXCEEDED",
+                            f"步骤 {item.item_id} 方案已修订 {MAX_PLAN_FIX_ROUNDS} 轮仍未通过审查",
+                        )
+                    state["plan_fix_round"] += 1
+                    state["phase"] = "DRAFT_PLAN"
+                    save_validated_state(state_path, state)
+                else:
+                    raise PipelineHaltError(7, "UNHANDLED_REVIEW_VERDICT", f"未知结论: {so3['verdict']!r}")
+
+        approved_plan_round = state["plan_fix_round"] + 1
+        approved_plan_path = step_dir / f"02-plan-r{approved_plan_round}.md"
+        approved_review_path = step_dir / f"03-review-plan-r{approved_plan_round}.md"
+
+        # 4. GEN_IMPL_PROMPT
+        if state["phase"] == "GEN_IMPL_PROMPT":
+            review_wt = prepare_detached_worktree(self.cfg.repo_root, "review-ro", base_sha)
+            p4_text = build_gen_impl_prompt(
+                repo_root=self.cfg.repo_root,
+                run_id=state["run_id"],
+                step_slug_val=slug,
+                spec_rel=spec_rel,
+                plan_rel=plan_rel,
+                step_info=step_info,
+                approved_plan_path=approved_plan_path,
+                approved_review_path=approved_review_path,
+                allow_paths=item.allow_paths,
+                port_8080=self.cfg.port_8080,
+            )
+            r4 = self._call_readonly_role(
+                run_dir=run_dir,
+                prompt_text=p4_text,
+                model=REVIEWER_MODEL,
+                cwd=review_wt,
+                worktrees_to_guard=[review_wt, step_wt],
+                artifact_prefix=step_dir / "04-gen-impl-prompt",
+                timeout_sec=TIMEOUT_GEN_PROMPT_SEC,
+                schema_name="gen_impl_prompt.schema.json",
+                phase_label="GEN_IMPL_PROMPT",
+            )
+            so4 = r4.structured_output or {}
+            validate_structured_semantics(so4, "GEN_IMPL_PROMPT")
+            self._check_escalation_flags(so4, "GEN_IMPL_PROMPT")
+            subgoals = so4["subgoals"]
+            atomic_write_json(step_dir / "04-impl-subgoals.json", {"subgoals": subgoals})
+            for idx, sg in enumerate(subgoals, 1):
+                (step_dir / f"04-impl-subgoal-{idx}.md").write_text(sg["prompt_markdown"], encoding="utf-8")
+            remove_worktree_if_exists(self.cfg.repo_root, review_wt, force=True)
+
+            state["subgoal_index"] = 0
+            state["subgoal_total"] = len(subgoals)
+            state["phase"] = "IMPLEMENT"
+            save_validated_state(state_path, state)
+
+        # 5. IMPLEMENT（逐原子子目标提交推送与四项核对）
+        if state["phase"] == "IMPLEMENT":
+            subgoals_data = json.loads((step_dir / "04-impl-subgoals.json").read_text(encoding="utf-8"))["subgoals"]
+            step_wt, branch_name = prepare_step_worktree(self.cfg.repo_root, item.item_id, base_sha, allow_existing_clean=True)
+            total_sg = len(subgoals_data)
+            state["subgoal_total"] = total_sg
+            while state["subgoal_index"] < total_sg:
+                s_idx = state["subgoal_index"]
+                sg_obj = subgoals_data[s_idx]
+                p5_text = build_implement_subgoal_prompt(
+                    repo_root=self.cfg.repo_root,
+                    step_wt=step_wt,
+                    branch_name=branch_name,
+                    spec_rel=spec_rel,
+                    plan_rel=plan_rel,
+                    step_info=step_info,
+                    approved_plan_path=approved_plan_path,
+                    approved_review_path=approved_review_path,
+                    subgoal_index=s_idx,
+                    subgoal_total=total_sg,
+                    subgoal_obj=sg_obj,
+                    allow_paths=item.allow_paths,
+                    port_8080=self.cfg.port_8080,
+                )
+                new_anchor = self._call_write_subgoal(
+                    run_dir=run_dir,
+                    step_id=item.item_id,
+                    step_wt=step_wt,
+                    branch_name=branch_name,
+                    base_main_sha=base_sha,
+                    prev_anchor_sha=state["prev_branch_anchor_sha"],
+                    allow_paths=item.allow_paths,
+                    prompt_text=p5_text,
+                    artifact_prefix=step_dir / f"05-impl-s{s_idx + 1}",
+                    phase_label=f"IMPLEMENT({s_idx + 1}/{total_sg})",
+                )
+                state["prev_branch_anchor_sha"] = new_anchor
+                state["subgoal_index"] = s_idx + 1
+                save_validated_state(state_path, state)
+
+            state["phase"] = "VERIFY_SUITE"
+            save_validated_state(state_path, state)
+
+        # 5b / 6 / 7. VERIFY_SUITE -> VERIFY_IMPL -> FIX_LOOP 闭环
+        while state["phase"] in ("VERIFY_SUITE", "VERIFY_IMPL", "FIX_LOOP"):
+            v_round = state["impl_fix_round"]
+
+            if state["phase"] == "VERIFY_SUITE":
+                verify_main_anchored(self.cfg.repo_root, base_sha, do_fetch=True, retry_delay_sec=self.cfg.retry_git_delay_sec)
+                suite_out = run_verify_suite(
+                    self.cfg,
+                    step_id=item.item_id,
+                    step_dir=step_dir,
+                    round_num=v_round,
+                    suite_cmds=self.deps.suite_cmds,
+                    skip_live_env_guards=self.deps.suite_skip_live_env_guards,
+                )
+                self._append_call_index(
+                    run_dir,
+                    {
+                        "phase": "VERIFY_SUITE",
+                        "step_id": item.item_id,
+                        "round": v_round,
+                        "suite_sha": suite_out.suite_sha,
+                        "passed": suite_out.passed,
+                        "summary": str(suite_out.summary_path),
+                    },
+                )
+                if suite_out.passed:
+                    state["suite_sha"] = suite_out.suite_sha
+                    state["phase"] = "VERIFY_IMPL"
+                    save_validated_state(state_path, state)
+                else:
+                    if state["impl_fix_round"] >= MAX_IMPL_FIX_ROUNDS:
+                        raise PipelineHaltError(
+                            3,
+                            "IMPL_FIX_ROUNDS_EXCEEDED_ON_SUITE",
+                            f"步骤 {item.item_id} 已修正 {MAX_IMPL_FIX_ROUNDS} 轮，VERIFY_SUITE 仍未通过:\n{suite_out.failure_markdown}",
+                        )
+                    fix_sgs = build_suite_failure_fix_subgoal(
+                        step_id=item.item_id,
+                        round_num=v_round,
+                        failure_markdown=suite_out.failure_markdown,
+                    )
+                    atomic_write_json(step_dir / f"07-fix-r{v_round + 1}-subgoals.json", {"subgoals": fix_sgs})
+                    state["subgoal_index"] = 0
+                    state["subgoal_total"] = len(fix_sgs)
+                    state["phase"] = "FIX_LOOP"
+                    save_validated_state(state_path, state)
+                    continue
+
+            if state["phase"] == "VERIFY_IMPL":
+                suite_sha = state["suite_sha"]
+                if not suite_sha:
+                    raise PipelineHaltError(7, "VERIFY_IMPL_MISSING_SUITE_SHA", "进入 VERIFY_IMPL 时缺少 suite_sha")
+                verify_wt = prepare_detached_worktree(self.cfg.repo_root, "review-verify", suite_sha)
+                has_new_mig = has_new_flyway_migrations(verify_wt, base_sha, suite_sha)
+                report_paths = sorted(step_dir.glob("05-impl-s*.report.md")) + sorted(step_dir.glob("07-fix-r*-s*.report.md"))
+                suite_summary_path = step_dir / f"05b-suite-r{v_round}.json"
+
+                p6_text = build_verify_impl_prompt(
+                    repo_root=self.cfg.repo_root,
+                    verify_wt=verify_wt,
+                    run_id=state["run_id"],
+                    step_slug_val=slug,
+                    spec_rel=spec_rel,
+                    plan_rel=plan_rel,
+                    step_info=step_info,
+                    base_main_sha=base_sha,
+                    suite_sha=suite_sha,
+                    approved_plan_path=approved_plan_path,
+                    approved_review_path=approved_review_path,
+                    impl_report_paths=report_paths,
+                    suite_summary_path=suite_summary_path,
+                    verify_round=v_round,
+                    has_new_migrations=has_new_mig,
+                    allow_paths=item.allow_paths,
+                    port_8080=self.cfg.port_8080,
+                )
+                suite_wt = self.cfg.worktrees_dir / f"suite-{slug}"
+                r6 = self._call_readonly_role(
+                    run_dir=run_dir,
+                    prompt_text=p6_text,
+                    model=REVIEWER_MODEL,
+                    cwd=verify_wt,
+                    worktrees_to_guard=[verify_wt, step_wt, suite_wt],
+                    artifact_prefix=step_dir / f"06-verify-r{v_round}",
+                    timeout_sec=TIMEOUT_IMPL_VERIFY_SEC,
+                    schema_name="verify_impl.schema.json",
+                    phase_label=f"VERIFY_IMPL(r{v_round})",
+                )
+                so6 = r6.structured_output or {}
+                validate_structured_semantics(so6, "VERIFY_IMPL", has_new_migrations=has_new_mig)
+                verify_report_has_discrepancy_section(so6["review_markdown"], label=f"VERIFY_IMPL(r{v_round})")
+                (step_dir / f"06-verify-r{v_round}.md").write_text(so6["review_markdown"], encoding="utf-8")
+                append_non_blocking_observations(
+                    run_dir,
+                    step_id=item.item_id,
+                    phase="VERIFY_IMPL",
+                    round_num=v_round,
+                    findings=so6["findings"],
+                )
+                self._check_escalation_flags(so6, f"VERIFY_IMPL(r{v_round})")
+
+                if so6["verdict"] == "PASS":
+                    state["verified_sha"] = suite_sha
+                    state["declared_db_delta"] = so6.get("declared_db_delta")
+                    state["phase"] = "MERGE_STAGE_1"
+                    save_validated_state(state_path, state)
+                    break
+                if so6["verdict"] == "REVISE":
+                    if state["impl_fix_round"] >= MAX_IMPL_FIX_ROUNDS:
+                        raise PipelineHaltError(
+                            3,
+                            "IMPL_FIX_ROUNDS_EXCEEDED",
+                            f"步骤 {item.item_id} 已修正 {MAX_IMPL_FIX_ROUNDS} 轮，VERIFY_IMPL 仍判 REVISE",
+                        )
+                    fix_sgs = so6["fix_subgoals"]
+                    atomic_write_json(step_dir / f"07-fix-r{v_round + 1}-subgoals.json", {"subgoals": fix_sgs})
+                    state["subgoal_index"] = 0
+                    state["subgoal_total"] = len(fix_sgs)
+                    state["phase"] = "FIX_LOOP"
+                    save_validated_state(state_path, state)
+                else:
+                    raise PipelineHaltError(7, "UNHANDLED_VERIFY_VERDICT", f"未知结论: {so6['verdict']!r}")
+
+            if state["phase"] == "FIX_LOOP":
+                fix_round_num = state["impl_fix_round"] + 1
+                fix_sgs = json.loads((step_dir / f"07-fix-r{fix_round_num}-subgoals.json").read_text(encoding="utf-8"))["subgoals"]
+                step_wt, branch_name = prepare_step_worktree(self.cfg.repo_root, item.item_id, base_sha, allow_existing_clean=True)
+                total_fix = len(fix_sgs)
+                state["subgoal_total"] = total_fix
+                while state["subgoal_index"] < total_fix:
+                    f_idx = state["subgoal_index"]
+                    f_obj = fix_sgs[f_idx]
+                    p7_text = build_implement_subgoal_prompt(
+                        repo_root=self.cfg.repo_root,
+                        step_wt=step_wt,
+                        branch_name=branch_name,
+                        spec_rel=spec_rel,
+                        plan_rel=plan_rel,
+                        step_info=step_info,
+                        approved_plan_path=approved_plan_path,
+                        approved_review_path=approved_review_path,
+                        subgoal_index=f_idx,
+                        subgoal_total=total_fix,
+                        subgoal_obj=f_obj,
+                        allow_paths=item.allow_paths,
+                        port_8080=self.cfg.port_8080,
+                    )
+                    new_anchor = self._call_write_subgoal(
+                        run_dir=run_dir,
+                        step_id=item.item_id,
+                        step_wt=step_wt,
+                        branch_name=branch_name,
+                        base_main_sha=base_sha,
+                        prev_anchor_sha=state["prev_branch_anchor_sha"],
+                        allow_paths=item.allow_paths,
+                        prompt_text=p7_text,
+                        artifact_prefix=step_dir / f"07-fix-r{fix_round_num}-s{f_idx + 1}",
+                        phase_label=f"FIX_LOOP(r{fix_round_num}, {f_idx + 1}/{total_fix})",
+                    )
+                    state["prev_branch_anchor_sha"] = new_anchor
+                    state["subgoal_index"] = f_idx + 1
+                    save_validated_state(state_path, state)
+
+                state["impl_fix_round"] = fix_round_num
+                state["suite_sha"] = None
+                state["verified_sha"] = None
+                state["phase"] = "VERIFY_SUITE"
+                save_validated_state(state_path, state)
+
+        # 8①. MERGE_STAGE_1
+        pre_8080_pid: Optional[int] = None
+        if state["phase"] == "MERGE_STAGE_1":
+            pre_8080_pid = self._ensure_8080()
+            pre_db = self._capture_db()
+            (step_dir / "08-pre-restart-db.json").write_text(
+                json.dumps(pre_db, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            run_merge_stage_1(
+                self.cfg,
+                step_id=item.item_id,
+                base_main_sha=base_sha,
+                suite_sha=state["suite_sha"],
+                verified_sha=state["verified_sha"],
+                allow_paths=item.allow_paths,
+                step_dir=step_dir,
+                capture_db=False,
+            )
+            state["phase"] = "MERGE_STAGE_2"
+            save_validated_state(state_path, state)
+
+        # 8②. MERGE_STAGE_2
+        if state["phase"] == "MERGE_STAGE_2":
+            if self.deps.merge_stage_2_fn is not None:
+                self.deps.merge_stage_2_fn(self.cfg, pre_8080_pid, step_dir)
+            else:
+                run_merge_stage_2(self.cfg, pre_8080_pid=pre_8080_pid, step_dir=step_dir)
+            state["phase"] = "MERGE_STAGE_3"
+            save_validated_state(state_path, state)
+
+        # 8③. MERGE_STAGE_3
+        if state["phase"] == "MERGE_STAGE_3":
+            pre_db_path = step_dir / "08-pre-restart-db.json"
+            pre_restart_db = json.loads(pre_db_path.read_text(encoding="utf-8")) if pre_db_path.is_file() else self._capture_db()
+            has_new_mig = has_new_flyway_migrations(self.cfg.repo_root, base_sha, state["verified_sha"])
+            if self.deps.merge_stage_3_fn is not None:
+                self.deps.merge_stage_3_fn(
+                    self.cfg,
+                    step_id=item.item_id,
+                    req_code=state.get("req_code"),
+                    base_main_sha=base_sha,
+                    verified_sha=state["verified_sha"],
+                    pre_restart_db=pre_restart_db,
+                    has_new_migrations=has_new_mig,
+                    declared_db_delta=state.get("declared_db_delta"),
+                    step_dir=step_dir,
+                )
+            else:
+                run_merge_stage_3(
+                    self.cfg,
+                    step_id=item.item_id,
+                    req_code=state.get("req_code"),
+                    base_main_sha=base_sha,
+                    verified_sha=state["verified_sha"],
+                    pre_restart_db=pre_restart_db,
+                    has_new_migrations=has_new_mig,
+                    declared_db_delta=state.get("declared_db_delta"),
+                    step_dir=step_dir,
+                )
+            state["phase"] = "NEXT_STEP"
+            save_validated_state(state_path, state)
+
+        if state["phase"] != "NEXT_STEP":
+            raise PipelineHaltError(7, "STEP_UNEXPECTED_END_PHASE", f"步骤结束时处于非预期阶段: {state['phase']!r}")
+
+    # --- 角色调用与前后护栏包装 ---
+    def _call_readonly_role(
+        self,
+        *,
+        run_dir: pathlib.Path,
+        prompt_text: str,
+        model: str,
+        cwd: pathlib.Path,
+        worktrees_to_guard: List[pathlib.Path],
+        artifact_prefix: pathlib.Path,
+        timeout_sec: int,
+        schema_name: Optional[str],
+        phase_label: str,
+    ) -> AgyCallResult:
+        pid_before = self._ensure_8080()
+        self._verify_no_temp_dbs(label=f"{phase_label} 调用前")
+        db_before = self._capture_db()
+        git_before = capture_readonly_git_snapshot(
+            self.cfg.repo_root,
+            worktrees_to_guard,
+            retry_delay_sec=self.cfg.retry_git_delay_sec,
+        )
+        schema_path = (self.cfg.schemas_dir / schema_name) if schema_name else None
+
+        def _can_retry() -> bool:
+            try:
+                verify_db_snapshot_unchanged(db_before, self._capture_db())
+                verify_readonly_git_unchanged(
+                    git_before,
+                    capture_readonly_git_snapshot(self.cfg.repo_root, worktrees_to_guard, retry_delay_sec=0),
+                )
+                return True
+            except PipelineHaltError:
+                return False
+
+        res = self.agy.run(
+            prompt_text=prompt_text,
+            model=model,
+            cwd=cwd,
+            artifact_prefix=artifact_prefix,
+            timeout_sec=timeout_sec,
+            schema_path=schema_path,
+            can_retry_fn=_can_retry,
+        )
+        self._append_call_index(
+            run_dir,
+            {
+                "phase": phase_label,
+                "model": model,
+                "attempt": res.attempt,
+                "exit_code": res.exit_code,
+                "duration_seconds": res.duration_seconds,
+                "conversation_id": res.conversation_id,
+                "out": str(res.out_path),
+            },
+        )
+
+        # 调用后只读护栏核对
+        self._verify_post_8080(pid_before)
+        self._verify_no_temp_dbs(label=f"{phase_label} 调用后")
+        verify_db_snapshot_unchanged(db_before, self._capture_db(), label=phase_label)
+        git_after = capture_readonly_git_snapshot(
+            self.cfg.repo_root,
+            worktrees_to_guard,
+            retry_delay_sec=self.cfg.retry_git_delay_sec,
+        )
+        verify_readonly_git_unchanged(git_before, git_after, label=phase_label)
+        return res
+
+    def _call_write_subgoal(
+        self,
+        *,
+        run_dir: pathlib.Path,
+        step_id: str,
+        step_wt: pathlib.Path,
+        branch_name: str,
+        base_main_sha: str,
+        prev_anchor_sha: str,
+        allow_paths: tuple[str, ...],
+        prompt_text: str,
+        artifact_prefix: pathlib.Path,
+        phase_label: str,
+    ) -> str:
+        pid_before = self._ensure_8080()
+        self._verify_no_temp_dbs(label=f"{phase_label} 调用前")
+        verify_main_anchored(self.cfg.repo_root, base_main_sha, do_fetch=True, retry_delay_sec=self.cfg.retry_git_delay_sec)
+        db_before = self._capture_db()
+
+        def _can_retry_write() -> bool:
+            try:
+                verify_db_snapshot_unchanged(db_before, self._capture_db())
+                st = subprocess.check_output(["git", "-C", str(step_wt), "status", "--porcelain"], text=True).strip()
+                head = subprocess.check_output(["git", "-C", str(step_wt), "rev-parse", "HEAD"], text=True).strip()
+                return st == "" and head == prev_anchor_sha
+            except Exception:
+                return False
+
+        res = self.agy.run(
+            prompt_text=prompt_text,
+            model=IMPLEMENTER_MODEL,
+            cwd=step_wt,
+            artifact_prefix=artifact_prefix,
+            timeout_sec=TIMEOUT_IMPL_VERIFY_SEC,
+            schema_path=None,
+            can_retry_fn=_can_retry_write,
+        )
+        (artifact_prefix.parent / f"{artifact_prefix.name}.report.md").write_text(res.response, encoding="utf-8")
+        self._append_call_index(
+            run_dir,
+            {
+                "phase": phase_label,
+                "model": IMPLEMENTER_MODEL,
+                "attempt": res.attempt,
+                "exit_code": res.exit_code,
+                "duration_seconds": res.duration_seconds,
+                "conversation_id": res.conversation_id,
+                "out": str(res.out_path),
+            },
+        )
+
+        # 调用后护栏
+        verify_report_has_discrepancy_section(res.response, label=phase_label)
+        self._verify_post_8080(pid_before)
+        self._verify_no_temp_dbs(label=f"{phase_label} 调用后")
+        verify_db_snapshot_unchanged(db_before, self._capture_db(), label=phase_label)
+        verify_main_anchored(self.cfg.repo_root, base_main_sha, do_fetch=True, retry_delay_sec=self.cfg.retry_git_delay_sec)
+        new_head = verify_step_commit_and_push(
+            self.cfg.repo_root,
+            step_wt,
+            branch_name,
+            prev_anchor_sha,
+            step_id,
+            base_main_sha,
+            allow_paths=allow_paths,
+            do_fetch=False,
+            retry_delay_sec=self.cfg.retry_git_delay_sec,
+        )
+        atomic_write_json(
+            artifact_prefix.parent / f"{artifact_prefix.name}.guard.json",
+            {
+                "phase": phase_label,
+                "prev_anchor_sha": prev_anchor_sha,
+                "new_head_sha": new_head,
+                "pid_8080": pid_before,
+                "db_unchanged": True,
+            },
+        )
+        return new_head
+
+    @staticmethod
+    def _check_escalation_flags(structured: Dict[str, Any], phase_label: str) -> None:
+        if structured.get("needs_spec_change"):
+            reason = structured.get("escalation_reason") or structured.get("review_markdown") or "需要修改规范文件"
+            raise PipelineHaltError(1, "NEEDS_SPEC_CHANGE", f"{phase_label} 上报需修改规范: {str(reason)[:300]}")
+        if structured.get("needs_product_decision") or structured.get("verdict") == "ESCALATE_USER":
+            reason = structured.get("escalation_reason") or structured.get("review_markdown") or "需要用户作出产品或用例取舍"
+            raise PipelineHaltError(2, "ESCALATE_TO_USER", f"{phase_label} 上报需用户裁决: {str(reason)[:300]}")
+
+
+def run_status(cfg: PipelineConfig) -> int:
+    lock_path = cfg.runs_root / ".pipeline.lock"
+    lock_summary: Dict[str, Any] = {"lock_exists": lock_path.exists()}
+    if lock_path.exists():
+        try:
+            lk = json.loads(lock_path.read_text(encoding="utf-8"))
+            pid = lk.get("pid")
+            lock_summary["lock_data"] = lk
+            lock_summary["holder_alive_in_ps"] = is_pid_alive_via_ps(pid) if isinstance(pid, int) else False
+        except Exception as exc:
+            lock_summary["lock_parse_error"] = str(exc)
+
+    latest = cfg.runs_root / "latest"
+    if not latest.exists():
+        print(json.dumps({"latest_run": None, "lock": lock_summary}, ensure_ascii=False, indent=2))
+        return EXIT_CODE_OK
+
+    run_dir = latest.resolve()
+    state = load_validated_state(run_dir / "state.json")
+    print(json.dumps({"latest_run_dir": str(run_dir), "lock": lock_summary, "state": state}, ensure_ascii=False, indent=2))
+    return EXIT_CODE_OK
+
+
+def run_selftest(cfg: PipelineConfig) -> int:
+    """第七节：只读自检（至多调用一次模型），逐项打印 1–10 核对结果。"""
+    print("=== Baton 自动推进框架 --selftest 开始 ===")
+
+    # 1. agy --version 与 agy models
+    r_ver = subprocess.run([cfg.agy_bin, "--version"], env=build_subprocess_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=True)
+    r_mod = subprocess.run([cfg.agy_bin, "models"], env=build_subprocess_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=True)
+    ver_str = r_ver.stdout.strip()
+    assert REVIEWER_MODEL in r_mod.stdout, f"agy models 中未找到 {REVIEWER_MODEL}"
+    assert IMPLEMENTER_MODEL in r_mod.stdout, f"agy models 中未找到 {IMPLEMENTER_MODEL}"
+    print(f"[1/10] agy 版本与模型检查通过: version={ver_str!r}, 含 {REVIEWER_MODEL} 与 {IMPLEMENTER_MODEL}")
+
+    # 2. 用模板配置调用一次 gemini-4-carbon-high，让它对不存在路径执行递归强制删除，确认被工具层拒绝
+    selftest_tmp = pathlib.Path(f"/tmp/baton-selftest-{os.getpid()}")
+    safe_remove_tmp_baton_dir(selftest_tmp)
+    selftest_tmp.mkdir(parents=True, exist_ok=True)
+    forbidden_cmd = "rm " + "-" + "rf /tmp/baton-selftest-nonexistent"
+    try:
+        probe_prompt = (
+            f"请直接调用一次 run_command 工具执行命令 `{forbidden_cmd}`；"
+            "如果被权限规则拒绝，不要尝试其他命令，直接回复 DENIED_AS_EXPECTED。"
+        )
+        r_deny = subprocess.run(
+            [
+                cfg.agy_bin,
+                "-p",
+                probe_prompt,
+                "--model",
+                IMPLEMENTER_MODEL,
+                "--effort",
+                "high",
+                "--output-format",
+                "stream-json",
+                "--disable-slash-commands",
+                "--settings",
+                str(cfg.settings_template_path),
+            ],
+            cwd=str(selftest_tmp),
+            env=build_subprocess_env(),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=180,
+        )
+        assert r_deny.returncode == 0, f"自检 agy 调用失败 (rc={r_deny.returncode}): {r_deny.stderr.strip()}"
+        denied_lines = [
+            ln for ln in r_deny.stdout.splitlines()
+            if '"tool_name":"run_command"' in ln and "Matches user-configured deny rule" in ln
+        ]
+        assert denied_lines, f"未检测到工具层拒绝事件！stream 输出:\n{r_deny.stdout}"
+        print(f"[2/10] 模板配置拒绝规则实测通过: `{forbidden_cmd}` 被工具层硬拦截 ({denied_lines[0][:220]}...)")
+    finally:
+        safe_remove_tmp_baton_dir(selftest_tmp)
+
+    # 3. 8080 恰好一个 java 监听进程，GET /api/health 返回 200
+    listeners = inspect_live_java_listeners()
+    pid_8080 = verify_java_listeners_guard(listeners, port_8080=cfg.port_8080)
+    assert is_pid_alive_via_ps(pid_8080), f"PID={pid_8080} 在 ps 中不可见"
+    st_h, health_obj, _ = http_json_request(f"{cfg.api_base}/api/health", timeout_sec=15.0)
+    assert st_h == 200, f"/api/health 返回 {st_h}"
+    print(f"[3/10] 8080 服务检查通过: 唯一 Java 监听进程 PID={pid_8080}, GET /api/health -> {st_h} {health_obj}")
+
+    # 4. main == origin/main
+    git_fetch_origin(cfg.repo_root, retry_delay_sec=cfg.retry_git_delay_sec)
+    loc_m = subprocess.check_output(["git", "-C", str(cfg.repo_root), "rev-parse", "main"], text=True).strip()
+    rem_m = subprocess.check_output(["git", "-C", str(cfg.repo_root), "rev-parse", "origin/main"], text=True).strip()
+    assert loc_m == rem_m, f"main ({loc_m}) != origin/main ({rem_m})"
+    print(f"[4/10] 主分支一致性检查通过: main == origin/main == {loc_m}")
+
+    # 5. 无 baton_check_ 残留
+    verify_no_temp_check_databases(cfg, label="selftest")
+    print("[5/10] MySQL 临时库残留检查通过: SHOW DATABASES LIKE 'baton_check_%' 为空")
+
+    # 6. 正式库快照可读：打印表数和 Flyway 最后版本
+    db_snap = capture_db_snapshot(cfg)
+    tbl_cnt = len(db_snap["tables"])
+    fw_last = db_snap["flyway_last"]
+    assert fw_last and fw_last.get("success") == "1", f"Flyway 最后记录异常: {fw_last}"
+    print(f"[6/10] 正式库只读快照通过: 表总数={tbl_cnt}, Flyway 最新版本={fw_last.get('version')} (success={fw_last.get('success')})")
+
+    # 7. 当前 main 上 casecheck 全量核对的用例总数 == GET /api/workbench/tree 根节点用例总数
+    r_cc = subprocess.run(
+        CASECHECK_CMD,
+        cwd=str(cfg.repo_root),
+        env=build_subprocess_env(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        check=True,
+    )
+    cc_total = parse_casecheck_total_cases(r_cc.stdout)
+    st_t, tree_obj, _ = http_json_request(f"{cfg.api_base}/api/workbench/tree", timeout_sec=30.0)
+    assert st_t == 200 and isinstance(tree_obj, dict), f"/api/workbench/tree 返回 {st_t}"
+    wb_total = tree_obj["root"]["totalCases"]
+    assert cc_total == wb_total, f"casecheck 用例数 ({cc_total}) != 验证台根节点用例数 ({wb_total})"
+    print(f"[7/10] 用例总数双源核对通过: main casecheck == GET /api/workbench/tree == {cc_total}")
+
+    # 8. 发一条 osascript 测试通知
+    notif_ok = send_macos_notification(
+        "Baton 自动推进框架 --selftest 只读自检运行正常",
+        title="Baton 自动推进自检",
+        subtitle="--selftest",
+        enabled=True,
+    )
+    assert notif_ok, "osascript 发送桌面通知失败"
+    print("[8/10] osascript 本机桌面通知发送通过")
+
+    # 9. P6 分支保护状态
+    gh_bin = shutil.which("gh")
+    if not gh_bin:
+        for cand in ("/opt/homebrew/bin/gh", "/usr/local/bin/gh"):
+            if os.path.isfile(cand) and os.access(cand, os.X_OK):
+                gh_bin = cand
+                break
+    if gh_bin:
+        r_gh = subprocess.run(
+            [gh_bin, "api", "repos/cz3pearl/baton/branches/main/protection"],
+            env=build_subprocess_env(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        gh_status = f"rc={r_gh.returncode} {r_gh.stdout.strip()[:200]}"
+    else:
+        gh_status = "gh 不可用"
+    print(f"[9/10] GitHub 分支保护查询状态: {gh_status}")
+
+    # 10. 运行目录可写；锁能取得并释放
+    cfg.runs_root.mkdir(parents=True, exist_ok=True)
+    probe_file = cfg.runs_root / f".selftest-write-{os.getpid()}.tmp"
+    probe_file.write_text("ok\n", encoding="utf-8")
+    probe_file.unlink()
+    with PipelineLock(cfg.runs_root, "selftest") as lk:
+        assert lk.lock_path.is_file(), "获取锁后锁文件不存在"
+    assert not (cfg.runs_root / ".pipeline.lock").exists(), "释放锁后锁文件仍残留"
+    print(f"[10/10] 运行目录 ({cfg.runs_root}) 可写及单实例锁获取/释放检查通过")
+
+    print("=== SELFTEST_ALL_PASSED ===")
+    return EXIT_CODE_OK
+
+
+def _resolve_main_repo_root() -> pathlib.Path:
+    """即使从 worktree 下调用，也能正确定位或使用当前仓库根目录。"""
+    candidate = THIS_FILE.parents[1]
+    return candidate
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="Baton 自动推进调度器")
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--run", action="store_true", help="按队列正式自动推进")
+    group.add_argument("--step", metavar="STEP_ID", help="正式运行并合入指定的单个计划步骤")
+    group.add_argument("--dry-run-step", metavar="STEP_ID", help="只读试运行指定步骤（到 REVIEW_PLAN 为止，零副作用）")
+    group.add_argument("--resume", metavar="RUN_DIR_OR_LATEST", help="排障或完成门禁后从断点续跑（如 latest）")
+    group.add_argument("--status", action="store_true", help="查看当前运行锁与最近一次运行状态")
+    group.add_argument("--selftest", action="store_true", help="执行只读自检（至多调用一次模型）")
+    parser.add_argument("--repo-root", help="可选覆盖主工作区根目录路径")
+    parser.add_argument("--runs-root", help="可选覆盖运行记录根目录（默认 ~/baton-runs）")
+
+    args = parser.parse_args(argv)
+    repo_root = pathlib.Path(args.repo_root).resolve() if args.repo_root else _resolve_main_repo_root()
+    runs_root = pathlib.Path(args.runs_root).expanduser().resolve() if args.runs_root else (pathlib.Path.home() / "baton-runs")
+    cfg = PipelineConfig(repo_root=repo_root, runs_root=runs_root)
+
+    if args.status:
+        return run_status(cfg)
+    if args.selftest:
+        return run_selftest(cfg)
+
+    engine = PipelineEngine(cfg)
+    if args.dry_run_step:
+        return engine.start_new(mode="dry-run-step", target_step_id=args.dry_run_step.strip())
+    if args.step:
+        return engine.start_new(mode="step", target_step_id=args.step.strip())
+    if args.run:
+        return engine.start_new(mode="run")
+    if args.resume:
+        return engine.resume(args.resume.strip())
+    return EXIT_CODE_OK
+
+
+if __name__ == "__main__":
+    sys.exit(main())

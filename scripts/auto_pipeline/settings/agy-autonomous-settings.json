@@ -1,0 +1,34 @@
+{
+  "agentMode": "accept-edits",
+  "toolPermission": "always-proceed",
+  "artifactReviewPolicy": "always-proceed",
+  "enableTerminalSandbox": false,
+  "allowNonWorkspaceAccess": true,
+  "permissions": {
+    "deny": [
+      "command(rm -rf)",
+      "command(rm -fr)",
+      "command(rm -Rf)",
+      "command(rm -fR)",
+      "command(rm -rF)",
+      "command(rm -Fr)",
+      "command(rm -RF)",
+      "command(rm -FR)",
+      "command(rm -r -f)",
+      "command(rm -f -r)",
+      "command(rm -R -f)",
+      "command(rm -f -R)",
+      "command(rm -r -F)",
+      "command(rm -F -r)",
+      "command(rm -R -F)",
+      "command(rm -F -R)",
+      "command(rm -r)",
+      "command(rm -R)",
+      "command(rm --recursive)",
+      "command(rm -f --recursive)",
+      "command(rm --force --recursive)",
+      "command(rm --recursive -f)",
+      "command(rm --recursive --force)"
+    ]
+  }
+}

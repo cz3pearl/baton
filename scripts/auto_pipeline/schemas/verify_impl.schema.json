@@ -1,0 +1,98 @@
+{
+  "type": "object",
+  "required": [
+    "verdict",
+    "needs_spec_change",
+    "needs_product_decision",
+    "findings",
+    "fix_subgoals",
+    "declared_db_delta",
+    "review_markdown"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "verdict": {
+      "type": "string",
+      "enum": ["PASS", "REVISE", "ESCALATE_USER"]
+    },
+    "needs_spec_change": {
+      "type": "boolean"
+    },
+    "needs_product_decision": {
+      "type": "boolean"
+    },
+    "review_markdown": {
+      "type": "string",
+      "minLength": 1
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["severity", "title", "location", "detail"],
+        "additionalProperties": false,
+        "properties": {
+          "severity": {
+            "type": "string",
+            "enum": ["BLOCKING", "NON_BLOCKING"]
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "location": {
+            "type": "string",
+            "minLength": 1
+          },
+          "detail": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "fix_subgoals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "title", "prompt_markdown"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "prompt_markdown": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "declared_db_delta": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": ["table_counts"],
+          "additionalProperties": false,
+          "properties": {
+            "table_counts": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}
