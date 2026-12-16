@@ -86,6 +86,7 @@ def _make_sample_state() -> dict:
         "prev_branch_anchor_sha": "a" * 64,
         "suite_sha": None,
         "verified_sha": None,
+        "pre_restart_pid": None,
         "declared_db_delta": None,
         "completed_steps": [],
         "halt_category": None,

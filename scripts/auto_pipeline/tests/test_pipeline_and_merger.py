@@ -533,6 +533,7 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
             "prev_branch_anchor_sha": sha1,
             "suite_sha": None,
             "verified_sha": None,
+            "pre_restart_pid": None,
             "declared_db_delta": None,
             "completed_steps": [],
             "halt_category": 5,
@@ -559,6 +560,103 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
         self.assertEqual(rc_mismatch, EXIT_CODE_HALT)
         st_mismatch = load_validated_state(run_dir / "state.json")
         self.assertEqual(st_mismatch["halt_code"], "RESUME_ANCHOR_MISMATCH")
+
+    def test_merge_stage_2_and_3_resume_require_baseline_and_enforce_pid_change(self):
+        # 先把前置门禁置为 RESOLVED，并在 main 上构造已快进合入的提交（模拟 MERGE_STAGE_1 已完成，origin/main == verified_sha）
+        self._write_queue(gate_status="RESOLVED")
+        self._git(self.repo, ["commit", "-am", "resolve gate"])
+        self._git(self.repo, ["push", "origin", "main"])
+        base_sha = self._git_out(self.repo, ["rev-parse", "HEAD"])
+        (self.repo / "server/src/main/java/Merged31.java").parent.mkdir(parents=True, exist_ok=True)
+        (self.repo / "server/src/main/java/Merged31.java").write_text("class Merged31 {}\n", encoding="utf-8")
+        self._git(self.repo, ["add", "-A"])
+        self._git(self.repo, ["commit", "-m", "feat: merged step 3.1"])
+        self._git(self.repo, ["push", "origin", "main"])
+        verified_sha = self._git_out(self.repo, ["rev-parse", "HEAD"])
+
+        run_dir = self.runs_root / "20261216-160000"
+        step_dir = run_dir / "steps" / "3.1"
+        step_dir.mkdir(parents=True)
+        os.symlink(run_dir.name, self.runs_root / "latest")
+
+        def _base_merge_state(phase: str, pre_pid):
+            return {
+                "schema_version": 1,
+                "run_id": run_dir.name,
+                "mode": "step",
+                "status": "HALTED_FOR_USER",
+                "step_id": "3.1",
+                "phase": phase,
+                "plan_fix_round": 0,
+                "impl_fix_round": 0,
+                "subgoal_index": 1,
+                "subgoal_total": 1,
+                "req_code": "REQ-TEST-301",
+                "base_main_sha": base_sha,
+                "prev_branch_anchor_sha": verified_sha,
+                "suite_sha": verified_sha,
+                "verified_sha": verified_sha,
+                "pre_restart_pid": pre_pid,
+                "declared_db_delta": None,
+                "completed_steps": [],
+                "halt_category": 5,
+                "halt_code": "PREV_ERR",
+                "halt_reason": "interrupted",
+                "updated_at": "2026-12-16T16:00:00",
+            }
+
+        # 1. 反例：删除 08-pre-restart-db.json 基线文件后从 MERGE_STAGE_3 续跑 -> 第 7 类停机
+        pre_db_file = step_dir / "08-pre-restart-db.json"
+        if pre_db_file.exists():
+            pre_db_file.unlink()
+        save_validated_state(run_dir / "state.json", _base_merge_state("MERGE_STAGE_3", 11111))
+        engine = PipelineEngine(self.cfg, self._make_deps())
+        rc_no_db = engine.resume("latest")
+        self.assertEqual(rc_no_db, EXIT_CODE_HALT)
+        st_no_db = load_validated_state(run_dir / "state.json")
+        self.assertEqual(st_no_db["halt_category"], 7)
+        self.assertEqual(st_no_db["halt_code"], "MERGE_STAGE3_MISSING_PRE_RESTART_DB")
+
+        # 2a. 反例：去掉 pre_restart_pid（置为 None）后从 MERGE_STAGE_2 续跑 -> 第 7 类停机
+        save_validated_state(run_dir / "state.json", _base_merge_state("MERGE_STAGE_2", None))
+        rc_no_pid = engine.resume("latest")
+        self.assertEqual(rc_no_pid, EXIT_CODE_HALT)
+        st_no_pid = load_validated_state(run_dir / "state.json")
+        self.assertEqual(st_no_pid["halt_category"], 7)
+        self.assertEqual(st_no_pid["halt_code"], "MERGE_STAGE2_MISSING_PRE_RESTART_PID")
+
+        # 2b. 反例：从 state.json 中直接删掉 pre_restart_pid 键本身后续跑 -> 白名单拒绝（第 7 类 STATE_KEYS_MISSING）
+        raw_missing_key = _base_merge_state("MERGE_STAGE_2", 11111)
+        del raw_missing_key["pre_restart_pid"]
+        (run_dir / "state.json").write_text(json.dumps(raw_missing_key), encoding="utf-8")
+        with self.assertRaises(PipelineHaltError) as c_key:
+            engine.resume("latest")
+        self.assertEqual(c_key.exception.category, 7)
+        self.assertEqual(c_key.exception.code, "STATE_KEYS_MISSING")
+
+        # 3a. 证明续跑时“重启后进程号必须不同”确实被执行：若重启后仍返回原 PID 11111 -> SERVICE_PID_UNCHANGED_AFTER_RESTART
+        pre_db_file.write_text(json.dumps(self.fake_db_snap), encoding="utf-8")
+        save_validated_state(run_dir / "state.json", _base_merge_state("MERGE_STAGE_2", 11111))
+        deps_same_pid = self._make_deps()
+        deps_same_pid.merge_stage_2_fn = lambda cfg, pre_pid, sdir: 11111
+        engine_same_pid = PipelineEngine(self.cfg, deps_same_pid)
+        rc_same_pid = engine_same_pid.resume("latest")
+        self.assertEqual(rc_same_pid, EXIT_CODE_HALT)
+        st_same_pid = load_validated_state(run_dir / "state.json")
+        self.assertEqual(st_same_pid["halt_code"], "SERVICE_PID_UNCHANGED_AFTER_RESTART")
+
+        # 3b. 正例：pre_restart_pid=11111 且 08-pre-restart-db.json 齐全，重启后返回新 PID 22222 -> 正常续跑完成
+        save_validated_state(run_dir / "state.json", _base_merge_state("MERGE_STAGE_2", 11111))
+        self.merge2_calls.clear()
+        self.merge3_calls.clear()
+        engine_ok = PipelineEngine(self.cfg, self._make_deps())
+        rc_ok = engine_ok.resume("latest")
+        self.assertEqual(rc_ok, EXIT_CODE_OK)
+        self.assertEqual(self.merge2_calls, [11111])
+        self.assertEqual(self.merge3_calls, ["3.1"])
+        st_ok = load_validated_state(run_dir / "state.json")
+        self.assertEqual(st_ok["status"], "COMPLETED")
+        self.assertEqual(st_ok["phase"], "COMPLETED")
 
 
 if __name__ == "__main__":

@@ -228,6 +228,7 @@ class PipelineEngine:
             "prev_branch_anchor_sha": None,
             "suite_sha": None,
             "verified_sha": None,
+            "pre_restart_pid": None,
             "declared_db_delta": None,
             "completed_steps": [],
             "halt_category": None,
@@ -491,6 +492,7 @@ class PipelineEngine:
                 state["prev_branch_anchor_sha"] = None
                 state["suite_sha"] = None
                 state["verified_sha"] = None
+                state["pre_restart_pid"] = None
                 state["declared_db_delta"] = None
                 save_validated_state(run_dir / "state.json", state)
 
@@ -1123,14 +1125,12 @@ class PipelineEngine:
                 save_validated_state(state_path, state)
 
         # 8①. MERGE_STAGE_1
-        pre_8080_pid: Optional[int] = None
         if state["phase"] == "MERGE_STAGE_1":
             pre_8080_pid = self._ensure_8080()
+            state["pre_restart_pid"] = pre_8080_pid
+            save_validated_state(state_path, state)
             pre_db = self._capture_db()
-            (step_dir / "08-pre-restart-db.json").write_text(
-                json.dumps(pre_db, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
+            atomic_write_json(step_dir / "08-pre-restart-db.json", pre_db)
             run_merge_stage_1(
                 self.cfg,
                 step_id=item.item_id,
@@ -1146,17 +1146,49 @@ class PipelineEngine:
 
         # 8②. MERGE_STAGE_2
         if state["phase"] == "MERGE_STAGE_2":
+            pre_restart_pid = state.get("pre_restart_pid")
+            if not isinstance(pre_restart_pid, int) or isinstance(pre_restart_pid, bool) or pre_restart_pid <= 0:
+                raise PipelineHaltError(
+                    7,
+                    "MERGE_STAGE2_MISSING_PRE_RESTART_PID",
+                    f"进入 MERGE_STAGE_2 时 state.json 缺少合法的 pre_restart_pid ({pre_restart_pid!r})，拒绝跳过进程更新核对",
+                )
             if self.deps.merge_stage_2_fn is not None:
-                self.deps.merge_stage_2_fn(self.cfg, pre_8080_pid, step_dir)
+                new_pid = self.deps.merge_stage_2_fn(self.cfg, pre_restart_pid, step_dir)
+                if new_pid == pre_restart_pid:
+                    raise PipelineHaltError(
+                        4,
+                        "SERVICE_PID_UNCHANGED_AFTER_RESTART",
+                        f"./bin/restart.sh 后 8080 进程号未更新 (仍为 {new_pid})",
+                    )
             else:
-                run_merge_stage_2(self.cfg, pre_8080_pid=pre_8080_pid, step_dir=step_dir)
+                run_merge_stage_2(self.cfg, pre_8080_pid=pre_restart_pid, step_dir=step_dir)
             state["phase"] = "MERGE_STAGE_3"
             save_validated_state(state_path, state)
 
         # 8③. MERGE_STAGE_3
         if state["phase"] == "MERGE_STAGE_3":
             pre_db_path = step_dir / "08-pre-restart-db.json"
-            pre_restart_db = json.loads(pre_db_path.read_text(encoding="utf-8")) if pre_db_path.is_file() else self._capture_db()
+            if not pre_db_path.is_file():
+                raise PipelineHaltError(
+                    7,
+                    "MERGE_STAGE3_MISSING_PRE_RESTART_DB",
+                    f"进入 MERGE_STAGE_3 时缺少重启前正式库基线快照文件: {pre_db_path}",
+                )
+            try:
+                pre_restart_db = json.loads(pre_db_path.read_text(encoding="utf-8"))
+            except Exception as exc:
+                raise PipelineHaltError(
+                    7,
+                    "MERGE_STAGE3_INVALID_PRE_RESTART_DB",
+                    f"重启前正式库基线快照 JSON 解析失败 ({pre_db_path}): {exc}",
+                ) from exc
+            if not isinstance(pre_restart_db, dict) or not isinstance(pre_restart_db.get("tables"), dict):
+                raise PipelineHaltError(
+                    7,
+                    "MERGE_STAGE3_INVALID_PRE_RESTART_DB",
+                    f"重启前正式库基线快照结构非法: {pre_db_path}",
+                )
             has_new_mig = has_new_flyway_migrations(self.cfg.repo_root, base_sha, state["verified_sha"])
             if self.deps.merge_stage_3_fn is not None:
                 self.deps.merge_stage_3_fn(
@@ -1535,21 +1567,25 @@ def main(argv: Optional[List[str]] = None) -> int:
     runs_root = pathlib.Path(args.runs_root).expanduser().resolve() if args.runs_root else (pathlib.Path.home() / "baton-runs")
     cfg = PipelineConfig(repo_root=repo_root, runs_root=runs_root)
 
-    if args.status:
-        return run_status(cfg)
-    if args.selftest:
-        return run_selftest(cfg)
+    try:
+        if args.status:
+            return run_status(cfg)
+        if args.selftest:
+            return run_selftest(cfg)
 
-    engine = PipelineEngine(cfg)
-    if args.dry_run_step:
-        return engine.start_new(mode="dry-run-step", target_step_id=args.dry_run_step.strip())
-    if args.step:
-        return engine.start_new(mode="step", target_step_id=args.step.strip())
-    if args.run:
-        return engine.start_new(mode="run")
-    if args.resume:
-        return engine.resume(args.resume.strip())
-    return EXIT_CODE_OK
+        engine = PipelineEngine(cfg)
+        if args.dry_run_step:
+            return engine.start_new(mode="dry-run-step", target_step_id=args.dry_run_step.strip())
+        if args.step:
+            return engine.start_new(mode="step", target_step_id=args.step.strip())
+        if args.run:
+            return engine.start_new(mode="run")
+        if args.resume:
+            return engine.resume(args.resume.strip())
+        return EXIT_CODE_OK
+    except PipelineHaltError as err:
+        print(str(err), file=sys.stderr)
+        return err.exit_code
 
 
 if __name__ == "__main__":

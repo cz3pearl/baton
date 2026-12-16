@@ -35,6 +35,7 @@ REQUIRED_STATE_KEYS = frozenset({
     "prev_branch_anchor_sha",
     "suite_sha",
     "verified_sha",
+    "pre_restart_pid",
     "declared_db_delta",
     "completed_steps",
     "halt_category",
@@ -81,6 +82,9 @@ def validate_state_dict(state: Any) -> Dict[str, Any]:
         val = state.get(int_k)
         if not isinstance(val, int) or isinstance(val, bool) or val < 0:
             raise PipelineHaltError(7, "STATE_INT_FIELD_INVALID", f"state.json 字段 {int_k} 非法: {val!r}")
+    pre_pid = state.get("pre_restart_pid")
+    if pre_pid is not None and (not isinstance(pre_pid, int) or isinstance(pre_pid, bool) or pre_pid <= 0):
+        raise PipelineHaltError(7, "STATE_PRE_RESTART_PID_INVALID", f"state.json 字段 pre_restart_pid 非法: {pre_pid!r}")
     if not isinstance(state.get("completed_steps"), list):
         raise PipelineHaltError(7, "STATE_COMPLETED_STEPS_INVALID", "state.json completed_steps 必须是数组")
     return state

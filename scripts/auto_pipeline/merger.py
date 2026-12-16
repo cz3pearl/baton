@@ -544,7 +544,13 @@ def run_merge_stage_2(
     pre_8080_pid: Optional[int],
     step_dir: pathlib.Path,
 ) -> int:
-    """8② MERGE_STAGE_2：以 start_new_session=True 执行 ./bin/restart.sh 并核对唯一新 Java 进程。"""
+    """8② MERGE_STAGE_2：以 start_new_session=True 执行 ./bin/restart.sh 并核对唯一新 Java 进程（进程号必须更新）。"""
+    if not isinstance(pre_8080_pid, int) or isinstance(pre_8080_pid, bool) or pre_8080_pid <= 0:
+        raise PipelineHaltError(
+            7,
+            "MERGE_STAGE2_MISSING_PRE_RESTART_PID",
+            f"MERGE_STAGE_2 缺少重启前 8080 进程号 pre_restart_pid ({pre_8080_pid!r})，拒绝跳过进程更新核对",
+        )
     new_pid, restart_log = restart_service_new_session(cfg, pre_pid=pre_8080_pid)
     (step_dir / "08-merge-stage2.log").write_text(
         f"pre_pid={pre_8080_pid}\nnew_pid={new_pid}\n\n{restart_log}\n",
