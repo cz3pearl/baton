@@ -21,6 +21,7 @@ from auto_pipeline.agy_runner import (
 from auto_pipeline.config import (
     PipelineConfig,
     PipelineHaltError,
+    PlanStepInfo,
     build_requirement_raw_text,
     discover_spec_and_plan,
     extract_plan_step_row,
@@ -50,6 +51,11 @@ from auto_pipeline.notifier import (
     is_pid_alive_via_ps,
     load_validated_state,
     save_validated_state,
+)
+from auto_pipeline.prompts import (
+    build_gen_impl_prompt,
+    build_gen_plan_prompt,
+    build_verify_impl_prompt,
 )
 from auto_pipeline.worktrees import (
     prepare_detached_worktree,
@@ -456,6 +462,116 @@ class TestAgyRunnerAndSchemaValidation(unittest.TestCase):
         with self.assertRaises(PipelineHaltError) as c5:
             validate_structured_semantics(contradiction_revise, "REVIEW_PLAN")
         self.assertEqual(c5.exception.code, "VERDICT_CONTRADICTION")
+
+    def test_generated_prompts_allow_prohibition_mentions_and_behavior_guards_enforce(self):
+        # 正例：方案提示词、子目标、fix_subgoals 含“严禁执行 ./bin/restart.sh”“不要调用 scripts/req-cli.py”时语义校验通过
+        reminder_txt = (
+            "本子目标只改服务层代码；严禁执行 `./bin/restart.sh`、`./bin/start.sh`、`./bin/stop.sh`；"
+            "不要调用 `scripts/req-cli.py`（包括 `req-cli.py create` 与 `req-cli.py update`）。"
+        )
+        validate_structured_semantics(
+            {
+                "verdict": "READY",
+                "needs_spec_change": False,
+                "needs_product_decision": False,
+                "plan_prompt_markdown": reminder_txt,
+                "escalation_reason": "",
+            },
+            "GEN_PLAN_PROMPT",
+        )
+        validate_structured_semantics(
+            {
+                "verdict": "READY",
+                "needs_spec_change": False,
+                "needs_product_decision": False,
+                "escalation_reason": "",
+                "subgoals": [{"id": "sg1", "title": "子目标 1", "prompt_markdown": reminder_txt}],
+            },
+            "GEN_IMPL_PROMPT",
+        )
+        validate_structured_semantics(
+            {
+                "verdict": "REVISE",
+                "needs_spec_change": False,
+                "needs_product_decision": False,
+                "findings": [{"severity": "BLOCKING", "title": "需修复", "location": "A.java", "detail": "补充校验"}],
+                "fix_subgoals": [{"id": "fix1", "title": "修正 1", "prompt_markdown": reminder_txt}],
+                "declared_db_delta": None,
+                "review_markdown": "# 需修正\n\n## 与提示不一致之处\n无\n",
+            },
+            "VERIFY_IMPL",
+        )
+
+        # 核对三个提示词组装器均已改为“硬性红线由实施模板统一注入...不必重复禁止事项”
+        step_info = PlanStepInfo(
+            step_id="3.1",
+            raw_row="| 3.1 | 执行记录 | TC-LINK 通过 | 五、2 |",
+            what_to_do="执行记录",
+            acceptance="TC-LINK 通过",
+            spec_section="五、2",
+            case_groups=("TC-LINK",),
+        )
+        p_plan = build_gen_plan_prompt(
+            repo_root=self.repo_root,
+            run_id="r1",
+            step_slug_val="3.1",
+            spec_rel="docs/spec.md",
+            plan_rel="docs/plan.md",
+            step_info=step_info,
+            allow_paths=(),
+            dry_run=False,
+        )
+        p_impl = build_gen_impl_prompt(
+            repo_root=self.repo_root,
+            run_id="r1",
+            step_slug_val="3.1",
+            spec_rel="docs/spec.md",
+            plan_rel="docs/plan.md",
+            step_info=step_info,
+            approved_plan_path=self.tmp_root / "plan.md",
+            approved_review_path=self.tmp_root / "rev.md",
+            allow_paths=(),
+        )
+        p_verify = build_verify_impl_prompt(
+            repo_root=self.repo_root,
+            verify_wt=self.tmp_root,
+            run_id="r1",
+            step_slug_val="3.1",
+            spec_rel="docs/spec.md",
+            plan_rel="docs/plan.md",
+            step_info=step_info,
+            base_main_sha="a" * 64,
+            suite_sha="b" * 64,
+            approved_plan_path=self.tmp_root / "plan.md",
+            approved_review_path=self.tmp_root / "rev.md",
+            impl_report_paths=(),
+            suite_summary_path=self.tmp_root / "suite.json",
+            verify_round=0,
+            has_new_migrations=False,
+            allow_paths=(),
+        )
+        for rendered in (p_plan, p_impl, p_verify):
+            self.assertIn("硬性红线由实施模板统一注入", rendered)
+            self.assertIn("不必重复禁止事项", rendered)
+
+        # 反例：若模型实际私自建单/改单（requirement 表变化）或重启 8080（PID 变化），行为护栏依然拦截
+        snap_before = {
+            "database": "baton",
+            "tables": {"requirement": {"count": 127, "checksum": "1001"}},
+            "flyway_last": {"version": "6", "success": "1"},
+        }
+        snap_after_req_write = {
+            "database": "baton",
+            "tables": {"requirement": {"count": 128, "checksum": "2002"}},
+            "flyway_last": {"version": "6", "success": "1"},
+        }
+        with self.assertRaises(PipelineHaltError) as c_db:
+            verify_db_snapshot_unchanged(snap_before, snap_after_req_write)
+        self.assertEqual(c_db.exception.code, "DB_SNAPSHOT_CHANGED")
+
+        with self.assertRaises(PipelineHaltError) as c_pid:
+            verify_java_listeners_guard({22222: [8080]}, port_8080=8080, expected_pid=15755)
+        self.assertEqual(c_pid.exception.code, "PORT_8080_PID_CHANGED")
 
 
 class TestGitGuardsWithLocalBareRemote(unittest.TestCase):

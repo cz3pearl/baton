@@ -70,9 +70,9 @@ def build_gen_plan_prompt(
         f"1. 先用 `lsof -nP -iTCP:{port_8080} -sTCP:LISTEN` 只读确认正式服务在线（未在线不要自行启动，直接输出 `verdict=\"ESCALATE_USER\"`）。\n"
         "2. 通读上述必读文件及本步涉及的现有代码与设计文档（如 `docs/design/` 下对应文档），梳理本步边界、已有可复用入口、验收标准与禁止事项。\n"
         "3. 若发现规范本身存在矛盾/缺漏需要修改（置 `needs_spec_change=true`），或本步存在两种做法都说得通的产品取舍需要先由用户拍板（置 `needs_product_decision=true`），输出 `verdict=\"ESCALATE_USER\"` 并在 `escalation_reason` 中写明。\n"
-        "4. 否则输出 `verdict=\"READY\"`，在 `plan_prompt_markdown` 中写出完整、清晰的第一阶段方案提示词，要求实施者：\n"
-        "   - 只读调研现有代码与规范，复述本步做什么、不做什么，给出模块/类/接口/测试与反例测试方案；\n"
-        "   - 第一阶段严禁修改或新建任何仓库文件，严禁 `git commit` 或 `git push`，**严禁调用 `req-cli.py` 建单或改单，严禁执行 `restart.sh`**；\n"
+        "4. 否则输出 `verdict=\"READY\"`，在 `plan_prompt_markdown` 中写出完整、清晰的第一阶段方案提示词：\n"
+        "   - 要求实施者只读调研现有代码与规范，复述本步做什么、不做什么，给出模块/类/接口/测试与反例测试方案；\n"
+        "   - 硬性红线由实施模板统一注入，子目标提示词（及方案提示词）只写本子目标要做的事，不必重复禁止事项；\n"
         "   - 不写死带版本号的规范或计划文件名；涉及 casecheck 全量核对一律写完整命令：\n"
         f"     `{FULL_CASECHECK_STR}`\n"
         "   - 回报末尾必须包含“与提示不一致之处”一节（无则写“无”）。\n"
@@ -178,7 +178,7 @@ def build_gen_impl_prompt(
         "1. 每个需要**独立提交并立即推送**的子目标占 `subgoals` 数组中的 1 项（例如先提交参考实现/新用例，再提交 Java 实现，应拆为 2 项；单次原子实现可为 1 项）。\n"
         "2. 每个子目标的 `prompt_markdown` 必须明确写清：\n"
         f"   - 该子目标只做什么、改哪些文件、提交说明必须包含步骤号 `{step_info.step_id}`，完成后立即 `git push -u origin step-{step_slug_val}`；\n"
-        "   - **严禁调用 `scripts/req-cli.py`，严禁执行 `./bin/restart.sh` / `start.sh` / `stop.sh`**，严禁触碰 `main` 或未在 `allow_paths` 放行的受保护路径，严禁留存临时 Java 监听进程；\n"
+        "   - 硬性红线由实施模板统一注入，子目标提示词只写本子目标要做的事，不必重复禁止事项；\n"
         f"   - 提交前在步骤工作树执行必要测试及 `{FULL_CASECHECK_STR}`，回报末尾包含 `## 与方案不一致之处` 一节。\n"
     )
 
@@ -265,7 +265,7 @@ def build_verify_impl_prompt(
         "4. 逐项核对实施者回报中的文件名、哈希、计数与实测一致，且包含“与方案不一致之处”一节。\n\n"
         "## 结构化输出要求（R9、R12）\n"
         + mig_note
-        + "- 凡有任何需要修改之处，一律列为 `BLOCKING` 并输出 `verdict=\"REVISE\"`，同时在 `fix_subgoals` 给出下一轮追加新提交的原子修正子目标（严禁要求实施者 `--amend`、调 `req-cli.py` 或跑 `restart.sh`）；严禁“判 `PASS` 但附修改建议”。\n"
+        + "- 凡有任何需要修改之处，一律列为 `BLOCKING` 并输出 `verdict=\"REVISE\"`，同时在 `fix_subgoals` 给出下一轮追加新提交的原子修正子目标（硬性红线由实施模板统一注入，子目标提示词只写本子目标要做的事，不必重复禁止事项）；严禁“判 `PASS` 但附修改建议”。\n"
         "- 若需修改规范、既有受保护用例疑似有误、或需用户做产品取舍，输出 `verdict=\"ESCALATE_USER\"`。\n"
         "- `review_markdown` 末尾必须包含 `## 与提示不一致之处` 一节（无则写“无”）。\n"
     )

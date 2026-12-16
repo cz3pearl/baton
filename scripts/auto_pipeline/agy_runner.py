@@ -173,7 +173,7 @@ def validate_structured_semantics(
     phase: str,
     has_new_migrations: bool = False,
 ) -> None:
-    """R9、R12、R3、R1、R6：在 JSON Schema 之上校验结论的业务自洽性与白名单规则。"""
+    """R9、R12、R3：在 JSON Schema 之上校验结论的业务自洽性与白名单规则。"""
     allowed_phases = {"GEN_PLAN_PROMPT", "REVIEW_PLAN", "GEN_IMPL_PROMPT", "VERIFY_IMPL"}
     if phase not in allowed_phases:
         raise PipelineHaltError(7, "UNKNOWN_STRUCTURED_PHASE", f"未知的结构化结论阶段: {phase!r}")
@@ -195,7 +195,6 @@ def validate_structured_semantics(
             txt = structured.get("plan_prompt_markdown", "")
             if not isinstance(txt, str) or not txt.strip():
                 raise PipelineHaltError(7, "EMPTY_PLAN_PROMPT", "GEN_PLAN_PROMPT 的 plan_prompt_markdown 为空")
-            _assert_prompt_no_forbidden_ops(txt, "GEN_PLAN_PROMPT")
         return
 
     if phase == "GEN_IMPL_PROMPT":
@@ -213,10 +212,9 @@ def validate_structured_semantics(
             if not isinstance(subgoals, list) or not subgoals:
                 raise PipelineHaltError(7, "EMPTY_SUBGOALS", "GEN_IMPL_PROMPT verdict=READY 时 subgoals 不能为空")
             for idx, sg in enumerate(subgoals):
-                pm = sg.get("prompt_markdown", "")
+                pm = sg.get("prompt_markdown", "") if isinstance(sg, dict) else ""
                 if not isinstance(pm, str) or not pm.strip():
                     raise PipelineHaltError(7, "EMPTY_SUBGOAL_PROMPT", f"子目标 {idx} prompt_markdown 为空")
-                _assert_prompt_no_forbidden_ops(pm, f"GEN_IMPL_PROMPT.subgoals[{idx}]")
         return
 
     # REVIEW_PLAN 或 VERIFY_IMPL
@@ -285,25 +283,9 @@ def validate_structured_semantics(
                     "VERIFY_IMPL verdict=REVISE 时 fix_subgoals 必须为非空数组",
                 )
             for idx, sg in enumerate(fix_sgs):
-                _assert_prompt_no_forbidden_ops(sg.get("prompt_markdown", ""), f"VERIFY_IMPL.fix_subgoals[{idx}]")
-
-
-def _assert_prompt_no_forbidden_ops(prompt_md: str, label: str) -> None:
-    """R1、R6：生成的提示词不得指示实施者调用 req-cli.py 或启停 restart.sh。"""
-    lowered = prompt_md.lower()
-    for token, code in (
-        ("req-cli.py create", "PROMPT_CONTAINS_REQ_CLI"),
-        ("req-cli.py update", "PROMPT_CONTAINS_REQ_CLI"),
-        ("bin/restart.sh", "PROMPT_CONTAINS_RESTART_SH"),
-        ("bin/start.sh", "PROMPT_CONTAINS_START_SH"),
-        ("bin/stop.sh", "PROMPT_CONTAINS_STOP_SH"),
-    ):
-        if token in lowered:
-            raise PipelineHaltError(
-                7,
-                code,
-                f"{label} 生成的提示词违反 R1/R6，包含了禁止让模型执行的指令 {token!r}",
-            )
+                pm = sg.get("prompt_markdown", "") if isinstance(sg, dict) else ""
+                if not isinstance(pm, str) or not pm.strip():
+                    raise PipelineHaltError(7, "EMPTY_SUBGOAL_PROMPT", f"修正子目标 {idx} prompt_markdown 为空")
 
 
 def _terminate_process_group(proc: subprocess.Popen) -> None:
