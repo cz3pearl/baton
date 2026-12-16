@@ -45,7 +45,7 @@
   2. **规范原文摘录**：由 `docs/design/types/tools/ai_instructions.py` 按章节标题从源文件原样截取——《元逻辑》一、5 字面量，三、1 总览（含写法表），四、1 机械规则（S1–S20，含 S12 的表）；以及 `exchange-format.md` 第四节、第五节。
 - 规范或交换格式升级后，通过 `--write` 重新生成，并由 `--check` 机械核对摘录与源文件逐字一致：
   ```
-  python3 docs/design/types/tools/ai_instructions.py docs/meta-logic-v9.16.md docs/design/exchange-format.md --check docs/design/types/ai-instructions.txt
+  python3 docs/design/types/tools/ai_instructions.py docs/meta-logic-v9.17.md docs/design/exchange-format.md --check docs/design/types/ai-instructions.txt
   ```
 
 ### 2. `ai-pack` 三部分拼装格式
