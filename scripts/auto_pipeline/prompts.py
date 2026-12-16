@@ -90,6 +90,7 @@ def build_draft_plan_prompt(
     plan_round: int,
     prev_review_md: Optional[str],
     prev_review_round: Optional[int] = None,
+    gen_impl_escalation_reason: Optional[str] = None,
     allow_paths: Sequence[str],
     dry_run: bool,
     port_8080: int = 8080,
@@ -101,6 +102,12 @@ def build_draft_plan_prompt(
         rev_block = (
             f"\n## 上一轮（第 {rev_label} 轮）方案审查意见（必须逐条正面回应并落实到修订后的完整方案中）\n\n"
             f"{prev_review_md}\n"
+        )
+    gen_impl_esc_block = ""
+    if gen_impl_escalation_reason:
+        gen_impl_esc_block = (
+            "\n## 上一轮生成实施提示阶段（`GEN_IMPL_PROMPT`）触发上报的原因（必须按新决定或新规范在修订方案中正面解决）\n\n"
+            f"{gen_impl_escalation_reason}\n"
         )
     mode_tag = "只读试运行模式" if dry_run else "第一阶段（只出方案，不改文件）"
     return (
@@ -117,6 +124,7 @@ def build_draft_plan_prompt(
         + plan_prompt_md
         + "\n"
         + rev_block
+        + gen_impl_esc_block
     )
 
 

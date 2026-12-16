@@ -2192,6 +2192,359 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
         self.assertFalse((run_dir / "ABANDONED.md").exists())
         self.assertEqual((run_dir / "state.json").read_bytes(), orig_bytes)
 
+    def test_escalation_in_gen_plan_prompt_resumes_in_gen_plan_prompt_and_halts_if_prompt_exists(self):
+        self._prepare_resolved_gate_for_3_1()
+        self._write_fake_calls([
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "gpp-esc1",
+                    "status": "SUCCESS",
+                    "response": "escalate in gen_plan_prompt",
+                    "structured_output": {
+                        "verdict": "ESCALATE_USER",
+                        "needs_spec_change": True,
+                        "needs_product_decision": False,
+                        "plan_prompt_markdown": "",
+                        "escalation_reason": "GPP_ESC_MARKER: 规范五、2 缺少边界定义",
+                    },
+                },
+            }
+        ])
+        engine = PipelineEngine(self.cfg, self._make_deps())
+        rc1 = engine.start_new(mode="step", target_step_id="3.1")
+        self.assertEqual(rc1, EXIT_CODE_HALT)
+        run_dir = (self.runs_root / "latest").resolve()
+        step_dir = run_dir / "steps" / "3.1"
+        st1 = load_validated_state(run_dir / "state.json")
+        self.assertEqual(st1["phase"], "GEN_PLAN_PROMPT")
+        self.assertEqual(st1["halt_category"], 1)
+        self.assertFalse((step_dir / "01-plan-prompt.md").exists())
+
+        # 答复合入 main
+        (self.repo / "docs/process/decisions.md").write_text("# decisions\n\n## DEC-GPP\n", encoding="utf-8")
+        self._git(self.repo, ["commit", "-am", "docs(process): answer gen_plan_prompt escalation"])
+        self._git(self.repo, ["push", "origin", "main"])
+        new_main_sha = self._git_out(self.repo, ["rev-parse", "HEAD"])
+
+        # 反例：若此时 01-plan-prompt.md 已存在 -> 拒绝续跑（第 7 类 PLAN_PROMPT_ALREADY_EXISTS），state.json 不变
+        orig_st_bytes = (run_dir / "state.json").read_bytes()
+        (step_dir / "01-plan-prompt.md").write_text("stray prompt\n", encoding="utf-8")
+        err_conflict = io.StringIO()
+        with contextlib.redirect_stderr(err_conflict):
+            rc_conflict = engine.resume("latest")
+        self.assertEqual(rc_conflict, EXIT_CODE_HALT)
+        self.assertIn("PLAN_PROMPT_ALREADY_EXISTS", err_conflict.getvalue())
+        self.assertEqual((run_dir / "state.json").read_bytes(), orig_st_bytes)
+        (step_dir / "01-plan-prompt.md").unlink()
+
+        # 正例：留在 GEN_PLAN_PROMPT，在新基线上重新生成 01-plan-prompt.md（调用产物写入 -resume1），随后写出 r1 并完成
+        self._write_fake_calls([
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "gpp-ready2",
+                    "status": "SUCCESS",
+                    "response": "ready",
+                    "structured_output": {
+                        "verdict": "READY",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "plan_prompt_markdown": "NEW_BASELINE_PLAN_PROMPT_MARKER: 请按新决定出方案。",
+                        "escalation_reason": "",
+                    },
+                },
+            },
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "gpp-d1",
+                    "status": "SUCCESS",
+                    "response": "# 3.1 方案 r1\n\n## 与提示不一致之处\n无\n",
+                },
+            },
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "gpp-rv1",
+                    "status": "SUCCESS",
+                    "response": "esc to inspect",
+                    "structured_output": {
+                        "verdict": "ESCALATE_USER",
+                        "needs_spec_change": False,
+                        "needs_product_decision": True,
+                        "findings": [],
+                        "review_markdown": "# 停在 REVIEW_PLAN 供检查\n\n## 与提示不一致之处\n无\n",
+                    },
+                },
+            },
+        ])
+        rc2 = engine.resume("latest")
+        self.assertEqual(rc2, EXIT_CODE_HALT)
+        st2 = load_validated_state(run_dir / "state.json")
+        self.assertEqual(st2["base_main_sha"], new_main_sha)
+        self.assertEqual(st2["phase"], "REVIEW_PLAN")
+        self.assertTrue((step_dir / "01-gen-plan-prompt-resume1.out.json").is_file())
+        self.assertIn("NEW_BASELINE_PLAN_PROMPT_MARKER", (step_dir / "01-plan-prompt.md").read_text(encoding="utf-8"))
+        self.assertIn("NEW_BASELINE_PLAN_PROMPT_MARKER", (step_dir / "02-draft-plan-r1.in.md").read_text(encoding="utf-8"))
+        self.assertTrue((step_dir / "02-plan-r1.md").is_file())
+        self.assertTrue((step_dir / "03-review-plan-r1.md").is_file())
+
+    def test_escalation_in_review_plan_resumes_in_draft_plan_r2_with_latest_review(self):
+        self._prepare_resolved_gate_for_3_1()
+        engine = PipelineEngine(self.cfg, self._make_deps())
+        run_dir = self._run_step_3_1_until_plan_escalation(engine, needs_spec=False)
+        step_dir = run_dir / "steps" / "3.1"
+
+        (self.repo / "docs/process/decisions.md").write_text("# decisions\n\n## DEC-RVP\n", encoding="utf-8")
+        self._git(self.repo, ["commit", "-am", "docs(process): answer review_plan escalation"])
+        self._git(self.repo, ["push", "origin", "main"])
+
+        self._write_fake_calls([
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "rvp-d2",
+                    "status": "SUCCESS",
+                    "response": "# 3.1 方案 r2\n\n## 与提示不一致之处\n无\n",
+                },
+            },
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "rvp-rv2",
+                    "status": "SUCCESS",
+                    "response": "esc2",
+                    "structured_output": {
+                        "verdict": "ESCALATE_USER",
+                        "needs_spec_change": False,
+                        "needs_product_decision": True,
+                        "findings": [],
+                        "review_markdown": "# 第 2 轮审查停下核对\n\n## 与提示不一致之处\n无\n",
+                    },
+                },
+            },
+        ])
+        rc = engine.resume("latest")
+        self.assertEqual(rc, EXIT_CODE_HALT)
+        st = load_validated_state(run_dir / "state.json")
+        self.assertEqual(st["phase"], "REVIEW_PLAN")
+        self.assertEqual(st["plan_fix_round"], 0)
+        self.assertTrue((step_dir / "02-plan-r2.md").is_file())
+        self.assertTrue((step_dir / "03-review-plan-r2.md").is_file())
+        r2_in = (step_dir / "02-draft-plan-r2.in.md").read_text(encoding="utf-8")
+        self.assertIn("BLOCKING_MARKER_FROM_R1_REVIEW", r2_in)
+        self.assertNotIn("GEN_IMPL_PROMPT", r2_in)
+
+    def test_escalation_in_gen_impl_prompt_resumes_in_draft_plan_r2_with_review_and_escalation_reason(self):
+        self._prepare_resolved_gate_for_3_1()
+        self._write_fake_calls([
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "gip-g1",
+                    "status": "SUCCESS",
+                    "response": "ready",
+                    "structured_output": {
+                        "verdict": "READY",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "plan_prompt_markdown": "请输出 3.1 方案。",
+                        "escalation_reason": "",
+                    },
+                },
+            },
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "gip-d1",
+                    "status": "SUCCESS",
+                    "response": "# 3.1 方案 r1\n\n## 与提示不一致之处\n无\n",
+                },
+            },
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "gip-rv1",
+                    "status": "SUCCESS",
+                    "response": "pass",
+                    "structured_output": {
+                        "verdict": "PASS",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "findings": [
+                            {
+                                "severity": "NON_BLOCKING",
+                                "title": "R1审查记录",
+                                "location": "方案",
+                                "detail": "REVIEW_R1_NOTE_FOR_GIP_TEST",
+                            }
+                        ],
+                        "review_markdown": "# 第 1 轮审查通过（含 REVIEW_R1_MARKER_FOR_GIP）\n\n## 与提示不一致之处\n无\n",
+                    },
+                },
+            },
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "gip-esc",
+                    "status": "SUCCESS",
+                    "response": "escalate in gen_impl_prompt",
+                    "structured_output": {
+                        "verdict": "ESCALATE_USER",
+                        "needs_spec_change": False,
+                        "needs_product_decision": True,
+                        "escalation_reason": "GEN_IMPL_ESC_REASON_MARKER: 拆分子目标时发现错误码归属需用户拍板",
+                        "subgoals": [],
+                    },
+                },
+            },
+        ])
+        engine = PipelineEngine(self.cfg, self._make_deps())
+        rc1 = engine.start_new(mode="step", target_step_id="3.1")
+        self.assertEqual(rc1, EXIT_CODE_HALT)
+        run_dir = (self.runs_root / "latest").resolve()
+        step_dir = run_dir / "steps" / "3.1"
+        st1 = load_validated_state(run_dir / "state.json")
+        self.assertEqual(st1["phase"], "GEN_IMPL_PROMPT")
+        self.assertEqual(st1["halt_category"], 2)
+
+        # 答复合入 main 后续跑 -> 回到 DRAFT_PLAN 写出 r2，提示词同时附上 03-review-plan-r1.md 与 04-gen-impl-prompt.out.json 的 escalation_reason
+        (self.repo / "docs/process/decisions.md").write_text("# decisions\n\n## DEC-GIP\n按错误码 A 处理。\n", encoding="utf-8")
+        self._git(self.repo, ["commit", "-am", "docs(process): answer gen_impl_prompt escalation"])
+        self._git(self.repo, ["push", "origin", "main"])
+
+        self._write_fake_calls([
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "gip-d2",
+                    "status": "SUCCESS",
+                    "response": "# 3.1 方案 r2（已按决定修订）\n\n## 与提示不一致之处\n无\n",
+                },
+            },
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "gip-rv2",
+                    "status": "SUCCESS",
+                    "response": "pass2",
+                    "structured_output": {
+                        "verdict": "PASS",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "findings": [],
+                        "review_markdown": "# 第 2 轮审查通过\n\n## 与提示不一致之处\n无\n",
+                    },
+                },
+            },
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "gip-ready2",
+                    "status": "SUCCESS",
+                    "response": "ready",
+                    "structured_output": {
+                        "verdict": "READY",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "escalation_reason": "",
+                        "subgoals": [
+                            {"id": "sg1", "title": "实现 3.1", "prompt_markdown": "实现 3.1 并推送。"}
+                        ],
+                    },
+                },
+            },
+            {
+                "mode": "ok",
+                "git_actions": {
+                    "write_files": {"server/src/main/java/GipResumed.java": "class GipResumed {}\n"},
+                    "commits": ["feat(link): 实现 3.1 (step 3.1)"],
+                    "push": True,
+                    "branch": "step-3.1",
+                },
+                "envelope": {
+                    "conversation_id": "gip-im1",
+                    "status": "SUCCESS",
+                    "response": "完成提交。\n\n## 与方案不一致之处\n无\n",
+                },
+            },
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "gip-vi1",
+                    "status": "SUCCESS",
+                    "response": "pass",
+                    "structured_output": {
+                        "verdict": "PASS",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "findings": [],
+                        "fix_subgoals": [],
+                        "declared_db_delta": None,
+                        "review_markdown": "# 核验通过\n\n## 与提示不一致之处\n无\n",
+                    },
+                },
+            },
+        ])
+        rc2 = engine.resume("latest")
+        self.assertEqual(rc2, EXIT_CODE_OK)
+        st_done = load_validated_state(run_dir / "state.json")
+        self.assertEqual(st_done["status"], "COMPLETED")
+        self.assertEqual(st_done["plan_fix_round"], 0)
+        self.assertTrue((step_dir / "02-plan-r2.md").is_file())
+        self.assertTrue((step_dir / "03-review-plan-r2.md").is_file())
+        self.assertTrue((step_dir / "04-gen-impl-prompt-resume1.out.json").is_file())
+        draft_r2_in = (step_dir / "02-draft-plan-r2.in.md").read_text(encoding="utf-8")
+        self.assertIn("REVIEW_R1_MARKER_FOR_GIP", draft_r2_in)
+        self.assertIn("GEN_IMPL_ESC_REASON_MARKER: 拆分子目标时发现错误码归属需用户拍板", draft_r2_in)
+
+    def test_escalation_in_other_pre_impl_phases_halts_with_category_7(self):
+        base_sha = self._prepare_resolved_gate_for_3_1()
+        (self.repo / "docs/process/decisions.md").write_text("# decisions\n\n## DEC-OTHER-PRE\n", encoding="utf-8")
+        self._git(self.repo, ["commit", "-am", "docs(process): advance main"])
+        self._git(self.repo, ["push", "origin", "main"])
+
+        run_dir = self.runs_root / "20261216-215000"
+        run_dir.mkdir(parents=True)
+        os.symlink(run_dir.name, self.runs_root / "latest")
+        engine = PipelineEngine(self.cfg, self._make_deps())
+
+        for bad_phase, cat in (("PREFLIGHT", 2), ("DRAFT_PLAN", 1)):
+            st = {
+                "schema_version": 1,
+                "run_id": run_dir.name,
+                "mode": "step",
+                "status": "HALTED_FOR_USER",
+                "step_id": "3.1",
+                "phase": bad_phase,
+                "plan_fix_round": 0,
+                "impl_fix_round": 0,
+                "subgoal_index": 0,
+                "subgoal_total": 0,
+                "req_code": "REQ-BAD-PRE",
+                "base_main_sha": base_sha,
+                "prev_branch_anchor_sha": base_sha,
+                "suite_sha": None,
+                "verified_sha": None,
+                "pre_restart_pid": None,
+                "declared_db_delta": None,
+                "completed_steps": [],
+                "halt_category": cat,
+                "halt_code": "ESCALATE_TO_USER",
+                "halt_reason": "unexpected pre-impl escalation",
+                "updated_at": "2026-12-16T21:50:00",
+            }
+            save_validated_state(run_dir / "state.json", st)
+            orig_bytes = (run_dir / "state.json").read_bytes()
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                rc = engine.resume("latest")
+            self.assertEqual(rc, EXIT_CODE_HALT)
+            self.assertIn("RESUME_ESCALATION_UNEXPECTED_PRE_IMPL_PHASE", err_buf.getvalue())
+            self.assertIn("类别7", err_buf.getvalue())
+            self.assertEqual((run_dir / "state.json").read_bytes(), orig_bytes)
+
 
 if __name__ == "__main__":
     unittest.main()

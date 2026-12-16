@@ -404,7 +404,14 @@ if json_schema_path is not None:
      1. 用户作出决定后，先把答复写进 `docs/process/decisions.md`（或修改规范）并合入 `main`；
      2. 再按上述推荐的 `nohup` 方式执行 `--resume latest` 续跑：
         - 若答复尚未合入（`origin/main` 仍等于 `base_main_sha`），脚本以错误码 `RESUME_ESCALATION_UNANSWERED`（退出码 `20`）拒绝续跑，提示先将答复写进 `docs/process/decisions.md`（或修改规范）并合入 `main`；
-        - 答复已合入 `main` 后，脚本更新基线回到 `DRAFT_PLAN`：新方案轮次由步骤目录已有 `02-plan-r*.md` 的最大编号 `+1` 机械推出（写成 `02-plan-r<k>.md`，审查写成同号 `03-review-plan-r<k>.md`），只要步骤目录已有审查文件就自动附上编号最大的那份，且不覆盖任何已有文件；`plan_fix_round` 仍只统计判返工（`REVISE`）的次数，上限不变；`DRAFT_PLAN` 与 `REVIEW_PLAN` 提示词均要求 `docs/process/decisions.md` 中针对本步的决定必须照办，违反者判为阻塞项。
+        - 答复已合入 `main` 后，脚本更新基线并按下表按上报时所处阶段处理（`plan_fix_round` 仍只统计判返工 `REVISE` 的次数，上限不变；不新增 `state.json` 键；任何已有文件都不覆盖；`DRAFT_PLAN` 与 `REVIEW_PLAN` 提示词均要求 `docs/process/decisions.md` 中针对本步的决定必须照办，违反者判为阻塞项）：
+
+          | 上报时所处阶段 | 答复合入 `main` 后续跑 |
+          |---|---|
+          | `GEN_PLAN_PROMPT` | 留在 `GEN_PLAN_PROMPT`，在新基线上重新生成方案提示词（此时 `01-plan-prompt.md` 应当不存在，存在则判停） |
+          | `REVIEW_PLAN` | 回到 `DRAFT_PLAN`，写出 `r<k+1>`，附上最新一份审查意见 |
+          | `GEN_IMPL_PROMPT` | 回到 `DRAFT_PLAN`，写出 `r<k+1>`，按新决定或新规范修订方案；方案提示词要附上最新一份审查意见，**以及触发上报的那次 `04-gen-impl-prompt*.out.json` 中的 `escalation_reason`** |
+          | 其他实施前阶段 | 不应出现类别 1、2 停机；出现了就按第 7 类判停 |
    - **实施及之后的阶段因类别 1 或类别 2 上报停下时**：
      1. 一律不允许 `--resume`（续跑会被 `RESUME_ESCALATION_POST_IMPL` 拒绝，退出码 `20`）；
      2. 先执行放弃运行命令：
@@ -433,8 +440,15 @@ if json_schema_path is not None:
 1. **原子断点持久化**：每次状态转移先写 `state.json.tmp` 并 `fsync`，再 `os.replace` 原子替换为 `state.json`。`state.json` 中的全部键集合（含 `pre_restart_pid`，不新增多余键）、`phase` 与 `status`（`RUNNING` / `HALTED_FOR_USER` / `COMPLETED` / `DRY_RUN_DONE` / `ABANDONED`）必须在固定白名单集合内，出现未知阶段名、未知状态、未知键或缺失锚点字段一律判停（R17）。已处于 `ABANDONED` 的运行禁止 `--resume`。
 2. **续跑现场白名单核对**：
    - **情形 A（门禁已解除或实施前阶段上报已答复）**：
-     - 若停下类别为 `1` 或 `2`：处于实施之前的阶段但 `origin/main == base_main_sha`（答复未合入）时，以 `RESUME_ESCALATION_UNANSWERED`（退出码 `20`）拒绝续跑；处于实施及之后的阶段时，不论 `origin/main` 是否前进，一律以 `RESUME_ESCALATION_POST_IMPL`（退出码 `20`）拒绝续跑并提示先 `--abandon`；
-     - 上次停在 `USER_DECISION_GATE`、`MILESTONE_GATE` 或实施前阶段（步骤分支尚无任何提交），且用户已将更新合入 `origin/main`：脚本更新 `base_main_sha` 为最新 `origin/main`（停在 `REVIEW_PLAN` 且类别为 `1` 或 `2` 时回转 `DRAFT_PLAN`）并继续；
+     - 若停下类别为 `1` 或 `2`：处于实施及之后的阶段时，不论 `origin/main` 是否前进，一律最先以 `RESUME_ESCALATION_POST_IMPL`（退出码 `20`）拒绝续跑并提示先 `--abandon`；处于实施之前的阶段但 `origin/main == base_main_sha`（答复未合入）时，以 `RESUME_ESCALATION_UNANSWERED`（退出码 `20`）拒绝续跑；拒绝续跑时 `state.json` 与 `HALTED.md` 一字不改；
+     - 上次停在 `USER_DECISION_GATE`、`MILESTONE_GATE` 或实施前阶段（步骤分支尚无任何提交），且用户已将快进更新合入 `origin/main`：脚本清理旧基线本地步骤分支、将 `review-ro` 同步到新基线，更新 `base_main_sha` 为最新 `origin/main`。若停下类别为 `1` 或 `2`，按下表（与第 6.2 节同一张表、相同措辞）决定续跑阶段：
+
+       | 上报时所处阶段 | 答复合入 `main` 后续跑 |
+       |---|---|
+       | `GEN_PLAN_PROMPT` | 留在 `GEN_PLAN_PROMPT`，在新基线上重新生成方案提示词（此时 `01-plan-prompt.md` 应当不存在，存在则判停） |
+       | `REVIEW_PLAN` | 回到 `DRAFT_PLAN`，写出 `r<k+1>`，附上最新一份审查意见 |
+       | `GEN_IMPL_PROMPT` | 回到 `DRAFT_PLAN`，写出 `r<k+1>`，按新决定或新规范修订方案；方案提示词要附上最新一份审查意见，**以及触发上报的那次 `04-gen-impl-prompt*.out.json` 中的 `escalation_reason`** |
+       | 其他实施前阶段 | 不应出现类别 1、2 停机；出现了就按第 7 类判停 |
    - **情形 B（同基线非上报恢复）**：`halt_category` 不为 `1`/`2`、`main == origin/main == base_main_sha`、主工作区干净、步骤工作树干净且 `HEAD == origin/step-<slug> == prev_branch_anchor_sha`、无残留 `baton_check_%` 库 → 直接从停下的 `phase`（及 `subgoal_index`）继续；若从合入第 ② 段（`MERGE_STAGE_2`）续跑，`state.json` 中必须存在合法的 `pre_restart_pid`；若从合入第 ③ 段（`MERGE_STAGE_3`）续跑，步骤运行目录中必须存在 `08-pre-restart-db.json` 基线文件（缺失任一均按第 7 类立即停下）；
    - **情形 C（步骤已有提交期间 `origin/main` 前进，或工作树脏/锚点不符）**：一律拒绝续跑，打印精确不一致项并保持 `HALTED_FOR_USER`（分支落后 `main` 按第 5.2 节 R14 规则由交互会话处理）。
 3. **放弃运行白名单核对（`--abandon`）**：

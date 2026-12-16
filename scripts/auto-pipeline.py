@@ -165,6 +165,93 @@ def _resolve_approved_plan_and_review(step_dir: pathlib.Path) -> tuple[pathlib.P
     return approved_plan_opt, approved_review_opt
 
 
+def _extract_triggering_gen_impl_escalation_reason(
+    step_dir: pathlib.Path,
+    *,
+    require_present: bool,
+) -> Optional[str]:
+    """机械读取最新一次 04-gen-impl-prompt(-resume<n>).out.json；若为触发当前方案重拟的上报，返回其 escalation_reason。"""
+    if not step_dir.exists():
+        if require_present:
+            raise PipelineHaltError(
+                7,
+                "GEN_IMPL_ESCALATION_ARTIFACT_MISSING",
+                f"GEN_IMPL_PROMPT 上报续跑时步骤目录不存在: {step_dir}",
+            )
+        return None
+
+    out_re = re.compile(r"^04-gen-impl-prompt(?:-resume([1-9][0-9]*))?\.out\.json$")
+    candidates: List[tuple[int, pathlib.Path]] = []
+    for entry in sorted(step_dir.iterdir()):
+        if not entry.name.startswith("04-gen-impl-prompt") or not entry.name.endswith(".out.json"):
+            continue
+        if entry.name.endswith(".attempt1.out.json"):
+            continue
+        m = out_re.match(entry.name)
+        if not m:
+            raise PipelineHaltError(
+                7,
+                "GEN_IMPL_ARTIFACT_FILENAME_INVALID",
+                f"步骤目录存在无法解析编号的 04-gen-impl-prompt 输出文件: {entry}",
+            )
+        idx = int(m.group(1)) if m.group(1) is not None else 0
+        candidates.append((idx, entry))
+
+    if not candidates:
+        if require_present:
+            raise PipelineHaltError(
+                7,
+                "GEN_IMPL_ESCALATION_ARTIFACT_MISSING",
+                f"GEN_IMPL_PROMPT 上报续跑时缺少 04-gen-impl-prompt*.out.json: {step_dir}",
+            )
+        return None
+
+    _, latest_out_path = max(candidates, key=lambda pair: pair[0])
+    try:
+        envelope = json.loads(latest_out_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise PipelineHaltError(
+            7,
+            "GEN_IMPL_ESCALATION_JSON_INVALID",
+            f"解析 {latest_out_path} 失败: {exc}",
+        ) from exc
+    if not isinstance(envelope, dict) or not isinstance(envelope.get("structured_output"), dict):
+        raise PipelineHaltError(
+            7,
+            "GEN_IMPL_ESCALATION_STRUCTURED_MISSING",
+            f"{latest_out_path} 缺少合法的 structured_output 对象",
+        )
+    so = envelope["structured_output"]
+    is_esc = bool(so.get("needs_spec_change")) or bool(so.get("needs_product_decision")) or so.get("verdict") == "ESCALATE_USER"
+    if not is_esc:
+        if require_present:
+            raise PipelineHaltError(
+                7,
+                "GEN_IMPL_LATEST_NOT_ESCALATION",
+                f"{latest_out_path.name} 的结论不是上报态，无法按 GEN_IMPL_PROMPT 上报续跑",
+            )
+        return None
+
+    if not require_present:
+        in_name = latest_out_path.name[: -len(".out.json")] + ".in.md"
+        latest_in_path = latest_out_path.with_name(in_name)
+        if latest_in_path.is_file():
+            in_txt = latest_in_path.read_text(encoding="utf-8")
+            m_plan = re.search(r"02-plan-r([1-9][0-9]*)\.md", in_txt)
+            max_plan_num, _ = _max_numbered_step_file(step_dir, "02-plan-r", ".md")
+            if m_plan and int(m_plan.group(1)) < max_plan_num:
+                return None
+
+    esc_reason = so.get("escalation_reason")
+    if not isinstance(esc_reason, str) or not esc_reason.strip():
+        raise PipelineHaltError(
+            7,
+            "GEN_IMPL_ESCALATION_REASON_EMPTY",
+            f"{latest_out_path.name} 触发上报但 escalation_reason 为空",
+        )
+    return esc_reason.strip()
+
+
 def _next_non_overwriting_artifact_prefix(step_dir: pathlib.Path, base_name: str) -> pathlib.Path:
     """返回不会覆盖任何已有调用产物的 artifact_prefix（常规首次调用返回原名，断点续跑重调追加 -resume<n>）。"""
     def _has_any_artifact(cand_name: str) -> bool:
@@ -560,6 +647,12 @@ class PipelineEngine:
                     "RESUME_ESCALATION_POST_IMPL",
                     "处在实施及之后的阶段上报（类别 1 或 2）不支持续跑：请先用 `--abandon` 放弃这次运行，记录决定后再重新开始该步。",
                 )
+            if phase not in ("GEN_PLAN_PROMPT", "REVIEW_PLAN", "GEN_IMPL_PROMPT"):
+                raise PipelineHaltError(
+                    7,
+                    "RESUME_ESCALATION_UNEXPECTED_PRE_IMPL_PHASE",
+                    f"实施前阶段 {phase!r} 不应出现类别 1、2 停机，按第 7 类白名单拒绝续跑",
+                )
 
         self._verify_no_temp_dbs(label="续跑前检查")
         git_fetch_origin(self.cfg.repo_root, retry_delay_sec=self.cfg.retry_git_delay_sec)
@@ -629,6 +722,44 @@ class PipelineEngine:
                         "RESUME_MAIN_ANCESTOR_CHECK_FAILED",
                         f"检查 base_main_sha ({base_sha}) 与 origin/main ({rem_main}) 祖先关系失败 (rc={anc_res.returncode}): {anc_res.stderr.strip()}",
                     )
+
+                next_phase = phase
+                if halt_cat in (1, 2):
+                    step_dir = run_dir / "steps" / slug
+                    if phase == "GEN_PLAN_PROMPT":
+                        plan_prompt_file = step_dir / "01-plan-prompt.md"
+                        if plan_prompt_file.exists():
+                            raise PipelineHaltError(
+                                7,
+                                "PLAN_PROMPT_ALREADY_EXISTS",
+                                f"GEN_PLAN_PROMPT 上报续跑时 01-plan-prompt.md 已存在，拒绝覆盖: {plan_prompt_file}",
+                            )
+                        next_phase = "GEN_PLAN_PROMPT"
+                    elif phase == "REVIEW_PLAN":
+                        rev_num, rev_opt = _max_numbered_step_file(step_dir, "03-review-plan-r", ".md")
+                        if rev_num <= 0 or rev_opt is None:
+                            raise PipelineHaltError(
+                                7,
+                                "REVIEW_PLAN_RESUME_MISSING_REVIEW",
+                                f"REVIEW_PLAN 上报续跑时缺少已有审查意见文件: {step_dir}",
+                            )
+                        next_phase = "DRAFT_PLAN"
+                    elif phase == "GEN_IMPL_PROMPT":
+                        if (step_dir / "04-impl-subgoals.json").exists():
+                            raise PipelineHaltError(
+                                7,
+                                "IMPL_SUBGOALS_ALREADY_EXISTS",
+                                f"GEN_IMPL_PROMPT 上报续跑时 04-impl-subgoals.json 已存在: {step_dir / '04-impl-subgoals.json'}",
+                            )
+                        _resolve_approved_plan_and_review(step_dir)
+                        _extract_triggering_gen_impl_escalation_reason(step_dir, require_present=True)
+                        next_phase = "DRAFT_PLAN"
+                    else:
+                        raise PipelineHaltError(
+                            7,
+                            "RESUME_ESCALATION_UNEXPECTED_PRE_IMPL_PHASE",
+                            f"实施前阶段 {phase!r} 不应出现类别 1、2 停机，按第 7 类白名单拒绝续跑",
+                        )
 
                 # 2. 确认远端没有 step-<slug>
                 verify_no_remote_step_branch(
@@ -743,8 +874,7 @@ class PipelineEngine:
                 self._log(run_dir, f"实施前阶段检测到 main 更新 ({base_sha[:7]} -> {rem_main[:7]})，已清理旧分支并同步基线继续")
                 state["base_main_sha"] = rem_main
                 state["prev_branch_anchor_sha"] = rem_main
-                if state.get("halt_category") in (1, 2) and phase == "REVIEW_PLAN":
-                    state["phase"] = "DRAFT_PLAN"
+                state["phase"] = next_phase
                 return
 
             if step_wt.exists():
@@ -1286,6 +1416,7 @@ class PipelineEngine:
                 max_rev_num, latest_rev_path = _max_numbered_step_file(step_dir, "03-review-plan-r", ".md")
                 prev_rev = latest_rev_path.read_text(encoding="utf-8") if latest_rev_path is not None else None
                 prev_rev_round = max_rev_num if latest_rev_path is not None else None
+                gen_impl_esc_reason = _extract_triggering_gen_impl_escalation_reason(step_dir, require_present=False)
 
                 review_wt = prepare_detached_worktree(self.cfg.repo_root, "review-ro", base_sha)
                 step_wt, _ = prepare_step_worktree(self.cfg.repo_root, item.item_id, base_sha, allow_existing_clean=True)
@@ -1299,6 +1430,7 @@ class PipelineEngine:
                     plan_round=p_round,
                     prev_review_md=prev_rev,
                     prev_review_round=prev_rev_round,
+                    gen_impl_escalation_reason=gen_impl_esc_reason,
                     allow_paths=item.allow_paths,
                     dry_run=False,
                     port_8080=self.cfg.port_8080,
