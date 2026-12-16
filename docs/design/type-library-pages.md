@@ -2,7 +2,7 @@
 
 > 日期：2026-12-15
 > 依据：《元逻辑》（版本见 `AGENTS.md` 第 5 节）二、5，三，四，七，附录 A；交换格式 `docs/design/exchange-format.md`；类型库接口设计 `docs/design/type-library-api.md`
-> 对应计划：`docs/implementation-plan-v11.md` 第四节第 2.8、2.9a、2.9b、2.10 步
+> 对应计划：`docs/implementation-plan-v12.md` 第四节第 2.8、2.9a、2.9b、2.10 步
 
 ---
 

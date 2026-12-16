@@ -2,7 +2,7 @@
 
 > 日期：2026-12-14
 > 依据：《元逻辑》（版本见 `AGENTS.md` 第 5 节）；测试能力与语义 `docs/tests/README.md` 第三节第 5、6 小节；库表设计 `docs/design/db-schema.md`；导入导出设计 `docs/design/import-export.md`；页面设计 `docs/design/type-library-pages.md`
-> 对应计划：`docs/implementation-plan-v11.md` 第四节第 2.6、2.7、2.8、2.9a、2.9b 步
+> 对应计划：`docs/implementation-plan-v12.md` 第四节第 2.6、2.7、2.8、2.9a、2.9b 步
 
 ---
 
