@@ -19,6 +19,9 @@ from auto_pipeline.agy_runner import (
     validate_structured_semantics,
 )
 from auto_pipeline.config import (
+    TIMEOUT_GEN_PROMPT_SEC,
+    TIMEOUT_IMPL_VERIFY_SEC,
+    TIMEOUT_PLAN_SEC,
     PipelineConfig,
     PipelineHaltError,
     PlanStepInfo,
@@ -104,6 +107,11 @@ class TestConfigAndWhitelists(unittest.TestCase):
 
     def tearDown(self):
         safe_remove_tmp_baton_dir(self.tmp_root)
+
+    def test_calibrated_timeout_constants(self):
+        self.assertEqual(TIMEOUT_GEN_PROMPT_SEC, 1800)
+        self.assertEqual(TIMEOUT_PLAN_SEC, 3000)
+        self.assertEqual(TIMEOUT_IMPL_VERIFY_SEC, 5400)
 
     def test_safe_remove_tmp_baton_rejects_outside_paths(self):
         with self.assertRaises(ValueError):
