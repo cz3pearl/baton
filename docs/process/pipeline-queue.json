@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "items": [
+    {
+      "id": "gate-stage-2-retro",
+      "kind": "USER_DECISION_GATE",
+      "title": "阶段 2 复盘落地与自动推进框架审查合入门禁",
+      "status": "OPEN",
+      "note": "阶段 2 复盘结论虽已写入并合入 main，但须待本自动推进框架本身经外部审查合入 main 后，再由用户或交互会话标为 RESOLVED，以免框架未经审查就开跑。"
+    },
+    {
+      "id": "2.11",
+      "kind": "PLAN_STEP",
+      "title": "页面体验修正（阶段 2 里程碑复盘第 4.3 节记录的 11 条）"
+    },
+    {
+      "id": "3.0",
+      "kind": "PLAN_STEP",
+      "title": "阶段 3（链接与执行计划）测试用例设计与评审",
+      "allow_paths": [
+        "docs/tests/**",
+        "server/src/test/resources/lang/TC-LINK*.json",
+        "server/src/test/resources/lang/TC-PLAN*.json"
+      ]
+    },
+    {
+      "id": "3.1",
+      "kind": "PLAN_STEP",
+      "title": "执行记录：单环节的执行与全局标识生成器"
+    },
+    {
+      "id": "3.2",
+      "kind": "PLAN_STEP",
+      "title": "链接：解析依赖树、L1、L2 与链接问题生成"
+    },
+    {
+      "id": "3.3",
+      "kind": "PLAN_STEP",
+      "title": "执行计划生成与随执行保存"
+    },
+    {
+      "id": "3.4",
+      "kind": "PLAN_STEP",
+      "title": "页面：查看执行计划"
+    },
+    {
+      "id": "milestone-3",
+      "kind": "MILESTONE_GATE",
+      "title": "阶段 3 里程碑验证与复盘",
+      "status": "OPEN"
+    }
+  ]
+}
