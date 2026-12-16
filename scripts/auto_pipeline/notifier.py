@@ -387,7 +387,7 @@ def load_completed_steps_ledger(ledger_path: pathlib.Path) -> Dict[str, List[Dic
 
 
 def check_no_unfinished_formal_runs(runs_root: pathlib.Path, requested_mode: str = "run") -> None:
-    """扫描 runs_root/*/state.json；存在 RUNNING 或 HALTED_FOR_USER 的非试运行实例时拒绝新开（退出码 20）。"""
+    """扫描 runs_root/*/state.json；存在 RUNNING 或 HALTED_FOR_USER 的非试运行实例时拒绝新开（COMPLETED 与 ABANDONED 视为已结束）。"""
     if not runs_root.exists():
         return
     for entry in sorted(runs_root.iterdir()):
@@ -429,3 +429,36 @@ def write_halted_markdown(run_dir: pathlib.Path, state: Dict[str, Any], err: Pip
     )
     halted_path.write_text(text, encoding="utf-8")
     return halted_path
+
+
+def write_abandoned_markdown(
+    run_dir: pathlib.Path,
+    state: Dict[str, Any],
+    *,
+    reason: str,
+    local_branch_info: str,
+    remote_branch_info: str,
+    related_worktrees: List[str],
+) -> pathlib.Path:
+    """生成 <run_dir>/ABANDONED.md，记录放弃时间、原因、停下时的阶段和代码及现场残留清单。"""
+    abandoned_path = run_dir / "ABANDONED.md"
+    ts = datetime.datetime.now().isoformat(timespec="seconds")
+    wt_lines = "\n".join(f"  - `{w}`" for w in related_worktrees) if related_worktrees else "  - 无"
+    req_code = state.get("req_code") or "无"
+    text = (
+        f"# Baton 自动推进放弃记录（`ABANDONED`）\n\n"
+        f"- **时间**：`{ts}`\n"
+        f"- **运行目录**：`{run_dir}`\n"
+        f"- **放弃原因**：{reason}\n"
+        f"- **当前步骤**：`{state.get('step_id')}`\n"
+        f"- **停下时的阶段**：`{state.get('phase')}`\n"
+        f"- **停下时的类别与代码**：第 `{state.get('halt_category')}` 类 · `{state.get('halt_code')}`\n"
+        f"- **原停下说明**：{state.get('halt_reason') or '—'}\n\n"
+        f"## 现场残留清单（`--abandon` 不自动删除任何分支、工作树、文件或修改需求单）\n\n"
+        f"- **本地步骤分支**：`{local_branch_info}`\n"
+        f"- **远端步骤分支**：`{remote_branch_info}`\n"
+        f"- **`.worktrees` 下与本步相关的工作树**：\n{wt_lines}\n"
+        f"- **本步的需求单号**：`{req_code}`\n"
+    )
+    abandoned_path.write_text(text, encoding="utf-8")
+    return abandoned_path

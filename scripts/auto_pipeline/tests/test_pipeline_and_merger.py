@@ -1244,6 +1244,316 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
         self.assertIn("REV_FROM_R2", (step_dir / "02-draft-plan-r3.in.md").read_text(encoding="utf-8"))
         self.assertIn("REV_FROM_R3", (step_dir / "02-draft-plan-r4.in.md").read_text(encoding="utf-8"))
 
+    def test_abandon_halted_run_records_residuals_preserves_artifacts_and_allows_new_run(self):
+        base_sha = self._prepare_resolved_gate_for_3_1()
+        step_wt, branch = prepare_step_worktree(self.repo, "3.1", base_sha)
+        (step_wt / "server/src/main/java/AbandonTarget.java").parent.mkdir(parents=True, exist_ok=True)
+        (step_wt / "server/src/main/java/AbandonTarget.java").write_text("class AbandonTarget {}\n", encoding="utf-8")
+        self._git(step_wt, ["add", "-A"])
+        self._git(step_wt, ["commit", "-m", "feat(link): half step (step 3.1)"])
+        self._git(step_wt, ["push", "-u", "origin", branch])
+        step_sha = self._git_out(step_wt, ["rev-parse", "HEAD"])
+        suite_wt = prepare_detached_worktree(self.repo, "suite-3.1", step_sha)
+
+        run_dir = self.runs_root / "20261216-200000"
+        run_dir.mkdir(parents=True)
+        os.symlink(run_dir.name, self.runs_root / "latest")
+        state = {
+            "schema_version": 1,
+            "run_id": run_dir.name,
+            "mode": "step",
+            "status": "HALTED_FOR_USER",
+            "step_id": "3.1",
+            "phase": "VERIFY_IMPL",
+            "plan_fix_round": 0,
+            "impl_fix_round": 0,
+            "subgoal_index": 1,
+            "subgoal_total": 1,
+            "req_code": "REQ-TEST-311",
+            "base_main_sha": base_sha,
+            "prev_branch_anchor_sha": step_sha,
+            "suite_sha": step_sha,
+            "verified_sha": None,
+            "pre_restart_pid": None,
+            "declared_db_delta": None,
+            "completed_steps": [],
+            "halt_category": 2,
+            "halt_code": "ESCALATE_TO_USER",
+            "halt_reason": "实现阶段发现需产品裁决",
+            "updated_at": "2026-12-16T20:00:00",
+        }
+        save_validated_state(run_dir / "state.json", state)
+
+        # 执行 --abandon latest --reason "..."
+        rc_ab = auto_pipeline_cli.main([
+            "--abandon",
+            "latest",
+            "--reason",
+            "记录决定后放弃旧运行重开",
+            "--repo-root",
+            str(self.repo),
+            "--runs-root",
+            str(self.runs_root),
+        ])
+        self.assertEqual(rc_ab, EXIT_CODE_OK)
+
+        # 核对状态改为 ABANDONED（无新增键），--status 能正常显示 ABANDONED
+        st_after = load_validated_state(run_dir / "state.json")
+        self.assertEqual(st_after["status"], "ABANDONED")
+        out_status = io.StringIO()
+        with contextlib.redirect_stdout(out_status):
+            rc_st = auto_pipeline_cli.main([
+                "--status",
+                "--repo-root",
+                str(self.repo),
+                "--runs-root",
+                str(self.runs_root),
+            ])
+        self.assertEqual(rc_st, EXIT_CODE_OK)
+        parsed_status = json.loads(out_status.getvalue())
+        self.assertEqual(parsed_status["state"]["status"], "ABANDONED")
+
+        # 核对 pipeline.log 与 ABANDONED.md 记录了原因、阶段、代码与现场残留清单
+        log_txt = (run_dir / "pipeline.log").read_text(encoding="utf-8")
+        self.assertIn("记录决定后放弃旧运行重开", log_txt)
+        ab_md = (run_dir / "ABANDONED.md").read_text(encoding="utf-8")
+        self.assertIn("记录决定后放弃旧运行重开", ab_md)
+        self.assertIn("VERIFY_IMPL", ab_md)
+        self.assertIn("ESCALATE_TO_USER", ab_md)
+        self.assertIn(f"step-3.1 ({step_sha})", ab_md)
+        self.assertIn(f"origin/step-3.1 ({step_sha})", ab_md)
+        self.assertIn(str(step_wt), ab_md)
+        self.assertIn(str(suite_wt), ab_md)
+        self.assertIn("REQ-TEST-311", ab_md)
+
+        # 核对未删除任何分支、工作树或文件，也未改需求单
+        self.assertTrue(step_wt.exists())
+        self.assertTrue(suite_wt.exists())
+        self.assertNotEqual(self._git_out(self.repo, ["ls-remote", "--heads", "origin", "step-3.1"]), "")
+        self.assertEqual(self._git_out(self.repo, ["rev-parse", "refs/heads/step-3.1"]), step_sha)
+        self.assertEqual(len(self.ticket_calls), 0)
+
+        # 对已放弃运行调用 --resume 必须拒绝且状态仍保持 ABANDONED
+        err_res = io.StringIO()
+        with contextlib.redirect_stderr(err_res):
+            rc_res_ab = auto_pipeline_cli.main([
+                "--resume",
+                "latest",
+                "--repo-root",
+                str(self.repo),
+                "--runs-root",
+                str(self.runs_root),
+            ])
+        self.assertEqual(rc_res_ab, EXIT_CODE_HALT)
+        self.assertEqual(load_validated_state(run_dir / "state.json")["status"], "ABANDONED")
+
+        # 放弃后“未结束运行”扫描将其视为已结束，允许新开 --run（将前置门禁置 OPEN 验证新运行正常创建并停在门禁，而非报 UNFINISHED_RUN_EXISTS）
+        self._write_queue(gate_status="OPEN")
+        self._git(self.repo, ["commit", "-am", "reopen gate for new run test"])
+        self._git(self.repo, ["push", "origin", "main"])
+        engine = PipelineEngine(self.cfg, self._make_deps())
+        rc_new = engine.start_new(mode="run")
+        self.assertEqual(rc_new, EXIT_CODE_GATE)
+        new_run_dir = (self.runs_root / "latest").resolve()
+        self.assertNotEqual(new_run_dir, run_dir)
+        self.assertEqual(load_validated_state(new_run_dir / "state.json")["halt_code"], "QUEUE_GATE_OPEN")
+
+    def test_abandon_refused_when_already_merged(self):
+        base_sha = self._prepare_resolved_gate_for_3_1()
+        (self.repo / "server/src/main/java/AlreadyMerged.java").parent.mkdir(parents=True, exist_ok=True)
+        (self.repo / "server/src/main/java/AlreadyMerged.java").write_text("class AlreadyMerged {}\n", encoding="utf-8")
+        self._git(self.repo, ["add", "-A"])
+        self._git(self.repo, ["commit", "-m", "feat: already merged on main (step 3.1)"])
+        self._git(self.repo, ["push", "origin", "main"])
+        merged_sha = self._git_out(self.repo, ["rev-parse", "HEAD"])
+
+        run_dir = self.runs_root / "20261216-201500"
+        run_dir.mkdir(parents=True)
+        os.symlink(run_dir.name, self.runs_root / "latest")
+
+        def _make_state(phase_val: str, ver_sha):
+            return {
+                "schema_version": 1,
+                "run_id": run_dir.name,
+                "mode": "step",
+                "status": "HALTED_FOR_USER",
+                "step_id": "3.1",
+                "phase": phase_val,
+                "plan_fix_round": 0,
+                "impl_fix_round": 0,
+                "subgoal_index": 1,
+                "subgoal_total": 1,
+                "req_code": "REQ-TEST-312",
+                "base_main_sha": base_sha,
+                "prev_branch_anchor_sha": merged_sha,
+                "suite_sha": merged_sha,
+                "verified_sha": ver_sha,
+                "pre_restart_pid": 11111,
+                "declared_db_delta": None,
+                "completed_steps": [],
+                "halt_category": 4,
+                "halt_code": "RESTART_FAILED",
+                "halt_reason": "restart failed",
+                "updated_at": "2026-12-16T20:15:00",
+            }
+
+        # 情形 1 & 2：MERGE_STAGE_2 与 MERGE_STAGE_3 -> ABANDON_REFUSED_ALREADY_MERGED，退出码 20
+        for ph in ("MERGE_STAGE_2", "MERGE_STAGE_3"):
+            save_validated_state(run_dir / "state.json", _make_state(ph, None))
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                rc = auto_pipeline_cli.main([
+                    "--abandon",
+                    "latest",
+                    "--reason",
+                    "企图放弃已合入运行",
+                    "--repo-root",
+                    str(self.repo),
+                    "--runs-root",
+                    str(self.runs_root),
+                ])
+            self.assertEqual(rc, EXIT_CODE_HALT)
+            self.assertIn("ABANDON_REFUSED_ALREADY_MERGED", err_buf.getvalue())
+            self.assertEqual(load_validated_state(run_dir / "state.json")["status"], "HALTED_FOR_USER")
+            self.assertFalse((run_dir / "ABANDONED.md").exists())
+
+        # 情形 3：阶段仍记录为 MERGE_STAGE_1，但 verified_sha 不为空且已是 origin/main 祖先 -> 同样拒绝放弃
+        save_validated_state(run_dir / "state.json", _make_state("MERGE_STAGE_1", merged_sha))
+        err_buf3 = io.StringIO()
+        with contextlib.redirect_stderr(err_buf3):
+            rc3 = auto_pipeline_cli.main([
+                "--abandon",
+                str(run_dir),
+                "--reason",
+                "企图放弃已推上 main 的运行",
+                "--repo-root",
+                str(self.repo),
+                "--runs-root",
+                str(self.runs_root),
+            ])
+        self.assertEqual(rc3, EXIT_CODE_HALT)
+        self.assertIn("ABANDON_REFUSED_ALREADY_MERGED", err_buf3.getvalue())
+        self.assertEqual(load_validated_state(run_dir / "state.json")["status"], "HALTED_FOR_USER")
+        self.assertFalse((run_dir / "ABANDONED.md").exists())
+
+    def test_abandon_rejects_non_halted_runs_active_lock_and_missing_reason(self):
+        base_sha = self._git_out(self.repo, ["rev-parse", "HEAD"])
+        run_dir = self.runs_root / "20261216-203000"
+        run_dir.mkdir(parents=True)
+        os.symlink(run_dir.name, self.runs_root / "latest")
+
+        for non_halted_status in ("RUNNING", "COMPLETED", "DRY_RUN_DONE", "ABANDONED"):
+            st = {
+                "schema_version": 1,
+                "run_id": run_dir.name,
+                "mode": "dry-run-step" if non_halted_status == "DRY_RUN_DONE" else "step",
+                "status": non_halted_status,
+                "step_id": "3.1",
+                "phase": "DRY_RUN_DONE" if non_halted_status == "DRY_RUN_DONE" else "COMPLETED",
+                "plan_fix_round": 0,
+                "impl_fix_round": 0,
+                "subgoal_index": 0,
+                "subgoal_total": 0,
+                "req_code": None,
+                "base_main_sha": base_sha,
+                "prev_branch_anchor_sha": base_sha,
+                "suite_sha": None,
+                "verified_sha": None,
+                "pre_restart_pid": None,
+                "declared_db_delta": None,
+                "completed_steps": [],
+                "halt_category": None,
+                "halt_code": None,
+                "halt_reason": None,
+                "updated_at": "2026-12-16T20:30:00",
+            }
+            save_validated_state(run_dir / "state.json", st)
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                rc = auto_pipeline_cli.main([
+                    "--abandon",
+                    "latest",
+                    "--reason",
+                    "尝试放弃非 HALTED_FOR_USER 运行",
+                    "--repo-root",
+                    str(self.repo),
+                    "--runs-root",
+                    str(self.runs_root),
+                ])
+            self.assertEqual(rc, EXIT_CODE_HALT)
+            self.assertIn("ABANDON_STATUS_NOT_HALTED", err_buf.getvalue())
+            self.assertEqual(load_validated_state(run_dir / "state.json")["status"], non_halted_status)
+
+        # 缺少 --reason 或为空白时拒绝
+        err_no_reason = io.StringIO()
+        with contextlib.redirect_stderr(err_no_reason):
+            rc_nr = auto_pipeline_cli.main([
+                "--abandon",
+                "latest",
+                "--reason",
+                "   ",
+                "--repo-root",
+                str(self.repo),
+                "--runs-root",
+                str(self.runs_root),
+            ])
+        self.assertEqual(rc_nr, EXIT_CODE_HALT)
+        self.assertIn("ABANDON_REASON_REQUIRED", err_no_reason.getvalue())
+
+        # 单实例锁被其他活跃进程（用父进程 PID 模拟不同于当前进程的存活 PID）持有时拒绝
+        st["status"] = "HALTED_FOR_USER"
+        st["phase"] = "REVIEW_PLAN"
+        st["mode"] = "step"
+        save_validated_state(run_dir / "state.json", st)
+        other_alive_pid = os.getppid() if os.getppid() > 1 else 1
+        if other_alive_pid != os.getpid():
+            (self.runs_root / ".pipeline.lock").write_text(
+                json.dumps({"pid": other_alive_pid, "run_id": "other-live", "started_at": "2026-12-16T20:31:00"}),
+                encoding="utf-8",
+            )
+            try:
+                err_lk = io.StringIO()
+                with contextlib.redirect_stderr(err_lk):
+                    rc_lk = auto_pipeline_cli.main([
+                        "--abandon",
+                        "latest",
+                        "--reason",
+                        "锁被占用",
+                        "--repo-root",
+                        str(self.repo),
+                        "--runs-root",
+                        str(self.runs_root),
+                    ])
+                self.assertEqual(rc_lk, EXIT_CODE_HALT)
+                self.assertIn("PIPELINE_ALREADY_RUNNING", err_lk.getvalue())
+            finally:
+                (self.runs_root / ".pipeline.lock").unlink(missing_ok=True)
+
+    def test_preflight_halts_when_remote_step_branch_exists(self):
+        base_sha = self._prepare_resolved_gate_for_3_1()
+        # 在远端构造残留的 step-3.1 分支，同时删除本地工作树与本地分支（证明仅远端残留也会被 PREFLIGHT 拦截且不自动清理）
+        step_wt, branch = prepare_step_worktree(self.repo, "3.1", base_sha)
+        self._git(step_wt, ["commit", "--allow-empty", "-m", "leftover remote step 3.1"])
+        self._git(step_wt, ["push", "-u", "origin", branch])
+        leftover_sha = self._git_out(step_wt, ["rev-parse", "HEAD"])
+        remove_worktree_if_exists(self.repo, step_wt, force=True)
+        self._git(self.repo, ["branch", "-D", branch])
+
+        self.ticket_calls.clear()
+        engine = PipelineEngine(self.cfg, self._make_deps())
+        rc = engine.start_new(mode="step", target_step_id="3.1")
+        self.assertEqual(rc, EXIT_CODE_HALT)
+        run_dir = (self.runs_root / "latest").resolve()
+        st = load_validated_state(run_dir / "state.json")
+        self.assertEqual(st["status"], "HALTED_FOR_USER")
+        self.assertEqual(st["phase"], "PREFLIGHT")
+        self.assertEqual(st["halt_category"], 7)
+        self.assertEqual(st["halt_code"], "STEP_REMOTE_BRANCH_EXISTS")
+        self.assertEqual(len(self.ticket_calls), 0, "PREFLIGHT 因远端分支残留停下时不应新建需求单")
+        # 确认远端残留分支未被自动清理
+        rem_out = self._git_out(self.repo, ["ls-remote", "--heads", "origin", "step-3.1"])
+        self.assertIn(leftover_sha, rem_out)
+
 
 if __name__ == "__main__":
     unittest.main()

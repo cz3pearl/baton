@@ -20,6 +20,7 @@ from .config import (
     build_subprocess_env,
     is_never_allow_path,
     match_path_pattern,
+    step_slug,
 )
 from .notifier import is_pid_alive_via_ps
 
@@ -71,6 +72,28 @@ def git_ls_remote_heads(repo_root: pathlib.Path, retry_delay_sec: float = 5.0) -
         if attempt == 1 and retry_delay_sec > 0:
             time.sleep(retry_delay_sec)
     raise PipelineHaltError(5, "GIT_LS_REMOTE_FAILED", f"git ls-remote --heads origin 重试 1 次后仍失败: {last_err}")
+
+
+def verify_no_remote_step_branch(
+    repo_root: pathlib.Path,
+    step_id: str,
+    *,
+    retry_delay_sec: float = 5.0,
+) -> None:
+    """PREFLIGHT 检查远端是否已存在 step-<slug> 分支；若存在则按第 7 类停下提示人工先清理残留，不自动清理。"""
+    slug = step_slug(step_id)
+    branch_name = f"step-{slug}"
+    target_ref = f"refs/heads/{branch_name}"
+    remote_heads = git_ls_remote_heads(repo_root, retry_delay_sec=retry_delay_sec)
+    for ln in remote_heads:
+        parts = ln.split()
+        if len(parts) >= 2 and parts[1] == target_ref:
+            raise PipelineHaltError(
+                7,
+                "STEP_REMOTE_BRANCH_EXISTS",
+                f"PREFLIGHT 检测到远端已存在步骤分支 origin/{branch_name} ({parts[0]})："
+                f"请先清理远端及本地残留分支/工作树后再开始本步（框架不自动清理）。",
+            )
 
 
 def capture_readonly_git_snapshot(

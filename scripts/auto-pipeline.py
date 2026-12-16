@@ -8,6 +8,7 @@
   caffeinate -i python3 scripts/auto-pipeline.py --run
   caffeinate -i python3 scripts/auto-pipeline.py --step 2.11
   caffeinate -i python3 scripts/auto-pipeline.py --resume latest
+  python3 scripts/auto-pipeline.py --abandon <运行目录|latest> --reason "<原因>"
 """
 
 from __future__ import annotations
@@ -69,6 +70,7 @@ from auto_pipeline.guards import (
     verify_db_snapshot_unchanged,
     verify_java_listeners_guard,
     verify_main_anchored,
+    verify_no_remote_step_branch,
     verify_no_temp_check_databases,
     verify_readonly_git_unchanged,
     verify_report_has_discrepancy_section,
@@ -93,6 +95,7 @@ from auto_pipeline.notifier import (
     load_validated_state,
     save_validated_state,
     send_macos_notification,
+    write_abandoned_markdown,
     write_halted_markdown,
 )
 from auto_pipeline.prompts import (
@@ -338,6 +341,12 @@ class PipelineEngine:
             if state["status"] in ("COMPLETED", "DRY_RUN_DONE"):
                 self._log(run_dir, f"运行已处于终态 {state['status']}，无需续跑")
                 return EXIT_CODE_OK
+            if state["status"] == "ABANDONED":
+                raise PipelineHaltError(
+                    7,
+                    "RESUME_ABANDONED_RUN_FORBIDDEN",
+                    f"运行 {run_dir} 已处于 ABANDONED（已放弃）状态，不允许续跑",
+                )
 
             queue = load_pipeline_queue(self.cfg.queue_path)
             try:
@@ -352,6 +361,135 @@ class PipelineEngine:
             save_validated_state(run_dir / "state.json", state)
             target_step = state["step_id"] if state["mode"] in ("step", "dry-run-step") else None
             return self._drive(run_dir, state, queue, target_step_id=target_step)
+
+    def abandon(self, run_target: str, reason: str) -> int:
+        clean_reason = (reason or "").strip()
+        if not clean_reason:
+            raise PipelineHaltError(7, "ABANDON_REASON_REQUIRED", "--abandon 必须提供非空的 --reason \"<原因>\"")
+
+        if run_target == "latest":
+            latest = self.cfg.runs_root / "latest"
+            if not latest.exists():
+                raise PipelineHaltError(7, "LATEST_RUN_MISSING", f"未找到 latest 运行目录软链: {latest}")
+            run_dir = latest.resolve()
+        else:
+            run_dir = pathlib.Path(run_target).expanduser().resolve()
+
+        with PipelineLock(self.cfg.runs_root, f"abandon-{run_dir.name}") as lock:
+            state = load_validated_state(run_dir / "state.json")
+            if lock.taken_over_stale_pid is not None:
+                self._log(run_dir, f"放弃运行时接管残留锁进程 PID={lock.taken_over_stale_pid}")
+
+            if state["status"] != "HALTED_FOR_USER":
+                raise PipelineHaltError(
+                    7,
+                    "ABANDON_STATUS_NOT_HALTED",
+                    f"--abandon 只接受状态为 HALTED_FOR_USER 的运行，当前状态为 {state['status']!r}",
+                )
+
+            if state["phase"] in ("MERGE_STAGE_2", "MERGE_STAGE_3"):
+                raise PipelineHaltError(
+                    7,
+                    "ABANDON_REFUSED_ALREADY_MERGED",
+                    f"当前阶段为 {state['phase']}，本步已合入 main，拒绝放弃；只能用 `--resume` 把核对做完。",
+                )
+
+            git_fetch_origin(self.cfg.repo_root, retry_delay_sec=self.cfg.retry_git_delay_sec)
+            verified_sha = state.get("verified_sha")
+            if isinstance(verified_sha, str) and verified_sha.strip():
+                anc = subprocess.run(
+                    [
+                        "git",
+                        "-C",
+                        str(self.cfg.repo_root),
+                        "merge-base",
+                        "--is-ancestor",
+                        verified_sha.strip(),
+                        "refs/remotes/origin/main",
+                    ],
+                    env=build_subprocess_env(),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                if anc.returncode == 0:
+                    raise PipelineHaltError(
+                        7,
+                        "ABANDON_REFUSED_ALREADY_MERGED",
+                        f"verified_sha ({verified_sha}) 已是 origin/main 的祖先，本步已合入，拒绝放弃；只能用 `--resume` 把核对做完。",
+                    )
+
+            step_id_raw = str(state.get("step_id") or "").strip()
+            slug = step_slug(step_id_raw) if step_id_raw else ""
+            branch_name = f"step-{slug}" if slug else ""
+
+            local_branch_info = "无"
+            remote_branch_info = "无"
+            if branch_name:
+                loc_br = subprocess.run(
+                    ["git", "-C", str(self.cfg.repo_root), "show-ref", "--verify", f"refs/heads/{branch_name}"],
+                    env=build_subprocess_env(),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                if loc_br.returncode == 0 and loc_br.stdout.strip():
+                    local_branch_info = f"{branch_name} ({loc_br.stdout.strip().split()[0]})"
+                else:
+                    local_branch_info = f"无（{branch_name} 不存在）"
+
+                rem_ls = subprocess.run(
+                    [
+                        "git",
+                        "-C",
+                        str(self.cfg.repo_root),
+                        "ls-remote",
+                        "--heads",
+                        "origin",
+                        f"refs/heads/{branch_name}",
+                    ],
+                    env=build_subprocess_env(),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                if rem_ls.returncode == 0:
+                    matched_sha = None
+                    for ln in rem_ls.stdout.splitlines():
+                        parts = ln.strip().split()
+                        if len(parts) >= 2 and parts[1] == f"refs/heads/{branch_name}":
+                            matched_sha = parts[0]
+                            break
+                    if matched_sha:
+                        remote_branch_info = f"origin/{branch_name} ({matched_sha})"
+                    else:
+                        remote_branch_info = f"无（origin/{branch_name} 不存在）"
+
+            wt_candidates = (
+                [f"step-{slug}", f"suite-{slug}", "review-ro", "review-verify", "dryrun-ro"]
+                if slug
+                else ["review-ro", "review-verify", "dryrun-ro"]
+            )
+            related_wts = [
+                str(self.cfg.worktrees_dir / name)
+                for name in wt_candidates
+                if (self.cfg.worktrees_dir / name).exists()
+            ]
+
+            halted_phase = state.get("phase")
+            halted_code = state.get("halt_code")
+            state["status"] = "ABANDONED"
+            save_validated_state(run_dir / "state.json", state)
+            self._log(run_dir, f"ABANDON [phase={halted_phase} code={halted_code}]: {clean_reason}")
+            write_abandoned_markdown(
+                run_dir,
+                state,
+                reason=clean_reason,
+                local_branch_info=local_branch_info,
+                remote_branch_info=remote_branch_info,
+                related_worktrees=related_wts,
+            )
+            return EXIT_CODE_OK
 
     def _verify_and_prepare_resume_anchors(
         self,
@@ -825,6 +963,11 @@ class PipelineEngine:
                 text=True,
             ).strip()
             verify_main_anchored(self.cfg.repo_root, base_sha, do_fetch=False)
+            verify_no_remote_step_branch(
+                self.cfg.repo_root,
+                item.item_id,
+                retry_delay_sec=self.cfg.retry_git_delay_sec,
+            )
 
             # R4：mysqldump 只读备份正式库
             self._backup_db(step_dir / "00-prod-backup.sql")
@@ -1716,8 +1859,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     group.add_argument("--step", metavar="STEP_ID", help="正式运行并合入指定的单个计划步骤")
     group.add_argument("--dry-run-step", metavar="STEP_ID", help="只读试运行指定步骤（到 REVIEW_PLAN 为止，零副作用）")
     group.add_argument("--resume", metavar="RUN_DIR_OR_LATEST", help="排障或完成门禁后从断点续跑（如 latest）")
+    group.add_argument("--abandon", metavar="RUN_DIR_OR_LATEST", help="放弃处于 HALTED_FOR_USER 的运行（须配合 --reason）")
     group.add_argument("--status", action="store_true", help="查看当前运行锁与最近一次运行状态")
     group.add_argument("--selftest", action="store_true", help="执行只读自检（至多调用一次模型）")
+    parser.add_argument("--reason", help="放弃运行的原因说明（仅与 --abandon 配合使用）")
     parser.add_argument("--repo-root", help="可选覆盖主工作区根目录路径")
     parser.add_argument("--runs-root", help="可选覆盖运行记录根目录（默认 ~/baton-runs）")
 
@@ -1727,12 +1872,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     cfg = PipelineConfig(repo_root=repo_root, runs_root=runs_root)
 
     try:
+        if args.reason is not None and not args.abandon:
+            raise PipelineHaltError(7, "REASON_WITHOUT_ABANDON", "--reason 只能与 --abandon 配合使用")
         if args.status:
             return run_status(cfg)
         if args.selftest:
             return run_selftest(cfg)
 
         engine = PipelineEngine(cfg)
+        if args.abandon:
+            if args.reason is None or not args.reason.strip():
+                raise PipelineHaltError(7, "ABANDON_REASON_REQUIRED", "--abandon 必须提供非空的 --reason \"<原因>\"")
+            return engine.abandon(args.abandon.strip(), args.reason)
         if args.dry_run_step:
             return engine.start_new(mode="dry-run-step", target_step_id=args.dry_run_step.strip())
         if args.step:
