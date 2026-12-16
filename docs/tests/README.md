@@ -360,7 +360,7 @@ python3 docs/tests/tools/library_fuzz.py --check server/src/test/resources/lang/
 外部模型协作说明文字（`docs/design/types/ai-instructions.txt`）与规范及交换格式源文件的原文摘录逐字核对（规范或交换格式改版后把 `--check` 换成 `--write` 重新生成）：
 
 ```
-python3 docs/design/types/tools/ai_instructions.py docs/meta-logic-v9.15.md docs/design/exchange-format.md --check docs/design/types/ai-instructions.txt
+python3 docs/design/types/tools/ai_instructions.py docs/meta-logic-v9.16.md docs/design/exchange-format.md --check docs/design/types/ai-instructions.txt
 ```
 
 全仓库合法格式类型包存储往返预期清单核对（对照 `reference_db.py` 核对三份样例、`TC-MODEL` 读入成功包及四个静态检查用例组的设计包与 `finalized`）：
