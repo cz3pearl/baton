@@ -18,6 +18,7 @@ import datetime
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -109,6 +110,70 @@ from auto_pipeline.worktrees import (
     remove_worktree_if_exists,
     safe_remove_tmp_baton_dir,
 )
+
+
+def _max_numbered_step_file(
+    step_dir: pathlib.Path,
+    prefix: str,
+    suffix: str = ".md",
+) -> tuple[int, Optional[pathlib.Path]]:
+    """机械扫描步骤目录下形如 `<prefix><正整数><suffix>` 的最大编号及对应路径；忽略 `.in.md`/`.report.md` 辅助文件，其余非法编号后缀一律判第 7 类停机。"""
+    if not step_dir.exists():
+        return 0, None
+    num_re = re.compile(r"^" + re.escape(prefix) + r"([1-9][0-9]*)" + re.escape(suffix) + r"$")
+    max_num = 0
+    max_path: Optional[pathlib.Path] = None
+    for entry in sorted(step_dir.iterdir()):
+        if entry.name.endswith(".in.md") or entry.name.endswith(".report.md"):
+            continue
+        if not entry.name.startswith(prefix) or not entry.name.endswith(suffix):
+            continue
+        m = num_re.match(entry.name)
+        if not m:
+            raise PipelineHaltError(
+                7,
+                "STEP_ROUND_FILENAME_INVALID",
+                f"步骤目录存在无法解析轮次编号的文件: {entry}",
+            )
+        num = int(m.group(1))
+        if num > max_num:
+            max_num = num
+            max_path = entry
+    return max_num, max_path
+
+
+def _resolve_approved_plan_and_review(step_dir: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
+    """按步骤目录已有文件机械定位最新获批的 02-plan-r<k>.md 与同号 03-review-plan-r<k>.md。"""
+    approved_plan_round, approved_plan_opt = _max_numbered_step_file(step_dir, "02-plan-r", ".md")
+    approved_rev_round, approved_review_opt = _max_numbered_step_file(step_dir, "03-review-plan-r", ".md")
+    if (
+        approved_plan_round <= 0
+        or approved_plan_opt is None
+        or approved_rev_round != approved_plan_round
+        or approved_review_opt is None
+    ):
+        raise PipelineHaltError(
+            7,
+            "APPROVED_PLAN_FILES_MISMATCH",
+            f"已通过方案与审查文件编号不一致或缺失: plan_r={approved_plan_round}, review_r={approved_rev_round}",
+        )
+    return approved_plan_opt, approved_review_opt
+
+
+def _next_non_overwriting_artifact_prefix(step_dir: pathlib.Path, base_name: str) -> pathlib.Path:
+    """返回不会覆盖任何已有调用产物的 artifact_prefix（常规首次调用返回原名，断点续跑重调追加 -resume<n>）。"""
+    def _has_any_artifact(cand_name: str) -> bool:
+        for ext in (".in.md", ".out.json", ".err.log", ".meta.json", ".attempt1.out.json", ".attempt1.err.log", ".attempt1.meta.json"):
+            if (step_dir / f"{cand_name}{ext}").exists():
+                return True
+        return False
+
+    if not _has_any_artifact(base_name):
+        return step_dir / base_name
+    idx = 1
+    while _has_any_artifact(f"{base_name}-resume{idx}"):
+        idx += 1
+    return step_dir / f"{base_name}-resume{idx}"
 
 
 @dataclass
@@ -337,6 +402,21 @@ class PipelineEngine:
         pre_impl_phases = {"PREFLIGHT", "GEN_PLAN_PROMPT", "DRAFT_PLAN", "REVIEW_PLAN", "GEN_IMPL_PROMPT"}
         base_sha = state.get("base_main_sha")
         prev_anchor = state.get("prev_branch_anchor_sha")
+        halt_cat = state.get("halt_category")
+
+        if halt_cat in (1, 2):
+            if phase not in pre_impl_phases or (base_sha is not None and prev_anchor is not None and prev_anchor != base_sha):
+                raise PipelineHaltError(
+                    halt_cat,
+                    "RESUME_ESCALATION_POST_IMPL",
+                    "处在实施及之后的阶段上报（类别 1 或 2）不支持续跑：请先用 `--abandon` 放弃这次运行，记录决定后再重新开始该步。",
+                )
+            if not base_sha or rem_main == base_sha:
+                raise PipelineHaltError(
+                    halt_cat,
+                    "RESUME_ESCALATION_UNANSWERED",
+                    "上报的问题尚未合入答复（origin/main 仍等于 base_main_sha）：请先把答复写进 docs/process/decisions.md（或修改规范）并合入 main，再续跑。",
+                )
 
         if phase in pre_impl_phases and (base_sha is None or prev_anchor == base_sha):
             # 尚无任何步骤提交：检查步骤工作树若存在必须干净且无提交；若 main 因用户写入决定前进了则同步新基线
@@ -783,6 +863,9 @@ class PipelineEngine:
 
         # 1. GEN_PLAN_PROMPT
         if state["phase"] == "GEN_PLAN_PROMPT":
+            plan_prompt_file = step_dir / "01-plan-prompt.md"
+            if plan_prompt_file.exists():
+                raise PipelineHaltError(7, "PLAN_PROMPT_ALREADY_EXISTS", f"文件已存在，拒绝覆盖: {plan_prompt_file}")
             review_wt = prepare_detached_worktree(self.cfg.repo_root, "review-ro", base_sha)
             p1_text = build_gen_plan_prompt(
                 repo_root=self.cfg.repo_root,
@@ -801,7 +884,7 @@ class PipelineEngine:
                 model=REVIEWER_MODEL,
                 cwd=review_wt,
                 worktrees_to_guard=[review_wt, step_wt],
-                artifact_prefix=step_dir / "01-gen-plan-prompt",
+                artifact_prefix=_next_non_overwriting_artifact_prefix(step_dir, "01-gen-plan-prompt"),
                 timeout_sec=TIMEOUT_GEN_PROMPT_SEC,
                 schema_name="gen_plan_prompt.schema.json",
                 phase_label="GEN_PLAN_PROMPT",
@@ -809,23 +892,32 @@ class PipelineEngine:
             so1 = r1.structured_output or {}
             validate_structured_semantics(so1, "GEN_PLAN_PROMPT")
             self._check_escalation_flags(so1, "GEN_PLAN_PROMPT")
-            (step_dir / "01-plan-prompt.md").write_text(so1["plan_prompt_markdown"], encoding="utf-8")
+            plan_prompt_file.write_text(so1["plan_prompt_markdown"], encoding="utf-8")
             state["phase"] = "DRAFT_PLAN"
             save_validated_state(state_path, state)
 
-        # 2 & 3. DRAFT_PLAN <-> REVIEW_PLAN 循环
+        # 2 & 3. DRAFT_PLAN <-> REVIEW_PLAN 循环（方案轮次由步骤目录已有文件机械推出，任何已有文件不覆盖）
         while state["phase"] in ("DRAFT_PLAN", "REVIEW_PLAN"):
-            p_round = state["plan_fix_round"] + 1
             plan_prompt_path = step_dir / "01-plan-prompt.md"
-            draft_plan_path = step_dir / f"02-plan-r{p_round}.md"
 
             if state["phase"] == "DRAFT_PLAN":
+                max_plan_num, _ = _max_numbered_step_file(step_dir, "02-plan-r", ".md")
+                p_round = max_plan_num + 1
+                draft_plan_path = step_dir / f"02-plan-r{p_round}.md"
+                if draft_plan_path.exists():
+                    raise PipelineHaltError(7, "DRAFT_PLAN_FILE_ALREADY_EXISTS", f"方案文件已存在，拒绝覆盖: {draft_plan_path}")
+                target_review_for_round = step_dir / f"03-review-plan-r{p_round}.md"
+                if target_review_for_round.exists():
+                    raise PipelineHaltError(
+                        7,
+                        "REVIEW_PLAN_FILE_CONFLICT",
+                        f"目标轮次审查文件已存在，拒绝覆盖: {target_review_for_round}",
+                    )
+                max_rev_num, latest_rev_path = _max_numbered_step_file(step_dir, "03-review-plan-r", ".md")
+                prev_rev = latest_rev_path.read_text(encoding="utf-8") if latest_rev_path is not None else None
+                prev_rev_round = max_rev_num if latest_rev_path is not None else None
+
                 step_wt, _ = prepare_step_worktree(self.cfg.repo_root, item.item_id, base_sha, allow_existing_clean=True)
-                prev_rev = (
-                    (step_dir / f"03-review-plan-r{p_round - 1}.md").read_text(encoding="utf-8")
-                    if p_round > 1
-                    else None
-                )
                 p2_text = build_draft_plan_prompt(
                     repo_root=self.cfg.repo_root,
                     worktree_dir=step_wt,
@@ -835,6 +927,7 @@ class PipelineEngine:
                     plan_prompt_md=plan_prompt_path.read_text(encoding="utf-8"),
                     plan_round=p_round,
                     prev_review_md=prev_rev,
+                    prev_review_round=prev_rev_round,
                     allow_paths=item.allow_paths,
                     dry_run=False,
                     port_8080=self.cfg.port_8080,
@@ -845,7 +938,7 @@ class PipelineEngine:
                     model=IMPLEMENTER_MODEL,
                     cwd=step_wt,
                     worktrees_to_guard=[review_wt, step_wt],
-                    artifact_prefix=step_dir / f"02-draft-plan-r{p_round}",
+                    artifact_prefix=_next_non_overwriting_artifact_prefix(step_dir, f"02-draft-plan-r{p_round}"),
                     timeout_sec=TIMEOUT_PLAN_SEC,
                     schema_name=None,
                     phase_label=f"DRAFT_PLAN(r{p_round})",
@@ -857,6 +950,17 @@ class PipelineEngine:
                 save_validated_state(state_path, state)
 
             if state["phase"] == "REVIEW_PLAN":
+                p_round, draft_plan_path_opt = _max_numbered_step_file(step_dir, "02-plan-r", ".md")
+                if p_round <= 0 or draft_plan_path_opt is None:
+                    raise PipelineHaltError(7, "REVIEW_PLAN_MISSING_DRAFT", f"进入 REVIEW_PLAN 但未找到 02-plan-r*.md: {step_dir}")
+                draft_plan_path = draft_plan_path_opt
+                review_plan_path = step_dir / f"03-review-plan-r{p_round}.md"
+                if review_plan_path.exists():
+                    raise PipelineHaltError(
+                        7,
+                        "REVIEW_PLAN_FILE_ALREADY_EXISTS",
+                        f"审查文件已存在，拒绝覆盖: {review_plan_path}",
+                    )
                 review_wt = prepare_detached_worktree(self.cfg.repo_root, "review-ro", base_sha)
                 p3_text = build_review_plan_prompt(
                     repo_root=self.cfg.repo_root,
@@ -877,7 +981,7 @@ class PipelineEngine:
                     model=REVIEWER_MODEL,
                     cwd=review_wt,
                     worktrees_to_guard=[review_wt, step_wt],
-                    artifact_prefix=step_dir / f"03-review-plan-r{p_round}",
+                    artifact_prefix=_next_non_overwriting_artifact_prefix(step_dir, f"03-review-plan-r{p_round}"),
                     timeout_sec=TIMEOUT_PLAN_SEC,
                     schema_name="review_plan.schema.json",
                     phase_label=f"REVIEW_PLAN(r{p_round})",
@@ -885,7 +989,7 @@ class PipelineEngine:
                 so3 = r3.structured_output or {}
                 validate_structured_semantics(so3, "REVIEW_PLAN")
                 verify_report_has_discrepancy_section(so3["review_markdown"], label=f"REVIEW_PLAN(r{p_round})")
-                (step_dir / f"03-review-plan-r{p_round}.md").write_text(so3["review_markdown"], encoding="utf-8")
+                review_plan_path.write_text(so3["review_markdown"], encoding="utf-8")
                 append_non_blocking_observations(
                     run_dir,
                     step_id=item.item_id,
@@ -911,12 +1015,11 @@ class PipelineEngine:
                 else:
                     raise PipelineHaltError(7, "UNHANDLED_REVIEW_VERDICT", f"未知结论: {so3['verdict']!r}")
 
-        approved_plan_round = state["plan_fix_round"] + 1
-        approved_plan_path = step_dir / f"02-plan-r{approved_plan_round}.md"
-        approved_review_path = step_dir / f"03-review-plan-r{approved_plan_round}.md"
-
         # 4. GEN_IMPL_PROMPT
         if state["phase"] == "GEN_IMPL_PROMPT":
+            approved_plan_path, approved_review_path = _resolve_approved_plan_and_review(step_dir)
+            if (step_dir / "04-impl-subgoals.json").exists():
+                raise PipelineHaltError(7, "IMPL_SUBGOALS_ALREADY_EXISTS", f"子目标文件已存在，拒绝覆盖: {step_dir / '04-impl-subgoals.json'}")
             review_wt = prepare_detached_worktree(self.cfg.repo_root, "review-ro", base_sha)
             p4_text = build_gen_impl_prompt(
                 repo_root=self.cfg.repo_root,
@@ -936,7 +1039,7 @@ class PipelineEngine:
                 model=REVIEWER_MODEL,
                 cwd=review_wt,
                 worktrees_to_guard=[review_wt, step_wt],
-                artifact_prefix=step_dir / "04-gen-impl-prompt",
+                artifact_prefix=_next_non_overwriting_artifact_prefix(step_dir, "04-gen-impl-prompt"),
                 timeout_sec=TIMEOUT_GEN_PROMPT_SEC,
                 schema_name="gen_impl_prompt.schema.json",
                 phase_label="GEN_IMPL_PROMPT",
@@ -957,6 +1060,7 @@ class PipelineEngine:
 
         # 5. IMPLEMENT（逐原子子目标提交推送与四项核对）
         if state["phase"] == "IMPLEMENT":
+            approved_plan_path, approved_review_path = _resolve_approved_plan_and_review(step_dir)
             subgoals_data = json.loads((step_dir / "04-impl-subgoals.json").read_text(encoding="utf-8"))["subgoals"]
             step_wt, branch_name = prepare_step_worktree(self.cfg.repo_root, item.item_id, base_sha, allow_existing_clean=True)
             total_sg = len(subgoals_data)
@@ -1047,6 +1151,7 @@ class PipelineEngine:
                     continue
 
             if state["phase"] == "VERIFY_IMPL":
+                approved_plan_path, approved_review_path = _resolve_approved_plan_and_review(step_dir)
                 suite_sha = state["suite_sha"]
                 if not suite_sha:
                     raise PipelineHaltError(7, "VERIFY_IMPL_MISSING_SUITE_SHA", "进入 VERIFY_IMPL 时缺少 suite_sha")
@@ -1122,6 +1227,7 @@ class PipelineEngine:
                     raise PipelineHaltError(7, "UNHANDLED_VERIFY_VERDICT", f"未知结论: {so6['verdict']!r}")
 
             if state["phase"] == "FIX_LOOP":
+                approved_plan_path, approved_review_path = _resolve_approved_plan_and_review(step_dir)
                 fix_round_num = state["impl_fix_round"] + 1
                 fix_sgs = json.loads((step_dir / f"07-fix-r{fix_round_num}-subgoals.json").read_text(encoding="utf-8"))["subgoals"]
                 step_wt, branch_name = prepare_step_worktree(self.cfg.repo_root, item.item_id, base_sha, allow_existing_clean=True)

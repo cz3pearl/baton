@@ -89,15 +89,17 @@ def build_draft_plan_prompt(
     plan_prompt_md: str,
     plan_round: int,
     prev_review_md: Optional[str],
+    prev_review_round: Optional[int] = None,
     allow_paths: Sequence[str],
     dry_run: bool,
     port_8080: int = 8080,
 ) -> str:
     allow_json = json.dumps(list(allow_paths), ensure_ascii=False)
     rev_block = ""
-    if plan_round > 1 and prev_review_md:
+    if prev_review_md:
+        rev_label = prev_review_round if prev_review_round is not None else max(1, plan_round - 1)
         rev_block = (
-            f"\n## 上一轮（第 {plan_round - 1} 轮）方案审查阻塞意见（必须逐条正面回应并落实到修订后的完整方案中）\n\n"
+            f"\n## 上一轮（第 {rev_label} 轮）方案审查意见（必须逐条正面回应并落实到修订后的完整方案中）\n\n"
             f"{prev_review_md}\n"
         )
     mode_tag = "只读试运行模式" if dry_run else "第一阶段（只出方案，不改文件）"
@@ -108,7 +110,8 @@ def build_draft_plan_prompt(
         "1. 本阶段**只产出完整设计方案正文**，严禁修改、新建或删除工作树内的任何文件，严禁执行 `git commit`、`git push` 或切换分支。\n"
         f"2. **严禁调用 `scripts/req-cli.py`**（需求单由调度脚本统一管理）；**严禁执行 `./bin/restart.sh`、`start.sh`、`stop.sh`**（只允许用 `lsof -nP -iTCP:{port_8080} -sTCP:LISTEN` 只读检查）；严禁向 `{port_8080}` 发送任何写请求或操作正式库 `baton`；严禁调用浏览器或 MCP 工具；严禁留存任何自启的临时 Java 监听进程；严禁使用递归强制删除命令。\n"
         f"3. 本步 `allow_paths` 白名单为 `{allow_json}`；方案不得设计对未放行受保护路径的修改，也不得写死带版本号的规范/计划文件名。\n"
-        "4. 回报中的所有文件名、哈希、行号、计数必须直接取自你本次只读命令的真实输出，末尾必须包含 `## 与提示不一致之处` 一节（无则写“无”）。\n\n"
+        "4. 回报中的所有文件名、哈希、行号、计数必须直接取自你本次只读命令的真实输出，末尾必须包含 `## 与提示不一致之处` 一节（无则写“无”）。\n"
+        "5. `docs/process/decisions.md` 中凡是针对本步的决定，必须照办；审查时，凡违反这些决定的，判为阻塞项。\n\n"
         + _common_must_read_block(repo_root, spec_rel, plan_rel, step_info, include_checklist=False)
         + "\n## 本步方案任务说明\n\n"
         + plan_prompt_md
@@ -148,6 +151,7 @@ def build_review_plan_prompt(
         "   - 若发现需修改规范文件（置 `needs_spec_change=true`）、既有受保护用例疑似有误、或存在两种做法都说得通的产品取舍（置 `needs_product_decision=true`），输出 `verdict=\"ESCALATE_USER\"`。\n"
         "   - 全部合格无阻塞项时输出 `verdict=\"PASS\"`（不需要预测合入后的表行数或验证台总用例数，合入核对预期值由调度脚本机械推导）。\n"
         "3. `review_markdown` 末尾必须包含 `## 与提示不一致之处` 一节（无则写“无”）。\n"
+        "4. `docs/process/decisions.md` 中凡是针对本步的决定，必须照办；审查时，凡违反这些决定的，判为阻塞项。\n"
     )
 
 

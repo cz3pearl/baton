@@ -927,6 +927,323 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
         self.assertEqual(st_miss["halt_category"], 7)
         self.assertEqual(st_miss["halt_code"], "LEDGER_LINE_MISSING_FIELDS")
 
+    def _prepare_resolved_gate_for_3_1(self) -> str:
+        self._write_queue(gate_status="RESOLVED")
+        self._git(self.repo, ["commit", "-am", "resolve gate for escalation tests"])
+        self._git(self.repo, ["push", "origin", "main"])
+        return self._git_out(self.repo, ["rev-parse", "HEAD"])
+
+    def _run_step_3_1_until_plan_escalation(self, engine: PipelineEngine, *, needs_spec: bool = False) -> pathlib.Path:
+        self._write_fake_calls([
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "esc-g1",
+                    "status": "SUCCESS",
+                    "response": "ok",
+                    "structured_output": {
+                        "verdict": "READY",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "plan_prompt_markdown": "请输出 3.1 第一阶段方案。",
+                        "escalation_reason": "",
+                    },
+                },
+            },
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "esc-d1",
+                    "status": "SUCCESS",
+                    "response": "# 3.1 第 1 轮方案\n\n## 与提示不一致之处\n无\n",
+                },
+            },
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "esc-rv1",
+                    "status": "SUCCESS",
+                    "response": "escalate",
+                    "structured_output": {
+                        "verdict": "ESCALATE_USER",
+                        "needs_spec_change": needs_spec,
+                        "needs_product_decision": not needs_spec,
+                        "findings": [
+                            {
+                                "severity": "BLOCKING",
+                                "title": "R1阻塞返工项",
+                                "location": "方案第2节",
+                                "detail": "BLOCKING_MARKER_FROM_R1_REVIEW",
+                            }
+                        ],
+                        "review_markdown": "# 第 1 轮审查上报（含 Q1 裁决与 BLOCKING_MARKER_FROM_R1_REVIEW）\n\n## 与提示不一致之处\n无\n",
+                    },
+                },
+            },
+        ])
+        rc = engine.start_new(mode="step", target_step_id="3.1")
+        self.assertEqual(rc, EXIT_CODE_HALT)
+        run_dir = (self.runs_root / "latest").resolve()
+        st = load_validated_state(run_dir / "state.json")
+        self.assertEqual(st["status"], "HALTED_FOR_USER")
+        self.assertEqual(st["phase"], "REVIEW_PLAN")
+        self.assertEqual(st["halt_category"], 1 if needs_spec else 2)
+        self.assertEqual(st["plan_fix_round"], 0)
+        return run_dir
+
+    def test_escalation_unanswered_resume_rejected(self):
+        self._prepare_resolved_gate_for_3_1()
+        engine = PipelineEngine(self.cfg, self._make_deps())
+        run_dir = self._run_step_3_1_until_plan_escalation(engine, needs_spec=False)
+
+        # main 未合入答复（origin/main == base_main_sha）时续跑 -> 拒绝，代码 RESUME_ESCALATION_UNANSWERED，退出码 20
+        rc_unans = engine.resume("latest")
+        self.assertEqual(rc_unans, EXIT_CODE_HALT)
+        st_unans = load_validated_state(run_dir / "state.json")
+        self.assertEqual(st_unans["status"], "HALTED_FOR_USER")
+        self.assertEqual(st_unans["halt_category"], 2)
+        self.assertEqual(st_unans["halt_code"], "RESUME_ESCALATION_UNANSWERED")
+        self.assertIn("docs/process/decisions.md", st_unans["halt_reason"])
+        self.assertIn("main", st_unans["halt_reason"])
+
+        # 类别 1（需要修改规范）未合入时同样拒绝续跑
+        st_unans["halt_category"] = 1
+        save_validated_state(run_dir / "state.json", st_unans)
+        rc_cat1 = engine.resume("latest")
+        self.assertEqual(rc_cat1, EXIT_CODE_HALT)
+        st_cat1 = load_validated_state(run_dir / "state.json")
+        self.assertEqual(st_cat1["halt_category"], 1)
+        self.assertEqual(st_cat1["halt_code"], "RESUME_ESCALATION_UNANSWERED")
+
+    def test_escalation_post_impl_resume_rejected(self):
+        base_sha = self._prepare_resolved_gate_for_3_1()
+        run_dir = self.runs_root / "20261216-190000"
+        run_dir.mkdir(parents=True)
+        os.symlink(run_dir.name, self.runs_root / "latest")
+
+        for phase_name, cat in (("IMPLEMENT", 2), ("VERIFY_IMPL", 1)):
+            st = {
+                "schema_version": 1,
+                "run_id": run_dir.name,
+                "mode": "step",
+                "status": "HALTED_FOR_USER",
+                "step_id": "3.1",
+                "phase": phase_name,
+                "plan_fix_round": 0,
+                "impl_fix_round": 0,
+                "subgoal_index": 0,
+                "subgoal_total": 1,
+                "req_code": "REQ-TEST-310",
+                "base_main_sha": base_sha,
+                "prev_branch_anchor_sha": base_sha,
+                "suite_sha": base_sha if phase_name == "VERIFY_IMPL" else None,
+                "verified_sha": None,
+                "pre_restart_pid": None,
+                "declared_db_delta": None,
+                "completed_steps": [],
+                "halt_category": cat,
+                "halt_code": "ESCALATE_TO_USER",
+                "halt_reason": "post impl escalation",
+                "updated_at": "2026-12-16T19:00:00",
+            }
+            save_validated_state(run_dir / "state.json", st)
+            engine = PipelineEngine(self.cfg, self._make_deps())
+            rc = engine.resume("latest")
+            self.assertEqual(rc, EXIT_CODE_HALT)
+            after_st = load_validated_state(run_dir / "state.json")
+            self.assertEqual(after_st["halt_code"], "RESUME_ESCALATION_POST_IMPL")
+            self.assertIn("--abandon", after_st["halt_reason"])
+
+        # 即使把决定合入了 main，实施及之后阶段的上报运行依然拒绝续跑并提示 --abandon
+        (self.repo / "docs/process/decisions.md").write_text("# decisions\n\n## DEC-TEST\n", encoding="utf-8")
+        self._git(self.repo, ["commit", "-am", "add decision on main"])
+        self._git(self.repo, ["push", "origin", "main"])
+        rc2 = engine.resume("latest")
+        self.assertEqual(rc2, EXIT_CODE_HALT)
+        after_st2 = load_validated_state(run_dir / "state.json")
+        self.assertEqual(after_st2["halt_code"], "RESUME_ESCALATION_POST_IMPL")
+        self.assertIn("--abandon", after_st2["halt_reason"])
+
+    def test_escalation_answered_resume_writes_r2_attaches_r1_review_and_preserves_r1(self):
+        self._prepare_resolved_gate_for_3_1()
+        engine = PipelineEngine(self.cfg, self._make_deps())
+        run_dir = self._run_step_3_1_until_plan_escalation(engine, needs_spec=False)
+        step_dir = run_dir / "steps" / "3.1"
+
+        r1_files = [
+            "01-plan-prompt.md",
+            "02-draft-plan-r1.in.md",
+            "02-draft-plan-r1.out.json",
+            "02-draft-plan-r1.meta.json",
+            "02-plan-r1.md",
+            "03-review-plan-r1.in.md",
+            "03-review-plan-r1.out.json",
+            "03-review-plan-r1.meta.json",
+            "03-review-plan-r1.md",
+        ]
+        r1_snapshots = {name: (step_dir / name).read_bytes() for name in r1_files}
+
+        # 用户将决定写入 decisions.md 并合入 main
+        (self.repo / "docs/process/decisions.md").write_text("# decisions\n\n## DEC-3.1\n按 B 执行。\n", encoding="utf-8")
+        self._git(self.repo, ["commit", "-am", "docs(process): record 3.1 decision"])
+        self._git(self.repo, ["push", "origin", "main"])
+
+        # 续跑：写出 02-plan-r2.md -> 03-review-plan-r2.md(PASS) -> 实施合入完成
+        self._write_fake_calls([
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "esc-d2",
+                    "status": "SUCCESS",
+                    "response": "# 3.1 第 2 轮方案（已落实决定与第 1 轮阻塞项）\n\n## 与提示不一致之处\n无\n",
+                },
+            },
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "esc-rv2",
+                    "status": "SUCCESS",
+                    "response": "pass",
+                    "structured_output": {
+                        "verdict": "PASS",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "findings": [],
+                        "review_markdown": "# 第 2 轮审查通过\n\n## 与提示不一致之处\n无\n",
+                    },
+                },
+            },
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "esc-gi1",
+                    "status": "SUCCESS",
+                    "response": "ok",
+                    "structured_output": {
+                        "verdict": "READY",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "escalation_reason": "",
+                        "subgoals": [
+                            {"id": "sg1", "title": "实现 3.1", "prompt_markdown": "实现 3.1 并提交推送。"}
+                        ],
+                    },
+                },
+            },
+            {
+                "mode": "ok",
+                "git_actions": {
+                    "write_files": {"server/src/main/java/ExecAfterEsc.java": "class ExecAfterEsc {}\n"},
+                    "commits": ["feat(link): 实现 3.1 (step 3.1)"],
+                    "push": True,
+                    "branch": "step-3.1",
+                },
+                "envelope": {
+                    "conversation_id": "esc-im1",
+                    "status": "SUCCESS",
+                    "response": "完成提交。\n\n## 与方案不一致之处\n无\n",
+                },
+            },
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "esc-vi1",
+                    "status": "SUCCESS",
+                    "response": "pass",
+                    "structured_output": {
+                        "verdict": "PASS",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "findings": [],
+                        "fix_subgoals": [],
+                        "declared_db_delta": None,
+                        "review_markdown": "# 核验通过\n\n## 与提示不一致之处\n无\n",
+                    },
+                },
+            },
+        ])
+        rc_res = engine.resume("latest")
+        self.assertEqual(rc_res, EXIT_CODE_OK)
+        st_done = load_validated_state(run_dir / "state.json")
+        self.assertEqual(st_done["status"], "COMPLETED")
+        self.assertEqual(st_done["plan_fix_round"], 0)
+
+        # 验证写出 02-plan-r2.md 与 03-review-plan-r2.md，且提示中附上了 03-review-plan-r1.md 与 decisions.md 要求
+        self.assertTrue((step_dir / "02-plan-r2.md").is_file())
+        self.assertTrue((step_dir / "03-review-plan-r2.md").is_file())
+        draft_r2_in = (step_dir / "02-draft-plan-r2.in.md").read_text(encoding="utf-8")
+        self.assertIn("BLOCKING_MARKER_FROM_R1_REVIEW", draft_r2_in)
+        self.assertIn("`docs/process/decisions.md` 中凡是针对本步的决定，必须照办；审查时，凡违反这些决定的，判为阻塞项。", draft_r2_in)
+        review_r2_in = (step_dir / "03-review-plan-r2.in.md").read_text(encoding="utf-8")
+        self.assertIn("02-plan-r2.md", review_r2_in)
+        self.assertIn("`docs/process/decisions.md` 中凡是针对本步的决定，必须照办；审查时，凡违反这些决定的，判为阻塞项。", review_r2_in)
+        gen_impl_in = (step_dir / "04-gen-impl-prompt.in.md").read_text(encoding="utf-8")
+        self.assertIn("02-plan-r2.md", gen_impl_in)
+        self.assertIn("03-review-plan-r2.md", gen_impl_in)
+
+        # 验证第 1 轮全部文件逐字节未改动
+        for name, orig_bytes in r1_snapshots.items():
+            self.assertEqual((step_dir / name).read_bytes(), orig_bytes, f"第 1 轮文件不应被覆盖: {name}")
+
+    def test_plan_revise_limit_unaffected_by_escalation_resume(self):
+        self._prepare_resolved_gate_for_3_1()
+        engine = PipelineEngine(self.cfg, self._make_deps())
+        run_dir = self._run_step_3_1_until_plan_escalation(engine, needs_spec=False)
+        step_dir = run_dir / "steps" / "3.1"
+
+        (self.repo / "docs/process/decisions.md").write_text("# decisions\n\n## DEC-3.1-LIMIT\n", encoding="utf-8")
+        self._git(self.repo, ["commit", "-am", "docs(process): answer escalation"])
+        self._git(self.repo, ["push", "origin", "main"])
+
+        def _revise_call(cid: str, marker: str):
+            return {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": cid,
+                    "status": "SUCCESS",
+                    "response": "revise",
+                    "structured_output": {
+                        "verdict": "REVISE",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "findings": [{"severity": "BLOCKING", "title": marker, "location": "方案", "detail": marker}],
+                        "review_markdown": f"# 判返工 {marker}\n\n## 与提示不一致之处\n无\n",
+                    },
+                },
+            }
+
+        def _draft_call(cid: str, round_no: int):
+            return {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": cid,
+                    "status": "SUCCESS",
+                    "response": f"# 方案 r{round_no}\n\n## 与提示不一致之处\n无\n",
+                },
+            }
+
+        # 上报续跑写出 r2；r2 REVISE (fix=1) -> 写 r3；r3 REVISE (fix=2) -> 写 r4；r4 REVISE -> 达上限 2 停下
+        self._write_fake_calls([
+            _draft_call("d2", 2),
+            _revise_call("rv2", "REV_FROM_R2"),
+            _draft_call("d3", 3),
+            _revise_call("rv3", "REV_FROM_R3"),
+            _draft_call("d4", 4),
+            _revise_call("rv4", "REV_FROM_R4"),
+        ])
+        rc = engine.resume("latest")
+        self.assertEqual(rc, EXIT_CODE_HALT)
+        st = load_validated_state(run_dir / "state.json")
+        self.assertEqual(st["status"], "HALTED_FOR_USER")
+        self.assertEqual(st["halt_category"], 3)
+        self.assertEqual(st["halt_code"], "PLAN_FIX_ROUNDS_EXCEEDED")
+        self.assertEqual(st["plan_fix_round"], 2)
+        for r_idx in (1, 2, 3, 4):
+            self.assertTrue((step_dir / f"02-plan-r{r_idx}.md").is_file())
+            self.assertTrue((step_dir / f"03-review-plan-r{r_idx}.md").is_file())
+        self.assertIn("REV_FROM_R2", (step_dir / "02-draft-plan-r3.in.md").read_text(encoding="utf-8"))
+        self.assertIn("REV_FROM_R3", (step_dir / "02-draft-plan-r4.in.md").read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()
