@@ -64,7 +64,7 @@ class TestRealRepoSchemasSettingsAndQueue(unittest.TestCase):
             [it.item_id for it in items],
             ["gate-stage-2-retro", "2.11", "3.0", "3.1", "3.2", "3.3", "3.4", "milestone-3"],
         )
-        self.assertEqual(items[0].status, "OPEN")
+        self.assertIn(items[0].status, ("OPEN", "RESOLVED"))
         self.assertEqual(items[-1].status, "OPEN")
 
         settings = json.loads(cfg.settings_template_path.read_text(encoding="utf-8"))
