@@ -106,7 +106,7 @@
 
 ## 7. 自动推进框架使用方法
 
-- 架构设计、状态机、运行方式（含 Antigravity 内置终端 `caffeinate` 启动与中断后 `--status` / `--resume latest` 恢复）及完整命令参数以 `docs/design/auto-pipeline.md` 为唯一真源（入口脚本为 `scripts/auto-pipeline.py`）。
+- 架构设计、状态机、运行方式（推荐 `nohup` 启动及中断后 `--status` / `--resume latest` 恢复，详见设计文档第 6.2 节）及完整命令参数以 `docs/design/auto-pipeline.md` 为唯一真源（入口脚本为 `scripts/auto-pipeline.py`）。
 - 独立审查规程见 `docs/process/review-checklist.md`，推进队列见 `docs/process/pipeline-queue.json`，用户拍板决定见 `docs/process/decisions.md` 与 `docs/milestones/stage-2.md` 第 4 节。
 - 所有运行记录、全套验证日志与断点状态统一存放在仓库外的 `~/baton-runs/` 下（最新运行软链为 `~/baton-runs/latest`，永不自动删除）。
 - 上报与放弃的处理流程（类别 1、2 答复合入后 `--resume`，实施阶段上报时 `--abandon`）见 `docs/design/auto-pipeline.md` 第 6.2 节“上报与放弃”说明。

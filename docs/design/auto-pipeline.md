@@ -372,12 +372,16 @@ if json_schema_path is not None:
      - 进程仍存活 → 拒绝启动并报错退出（绝不并发双跑）；
      - 进程已不存在 → 判定为上次异常中断留下的残留锁，将接管记录写入 `pipeline.log` 后原子覆写新锁，正常结束或停机时释放锁。
 2. **正式运行方式与 Antigravity 重启应对（R11）**：
-   - 依据 2026-12-16 用户决定，正式运行可在 Antigravity 内置终端（或系统终端）启动，推荐命令：
+   - 3.0 试运行实测：从命令会话里放到后台启动时，外层 shell 会被挂断信号（`SIGHUP`）终止；Antigravity 升级或重启时也会终止它启动的子进程。因此 `--run`、`--step`、`--resume` 推荐使用 `nohup` 脱离外层会话启动（内层 `caffeinate -i` 防止 macOS 空闲休眠）。以 `--step 2.11` 为例（`--run` 与 `--resume latest` 同理替换命令与日志文件名）：
      ```bash
-     caffeinate -i python3 scripts/auto-pipeline.py --run
+     mkdir -p ~/baton-launch
+     nohup /bin/sh -c 'caffeinate -i python3 scripts/auto-pipeline.py --step 2.11; echo "PIPELINE_EXIT=$?"' \
+       > ~/baton-launch/$(date +%Y%m%d-%H%M%S)-step-2.11.log 2>&1 < /dev/null &
+     echo "LAUNCHED_PID=$!"
      ```
-     （`caffeinate -i` 防止 macOS 空闲休眠。）
-   - 已知风险：Antigravity 客户端自身升级或重启时会向其启动的子进程发送终止信号（2026-12-15 实测发生过）。框架仅靠三项既有机制稳妥应对，不另加守护复杂度：
+     - **状态判定口径**：控制台输出（含 `~/baton-launch/*.log`）只作参考，运行状态一律以 `python3 scripts/auto-pipeline.py --status` 和 `~/baton-runs/latest/` 下的文件为准。
+     - **前台直接运行说明**：在终端前台直接运行（如 `caffeinate -i python3 scripts/auto-pipeline.py --run`）仍然可以，但会被 Antigravity 升级或重启打断。
+   - 异常中断应对：即便进程被外部终止（2026-12-15 与 3.0 试运行期间均实测验证），框架仅靠三项既有机制稳妥应对，不另加守护复杂度：
      1. `./bin/restart.sh` 由脚本以 `start_new_session=True` 启动（且每次调用前脚本都会检查并确保 `8080` 在线）；
      2. 残留锁在下一次启动时通过当次 `ps` 核验自动识别并接管；
      3. **中断后一律用 `--resume`，不要新开 `--run`；`--run`（及 `--step`）会拒绝在未结束的运行旁新开**：
@@ -387,15 +391,18 @@ if json_schema_path is not None:
           ```bash
           python3 scripts/auto-pipeline.py --status
           ```
-          查看中断时刻所处阶段与现场状态，再执行：
+          查看中断时刻所处阶段与现场状态，再按推荐的 `nohup` 方式执行 `--resume latest`：
           ```bash
-          caffeinate -i python3 scripts/auto-pipeline.py --resume latest
+          mkdir -p ~/baton-launch
+          nohup /bin/sh -c 'caffeinate -i python3 scripts/auto-pipeline.py --resume latest; echo "PIPELINE_EXIT=$?"' \
+            > ~/baton-launch/$(date +%Y%m%d-%H%M%S)-resume.log 2>&1 < /dev/null &
+          echo "LAUNCHED_PID=$!"
           ```
           若中断发生在模型写工作树半途导致现场与 `state.json` 锚点不一致（如存在未提交脏文件或未推送本地提交），`--resume` 会按白名单核对直接拒绝续跑并打印精确不一致项，交由人工清理或确认后再恢复。
 3. **上报与放弃（上报以后的处理流程）**：
    - **实施之前的阶段因类别 1（需修改规范）或类别 2（需产品/用例裁决）停下时**：
      1. 用户作出决定后，先把答复写进 `docs/process/decisions.md`（或修改规范）并合入 `main`；
-     2. 再执行 `caffeinate -i python3 scripts/auto-pipeline.py --resume latest` 续跑：
+     2. 再按上述推荐的 `nohup` 方式执行 `--resume latest` 续跑：
         - 若答复尚未合入（`origin/main` 仍等于 `base_main_sha`），脚本以错误码 `RESUME_ESCALATION_UNANSWERED`（退出码 `20`）拒绝续跑，提示先将答复写进 `docs/process/decisions.md`（或修改规范）并合入 `main`；
         - 答复已合入 `main` 后，脚本更新基线回到 `DRAFT_PLAN`：新方案轮次由步骤目录已有 `02-plan-r*.md` 的最大编号 `+1` 机械推出（写成 `02-plan-r<k>.md`，审查写成同号 `03-review-plan-r<k>.md`），只要步骤目录已有审查文件就自动附上编号最大的那份，且不覆盖任何已有文件；`plan_fix_round` 仍只统计判返工（`REVISE`）的次数，上限不变；`DRAFT_PLAN` 与 `REVIEW_PLAN` 提示词均要求 `docs/process/decisions.md` 中针对本步的决定必须照办，违反者判为阻塞项。
    - **实施及之后的阶段因类别 1 或类别 2 上报停下时**：
@@ -407,6 +414,10 @@ if json_schema_path is not None:
         - `--abandon` 必须持有单实例锁，且只接受状态为 `HALTED_FOR_USER` 的运行；若本步已经合入（`verified_sha` 不为空且是 `origin/main` 的祖先，或处于 `MERGE_STAGE_2` / `MERGE_STAGE_3`），以 `ABANDON_REFUSED_ALREADY_MERGED`（退出码 `20`）拒绝放弃（已合入只能用 `--resume` 把核对做完）；
         - 放弃成功后，脚本将 `state.json` 的 `status` 改为 `ABANDONED`（不新增状态键），把原因写入 `pipeline.log`，并生成 `ABANDONED.md` 记录时间、原因、停下时的阶段与代码以及现场残留清单（本地与远端的 `step-<slug>` 分支、`.worktrees` 下与本步相关的工作树、本步的需求单号），**不删除任何分支、工作树和文件，也不改需求单**；
      3. 手工清理残留的远端/本地 `step-<slug>` 分支与工作树（若远端 `step-<slug>` 未清理，新跑 `PREFLIGHT` 会以 `STEP_REMOTE_BRANCH_EXISTS` 停下提示先清理残留），把决定写进 `docs/process/decisions.md`（或修改规范）并合入 `main` 后，再重新开始该步。
+4. **运行期间的注意事项**：
+   - 每次模型调用前后都会比对正式库 `baton` 的整库快照（含 `requirement` 表）。运行期间，不要在 baton 工作区的交互会话里调用 `req-cli.py` 建单或改单，也不要做任何写正式库的操作，否则正在进行的调用会以第 4 类停下。
+   - 每次调用后会核对“全机除 8080 服务外没有任何 Java TCP 监听进程”。运行期间不要启动 IDE 自带的 Java 服务或其他 Java 项目。
+   - 运行期间不要手动重启 8080，也不要往 `main` 推送。
 
 ### 6.3 上限与重试参数
 
@@ -523,11 +534,29 @@ docs/
 ### 9.2 正式运行的前置门禁与常用命令
 
 1. **前置门禁**：`docs/process/pipeline-queue.json` 第 1 项固定为 `gate-stage-2-retro`（`USER_DECISION_GATE`，初始 `status: "OPEN"`）。尽管阶段 2 复盘 C 部分结论已写入 `docs/milestones/stage-2.md` 并合入 `main`，仍须等本自动推进框架本身经外部审查合入 `main` 后，再将该门禁改为 `"RESOLVED"` 启动正式推进。
-2. **常用命令**：
+2. **常用命令**（控制台输出只作参考，状态一律以 `python3 scripts/auto-pipeline.py --status` 和 `~/baton-runs/latest/` 下的文件为准；`--run`、`--step`、`--resume` 在前台直接运行仍然可以，但会被 Antigravity 重启打断，因此推荐用 `nohup` 启动）：
    - 环境只读自检：`python3 scripts/auto-pipeline.py --selftest`
    - 单步只读试运行（到 `REVIEW_PLAN` 止）：`python3 scripts/auto-pipeline.py --dry-run-step 3.0`
-   - 正式按队列自动推进：`caffeinate -i python3 scripts/auto-pipeline.py --run`
-   - 正式运行指定单步：`caffeinate -i python3 scripts/auto-pipeline.py --step <步骤号>`
+   - 正式按队列自动推进（推荐 `nohup` 启动）：
+     ```bash
+     mkdir -p ~/baton-launch
+     nohup /bin/sh -c 'caffeinate -i python3 scripts/auto-pipeline.py --run; echo "PIPELINE_EXIT=$?"' \
+       > ~/baton-launch/$(date +%Y%m%d-%H%M%S)-run.log 2>&1 < /dev/null &
+     echo "LAUNCHED_PID=$!"
+     ```
+   - 正式运行指定单步（以 `2.11` 为例，推荐 `nohup` 启动）：
+     ```bash
+     mkdir -p ~/baton-launch
+     nohup /bin/sh -c 'caffeinate -i python3 scripts/auto-pipeline.py --step 2.11; echo "PIPELINE_EXIT=$?"' \
+       > ~/baton-launch/$(date +%Y%m%d-%H%M%S)-step-2.11.log 2>&1 < /dev/null &
+     echo "LAUNCHED_PID=$!"
+     ```
    - 查看当前运行或停机状态：`python3 scripts/auto-pipeline.py --status`
-   - 中断或排障后从断点续跑（先跑 `--status` 确认）：`caffeinate -i python3 scripts/auto-pipeline.py --resume latest`
+   - 中断或排障后从断点续跑（先跑 `--status` 确认，推荐 `nohup` 启动）：
+     ```bash
+     mkdir -p ~/baton-launch
+     nohup /bin/sh -c 'caffeinate -i python3 scripts/auto-pipeline.py --resume latest; echo "PIPELINE_EXIT=$?"' \
+       > ~/baton-launch/$(date +%Y%m%d-%H%M%S)-resume.log 2>&1 < /dev/null &
+     echo "LAUNCHED_PID=$!"
+     ```
    - 放弃未合入的停机运行（如实施阶段上报后放弃重开）：`python3 scripts/auto-pipeline.py --abandon <运行目录|latest> --reason "<原因>"`
