@@ -4,7 +4,7 @@ import json
 import os
 import sys
 
-STATE_PATH = "/tmp/baton-req-hook-state.json"
+STATE_PATH = os.environ.get("BATON_REQ_HOOK_STATE_PATH") or "/tmp/baton-req-hook-state.json"
 MAX_TRACKED_CONVERSATIONS = 100
 
 
@@ -34,6 +34,10 @@ def save_state(state):
 
 def main():
     try:
+        if os.environ.get("BATON_AUTO_PIPELINE") == "1":
+            print("{}")
+            return
+
         raw = sys.stdin.read()
         payload = json.loads(raw) if raw.strip() else {}
         conv_id = str(payload.get("conversationId") or "").strip()
