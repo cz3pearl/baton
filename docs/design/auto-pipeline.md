@@ -161,10 +161,10 @@ stateDiagram-v2
 
 | 阶段状态 | 执行方 | 输入文件 | 输出文件（位于 `<step_dir>/`） | 成功条件（全部由脚本按白名单机械判定） | 失败处理 |
 |---|---|---|---|---|---|
-| **`0. PREFLIGHT`** | 脚本 | `docs/process/pipeline-queue.json`、`~/baton-runs/completed-steps.jsonl`、当前实施计划与规范文件、主工作区 Git 状态、正式库 `baton` | `00-preflight.json`<br>`00-prod-backup.sql`（正式模式） | 0. **跨运行完成台账前置核查（正式模式）**：读取 `~/baton-runs/completed-steps.jsonl`（任何行 JSON 解析失败、缺字段或含未知字段立即按第 7 类判停）；若台账已记录当前 `step_id`，核验其 `merged_sha` 是否为 `origin/main` 的祖先——是祖先则直接跳过本步（写日志、不建单），不是祖先则按第 7 类立即判停；<br>1. 当前队列项为 `PLAN_STEP`；按 `docs/meta-logic-v*.md` 与 `docs/implementation-plan-v*.md` 机械匹配均恰好各 1 个文件（R16）；从计划文件按 `\| <step_id> \|` 机械提取本步行原文恰好 1 行（提取出本步行原文、规范章节、用例组）；<br>2. `8080` 唯一 Java 进程监听且 `GET /api/health` 返回 `200`，无其他遗留 Java 监听进程；<br>3. 主工作区在 `main` 分支、`git status --porcelain` 为空、`git fetch origin` 后 `main == origin/main`（记为 `base_main_sha`）；无 `baton_check_%` 临时库；<br>4. **正式模式（非 `--dry-run-step`）**：① 用 `mysqldump --single-transaction baton` 只读备份正式库到 `00-prod-backup.sql`（R4，仅供事后恢复参考，脚本绝不自动恢复）；② 由脚本调用 `req-cli.py create` + `update --status IN_PROGRESS` 建单（R1：原话固定为 `"实现 Baton 计划第 <x.y> 步"` 附计划表格该行原文、对应规范章节、用例组，`--conversation-id` 为 `auto-<run_id>-<step_id>`；断点续跑已有 `req_code` 时不重复建单）；③ 建单完成后采集正式库整库基线快照写入 `00-preflight.json`；④ 创建/重置 `.worktrees/review-ro`（detached at `base_main_sha`）与 `.worktrees/step-<slug>`（分支 `step-<slug>` at `base_main_sha`）。<br>**试运行模式（`--dry-run-step`）**：不备份、**不建需求单**（R1）、不建 `step-<slug>` 分支，仅建只读分离头工作树并记录整库基线快照 | 任一不满足 → 写 `state.json`（`HALTED_FOR_USER`）与 `HALTED.md`，`osascript` 通知用户并退出 |
+| **`0. PREFLIGHT`** | 脚本 | `docs/process/pipeline-queue.json`、`~/baton-runs/completed-steps.jsonl`、当前实施计划与规范文件、主工作区 Git 状态、正式库 `baton` | `00-preflight.json`<br>`00-prod-backup.sql`（正式模式） | 0. **跨运行完成台账前置核查（正式模式）**：读取 `~/baton-runs/completed-steps.jsonl`（任何行 JSON 解析失败、缺字段或含未知字段立即按第 7 类判停）；若台账已记录当前 `step_id`，核验其 `merged_sha` 是否为 `origin/main` 的祖先——是祖先则直接跳过本步（写日志、不建单），不是祖先则按第 7 类立即判停；<br>1. 当前队列项为 `PLAN_STEP`；按 `docs/meta-logic-v*.md` 与 `docs/implementation-plan-v*.md` 机械匹配均恰好各 1 个文件（R16）；从计划文件按 `\| <step_id> \|` 机械提取本步行原文恰好 1 行（提取出本步行原文、规范章节、用例组）；<br>2. `8080` 唯一 Java 进程监听且 `GET /api/health` 返回 `200`，无其他遗留 Java 监听进程；<br>3. 主工作区在 `main` 分支、`git status --porcelain` 为空、`git fetch origin` 后 `main == origin/main`（记为 `base_main_sha`）；无 `baton_check_%` 临时库；**正式模式下远端不存在本步的 `origin/step-<slug>` 分支**（若已存在则按第 7 类 `STEP_REMOTE_BRANCH_EXISTS` 停下，提示先清理残留，不自动清理；本地分支和工作树按现有规则处理）；<br>4. **正式模式（非 `--dry-run-step`）**：① 用 `mysqldump --single-transaction baton` 只读备份正式库到 `00-prod-backup.sql`（R4，仅供事后恢复参考，脚本绝不自动恢复）；② 由脚本调用 `req-cli.py create` + `update --status IN_PROGRESS` 建单（R1：原话固定为 `"实现 Baton 计划第 <x.y> 步"` 附计划表格该行原文、对应规范章节、用例组，`--conversation-id` 为 `auto-<run_id>-<step_id>`；断点续跑已有 `req_code` 时不重复建单）；③ 建单完成后采集正式库整库基线快照写入 `00-preflight.json`；④ 创建/重置 `.worktrees/review-ro`（detached at `base_main_sha`）与 `.worktrees/step-<slug>`（分支 `step-<slug>` at `base_main_sha`）。<br>**试运行模式（`--dry-run-step`）**：不备份、**不建需求单**（R1）、不建 `step-<slug>` 分支，仅建只读分离头工作树并记录整库基线快照 | 任一不满足 → 写 `state.json`（`HALTED_FOR_USER`）与 `HALTED.md`，`osascript` 通知用户并退出 |
 | **`1. GEN_PLAN_PROMPT`**<br>生成方案提示 | 审查者<br>（`claude-opus-5-5-high`，`cwd=.worktrees/review-ro`） | 第 4.1 节审查者必读清单、`00-preflight.json`（含计划行原文、规范章节、用例组） | `01-gen-plan-prompt.in.md`<br>`01-gen-plan-prompt.out.json`<br>`01-plan-prompt.md` | 1. `agy` 退出码 `0`，`status == "SUCCESS"`；<br>2. `structured_output` 经脚本白名单校验通过：`verdict == "READY"`，`needs_spec_change == false`，`needs_product_decision == false`，`plan_prompt_markdown` 非空（硬性红线由实施模板统一注入，脚本不做提示词禁用词文字检查，改由行为护栏把关）；<br>3. 调用后只读护栏：`git for-each-ref refs/heads refs/tags` 与 `git ls-remote --heads origin` 无变化（R7，不比对 `refs/remotes`）、主工作区与 `review-ro` 的 `git status --porcelain` 为空、正式库整库快照零变化、`8080` PID 未变且无遗留 Java 监听进程、无 `baton_check_%` 库 | 模型调用失败（工作树未脏且正式库未变）→ 等 `10s` 重试 1 次；仍失败、`verdict == "ESCALATE_USER"` 或护栏不符 → 停下并通知用户 |
-| **`2. DRAFT_PLAN`**<br>实施者出方案（轮次 `p=1..3`） | 实施者<br>（`gemini-4-carbon-high`，正式模式 `cwd=.worktrees/step-<slug>`；试运行 `cwd=.worktrees/dryrun-ro`） | 第 4.1 节实施者必读清单、`01-plan-prompt.md`（若 `p>1` 另附 `03-review-plan-r<p-1>.md`） | `02-draft-plan-r<p>.in.md`<br>`02-draft-plan-r<p>.out.json`<br>`02-plan-r<p>.md` | 1. `agy` 退出码 `0`，`status == "SUCCESS"`，`response` 非空且含“与提示不一致之处”（或“与方案不一致之处”）小节；<br>2. 第一阶段零改动护栏：`git fetch origin` 后 `main == origin/main == base_main_sha`，`git for-each-ref refs/heads refs/tags` 与 `git ls-remote --heads origin` 无变化；主工作区与当前工作树 `git status --porcelain` 为空且 `HEAD == base_main_sha`；<br>3. 正式库整库快照（含 `requirement` 表）与调用前**完全相同**（R1、R4）；`8080` PID 未变且无遗留 Java 监听进程；无 `baton_check_%` 库 | 模型调用失败且现场干净 → 等 `10s` 重试 1 次；仍失败或护栏不符 → 停下并通知用户 |
-| **`3. REVIEW_PLAN`**<br>审查方案（轮次 `p=1..3`） | 审查者<br>（`claude-opus-5-5-high`，`cwd=.worktrees/review-ro`） | 第 4.1 节审查者必读清单、`01-plan-prompt.md`、`02-plan-r<p>.md` | `03-review-plan-r<p>.in.md`<br>`03-review-plan-r<p>.out.json`<br>`03-review-plan-r<p>.md` | 1. `agy` 退出码 `0`，`status == "SUCCESS"`；调用后只读护栏全部通过（同阶段 1）；<br>2. `structured_output` 通过白名单与自洽性校验（R3、R9、R12：不含 `expected_db_delta` 等预测字段；每条 `findings` 必带 `severity` ∈ `{"BLOCKING","NON_BLOCKING"}`；`PASS` 时不得有任何 `BLOCKING`，`REVISE` 时必须至少有 1 条 `BLOCKING`）；脚本将 `NON_BLOCKING` 条目追加汇总至 `<run_dir>/observations.md`；<br>3. 若为 `--dry-run-step` 试运行模式：校验通过并落盘后直接进入 `DRY_RUN_DONE` 正常退出；<br>4. 正式模式下：`needs_spec_change == false`、`needs_product_decision == false` 且 `verdict == "PASS"` | • `verdict == "REVISE"` 且 `plan_fix_round < 2`：`plan_fix_round += 1`，回转 `DRAFT_PLAN`；<br>• `plan_fix_round >= 2`、`verdict == "ESCALATE_USER"`、结论自相矛盾、`needs_spec_change` 或 `needs_product_decision` 为真、或重试仍失败 → 停下并通知用户 |
+| **`2. DRAFT_PLAN`**<br>实施者出方案（文件轮次 `k=1,2,…` 由已有 `02-plan-r*.md` 最大编号 `+1` 机械推出） | 实施者<br>（`gemini-4-carbon-high`，正式模式 `cwd=.worktrees/step-<slug>`；试运行 `cwd=.worktrees/dryrun-ro`） | 第 4.1 节实施者必读清单、`01-plan-prompt.md`（只要步骤目录已有 `03-review-plan-r*.md`，就附上编号最大的那份；提示词明确要求 `docs/process/decisions.md` 中针对本步的决定必须照办） | `02-draft-plan-r<k>.in.md`<br>`02-draft-plan-r<k>.out.json`<br>`02-plan-r<k>.md`（任何已有文件都不覆盖） | 1. `agy` 退出码 `0`，`status == "SUCCESS"`，`response` 非空且含“与提示不一致之处”（或“与方案不一致之处”）小节；<br>2. 第一阶段零改动护栏：`git fetch origin` 后 `main == origin/main == base_main_sha`，`git for-each-ref refs/heads refs/tags` 与 `git ls-remote --heads origin` 无变化；主工作区与当前工作树 `git status --porcelain` 为空且 `HEAD == base_main_sha`；<br>3. 正式库整库快照（含 `requirement` 表）与调用前**完全相同**（R1、R4）；`8080` PID 未变且无遗留 Java 监听进程；无 `baton_check_%` 库 | 模型调用失败且现场干净 → 等 `10s` 重试 1 次；仍失败或护栏不符 → 停下并通知用户 |
+| **`3. REVIEW_PLAN`**<br>审查方案（同号轮次 `k`） | 审查者<br>（`claude-opus-5-5-high`，`cwd=.worktrees/review-ro`） | 第 4.1 节审查者必读清单、`01-plan-prompt.md`、`02-plan-r<k>.md`（提示词明确要求违反 `docs/process/decisions.md` 中针对本步决定的判为阻塞项） | `03-review-plan-r<k>.in.md`<br>`03-review-plan-r<k>.out.json`<br>`03-review-plan-r<k>.md`（任何已有文件都不覆盖） | 1. `agy` 退出码 `0`，`status == "SUCCESS"`；调用后只读护栏全部通过（同阶段 1）；<br>2. `structured_output` 通过白名单与自洽性校验（R3、R9、R12：不含 `expected_db_delta` 等预测字段；每条 `findings` 必带 `severity` ∈ `{"BLOCKING","NON_BLOCKING"}`；`PASS` 时不得有任何 `BLOCKING`，`REVISE` 时必须至少有 1 条 `BLOCKING`）；脚本将 `NON_BLOCKING` 条目追加汇总至 `<run_dir>/observations.md`；<br>3. 若为 `--dry-run-step` 试运行模式：校验通过并落盘后直接进入 `DRY_RUN_DONE` 正常退出；<br>4. 正式模式下：`needs_spec_change == false`、`needs_product_decision == false` 且 `verdict == "PASS"` | • `verdict == "REVISE"` 且 `plan_fix_round < 2`：`plan_fix_round += 1`（`plan_fix_round` 只统计判返工次数，不受上报续跑影响），回转 `DRAFT_PLAN`；<br>• `plan_fix_round >= 2`、`verdict == "ESCALATE_USER"`、结论自相矛盾、`needs_spec_change` 或 `needs_product_decision` 为真、或重试仍失败 → 停下并通知用户 |
 | **`4. GEN_IMPL_PROMPT`**<br>生成实施提示 | 审查者<br>（`claude-opus-5-5-high`，`cwd=.worktrees/review-ro`） | 第 4.1 节审查者必读清单、通过的 `02-plan-r<p>.md`、`03-review-plan-r<p>.md` | `04-gen-impl-prompt.in.md`<br>`04-gen-impl-prompt.out.json`<br>`04-impl-subgoals.json`<br>`04-impl-subgoal-<s>.md` | 1. `agy` 退出码 `0`，`status == "SUCCESS"`；<br>2. `structured_output` 通过白名单校验：`verdict == "READY"`，`subgoals` 为非空有序数组（每个需独立提交并推送的原子子目标占 1 项；硬性红线由实施模板统一注入，子目标提示词只写本子目标要做的事，由行为护栏把关是否建单或启停服务）；<br>3. 调用后只读护栏全部通过 | 模型调用失败 → 等 `10s` 重试 1 次；仍失败、`ESCALATE_USER` 或护栏不符 → 停下并通知用户 |
 | **`5. IMPLEMENT`**<br>实施各原子子目标（`s=1..m`） | 实施者<br>（`gemini-4-carbon-high`，`cwd=.worktrees/step-<slug>`） | 第 4.1 节实施者必读清单、`02-plan-r<p>.md`、`03-review-plan-r<p>.md`、`04-impl-subgoal-<s>.md` | `05-impl-s<s>.in.md`<br>`05-impl-s<s>.out.json`<br>`05-impl-s<s>.report.md`<br>`05-impl-s<s>.guard.json` | 1. `agy` 退出码 `0`，`status == "SUCCESS"`，回报含“与方案不一致之处”小节；<br>2. **`main` 未动护栏（R14）**：`git fetch origin` 后 `main == origin/main == base_main_sha`，主工作区干净；<br>3. **四项提交与推送核对**：① `step-<slug>` 工作区 `git status --porcelain` 为空；② 本地 `HEAD == origin/step-<slug>`；③ 相对本轮前锚点新增提交**恰好 1 个**且提交标题含 `<step_id>`；④ 本轮前锚点（首轮为 `base_main_sha`）是新 `HEAD` 的祖先；<br>4. **受保护路径白名单核对（R5、R17）**：`git -c core.quotePath=false diff --name-status -M -z base_main_sha..HEAD` 按 NUL 解析（不认识的状态码或结构不完整一律按第 7 类判停），未触碰任何不可放行路径，也未触碰未在队列 `allow_paths` 声明的受保护用例/工具路径；<br>5. 正式库整库快照零变化；`8080` PID 未变且无遗留 Java 监听进程；无 `baton_check_%` 库 | • 调用失败且 `step-<slug>` 工作区干净、无未推送提交、正式库未变 → 等 `10s` 重试 1 次；<br>• 工作树已脏、提交数非 1、未推送、改写历史、`origin/main` 已前进、触碰受保护路径或任何护栏不符 → 保留现场，立即停下并通知用户 |
 | **`5b. VERIFY_SUITE`**<br>脚本跑全套验证（轮次 `r=0..2`，R2） | 脚本<br>（`cwd=.worktrees/suite-<slug>`） | `origin/step-<slug>`（记为 `suite_sha`） | `05b-suite-r<r>.json`<br>`05b-suite-r<r>-check.log`<br>`05b-suite-r<r>-mysql.log`<br>`05b-suite-r<r>-casecheck.log` | 脚本 `git fetch origin --prune` 后在独立分离头工作树 `.worktrees/suite-<slug>` 检出 `origin/step-<slug>`（`suite_sha`），亲自依次运行：<br>1. `./bin/check.sh`：退出码 `0`，且解析两段 Surefire 汇总行均满足 `Tests run > 0`、`Failures == 0`、`Errors == 0`；<br>2. 临时库 `baton_check_auto_<slug_u>` 上的 `@Tag("mysql")` 测试（建库 → `mvn -f server/pom.xml test -Dgroups=mysql -Dsurefire.excludedGroups=ui-smoke -Dbaton.mysql.test.url=...` → `finally` 删库 → `SHOW DATABASES LIKE 'baton_check_%'` 确认为空）：退出码 `0`，且解析 Surefire 汇总行满足 `Tests run > 0`、`Failures == 0`、`Errors == 0`；<br>3. casecheck 全量核对完整命令：退出码 `0` 且末行为“全部通过”；<br>4. 跑完后 `.worktrees/suite-<slug>` 的 `git status --porcelain` 为空、正式库整库快照零变化、`8080` PID 未变且无遗留 Java 监听进程 | • 若上述 1～3 任一测试/核对未通过，且环境护栏（正式库未变、无残留临时库）完好：若 `impl_fix_round < 2`，脚本用失败日志生成单个修正子目标直接转入 `FIX_LOOP`（计入修正轮数）；若 `impl_fix_round >= 2`，立即停下并通知用户；<br>• 若正式库变化、临时库删库失败或状态无法判断 → 立即停下并通知用户 |
@@ -342,6 +342,7 @@ if json_schema_path is not None:
     calls.jsonl                     # 每次 agy / suite / git / restart 调用的摘要索引
     observations.md                 # R12：各轮审查中 NON_BLOCKING 观察项的自动汇总，供里程碑复盘使用
     HALTED.md                       # 停机时生成的精确原因、现场锚点与恢复指引
+    ABANDONED.md                    # 执行 --abandon 放弃运行时记录的时间、原因、停下阶段与代码及现场残留清单
     steps/
       2.11/
         00-preflight.json
@@ -363,10 +364,10 @@ if json_schema_path is not None:
         08-merge-stage3.json
 ```
 
-### 6.2 单实例锁、运行方式与中断恢复（R11）
+### 6.2 单实例锁、运行方式、中断恢复与上报与放弃（R11）
 
 1. **单实例运行锁（当次 `ps` 核验与残留锁接管）**：
-   - 脚本启动任何写状态模式（`--run`、`--step`、`--resume`、`--dry-run-step`）时，检查 `~/baton-runs/.pipeline.lock`。
+   - 脚本启动任何写状态模式（`--run`、`--step`、`--resume`、`--abandon`、`--dry-run-step`）时，检查 `~/baton-runs/.pipeline.lock`。
    - 若锁文件存在，读取其中的 `pid` 并执行当次 `ps -p <pid> -o pid=,command=` 核对：
      - 进程仍存活 → 拒绝启动并报错退出（绝不并发双跑）；
      - 进程已不存在 → 判定为上次异常中断留下的残留锁，将接管记录写入 `pipeline.log` 后原子覆写新锁，正常结束或停机时释放锁。
@@ -380,7 +381,7 @@ if json_schema_path is not None:
      1. `./bin/restart.sh` 由脚本以 `start_new_session=True` 启动（且每次调用前脚本都会检查并确保 `8080` 在线）；
      2. 残留锁在下一次启动时通过当次 `ps` 核验自动识别并接管；
      3. **中断后一律用 `--resume`，不要新开 `--run`；`--run`（及 `--step`）会拒绝在未结束的运行旁新开**：
-        - `--run` 与 `--step` 启动前会扫描 `~/baton-runs/*/state.json`：一旦存在状态为 `RUNNING` 或 `HALTED_FOR_USER`、且不是试运行（`mode != "dry-run-step"`）的运行实例，立即拒绝新开（退出码 `20`）并提示使用 `--resume <运行目录>`；
+        - `--run` 与 `--step` 启动前会扫描 `~/baton-runs/*/state.json`：一旦存在状态为 `RUNNING` 或 `HALTED_FOR_USER`、且不是试运行（`mode != "dry-run-step"`）的运行实例，立即拒绝新开（退出码 `20`）并提示使用 `--resume <运行目录>`；状态为 `COMPLETED` 或 `ABANDONED` 的运行均视为已结束（`--status` 可直接查看当前状态，含 `ABANDONED`）；
         - 即使前一次运行已结束、日后重新执行 `--run`，脚本在开始任何 `PLAN_STEP` 前也会先查跨运行完成台账 `~/baton-runs/completed-steps.jsonl`：已登记且 `merged_sha` 是 `origin/main` 祖先的步骤自动跳过（记日志、不重复建单），而 `merged_sha` 不在 `origin/main` 上或台账含坏行/缺字段时立即按第 7 类判停；
         - 因此被中断或门禁停驻后，应先执行：
           ```bash
@@ -391,23 +392,43 @@ if json_schema_path is not None:
           caffeinate -i python3 scripts/auto-pipeline.py --resume latest
           ```
           若中断发生在模型写工作树半途导致现场与 `state.json` 锚点不一致（如存在未提交脏文件或未推送本地提交），`--resume` 会按白名单核对直接拒绝续跑并打印精确不一致项，交由人工清理或确认后再恢复。
+3. **上报与放弃（上报以后的处理流程）**：
+   - **实施之前的阶段因类别 1（需修改规范）或类别 2（需产品/用例裁决）停下时**：
+     1. 用户作出决定后，先把答复写进 `docs/process/decisions.md`（或修改规范）并合入 `main`；
+     2. 再执行 `caffeinate -i python3 scripts/auto-pipeline.py --resume latest` 续跑：
+        - 若答复尚未合入（`origin/main` 仍等于 `base_main_sha`），脚本以错误码 `RESUME_ESCALATION_UNANSWERED`（退出码 `20`）拒绝续跑，提示先将答复写进 `docs/process/decisions.md`（或修改规范）并合入 `main`；
+        - 答复已合入 `main` 后，脚本更新基线回到 `DRAFT_PLAN`：新方案轮次由步骤目录已有 `02-plan-r*.md` 的最大编号 `+1` 机械推出（写成 `02-plan-r<k>.md`，审查写成同号 `03-review-plan-r<k>.md`），只要步骤目录已有审查文件就自动附上编号最大的那份，且不覆盖任何已有文件；`plan_fix_round` 仍只统计判返工（`REVISE`）的次数，上限不变；`DRAFT_PLAN` 与 `REVIEW_PLAN` 提示词均要求 `docs/process/decisions.md` 中针对本步的决定必须照办，违反者判为阻塞项。
+   - **实施及之后的阶段因类别 1 或类别 2 上报停下时**：
+     1. 一律不允许 `--resume`（续跑会被 `RESUME_ESCALATION_POST_IMPL` 拒绝，退出码 `20`）；
+     2. 先执行放弃运行命令：
+        ```bash
+        python3 scripts/auto-pipeline.py --abandon <运行目录|latest> --reason "<原因>"
+        ```
+        - `--abandon` 必须持有单实例锁，且只接受状态为 `HALTED_FOR_USER` 的运行；若本步已经合入（`verified_sha` 不为空且是 `origin/main` 的祖先，或处于 `MERGE_STAGE_2` / `MERGE_STAGE_3`），以 `ABANDON_REFUSED_ALREADY_MERGED`（退出码 `20`）拒绝放弃（已合入只能用 `--resume` 把核对做完）；
+        - 放弃成功后，脚本将 `state.json` 的 `status` 改为 `ABANDONED`（不新增状态键），把原因写入 `pipeline.log`，并生成 `ABANDONED.md` 记录时间、原因、停下时的阶段与代码以及现场残留清单（本地与远端的 `step-<slug>` 分支、`.worktrees` 下与本步相关的工作树、本步的需求单号），**不删除任何分支、工作树和文件，也不改需求单**；
+     3. 手工清理残留的远端/本地 `step-<slug>` 分支与工作树（若远端 `step-<slug>` 未清理，新跑 `PREFLIGHT` 会以 `STEP_REMOTE_BRANCH_EXISTS` 停下提示先清理残留），把决定写进 `docs/process/decisions.md`（或修改规范）并合入 `main` 后，再重新开始该步。
 
 ### 6.3 上限与重试参数
 
 | 控制项 | 设定值 | 超限或失败行为 |
 |---|---|---|
-| 单步骤方案修订轮数上限 | 最多修正 **2 轮**（初次方案 + 最多 2 次方案修订） | 第 3 次 `REVIEW_PLAN` 仍不为 `PASS` → 立即停下并通知用户 |
+| 单步骤方案修订轮数上限 | 最多修正 **2 轮**（`plan_fix_round` 只统计判返工 `REVISE` 的次数，不受上报续跑影响） | `plan_fix_round >= 2` 后 `REVIEW_PLAN` 仍判 `REVISE` → 立即停下并通知用户 |
 | 单步骤代码修正轮数上限 | 最多修正 **2 轮**（初次实施 + 最多 2 轮 `FIX_LOOP`，`VERIFY_SUITE` 失败与 `VERIFY_IMPL` 返工共享该计数） | `impl_fix_round >= 2` 后 `VERIFY_SUITE` 或 `VERIFY_IMPL` 仍未通过 → 立即停下并通知用户 |
-| 单次 `agy -p` 调用超时 | 生成提示词 `15m`（`900s`）；出方案/审方案 `25m`（`1500s`）；实施/独立核验 `45m`（`2700s`）。传 `--print-timeout`，外层 Python `subprocess` 另以独立进程组启动（`start_new_session=True`）并加 `+60s` 硬超时按进程组（`os.killpg`）销毁兜底 | 超时记为本次调用失败（`rc=3` 或硬超时），按下方重试规则处理 |
+| 单次 `agy -p` 调用超时 | 生成提示词 `30m`（`1800s`）；出方案/审方案 `50m`（`3000s`）；实施/独立核验 `90m`（`5400s`）。传 `--print-timeout`，外层 Python `subprocess` 另以独立进程组启动（`start_new_session=True`）并加 `+60s` 硬超时按进程组（`os.killpg`）销毁兜底 | 超时记为本次调用失败（`rc=3` 或硬超时），按下方重试规则处理 |
 | 模型调用、认证或推送失败重试 | **仅重试 1 次**（模型调用间隔 `10s`；Git 远端推送/拉取间隔 `5s`） | 只读阶段重置只读工作树后重试 1 次；写工作树阶段**仅当工作树干净、无未推送本地提交且正式库未变时**才重试 1 次；重试 1 次后仍失败 → 立即停下并通知用户 |
 
-### 6.4 断点续跑核对规则（`--resume`，R11、R14、R17）
+### 6.4 断点续跑与放弃核对规则（`--resume` / `--abandon`，R11、R14、R17）
 
-1. **原子断点持久化**：每次状态转移先写 `state.json.tmp` 并 `fsync`，再 `os.replace` 原子替换为 `state.json`。`state.json` 中的全部键集合（含 `pre_restart_pid`）、`phase` 与 `status` 必须在固定白名单集合内，出现未知阶段名、未知键或缺失锚点字段一律判停（R17）。
+1. **原子断点持久化**：每次状态转移先写 `state.json.tmp` 并 `fsync`，再 `os.replace` 原子替换为 `state.json`。`state.json` 中的全部键集合（含 `pre_restart_pid`，不新增多余键）、`phase` 与 `status`（`RUNNING` / `HALTED_FOR_USER` / `COMPLETED` / `DRY_RUN_DONE` / `ABANDONED`）必须在固定白名单集合内，出现未知阶段名、未知状态、未知键或缺失锚点字段一律判停（R17）。已处于 `ABANDONED` 的运行禁止 `--resume`。
 2. **续跑现场白名单核对**：
-   - **情形 A（门禁已解除或方案前拍板完成）**：上次停在 `USER_DECISION_GATE`、`MILESTONE_GATE` 或实施前阶段（步骤分支尚无任何提交），且用户已将更新合入 `origin/main`：脚本更新 `base_main_sha` 为最新 `origin/main` 并继续；
-   - **情形 B（同基线恢复）**：`main == origin/main == base_main_sha`、主工作区干净、步骤工作树干净且 `HEAD == origin/step-<slug> == prev_branch_anchor_sha`、无残留 `baton_check_%` 库 → 直接从停下的 `phase`（及 `subgoal_index`）继续；若从合入第 ② 段（`MERGE_STAGE_2`）续跑，`state.json` 中必须存在合法的 `pre_restart_pid`；若从合入第 ③ 段（`MERGE_STAGE_3`）续跑，步骤运行目录中必须存在 `08-pre-restart-db.json` 基线文件（缺失任一均按第 7 类立即停下）；
+   - **情形 A（门禁已解除或实施前阶段上报已答复）**：
+     - 若停下类别为 `1` 或 `2`：处于实施之前的阶段但 `origin/main == base_main_sha`（答复未合入）时，以 `RESUME_ESCALATION_UNANSWERED`（退出码 `20`）拒绝续跑；处于实施及之后的阶段时，不论 `origin/main` 是否前进，一律以 `RESUME_ESCALATION_POST_IMPL`（退出码 `20`）拒绝续跑并提示先 `--abandon`；
+     - 上次停在 `USER_DECISION_GATE`、`MILESTONE_GATE` 或实施前阶段（步骤分支尚无任何提交），且用户已将更新合入 `origin/main`：脚本更新 `base_main_sha` 为最新 `origin/main`（停在 `REVIEW_PLAN` 且类别为 `1` 或 `2` 时回转 `DRAFT_PLAN`）并继续；
+   - **情形 B（同基线非上报恢复）**：`halt_category` 不为 `1`/`2`、`main == origin/main == base_main_sha`、主工作区干净、步骤工作树干净且 `HEAD == origin/step-<slug> == prev_branch_anchor_sha`、无残留 `baton_check_%` 库 → 直接从停下的 `phase`（及 `subgoal_index`）继续；若从合入第 ② 段（`MERGE_STAGE_2`）续跑，`state.json` 中必须存在合法的 `pre_restart_pid`；若从合入第 ③ 段（`MERGE_STAGE_3`）续跑，步骤运行目录中必须存在 `08-pre-restart-db.json` 基线文件（缺失任一均按第 7 类立即停下）；
    - **情形 C（步骤已有提交期间 `origin/main` 前进，或工作树脏/锚点不符）**：一律拒绝续跑，打印精确不一致项并保持 `HALTED_FOR_USER`（分支落后 `main` 按第 5.2 节 R14 规则由交互会话处理）。
+3. **放弃运行白名单核对（`--abandon`）**：
+   - 必须持有单实例运行锁，提供非空 `--reason`，且目标运行状态必须为 `HALTED_FOR_USER`；
+   - 若 `phase` 为 `MERGE_STAGE_2` 或 `MERGE_STAGE_3`，或 `verified_sha` 非空且已是 `origin/main` 祖先，一律以 `ABANDON_REFUSED_ALREADY_MERGED`（退出码 `20`）拒绝放弃。
 
 ---
 
@@ -417,7 +438,7 @@ if json_schema_path is not None:
 
 | 编号与规矩 | 脚本机械保证 | 审查者核对 | 实施者遵守 |
 |---|---|---|---|
-| **1. 两阶段与不等逐步确认（R8）** | 状态机硬编码 `DRAFT_PLAN → REVIEW_PLAN(PASS) → GEN_IMPL_PROMPT → IMPLEMENT → VERIFY_SUITE → VERIFY_IMPL(PASS) → MERGE_STAGE_1..3`；`DRAFT_PLAN` 后强制校验零提交与正式库零变化；所有 `PLAN_STEP`（含 `x.0`）核验通过直接合入，停在 `MILESTONE_GATE` | `REVIEW_PLAN` 严审方案；`x.0` 步按审查规程专章做双向规范追溯与覆盖矩阵完整性把关 | 第一阶段只出方案不改文件；第二阶段严格按获批方案实现 |
+| **1. 两阶段与不等逐步确认（R8）** | 状态机硬编码 `DRAFT_PLAN → REVIEW_PLAN(PASS) → GEN_IMPL_PROMPT → IMPLEMENT → VERIFY_SUITE → VERIFY_IMPL(PASS) → MERGE_STAGE_1..3`；方案轮次按步骤目录已有 `02-plan-r*.md` 最大编号 `+1` 机械推出、自动附上最大号审查文件且不覆盖任何已有文件；`DRAFT_PLAN` 后强制校验零提交与正式库零变化；所有 `PLAN_STEP`（含 `x.0`）核验通过直接合入，停在 `MILESTONE_GATE` | `REVIEW_PLAN` 严审方案（凡违反 `docs/process/decisions.md` 中针对本步决定的判为阻塞项）；`x.0` 步按审查规程专章做双向规范追溯与覆盖矩阵完整性把关 | 第一阶段只出方案不改文件，严格照办 `docs/process/decisions.md` 中针对本步的决定；第二阶段严格按获批方案实现 |
 | **2. 每个子目标单独提交推送与分支落后处理（R14）** | 按 `subgoals` 逐轮调用，每轮后核对四项（工作区干净、本地头==远端头、新增提交恰好 1 个且带步骤号、原锚点是新头祖先）；期间 `origin/main` 前进立即停机，不自动变基；合入固定 `--ff-only` | `GEN_IMPL_PROMPT` 拆分原子子目标；`VERIFY_IMPL` 逐提交审查 `git show` 纯粹性 | 每个子目标单独 `git commit`（带步骤号）并立即 `git push`；修正轮追加新提交，严禁 `--amend` 或强推 |
 | **3. 脚本全套验证与合入三段预期值推导（R2、R3）** | 在 `.worktrees/suite-<slug>` 亲自跑 `./bin/check.sh`、`baton_check_auto_<slug_u>` `@Tag("mysql")` 测试与 casecheck 全量核对，解析退出码与 Surefire 汇总行，失败直接进 `FIX_LOOP`；合入要求 `verified_sha == suite_sha == origin/step-<slug>`；`MERGE_STAGE_1` 持久化 `pre_restart_pid` 与 `08-pre-restart-db.json`，并在清理后逐项核对远端分支、三个工作树与本地分支已清空；`MERGE_STAGE_2` 强制读取 `pre_restart_pid` 核对重启后 PID 已更新；`MERGE_STAGE_3` 强制读取 `08-pre-restart-db.json`（缺失即停）并由脚本从 `main` 推导用例数与最大 Flyway V 号核对 | 读取 `VERIFY_SUITE` 日志后重点做参考实现对照、反例核查与逐行审查；新增迁移步在临时库实测输出 `declared_db_delta`（`REVIEW_PLAN` 不再预测预期值） | 实施者不执行合入、不碰 `main` |
 | **4. 正式库整库校验和与只读备份（R4）** | 步骤开始时 `mysqldump --single-transaction baton` 只读备份至 `00-prod-backup.sql`；每次模型调用前后核对全部表 `COUNT(*) + CHECKSUM TABLE + flyway_schema_history` 最后一行完全相同；核对 `SHOW DATABASES LIKE 'baton_check_%'` 为空；`MERGE_STAGE_2` 迁移失败立停不修 | 临时 MySQL 实测只用 `baton_check_` 前缀库并在退出前删库确认；核查代码无直连正式库跑测试能力隐患 | MySQL 自测只用 `baton_check_` 临时库，用完删库并确认；绝不起连正式库的额外实例 |
@@ -440,13 +461,13 @@ if json_schema_path is not None:
 
 | 必须停下并通知用户的情况 | 触发与识别方式（谁发现、脚本怎样拦截） |
 |---|---|
-| **1. 需要修改规范** | ① 审查者结构化输出 `needs_spec_change == true`；或 ② 受保护路径护栏检测到触碰 `docs/meta-logic-*.md` |
-| **2. 方案或实现中有需要产品取舍、或既有受保护用例疑似有误** | 审查者输出 `needs_product_decision == true` 或 `verdict == "ESCALATE_USER"`（包括怀疑受保护的既有 `TC-*.json` 用例有误需修订评审） |
-| **3. 同一步骤修正两轮仍不通过** | 脚本计数器判定：`plan_fix_round >= 2` 后 `REVIEW_PLAN` 仍为 `REVISE`，或 `impl_fix_round >= 2` 后 `VERIFY_SUITE` / `VERIFY_IMPL` 仍未通过 |
+| **1. 需要修改规范** | ① 审查者结构化输出 `needs_spec_change == true`；或 ② 受保护路径护栏检测到触碰 `docs/meta-logic-*.md`（实施前阶段停下需修改规范并合入 `main` 后 `--resume`，未合入报 `RESUME_ESCALATION_UNANSWERED`；实施及之后阶段停下需 `--abandon` 后重跑） |
+| **2. 方案或实现中有需要产品取舍、或既有受保护用例疑似有误** | 审查者输出 `needs_product_decision == true` 或 `verdict == "ESCALATE_USER"`（实施前阶段将决定写入 `docs/process/decisions.md` 合入 `main` 后 `--resume`；实施及之后阶段先 `--abandon`、记录决定后再重新开始该步） |
+| **3. 同一步骤修正两轮仍不通过** | 脚本计数器判定：`plan_fix_round >= 2`（只计 `REVISE`，不受上报续跑影响）后 `REVIEW_PLAN` 仍为 `REVISE`，或 `impl_fix_round >= 2` 后 `VERIFY_SUITE` / `VERIFY_IMPL` 仍未通过 |
 | **4. 任何护栏失败、正式库迁移失败、分支落后 `main`、测试无法修好** | 脚本检测到：`origin/main` 已前进（R14）、四项提交推送核对不符、触碰受保护路径（R5）、只读阶段引用或工作区变化（R7）、正式库 `COUNT(*) + CHECKSUM TABLE` 快照变化（R4）、`8080` PID 变化或存在遗留 Java 监听进程（R6）、残留 `baton_check_%` 库、`MERGE_STAGE_1` 清理后远端分支/三个工作树/本地分支仍有残留、`MERGE_STAGE_2` 重启/迁移失败、`MERGE_STAGE_3` 核对不符 |
 | **5. 推送、认证或模型调用失败（重试一次后仍失败）** | 脚本对满足安全重试条件的 `agy -p` 调用或 `git fetch/push` 自动重试 1 次后仍失败 |
 | **6. 每个阶段结束时的里程碑验证与复盘（及前置用户决定门禁）** | 脚本推进到 `pipeline-queue.json` 中 `status == "OPEN"` 的 `USER_DECISION_GATE`（如 `gate-stage-2-retro`）或 `MILESTONE_GATE`（如 `milestone-3`） |
-| **7. 状态无法判断的任何情况（含白名单未命中，R9、R16、R17）** | 规范/计划文件匹配数非 1、计划表格步骤行匹配数非 1、JSON Schema 白名单校验失败或含未知字段/未知枚举、结论自相矛盾（`PASS` 含 `BLOCKING` 或 `REVISE` 无 `BLOCKING`）、新增迁移步缺少 `declared_db_delta`、`git diff -z` 出现未知状态码或记录不完整、`state.json` 或队列出现未知阶段/类型、`MERGE_STAGE_2` 缺少 `pre_restart_pid`、`MERGE_STAGE_3` 缺少 `08-pre-restart-db.json`、跨运行完成台账 `completed-steps.jsonl` 含坏行/缺字段或记录的 `merged_sha` 不是 `origin/main` 祖先、在未结束的正式运行旁新开 `--run` 或 `--step`、工作树半改动脏状态、断点续跑锚点不一致、未预期异常 |
+| **7. 状态无法判断的任何情况（含白名单未命中，R9、R16、R17）** | 规范/计划文件匹配数非 1、计划表格步骤行匹配数非 1、JSON Schema 白名单校验失败或含未知字段/未知枚举、结论自相矛盾（`PASS` 含 `BLOCKING` 或 `REVISE` 无 `BLOCKING`）、新增迁移步缺少 `declared_db_delta`、`git diff -z` 出现未知状态码或记录不完整、`state.json` 或队列出现未知阶段/状态/类型、`PREFLIGHT` 检测到远端已存在 `step-<slug>` 分支（`STEP_REMOTE_BRANCH_EXISTS`，不自动清理）、`MERGE_STAGE_2` 缺少 `pre_restart_pid`、`MERGE_STAGE_3` 缺少 `08-pre-restart-db.json`、跨运行完成台账 `completed-steps.jsonl` 含坏行/缺字段或记录的 `merged_sha` 不是 `origin/main` 祖先、在未结束的正式运行旁新开 `--run` 或 `--step`、对非 `HALTED_FOR_USER` 或已合入运行执行 `--abandon`（`ABANDON_REFUSED_ALREADY_MERGED`）、对 `ABANDONED` 运行执行 `--resume`、工作树半改动脏状态、断点续跑锚点不一致、未预期异常 |
 
 ---
 
@@ -454,16 +475,16 @@ if json_schema_path is not None:
 
 ```text
 scripts/
-  auto-pipeline.py                    # CLI 入口（支持 --dry-run-step <id>、--run、--step <id>、--resume <run_dir|latest>、--status、--selftest）
+  auto-pipeline.py                    # CLI 入口（支持 --dry-run-step <id>、--run、--step <id>、--resume <run_dir|latest>、--abandon <run_dir|latest> --reason "<原因>"、--status、--selftest）
   auto_pipeline/
     __init__.py
-    config.py                         # 常量、模型标识、超时与重试上限、规范与计划动态唯一查找、计划表格行提取、白名单枚举常量
+    config.py                         # 常量、模型标识、超时（1800s/3000s/5400s）与重试上限、规范与计划动态唯一查找、计划表格行提取、白名单枚举常量（含 ABANDONED）
     agy_runner.py                     # agy -p 子进程封装（进程组超时清理、BATON_AUTO_PIPELINE=1 与 PYTHONDONTWRITEBYTECODE=1、JSON 信封与标准库 Schema 子集白名单校验、结论自洽性校验、单次安全重试；不做提示词禁用词文字检查）
-    guards.py                         # 机械护栏集（8080 存活与 start_new_session 重启、Java 监听进程守恒、main 锚定、四项提交推送核对、只读引用快照、基于 -z NUL 分隔解析的受保护路径白名单与新增迁移检测、正式库 COUNT(*)+CHECKSUM TABLE 快照与 mysqldump 备份、baton_check_% 检查、Surefire 与 casecheck 输出解析）
+    guards.py                         # 机械护栏集（8080 存活与 start_new_session 重启、Java 监听进程守恒、main 锚定、PREFLIGHT 远端步骤分支残留检查、四项提交推送核对、只读引用快照、基于 -z NUL 分隔解析的受保护路径白名单与新增迁移检测、正式库 COUNT(*)+CHECKSUM TABLE 快照与 mysqldump 备份、baton_check_% 检查、Surefire 与 casecheck 输出解析）
     worktrees.py                      # review-ro / dryrun-ro / step-<slug> / suite-<slug> / review-verify 工作树生命周期与 /tmp/baton-* 前缀断言安全清理（禁用 rm -rf）
     merger.py                         # VERIFY_SUITE 全套验证执行器与合入三段（快进合入与远端/工作树/本地分支清理结果逐项核对、基于 pre_restart_pid 的 start_new_session 重启进程更新核对、基于 08-pre-restart-db.json 与脚本推导预期值的只读核对及需求单 COMPLETED 回写）
-    prompts.py                        # 各阶段提示词组装器（动态注入规范/计划路径、必读清单、实施模板统一硬性边界；子目标提示词只写本子目标要做的事，不重复禁止事项）
-    notifier.py                       # 单实例运行锁（ps 核验与残留锁接管）、未结束正式运行扫描拦截、跨运行完成台账 completed-steps.jsonl 读写校验、state.json（含 pre_restart_pid）原子持久化、observations.md 汇总、HALTED.md 生成、osascript 桌面通知
+    prompts.py                        # 各阶段提示词组装器（动态注入规范/计划路径、必读清单、decisions.md 遵从与违规阻塞要求、最新审查意见附带、实施模板统一硬性边界；子目标提示词只写本子目标要做的事，不重复禁止事项）
+    notifier.py                       # 单实例运行锁（ps 核验与残留锁接管）、未结束正式运行扫描拦截（ABANDONED 视为已结束）、跨运行完成台账 completed-steps.jsonl 读写校验、state.json（含 pre_restart_pid）原子持久化、observations.md 汇总、HALTED.md 与 ABANDONED.md 生成、osascript 桌面通知
     schemas/
       gen_plan_prompt.schema.json     # GEN_PLAN_PROMPT 结构化输出 Schema
       review_plan.schema.json         # REVIEW_PLAN 结构化输出 Schema（带 BLOCKING/NON_BLOCKING 分级，不含预测字段）
@@ -509,3 +530,4 @@ docs/
    - 正式运行指定单步：`caffeinate -i python3 scripts/auto-pipeline.py --step <步骤号>`
    - 查看当前运行或停机状态：`python3 scripts/auto-pipeline.py --status`
    - 中断或排障后从断点续跑（先跑 `--status` 确认）：`caffeinate -i python3 scripts/auto-pipeline.py --resume latest`
+   - 放弃未合入的停机运行（如实施阶段上报后放弃重开）：`python3 scripts/auto-pipeline.py --abandon <运行目录|latest> --reason "<原因>"`
