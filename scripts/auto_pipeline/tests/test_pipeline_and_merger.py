@@ -1992,6 +1992,206 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
         )
         self.assertEqual(self._git_out(wt_re, ["rev-parse", "HEAD"]), step_sha)
 
+    def test_poc_d1_abandon_halts_when_merge_base_exits_non_0_1(self):
+        base_sha = self._prepare_resolved_gate_for_3_1()
+        run_dir = self.runs_root / "20261216-213000"
+        run_dir.mkdir(parents=True)
+        os.symlink(run_dir.name, self.runs_root / "latest")
+        st = {
+            "schema_version": 1,
+            "run_id": run_dir.name,
+            "mode": "step",
+            "status": "HALTED_FOR_USER",
+            "step_id": "3.1",
+            "phase": "MERGE_STAGE_1",
+            "plan_fix_round": 0,
+            "impl_fix_round": 0,
+            "subgoal_index": 1,
+            "subgoal_total": 1,
+            "req_code": "REQ-POC-D1",
+            "base_main_sha": base_sha,
+            "prev_branch_anchor_sha": base_sha,
+            "suite_sha": base_sha,
+            "verified_sha": "deadbeef" * 5,  # 不存在的提交 -> git merge-base 退出码 128
+            "pre_restart_pid": 12345,
+            "declared_db_delta": None,
+            "completed_steps": [],
+            "halt_category": 4,
+            "halt_code": "MERGE_ERROR",
+            "halt_reason": "test",
+            "updated_at": "2026-12-16T21:30:00",
+        }
+        save_validated_state(run_dir / "state.json", st)
+        orig_bytes = (run_dir / "state.json").read_bytes()
+
+        err_buf = io.StringIO()
+        with contextlib.redirect_stderr(err_buf):
+            rc = auto_pipeline_cli.main([
+                "--abandon",
+                "latest",
+                "--reason",
+                "poc d1 invalid verified_sha",
+                "--repo-root",
+                str(self.repo),
+                "--runs-root",
+                str(self.runs_root),
+            ])
+        self.assertEqual(rc, EXIT_CODE_HALT)
+        self.assertIn("ABANDON_ANCESTOR_CHECK_FAILED", err_buf.getvalue())
+        self.assertFalse((run_dir / "ABANDONED.md").exists())
+        self.assertEqual((run_dir / "state.json").read_bytes(), orig_bytes)
+
+    def test_poc_d2_abandon_halts_on_ls_remote_or_show_ref_failure_without_writing_abandoned_md(self):
+        from unittest import mock
+
+        base_sha = self._prepare_resolved_gate_for_3_1()
+        step_wt, branch = prepare_step_worktree(self.repo, "3.1", base_sha)
+        self._git(step_wt, ["commit", "--allow-empty", "-m", "step 3.1"])
+        self._git(step_wt, ["push", "-u", "origin", branch])
+        step_sha = self._git_out(step_wt, ["rev-parse", "HEAD"])
+
+        run_dir = self.runs_root / "20261216-213500"
+        run_dir.mkdir(parents=True)
+        os.symlink(run_dir.name, self.runs_root / "latest")
+        st = {
+            "schema_version": 1,
+            "run_id": run_dir.name,
+            "mode": "step",
+            "status": "HALTED_FOR_USER",
+            "step_id": "3.1",
+            "phase": "VERIFY_IMPL",
+            "plan_fix_round": 0,
+            "impl_fix_round": 0,
+            "subgoal_index": 1,
+            "subgoal_total": 1,
+            "req_code": "REQ-POC-D2",
+            "base_main_sha": base_sha,
+            "prev_branch_anchor_sha": step_sha,
+            "suite_sha": step_sha,
+            "verified_sha": None,
+            "pre_restart_pid": None,
+            "declared_db_delta": None,
+            "completed_steps": [],
+            "halt_category": 2,
+            "halt_code": "ESCALATE_TO_USER",
+            "halt_reason": "test",
+            "updated_at": "2026-12-16T21:35:00",
+        }
+        save_validated_state(run_dir / "state.json", st)
+        orig_bytes = (run_dir / "state.json").read_bytes()
+        engine = PipelineEngine(self.cfg, self._make_deps())
+
+        # 1. PoC D2：git ls-remote 失败时必须抛第 5 类错误，不写出 ABANDONED.md，state.json 不变
+        orig_run = subprocess.run
+
+        def _fail_ls_remote(cmd, *args, **kwargs):
+            if isinstance(cmd, list) and "ls-remote" in cmd:
+                return subprocess.CompletedProcess(cmd, 128, stdout="", stderr="fatal: network down\n")
+            return orig_run(cmd, *args, **kwargs)
+
+        with mock.patch.object(subprocess, "run", side_effect=_fail_ls_remote):
+            with self.assertRaises(PipelineHaltError) as ctx_ls:
+                engine.abandon("latest", "poc d2 ls-remote fail")
+        self.assertEqual(ctx_ls.exception.category, 5)
+        self.assertEqual(ctx_ls.exception.code, "GIT_LS_REMOTE_FAILED")
+        self.assertFalse((run_dir / "ABANDONED.md").exists())
+        self.assertEqual((run_dir / "state.json").read_bytes(), orig_bytes)
+
+        # 2. 本地 show-ref --verify 返回非 0/1（如 128）时必须抛第 7 类错误，不写出 ABANDONED.md，state.json 不变
+        def _fail_show_ref(cmd, *args, **kwargs):
+            if isinstance(cmd, list) and "show-ref" in cmd:
+                return subprocess.CompletedProcess(cmd, 128, stdout="", stderr="fatal: bad ref\n")
+            return orig_run(cmd, *args, **kwargs)
+
+        with mock.patch.object(subprocess, "run", side_effect=_fail_show_ref):
+            with self.assertRaises(PipelineHaltError) as ctx_sr:
+                engine.abandon("latest", "show-ref unexpected exit code")
+        self.assertEqual(ctx_sr.exception.category, 7)
+        self.assertFalse((run_dir / "ABANDONED.md").exists())
+        self.assertEqual((run_dir / "state.json").read_bytes(), orig_bytes)
+
+    def test_abandon_refused_when_local_main_contains_verified_sha_but_remote_does_not(self):
+        base_sha = self._prepare_resolved_gate_for_3_1()
+        step_wt, branch = prepare_step_worktree(self.repo, "3.1", base_sha)
+        (step_wt / "server/src/main/java/LocalMerged.java").parent.mkdir(parents=True, exist_ok=True)
+        (step_wt / "server/src/main/java/LocalMerged.java").write_text("class LocalMerged {}\n", encoding="utf-8")
+        self._git(step_wt, ["add", "-A"])
+        self._git(step_wt, ["commit", "-m", "feat: local ff merged not pushed (step 3.1)"])
+        self._git(step_wt, ["push", "-u", "origin", branch])
+        step_sha = self._git_out(step_wt, ["rev-parse", "HEAD"])
+
+        # 模拟 MERGE_STAGE_1 中本地 main 已快进合入 step_sha，但推送到 origin/main 失败
+        self._git(self.repo, ["merge", "--ff-only", branch])
+        self.assertEqual(self._git_out(self.repo, ["rev-parse", "refs/heads/main"]), step_sha)
+        self.assertEqual(self._git_out(self.repo, ["rev-parse", "refs/remotes/origin/main"]), base_sha)
+
+        run_dir = self.runs_root / "20261216-214000"
+        run_dir.mkdir(parents=True)
+        os.symlink(run_dir.name, self.runs_root / "latest")
+        st = {
+            "schema_version": 1,
+            "run_id": run_dir.name,
+            "mode": "step",
+            "status": "HALTED_FOR_USER",
+            "step_id": "3.1",
+            "phase": "MERGE_STAGE_1",
+            "plan_fix_round": 0,
+            "impl_fix_round": 0,
+            "subgoal_index": 1,
+            "subgoal_total": 1,
+            "req_code": "REQ-LOCAL-MERGED",
+            "base_main_sha": base_sha,
+            "prev_branch_anchor_sha": step_sha,
+            "suite_sha": step_sha,
+            "verified_sha": step_sha,
+            "pre_restart_pid": 11111,
+            "declared_db_delta": None,
+            "completed_steps": [],
+            "halt_category": 5,
+            "halt_code": "PUSH_MAIN_FAILED",
+            "halt_reason": "push failed after local ff merge",
+            "updated_at": "2026-12-16T21:40:00",
+        }
+        save_validated_state(run_dir / "state.json", st)
+        orig_bytes = (run_dir / "state.json").read_bytes()
+
+        err_buf = io.StringIO()
+        with contextlib.redirect_stderr(err_buf):
+            rc = auto_pipeline_cli.main([
+                "--abandon",
+                "latest",
+                "--reason",
+                "attempt abandon after local merge",
+                "--repo-root",
+                str(self.repo),
+                "--runs-root",
+                str(self.runs_root),
+            ])
+        self.assertEqual(rc, EXIT_CODE_HALT)
+        self.assertIn("ABANDON_REFUSED_ALREADY_MERGED", err_buf.getvalue())
+        self.assertFalse((run_dir / "ABANDONED.md").exists())
+        self.assertEqual((run_dir / "state.json").read_bytes(), orig_bytes)
+
+        # 对称情形：origin/main 已包含 step_sha，即便本地 main 停在旧基线 base_sha，也同样拒绝放弃
+        self._git(self.repo, ["push", "origin", "main"])
+        self._git(self.repo, ["reset", "--hard", base_sha])
+        err_buf2 = io.StringIO()
+        with contextlib.redirect_stderr(err_buf2):
+            rc2 = auto_pipeline_cli.main([
+                "--abandon",
+                "latest",
+                "--reason",
+                "attempt abandon when remote main already merged",
+                "--repo-root",
+                str(self.repo),
+                "--runs-root",
+                str(self.runs_root),
+            ])
+        self.assertEqual(rc2, EXIT_CODE_HALT)
+        self.assertIn("ABANDON_REFUSED_ALREADY_MERGED", err_buf2.getvalue())
+        self.assertFalse((run_dir / "ABANDONED.md").exists())
+        self.assertEqual((run_dir / "state.json").read_bytes(), orig_bytes)
+
 
 if __name__ == "__main__":
     unittest.main()

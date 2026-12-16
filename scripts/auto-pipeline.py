@@ -64,6 +64,7 @@ from auto_pipeline.guards import (
     derive_latest_flyway_version,
     ensure_8080_online,
     git_fetch_origin,
+    git_ls_remote_heads,
     has_new_flyway_migrations,
     http_json_request,
     inspect_live_java_listeners,
@@ -398,6 +399,7 @@ class PipelineEngine:
             git_fetch_origin(self.cfg.repo_root, retry_delay_sec=self.cfg.retry_git_delay_sec)
             verified_sha = state.get("verified_sha")
             if isinstance(verified_sha, str) and verified_sha.strip():
+                v_sha = verified_sha.strip()
                 anc = subprocess.run(
                     [
                         "git",
@@ -405,7 +407,7 @@ class PipelineEngine:
                         str(self.cfg.repo_root),
                         "merge-base",
                         "--is-ancestor",
-                        verified_sha.strip(),
+                        v_sha,
                         "refs/remotes/origin/main",
                     ],
                     env=build_subprocess_env(),
@@ -417,7 +419,41 @@ class PipelineEngine:
                     raise PipelineHaltError(
                         7,
                         "ABANDON_REFUSED_ALREADY_MERGED",
-                        f"verified_sha ({verified_sha}) 已是 origin/main 的祖先，本步已合入，拒绝放弃；只能用 `--resume` 把核对做完。",
+                        f"verified_sha ({v_sha}) 已是 origin/main 的祖先，本步已合入，拒绝放弃；只能用 `--resume` 把核对做完。",
+                    )
+                if anc.returncode != 1:
+                    raise PipelineHaltError(
+                        7,
+                        "ABANDON_ANCESTOR_CHECK_FAILED",
+                        f"检查 verified_sha ({v_sha}) 与 origin/main 的祖先关系失败 (rc={anc.returncode}): {anc.stderr.strip()}",
+                    )
+
+                loc_anc = subprocess.run(
+                    [
+                        "git",
+                        "-C",
+                        str(self.cfg.repo_root),
+                        "merge-base",
+                        "--is-ancestor",
+                        v_sha,
+                        "refs/heads/main",
+                    ],
+                    env=build_subprocess_env(),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                if loc_anc.returncode == 0:
+                    raise PipelineHaltError(
+                        7,
+                        "ABANDON_REFUSED_ALREADY_MERGED",
+                        f"verified_sha ({v_sha}) 已包含在本地 refs/heads/main 中，本步已合入本地主分支，拒绝放弃；请先同步并完成 `--resume`。",
+                    )
+                if loc_anc.returncode != 1:
+                    raise PipelineHaltError(
+                        7,
+                        "ABANDON_ANCESTOR_CHECK_FAILED",
+                        f"检查 verified_sha ({v_sha}) 与本地 refs/heads/main 的祖先关系失败 (rc={loc_anc.returncode}): {loc_anc.stderr.strip()}",
                     )
 
             step_id_raw = str(state.get("step_id") or "").strip()
@@ -427,44 +463,53 @@ class PipelineEngine:
             local_branch_info = "无"
             remote_branch_info = "无"
             if branch_name:
+                branch_ref = f"refs/heads/{branch_name}"
                 loc_br = subprocess.run(
-                    ["git", "-C", str(self.cfg.repo_root), "show-ref", "--verify", f"refs/heads/{branch_name}"],
+                    ["git", "-C", str(self.cfg.repo_root), "show-ref", "--verify", "--quiet", branch_ref],
                     env=build_subprocess_env(),
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     text=True,
                 )
-                if loc_br.returncode == 0 and loc_br.stdout.strip():
-                    local_branch_info = f"{branch_name} ({loc_br.stdout.strip().split()[0]})"
-                else:
+                if loc_br.returncode == 0:
+                    loc_rev = subprocess.run(
+                        ["git", "-C", str(self.cfg.repo_root), "rev-parse", "--verify", branch_ref],
+                        env=build_subprocess_env(),
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                    loc_sha = loc_rev.stdout.strip() if loc_rev.returncode == 0 else ""
+                    if loc_rev.returncode != 0 or not loc_sha:
+                        raise PipelineHaltError(
+                            7,
+                            "ABANDON_SHOW_REF_FAILED",
+                            f"解析本地步骤分支 {branch_ref} 哈希失败 (rc={loc_rev.returncode}): {loc_rev.stderr.strip()}",
+                        )
+                    local_branch_info = f"{branch_name} ({loc_sha})"
+                elif loc_br.returncode == 1:
                     local_branch_info = f"无（{branch_name} 不存在）"
+                else:
+                    raise PipelineHaltError(
+                        7,
+                        "ABANDON_SHOW_REF_FAILED",
+                        f"检查本地步骤分支 {branch_ref} 失败 (rc={loc_br.returncode}): {loc_br.stderr.strip()}",
+                    )
 
-                rem_ls = subprocess.run(
-                    [
-                        "git",
-                        "-C",
-                        str(self.cfg.repo_root),
-                        "ls-remote",
-                        "--heads",
-                        "origin",
-                        f"refs/heads/{branch_name}",
-                    ],
-                    env=build_subprocess_env(),
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
+                remote_heads = git_ls_remote_heads(
+                    self.cfg.repo_root,
+                    retry_delay_sec=self.cfg.retry_git_delay_sec,
                 )
-                if rem_ls.returncode == 0:
-                    matched_sha = None
-                    for ln in rem_ls.stdout.splitlines():
-                        parts = ln.strip().split()
-                        if len(parts) >= 2 and parts[1] == f"refs/heads/{branch_name}":
-                            matched_sha = parts[0]
-                            break
-                    if matched_sha:
-                        remote_branch_info = f"origin/{branch_name} ({matched_sha})"
-                    else:
-                        remote_branch_info = f"无（origin/{branch_name} 不存在）"
+                matched_sha = None
+                for ln in remote_heads:
+                    parts = ln.strip().split()
+                    if len(parts) >= 2 and parts[1] == branch_ref:
+                        matched_sha = parts[0]
+                        break
+                if matched_sha:
+                    remote_branch_info = f"origin/{branch_name} ({matched_sha})"
+                else:
+                    remote_branch_info = f"无（origin/{branch_name} 不存在）"
 
             wt_candidates = (
                 [f"step-{slug}", f"suite-{slug}", "review-ro", "review-verify", "dryrun-ro"]
