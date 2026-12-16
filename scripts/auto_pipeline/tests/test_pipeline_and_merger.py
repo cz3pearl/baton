@@ -23,9 +23,14 @@ from auto_pipeline.config import (
     PipelineHaltError,
     load_pipeline_queue,
 )
-from auto_pipeline.merger import SuiteCommands, run_merge_stage_1
+from auto_pipeline.merger import SuiteCommands, run_merge_stage_1, verify_merge_stage1_cleanup
 from auto_pipeline.notifier import load_validated_state, save_validated_state
-from auto_pipeline.worktrees import prepare_step_worktree, safe_remove_tmp_baton_dir
+from auto_pipeline.worktrees import (
+    prepare_detached_worktree,
+    prepare_step_worktree,
+    remove_worktree_if_exists,
+    safe_remove_tmp_baton_dir,
+)
 
 # 动态加载 scripts/auto-pipeline.py 模块
 _CLI_PATH = SCRIPTS_DIR / "auto-pipeline.py"
@@ -657,6 +662,73 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
         st_ok = load_validated_state(run_dir / "state.json")
         self.assertEqual(st_ok["status"], "COMPLETED")
         self.assertEqual(st_ok["phase"], "COMPLETED")
+
+    def test_merge_stage_1_cleanup_verification_catches_remote_worktree_and_local_branch(self):
+        base_sha = self._git_out(self.repo, ["rev-parse", "HEAD"])
+        step_wt, branch = prepare_step_worktree(self.repo, "3.1", base_sha)
+        (step_wt / "server/src/main/java/CleanCheck.java").parent.mkdir(parents=True, exist_ok=True)
+        (step_wt / "server/src/main/java/CleanCheck.java").write_text("class CleanCheck {}\n", encoding="utf-8")
+        self._git(step_wt, ["add", "-A"])
+        self._git(step_wt, ["commit", "-m", "feat: step 3.1 cleanup test"])
+        self._git(step_wt, ["push", "-u", "origin", branch])
+        sha1 = self._git_out(step_wt, ["rev-parse", "HEAD"])
+        prepare_detached_worktree(self.repo, "suite-3.1", sha1)
+        prepare_detached_worktree(self.repo, "review-verify", sha1)
+
+        # 反例 1：在裸仓库挂钩子，当 main 推送完成后把远端分支 step-3.1 改名，使随后的远端删除失败 -> 第 4 类停机
+        hook_path = self.bare_remote / "hooks" / "post-receive"
+        hook_path.write_text(
+            "#!/bin/sh\n"
+            "while read oldrev newrev refname; do\n"
+            "  if [ \"$refname\" = \"refs/heads/main\" ]; then\n"
+            "    git branch -m step-3.1 step-3.1-renamed 2>/dev/null || true\n"
+            "  fi\n"
+            "done\n",
+            encoding="utf-8",
+        )
+        os.chmod(hook_path, 0o755)
+
+        with self.assertRaises(PipelineHaltError) as c_del:
+            run_merge_stage_1(
+                self.cfg,
+                step_id="3.1",
+                base_main_sha=base_sha,
+                suite_sha=sha1,
+                verified_sha=sha1,
+                allow_paths=(),
+                step_dir=self.tmp_root / "m1-cleanup-fail",
+                capture_db=False,
+            )
+        self.assertEqual(c_del.exception.category, 4)
+        self.assertEqual(c_del.exception.code, "MERGE_CLEANUP_REMOTE_DELETE_FAILED")
+        hook_path.unlink()
+
+        # 反例 2：远端仍残留 step-3.1（把改名的分支改回 step-3.1）-> verify_merge_stage1_cleanup 判第 4 类停机
+        self._git(self.bare_remote, ["branch", "-m", "step-3.1-renamed", "step-3.1"])
+        with self.assertRaises(PipelineHaltError) as c_rem:
+            verify_merge_stage1_cleanup(self.repo, self.cfg.worktrees_dir, "3.1")
+        self.assertEqual(c_rem.exception.category, 4)
+        self.assertEqual(c_rem.exception.code, "MERGE_CLEANUP_REMOTE_BRANCH_REMAINS")
+        self._git(self.bare_remote, ["branch", "-D", "step-3.1"])
+
+        # 反例 3：工作树 review-verify 残留 -> 判第 4 类停机
+        prepare_detached_worktree(self.repo, "review-verify", sha1)
+        with self.assertRaises(PipelineHaltError) as c_wt:
+            verify_merge_stage1_cleanup(self.repo, self.cfg.worktrees_dir, "3.1")
+        self.assertEqual(c_wt.exception.category, 4)
+        self.assertEqual(c_wt.exception.code, "MERGE_CLEANUP_WORKTREE_REMAINS")
+        remove_worktree_if_exists(self.repo, self.cfg.worktrees_dir / "review-verify", force=True)
+
+        # 反例 4：本地分支 step-3.1 残留 -> 判第 4 类停机
+        self._git(self.repo, ["branch", "step-3.1", sha1])
+        with self.assertRaises(PipelineHaltError) as c_loc:
+            verify_merge_stage1_cleanup(self.repo, self.cfg.worktrees_dir, "3.1")
+        self.assertEqual(c_loc.exception.category, 4)
+        self.assertEqual(c_loc.exception.code, "MERGE_CLEANUP_LOCAL_BRANCH_REMAINS")
+        self._git(self.repo, ["branch", "-D", "step-3.1"])
+
+        # 正例：三项全部清空后核对通过
+        verify_merge_stage1_cleanup(self.repo, self.cfg.worktrees_dir, "3.1")
 
 
 if __name__ == "__main__":

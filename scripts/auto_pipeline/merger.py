@@ -416,6 +416,91 @@ def run_verify_suite(
     )
 
 
+def verify_merge_stage1_cleanup(
+    repo_root: pathlib.Path,
+    worktrees_dir: pathlib.Path,
+    slug: str,
+) -> None:
+    """核对 MERGE_STAGE_1 清理结果：远端步骤分支、三个步骤工作树、本地步骤分支必须全部清空，任一不符判第 4 类停机。"""
+    branch_name = f"step-{slug}"
+
+    # 1. git ls-remote --heads origin step-<slug> 输出为空
+    ls_rem = subprocess.run(
+        ["git", "-C", str(repo_root), "ls-remote", "--heads", "origin", branch_name],
+        env=build_subprocess_env(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=60,
+    )
+    if ls_rem.returncode != 0:
+        raise PipelineHaltError(
+            4,
+            "MERGE_CLEANUP_LS_REMOTE_FAILED",
+            f"核对远端分支清理失败 (git ls-remote): {ls_rem.stderr.strip()}",
+        )
+    if ls_rem.stdout.strip() != "":
+        raise PipelineHaltError(
+            4,
+            "MERGE_CLEANUP_REMOTE_BRANCH_REMAINS",
+            f"清理后远端分支 origin/{branch_name} 仍存在: {ls_rem.stdout.strip()}",
+        )
+
+    # 2. git worktree list --porcelain 中不再含 step-<slug>、suite-<slug>、review-verify 三个工作树
+    wt_res = subprocess.run(
+        ["git", "-C", str(repo_root), "worktree", "list", "--porcelain"],
+        env=build_subprocess_env(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if wt_res.returncode != 0:
+        raise PipelineHaltError(
+            4,
+            "MERGE_CLEANUP_WORKTREE_LIST_FAILED",
+            f"git worktree list --porcelain 执行失败: {wt_res.stderr.strip()}",
+        )
+    forbidden_wt_names = (branch_name, f"suite-{slug}", "review-verify")
+    forbidden_realpaths = {os.path.realpath(worktrees_dir / name): name for name in forbidden_wt_names}
+    remaining_wts: List[str] = []
+    for raw_ln in wt_res.stdout.splitlines():
+        if raw_ln.startswith("worktree "):
+            wt_p = raw_ln[len("worktree "):].strip()
+            rp = os.path.realpath(wt_p)
+            if rp in forbidden_realpaths:
+                remaining_wts.append(forbidden_realpaths[rp])
+    for name in forbidden_wt_names:
+        if (worktrees_dir / name).exists() and name not in remaining_wts:
+            remaining_wts.append(name)
+    if remaining_wts:
+        raise PipelineHaltError(
+            4,
+            "MERGE_CLEANUP_WORKTREE_REMAINS",
+            f"清理后步骤相关工作树仍残留: {remaining_wts}",
+        )
+
+    # 3. git branch --list step-<slug> 输出为空
+    br_res = subprocess.run(
+        ["git", "-C", str(repo_root), "branch", "--list", branch_name],
+        env=build_subprocess_env(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if br_res.returncode != 0:
+        raise PipelineHaltError(
+            4,
+            "MERGE_CLEANUP_BRANCH_LIST_FAILED",
+            f"git branch --list {branch_name} 执行失败: {br_res.stderr.strip()}",
+        )
+    if br_res.stdout.strip() != "":
+        raise PipelineHaltError(
+            4,
+            "MERGE_CLEANUP_LOCAL_BRANCH_REMAINS",
+            f"清理后本地分支 {branch_name} 仍存在: {br_res.stdout.strip()}",
+        )
+
+
 def run_merge_stage_1(
     cfg: PipelineConfig,
     *,
@@ -512,7 +597,8 @@ def run_merge_stage_1(
             f"推送后 main/origin/main 与 verified_sha 不一致: main={loc_m}, origin/main={rem_m}, expected={verified_sha}",
         )
 
-    # 删除远端分支、三个步骤相关工作树和本地分支
+    # 删除远端分支、三个步骤相关工作树和本地分支，并逐项核对返回码与清理结果
+    step_dir.mkdir(parents=True, exist_ok=True)
     del_rem = subprocess.run(
         ["git", "-C", str(cfg.repo_root), "push", "origin", "--delete", branch_name],
         env=build_subprocess_env(),
@@ -520,21 +606,45 @@ def run_merge_stage_1(
         stderr=subprocess.STDOUT,
         text=True,
     )
-    log_lines.append(f"$ git push origin --delete {branch_name}\n{del_rem.stdout.strip()}")
+    log_lines.append(f"$ git push origin --delete {branch_name} (rc={del_rem.returncode})\n{del_rem.stdout.strip()}")
 
     for wt_name in (branch_name, f"suite-{slug}", "review-verify"):
         remove_worktree_if_exists(cfg.repo_root, cfg.worktrees_dir / wt_name, force=True)
 
-    del_loc = subprocess.run(
-        ["git", "-C", str(cfg.repo_root), "branch", "-d", branch_name],
+    loc_exists = subprocess.run(
+        ["git", "-C", str(cfg.repo_root), "show-ref", "--verify", "--quiet", f"refs/heads/{branch_name}"],
         env=build_subprocess_env(),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
-    log_lines.append(f"$ git branch -d {branch_name}\n{del_loc.stdout.strip()}")
+    ).returncode == 0
+    del_loc_rc = 0
+    del_loc_out = ""
+    if loc_exists:
+        del_loc = subprocess.run(
+            ["git", "-C", str(cfg.repo_root), "branch", "-d", branch_name],
+            env=build_subprocess_env(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        del_loc_rc = del_loc.returncode
+        del_loc_out = del_loc.stdout.strip()
+        log_lines.append(f"$ git branch -d {branch_name} (rc={del_loc_rc})\n{del_loc_out}")
 
     (step_dir / "08-merge-stage1.log").write_text("\n\n".join(log_lines) + "\n", encoding="utf-8")
+
+    if del_rem.returncode != 0:
+        raise PipelineHaltError(
+            4,
+            "MERGE_CLEANUP_REMOTE_DELETE_FAILED",
+            f"删除远端分支 origin/{branch_name} 失败 (rc={del_rem.returncode}): {del_rem.stdout.strip()}",
+        )
+    if del_loc_rc != 0:
+        raise PipelineHaltError(
+            4,
+            "MERGE_CLEANUP_LOCAL_DELETE_FAILED",
+            f"删除本地分支 {branch_name} 失败 (rc={del_loc_rc}): {del_loc_out}",
+        )
+
+    verify_merge_stage1_cleanup(cfg.repo_root, cfg.worktrees_dir, slug)
     return verified_sha, pre_restart_db
 
 
