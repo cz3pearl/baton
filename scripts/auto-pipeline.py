@@ -83,9 +83,12 @@ from auto_pipeline.merger import (
 )
 from auto_pipeline.notifier import (
     PipelineLock,
+    append_completed_step_ledger,
     append_non_blocking_observations,
     atomic_write_json,
+    check_no_unfinished_formal_runs,
     is_pid_alive_via_ps,
+    load_completed_steps_ledger,
     load_validated_state,
     save_validated_state,
     send_macos_notification,
@@ -246,6 +249,8 @@ class PipelineEngine:
         suffix = f"-dryrun-{step_slug(target_step_id)}" if (mode == "dry-run-step" and target_step_id) else ""
 
         with PipelineLock(self.cfg.runs_root, f"starting-{mode}") as lock:
+            if mode in ("run", "step"):
+                check_no_unfinished_formal_runs(self.cfg.runs_root, requested_mode=mode)
             run_dir, state = self._init_new_run(mode, first_id, suffix=suffix)
             if lock.taken_over_stale_pid is not None:
                 self._log(run_dir, f"检测到已退出的残留锁进程 PID={lock.taken_over_stale_pid}，已按 R11 记录并接管")
@@ -682,8 +687,46 @@ class PipelineEngine:
         save_validated_state(run_dir / "state.json", state)
         self._log(run_dir, f"试运行步骤 {item.item_id} 已正常结束于 REVIEW_PLAN")
 
+    def _check_should_skip_completed_step(self, run_dir: pathlib.Path, step_id: str) -> bool:
+        """开始任何 PLAN_STEP 前查跨运行完成台账：已在台账且 merged_sha 是 origin/main 祖先则跳过（不建单），否则判第 7 类停机。"""
+        ledger = load_completed_steps_ledger(self.cfg.completed_ledger_path)
+        records = ledger.get(step_id)
+        if not records:
+            return False
+
+        git_fetch_origin(self.cfg.repo_root, retry_delay_sec=self.cfg.retry_git_delay_sec)
+        for rec in records:
+            merged_sha = rec["merged_sha"]
+            anc = subprocess.run(
+                ["git", "-C", str(self.cfg.repo_root), "merge-base", "--is-ancestor", merged_sha, "refs/remotes/origin/main"],
+                env=build_subprocess_env(),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            if anc.returncode != 0:
+                raise PipelineHaltError(
+                    7,
+                    "LEDGER_MERGED_SHA_NOT_IN_MAIN",
+                    f"完成台账记录步骤 {step_id} 的 merged_sha ({merged_sha}) 不是 origin/main 的祖先，"
+                    f"台账与仓库历史不一致，拒绝自动继续",
+                )
+
+        last_rec = records[-1]
+        self._log(
+            run_dir,
+            f"步骤 {step_id} 已在跨运行完成台账中记录 (merged_sha={last_rec['merged_sha']}, "
+            f"req_code={last_rec['req_code']}, run_id={last_rec['run_id']}) 且确认在 origin/main 上，跳过本步（不建单）",
+        )
+        return True
+
     # --- 正式单步骤完整状态机 ---
     def _run_full_plan_step(self, run_dir: pathlib.Path, state: Dict[str, Any], item: QueueItem) -> None:
+        if state["phase"] == "PREFLIGHT" and self._check_should_skip_completed_step(run_dir, item.item_id):
+            state["phase"] = "NEXT_STEP"
+            save_validated_state(run_dir / "state.json", state)
+            return
+
         slug = step_slug(item.item_id)
         step_dir = run_dir / "steps" / slug
         step_dir.mkdir(parents=True, exist_ok=True)
@@ -1214,6 +1257,16 @@ class PipelineEngine:
                     declared_db_delta=state.get("declared_db_delta"),
                     step_dir=step_dir,
                 )
+            req_for_ledger = state.get("req_code")
+            if not isinstance(req_for_ledger, str) or not req_for_ledger.strip():
+                raise PipelineHaltError(7, "MERGE_STAGE3_MISSING_REQ_CODE", f"步骤 {item.item_id} 完成合入时缺少 req_code，无法写入完成台账")
+            append_completed_step_ledger(
+                self.cfg.completed_ledger_path,
+                step_id=item.item_id,
+                merged_sha=state["verified_sha"],
+                run_id=state["run_id"],
+                req_code=req_for_ledger,
+            )
             state["phase"] = "NEXT_STEP"
             save_validated_state(state_path, state)
 

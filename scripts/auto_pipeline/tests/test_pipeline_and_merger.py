@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -24,7 +26,12 @@ from auto_pipeline.config import (
     load_pipeline_queue,
 )
 from auto_pipeline.merger import SuiteCommands, run_merge_stage_1, verify_merge_stage1_cleanup
-from auto_pipeline.notifier import load_validated_state, save_validated_state
+from auto_pipeline.notifier import (
+    append_completed_step_ledger,
+    load_completed_steps_ledger,
+    load_validated_state,
+    save_validated_state,
+)
 from auto_pipeline.worktrees import (
     prepare_detached_worktree,
     prepare_step_worktree,
@@ -493,6 +500,12 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
         ls_step = self._git_out(self.repo, ["ls-remote", "--heads", "origin", "step-3.1"])
         self.assertEqual(ls_step, "")
 
+        # 验证 MERGE_STAGE_3 完成后已向跨运行完成台账追加 3.1 记录
+        ledger = load_completed_steps_ledger(self.cfg.completed_ledger_path)
+        self.assertIn("3.1", ledger)
+        self.assertEqual(ledger["3.1"][-1]["merged_sha"], new_main)
+        self.assertEqual(ledger["3.1"][-1]["req_code"], "REQ-TEST-001")
+
     def test_resume_rejects_mismatched_anchors_and_merge_rejects_sha_mismatch(self):
         # 构造一个处于 IMPLEMENT 阶段已停机的运行目录
         base_sha = self._git_out(self.repo, ["rev-parse", "HEAD"])
@@ -729,6 +742,190 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
 
         # 正例：三项全部清空后核对通过
         verify_merge_stage1_cleanup(self.repo, self.cfg.worktrees_dir, "3.1")
+
+    def test_completed_ledger_skip_bad_ledger_and_block_new_run_beside_unfinished(self):
+        # 准备门禁全部 RESOLVED 的队列（3.0 -> 3.1 -> milestone-3 RESOLVED），以便无需调用模型即可走完跳过流程
+        q = {
+            "schema_version": 1,
+            "items": [
+                {"id": "gate-stage-2-retro", "kind": "USER_DECISION_GATE", "title": "门禁", "status": "RESOLVED"},
+                {"id": "3.0", "kind": "PLAN_STEP", "title": "用例设计", "allow_paths": ["docs/tests/**"]},
+                {"id": "3.1", "kind": "PLAN_STEP", "title": "执行记录"},
+                {"id": "milestone-3", "kind": "MILESTONE_GATE", "title": "阶段 3 里程碑", "status": "RESOLVED"},
+            ],
+        }
+        (self.repo / "docs/process/pipeline-queue.json").write_text(json.dumps(q, ensure_ascii=False) + "\n", encoding="utf-8")
+        self._git(self.repo, ["commit", "-am", "resolve all gates for ledger test"])
+        self._git(self.repo, ["push", "origin", "main"])
+        main_sha = self._git_out(self.repo, ["rev-parse", "HEAD"])
+
+        # 预先放两个不影响新开的历史运行目录：一个试运行（即使处于 HALTED_FOR_USER）和一个已 COMPLETED 的正式运行
+        dry_dir = self.runs_root / "20261216-090000-dryrun-3.0"
+        dry_dir.mkdir(parents=True)
+        save_validated_state(
+            dry_dir / "state.json",
+            {
+                "schema_version": 1,
+                "run_id": dry_dir.name,
+                "mode": "dry-run-step",
+                "status": "HALTED_FOR_USER",
+                "step_id": "3.0",
+                "phase": "REVIEW_PLAN",
+                "plan_fix_round": 0,
+                "impl_fix_round": 0,
+                "subgoal_index": 0,
+                "subgoal_total": 0,
+                "req_code": None,
+                "base_main_sha": main_sha,
+                "prev_branch_anchor_sha": main_sha,
+                "suite_sha": None,
+                "verified_sha": None,
+                "pre_restart_pid": None,
+                "declared_db_delta": None,
+                "completed_steps": [],
+                "halt_category": 2,
+                "halt_code": "ESCALATE_TO_USER",
+                "halt_reason": "dry run escalated",
+                "updated_at": "2026-12-16T09:00:00",
+            },
+        )
+        done_dir = self.runs_root / "20261216-093000"
+        done_dir.mkdir(parents=True)
+        save_validated_state(
+            done_dir / "state.json",
+            {
+                "schema_version": 1,
+                "run_id": done_dir.name,
+                "mode": "step",
+                "status": "COMPLETED",
+                "step_id": "3.0",
+                "phase": "COMPLETED",
+                "plan_fix_round": 0,
+                "impl_fix_round": 0,
+                "subgoal_index": 1,
+                "subgoal_total": 1,
+                "req_code": "REQ-OLD-300",
+                "base_main_sha": main_sha,
+                "prev_branch_anchor_sha": main_sha,
+                "suite_sha": main_sha,
+                "verified_sha": main_sha,
+                "pre_restart_pid": 10000,
+                "declared_db_delta": None,
+                "completed_steps": ["3.0"],
+                "halt_category": None,
+                "halt_code": None,
+                "halt_reason": None,
+                "updated_at": "2026-12-16T09:30:00",
+            },
+        )
+
+        # 1 & 5. 正例：只有试运行和已完成运行时 --run 正常开始；台账已记录 3.0、3.1 且 merged_sha 在 origin/main 上 -> 全部跳过且不建单
+        append_completed_step_ledger(
+            self.cfg.completed_ledger_path,
+            step_id="3.0",
+            merged_sha=main_sha,
+            run_id="20261216-093000",
+            req_code="REQ-OLD-300",
+        )
+        append_completed_step_ledger(
+            self.cfg.completed_ledger_path,
+            step_id="3.1",
+            merged_sha=main_sha,
+            run_id="20261216-094000",
+            req_code="REQ-OLD-301",
+        )
+        self.ticket_calls.clear()
+        engine = PipelineEngine(self.cfg, self._make_deps())
+        rc_skip = engine.start_new(mode="run")
+        self.assertEqual(rc_skip, EXIT_CODE_OK)
+        self.assertEqual(len(self.ticket_calls), 0, "已记入完成台账的步骤必须跳过，严禁重复建单")
+        skip_run_dir = (self.runs_root / "latest").resolve()
+        skip_log = (skip_run_dir / "pipeline.log").read_text(encoding="utf-8")
+        self.assertIn("步骤 3.0 已在跨运行完成台账中记录", skip_log)
+        self.assertIn("步骤 3.1 已在跨运行完成台账中记录", skip_log)
+        skip_st = load_validated_state(skip_run_dir / "state.json")
+        self.assertEqual(skip_st["status"], "COMPLETED")
+
+        # 2. 反例：台账记录的 merged_sha 不在 origin/main 上 -> 第 7 类判停（不建单），产生一个 HALTED_FOR_USER 运行
+        self._git(self.repo, ["checkout", "-b", "unmerged-side"])
+        self._git(self.repo, ["commit", "--allow-empty", "-m", "orphan commit not on main"])
+        orphan_sha = self._git_out(self.repo, ["rev-parse", "HEAD"])
+        self._git(self.repo, ["checkout", "main"])
+
+        self.cfg.completed_ledger_path.unlink()
+        append_completed_step_ledger(
+            self.cfg.completed_ledger_path,
+            step_id="3.0",
+            merged_sha=orphan_sha,
+            run_id="old-bad",
+            req_code="REQ-BAD-300",
+        )
+        rc_not_anc = engine.start_new(mode="run")
+        self.assertEqual(rc_not_anc, EXIT_CODE_HALT)
+        self.assertEqual(len(self.ticket_calls), 0)
+        halted_run_dir = (self.runs_root / "latest").resolve()
+        st_not_anc = load_validated_state(halted_run_dir / "state.json")
+        self.assertEqual(st_not_anc["status"], "HALTED_FOR_USER")
+        self.assertEqual(st_not_anc["halt_category"], 7)
+        self.assertEqual(st_not_anc["halt_code"], "LEDGER_MERGED_SHA_NOT_IN_MAIN")
+
+        # 4. 反例：此时 runs_root 下存在上述 HALTED_FOR_USER 的正式运行 -> 新开 --run 与 --step 均被拒绝（退出码 20，提示 --resume <运行目录>）
+        existing_dirs_before = sorted(p.name for p in self.runs_root.iterdir() if p.is_dir() and not p.is_symlink())
+        stderr_run = io.StringIO()
+        with contextlib.redirect_stderr(stderr_run):
+            rc_block_run = auto_pipeline_cli.main([
+                "--run",
+                "--repo-root",
+                str(self.repo),
+                "--runs-root",
+                str(self.runs_root),
+            ])
+        self.assertEqual(rc_block_run, EXIT_CODE_HALT)
+        self.assertIn(f"--resume {halted_run_dir}", stderr_run.getvalue())
+
+        stderr_step = io.StringIO()
+        with contextlib.redirect_stderr(stderr_step):
+            rc_block_step = auto_pipeline_cli.main([
+                "--step",
+                "3.1",
+                "--repo-root",
+                str(self.repo),
+                "--runs-root",
+                str(self.runs_root),
+            ])
+        self.assertEqual(rc_block_step, EXIT_CODE_HALT)
+        self.assertIn(f"--resume {halted_run_dir}", stderr_step.getvalue())
+        existing_dirs_after = sorted(p.name for p in self.runs_root.iterdir() if p.is_dir() and not p.is_symlink())
+        self.assertEqual(existing_dirs_before, existing_dirs_after, "被拒绝新开时不得创建新运行目录")
+
+        # 把上述停机运行标为 COMPLETED 以便继续测试台账坏行
+        st_not_anc["status"] = "COMPLETED"
+        st_not_anc["phase"] = "COMPLETED"
+        save_validated_state(halted_run_dir / "state.json", st_not_anc)
+
+        # 3a. 反例：台账存在 JSON 坏行 -> 第 7 类判停
+        self.cfg.completed_ledger_path.write_text('{"step_id":"3.0","merged_sha":\n', encoding="utf-8")
+        rc_corrupt = engine.start_new(mode="run")
+        self.assertEqual(rc_corrupt, EXIT_CODE_HALT)
+        corrupt_dir = (self.runs_root / "latest").resolve()
+        st_corrupt = load_validated_state(corrupt_dir / "state.json")
+        self.assertEqual(st_corrupt["halt_category"], 7)
+        self.assertEqual(st_corrupt["halt_code"], "LEDGER_LINE_JSON_INVALID")
+        st_corrupt["status"] = "COMPLETED"
+        st_corrupt["phase"] = "COMPLETED"
+        save_validated_state(corrupt_dir / "state.json", st_corrupt)
+
+        # 3b. 反例：台账某行缺必填字段（如缺 req_code）-> 第 7 类判停
+        self.cfg.completed_ledger_path.write_text(
+            json.dumps({"step_id": "3.0", "merged_sha": main_sha, "run_id": "r1", "completed_at": "2026-12-16T10:00:00"}) + "\n",
+            encoding="utf-8",
+        )
+        rc_missing_f = engine.start_new(mode="run")
+        self.assertEqual(rc_missing_f, EXIT_CODE_HALT)
+        miss_dir = (self.runs_root / "latest").resolve()
+        st_miss = load_validated_state(miss_dir / "state.json")
+        self.assertEqual(st_miss["halt_category"], 7)
+        self.assertEqual(st_miss["halt_code"], "LEDGER_LINE_MISSING_FIELDS")
 
 
 if __name__ == "__main__":

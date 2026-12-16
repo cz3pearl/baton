@@ -259,6 +259,156 @@ def send_macos_notification(
     return res.returncode == 0
 
 
+REQUIRED_LEDGER_KEYS = frozenset({
+    "step_id",
+    "merged_sha",
+    "run_id",
+    "req_code",
+    "completed_at",
+})
+
+
+def append_completed_step_ledger(
+    ledger_path: pathlib.Path,
+    *,
+    step_id: str,
+    merged_sha: str,
+    run_id: str,
+    req_code: str,
+    completed_at: Optional[str] = None,
+) -> Dict[str, str]:
+    """向 completed-steps.jsonl 只追加一行完成记录（先写临时文件 + fsync，再单次 O_APPEND 追加 + fsync）。"""
+    ts = completed_at or datetime.datetime.now().isoformat(timespec="seconds")
+    record = {
+        "step_id": step_id,
+        "merged_sha": merged_sha,
+        "run_id": run_id,
+        "req_code": req_code,
+        "completed_at": ts,
+    }
+    for k in REQUIRED_LEDGER_KEYS:
+        v = record.get(k)
+        if not isinstance(v, str) or not v.strip():
+            raise PipelineHaltError(7, "LEDGER_WRITE_FIELD_INVALID", f"写入完成台账时字段 {k} 非法: {v!r}")
+
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    line_str = json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
+    line_bytes = line_str.encode("utf-8")
+    if line_bytes.count(b"\n") != 1 or not line_bytes.endswith(b"\n"):
+        raise PipelineHaltError(7, "LEDGER_LINE_NEWLINE_INVALID", "完成台账单行序列化结果包含非法换行")
+
+    tmp_path = ledger_path.parent / f".{ledger_path.name}.{os.getpid()}.tmp"
+    with open(tmp_path, "wb") as tf:
+        tf.write(line_bytes)
+        tf.flush()
+        os.fsync(tf.fileno())
+
+    try:
+        verified_bytes = tmp_path.read_bytes()
+        if verified_bytes != line_bytes:
+            raise PipelineHaltError(7, "LEDGER_TMP_VERIFY_FAILED", "完成台账临时文件回读不一致")
+        fd = os.open(str(ledger_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+        try:
+            written = os.write(fd, verified_bytes)
+            if written != len(verified_bytes):
+                raise PipelineHaltError(
+                    7,
+                    "LEDGER_SHORT_WRITE",
+                    f"完成台账追加字节数不完整: expected={len(verified_bytes)}, actual={written}",
+                )
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink()
+    return record
+
+
+def load_completed_steps_ledger(ledger_path: pathlib.Path) -> Dict[str, List[Dict[str, str]]]:
+    """读取并按严格白名单校验 completed-steps.jsonl；任何坏行、缺字段或未知字段一律判第 7 类停机。"""
+    if not ledger_path.exists():
+        return {}
+    if not ledger_path.is_file():
+        raise PipelineHaltError(7, "LEDGER_NOT_A_FILE", f"完成台账路径不是普通文件: {ledger_path}")
+
+    raw_text = ledger_path.read_text(encoding="utf-8")
+    if raw_text == "":
+        return {}
+
+    by_step: Dict[str, List[Dict[str, str]]] = {}
+    for line_no, raw_ln in enumerate(raw_text.splitlines(), 1):
+        if not raw_ln.strip():
+            raise PipelineHaltError(
+                7,
+                "LEDGER_LINE_EMPTY",
+                f"完成台账 {ledger_path} 第 {line_no} 行为空行，文件结构异常",
+            )
+        try:
+            obj = json.loads(raw_ln)
+        except Exception as exc:
+            raise PipelineHaltError(
+                7,
+                "LEDGER_LINE_JSON_INVALID",
+                f"完成台账 {ledger_path} 第 {line_no} 行 JSON 解析失败: {exc}",
+            ) from exc
+        if not isinstance(obj, dict):
+            raise PipelineHaltError(
+                7,
+                "LEDGER_LINE_NOT_OBJECT",
+                f"完成台账 {ledger_path} 第 {line_no} 行不是 JSON 对象",
+            )
+        missing = REQUIRED_LEDGER_KEYS - set(obj.keys())
+        if missing:
+            raise PipelineHaltError(
+                7,
+                "LEDGER_LINE_MISSING_FIELDS",
+                f"完成台账 {ledger_path} 第 {line_no} 行缺少字段: {sorted(missing)}",
+            )
+        extra = set(obj.keys()) - REQUIRED_LEDGER_KEYS
+        if extra:
+            raise PipelineHaltError(
+                7,
+                "LEDGER_LINE_UNKNOWN_FIELDS",
+                f"完成台账 {ledger_path} 第 {line_no} 行存在未知字段: {sorted(extra)}",
+            )
+        clean_rec: Dict[str, str] = {}
+        for k in REQUIRED_LEDGER_KEYS:
+            val = obj.get(k)
+            if not isinstance(val, str) or not val.strip():
+                raise PipelineHaltError(
+                    7,
+                    "LEDGER_LINE_FIELD_INVALID",
+                    f"完成台账 {ledger_path} 第 {line_no} 行字段 {k} 非法: {val!r}",
+                )
+            clean_rec[k] = val.strip()
+        by_step.setdefault(clean_rec["step_id"], []).append(clean_rec)
+    return by_step
+
+
+def check_no_unfinished_formal_runs(runs_root: pathlib.Path, requested_mode: str = "run") -> None:
+    """扫描 runs_root/*/state.json；存在 RUNNING 或 HALTED_FOR_USER 的非试运行实例时拒绝新开（退出码 20）。"""
+    if not runs_root.exists():
+        return
+    for entry in sorted(runs_root.iterdir()):
+        if entry.is_symlink() or not entry.is_dir():
+            continue
+        st_file = entry / "state.json"
+        if not st_file.is_file():
+            continue
+        st = load_validated_state(st_file)
+        if st.get("mode") == "dry-run-step":
+            continue
+        if st.get("status") in ("RUNNING", "HALTED_FOR_USER"):
+            raise PipelineHaltError(
+                7,
+                "UNFINISHED_RUN_EXISTS",
+                f"检测到未结束的运行目录 {entry} (mode={st.get('mode')}, status={st.get('status')}, "
+                f"step_id={st.get('step_id')}, phase={st.get('phase')})，拒绝新开 --{requested_mode}；"
+                f"请使用 `--resume {entry}`",
+            )
+
+
 def write_halted_markdown(run_dir: pathlib.Path, state: Dict[str, Any], err: PipelineHaltError) -> pathlib.Path:
     halted_path = run_dir / "HALTED.md"
     ts = datetime.datetime.now().isoformat(timespec="seconds")

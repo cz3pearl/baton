@@ -153,6 +153,10 @@ class PipelineConfig:
     def schemas_dir(self) -> pathlib.Path:
         return self.repo_root / "scripts" / "auto_pipeline" / "schemas"
 
+    @property
+    def completed_ledger_path(self) -> pathlib.Path:
+        return self.runs_root / "completed-steps.jsonl"
+
 
 @dataclass(frozen=True)
 class QueueItem:
