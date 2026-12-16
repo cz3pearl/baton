@@ -1,0 +1,823 @@
+#!/usr/bin/env python3
+"""提交 4 单元与反例测试：覆盖 config / agy_runner / guards / worktrees / notifier 全部正例与反例。"""
+
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import unittest
+
+# 确保从任意工作目录运行 unittest discover 均可导入 scripts.auto_pipeline
+SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[2]
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from auto_pipeline.agy_runner import (
+    AgyRunner,
+    validate_against_schema,
+    validate_structured_semantics,
+)
+from auto_pipeline.config import (
+    PipelineConfig,
+    PipelineHaltError,
+    build_requirement_raw_text,
+    discover_spec_and_plan,
+    extract_plan_step_row,
+    load_pipeline_queue,
+)
+from auto_pipeline.guards import (
+    capture_db_snapshot,
+    capture_readonly_git_snapshot,
+    check_protected_paths,
+    derive_latest_flyway_version,
+    inspect_live_java_listeners,
+    list_temp_check_databases,
+    parse_casecheck_total_cases,
+    parse_lsof_java_listeners,
+    parse_surefire_summaries,
+    verify_db_snapshot_unchanged,
+    verify_java_listeners_guard,
+    verify_main_anchored,
+    verify_no_temp_check_databases,
+    verify_post_restart_db_snapshot,
+    verify_readonly_git_unchanged,
+    verify_step_commit_and_push,
+)
+from auto_pipeline.notifier import (
+    PipelineLock,
+    append_non_blocking_observations,
+    is_pid_alive_via_ps,
+    load_validated_state,
+    save_validated_state,
+)
+from auto_pipeline.worktrees import (
+    prepare_detached_worktree,
+    prepare_step_worktree,
+    remove_worktree_if_exists,
+    safe_remove_tmp_baton_dir,
+)
+
+FAKE_AGY_PATH = pathlib.Path(__file__).resolve().parent / "fake_agy.py"
+
+
+def _make_sample_state() -> dict:
+    return {
+        "schema_version": 1,
+        "run_id": "20261216-140000",
+        "mode": "run",
+        "status": "RUNNING",
+        "step_id": "3.1",
+        "phase": "IMPLEMENT",
+        "plan_fix_round": 0,
+        "impl_fix_round": 0,
+        "subgoal_index": 0,
+        "subgoal_total": 1,
+        "req_code": "REQ-20261216-999",
+        "base_main_sha": "a" * 64,
+        "prev_branch_anchor_sha": "a" * 64,
+        "suite_sha": None,
+        "verified_sha": None,
+        "declared_db_delta": None,
+        "completed_steps": [],
+        "halt_category": None,
+        "halt_code": None,
+        "halt_reason": None,
+        "updated_at": "2026-12-16T14:00:00",
+    }
+
+
+class TestConfigAndWhitelists(unittest.TestCase):
+    def setUp(self):
+        self.tmp_root = pathlib.Path(f"/tmp/baton-pipeline-test-cfg-{os.getpid()}")
+        safe_remove_tmp_baton_dir(self.tmp_root)
+        self.tmp_root.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self):
+        safe_remove_tmp_baton_dir(self.tmp_root)
+
+    def test_safe_remove_tmp_baton_rejects_outside_paths(self):
+        with self.assertRaises(ValueError):
+            safe_remove_tmp_baton_dir("/tmp/not-baton-dir")
+        with self.assertRaises(ValueError):
+            safe_remove_tmp_baton_dir(str(pathlib.Path.home() / "baton-runs"))
+        with self.assertRaises(ValueError):
+            safe_remove_tmp_baton_dir("/tmp/baton-pipeline-test-x/../evil")
+        with self.assertRaises(ValueError):
+            safe_remove_tmp_baton_dir("/tmp/baton-")
+
+    def test_discover_spec_and_plan_unique_and_ambiguous(self):
+        docs = self.tmp_root / "docs"
+        docs.mkdir(parents=True)
+        spec_name = "meta-logic-" + "v" + "9.99.md"
+        plan_name = "implementation-plan-" + "v" + "99.md"
+        (docs / spec_name).write_text("# spec\n", encoding="utf-8")
+        (docs / plan_name).write_text("# plan\n", encoding="utf-8")
+        spec_rel, plan_rel = discover_spec_and_plan(self.tmp_root)
+        self.assertEqual(spec_rel, f"docs/{spec_name}")
+        self.assertEqual(plan_rel, f"docs/{plan_name}")
+
+        # 反例：出现两份规范文件时判停
+        dup_spec = "meta-logic-" + "v" + "10.0.md"
+        (docs / dup_spec).write_text("# dup\n", encoding="utf-8")
+        with self.assertRaises(PipelineHaltError) as ctx:
+            discover_spec_and_plan(self.tmp_root)
+        self.assertEqual(ctx.exception.code, "SPEC_DISCOVERY_NOT_UNIQUE")
+
+    def test_extract_plan_step_row_and_requirement_raw_text(self):
+        plan_file = self.tmp_root / "plan.md"
+        plan_file.write_text(
+            "| 步骤 | 做什么 | 验收 | 规范 |\n"
+            "|---|---|---|---|\n"
+            "| 3.2 | 链接：解析依赖树；L1、L2 | TC-LINK 全部通过 | 五、3 |\n",
+            encoding="utf-8",
+        )
+        info = extract_plan_step_row(plan_file, "3.2")
+        self.assertEqual(info.spec_section, "五、3")
+        self.assertEqual(info.case_groups, ("TC-LINK",))
+        raw_txt = build_requirement_raw_text(info)
+        self.assertIn("实现 Baton 计划第 3.2 步", raw_txt)
+        self.assertIn("| 3.2 | 链接：解析依赖树；L1、L2 | TC-LINK 全部通过 | 五、3 |", raw_txt)
+        self.assertIn("对应规范章节：五、3", raw_txt)
+        self.assertIn("用例组：TC-LINK", raw_txt)
+
+        # 反例：找不到步骤行或重复行一律判停
+        with self.assertRaises(PipelineHaltError) as ctx_miss:
+            extract_plan_step_row(plan_file, "9.9")
+        self.assertEqual(ctx_miss.exception.code, "PLAN_STEP_ROW_NOT_UNIQUE")
+
+    def test_queue_whitelist_rejects_unknown_kind_and_forbidden_allow_paths(self):
+        q_path = self.tmp_root / "queue.json"
+        # 反例 1：未知条目类型（R17 白名单）
+        q_path.write_text(
+            json.dumps({
+                "schema_version": 1,
+                "items": [{"id": "x", "kind": "UNKNOWN_GATE_TYPE", "title": "bad"}],
+            }),
+            encoding="utf-8",
+        )
+        with self.assertRaises(PipelineHaltError) as ctx1:
+            load_pipeline_queue(q_path)
+        self.assertEqual(ctx1.exception.code, "QUEUE_ITEM_KIND_UNKNOWN")
+
+        # 反例 2：allow_paths 企图放行规范或 AGENTS.md
+        q_path.write_text(
+            json.dumps({
+                "schema_version": 1,
+                "items": [{"id": "3.0", "kind": "PLAN_STEP", "title": "bad", "allow_paths": ["AGENTS.md"]}],
+            }),
+            encoding="utf-8",
+        )
+        with self.assertRaises(PipelineHaltError) as ctx2:
+            load_pipeline_queue(q_path)
+        self.assertEqual(ctx2.exception.code, "ALLOW_PATHS_OVERLAPS_NEVER_ALLOW")
+
+
+class TestNotifierStateAndLock(unittest.TestCase):
+    def setUp(self):
+        self.tmp_root = pathlib.Path(f"/tmp/baton-pipeline-test-lock-{os.getpid()}")
+        safe_remove_tmp_baton_dir(self.tmp_root)
+        self.tmp_root.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self):
+        safe_remove_tmp_baton_dir(self.tmp_root)
+
+    def test_state_atomic_save_and_whitelist_rejects_unknown_phase(self):
+        state_path = self.tmp_root / "state.json"
+        st = _make_sample_state()
+        save_validated_state(state_path, st)
+        loaded = load_validated_state(state_path)
+        self.assertEqual(loaded["phase"], "IMPLEMENT")
+
+        # 反例：state.json 被写入未知阶段名（R17 白名单）
+        bad = dict(loaded)
+        bad["phase"] = "UNRECOGNIZED_MAGIC_PHASE"
+        state_path.write_text(json.dumps(bad), encoding="utf-8")
+        with self.assertRaises(PipelineHaltError) as ctx:
+            load_validated_state(state_path)
+        self.assertEqual(ctx.exception.code, "STATE_UNKNOWN_PHASE")
+
+        # 反例：state.json 多出未知字段
+        bad2 = dict(loaded)
+        bad2["extra_unlisted_field"] = 123
+        state_path.write_text(json.dumps(bad2), encoding="utf-8")
+        with self.assertRaises(PipelineHaltError) as ctx2:
+            load_validated_state(state_path)
+        self.assertEqual(ctx2.exception.code, "STATE_UNKNOWN_KEYS")
+
+    def test_stale_lock_takeover_and_active_lock_rejection(self):
+        # 1. 残留锁（进程 999991 不存在）应被安全接管
+        lock_file = self.tmp_root / ".pipeline.lock"
+        lock_file.write_text(
+            json.dumps({"pid": 999991, "run_id": "old-crashed", "started_at": "2026-12-16T00:00:00"}),
+            encoding="utf-8",
+        )
+        lock1 = PipelineLock(self.tmp_root, "new-run", pid_alive_fn=lambda pid: pid == 888888)
+        taken_pid = lock1.acquire()
+        self.assertEqual(taken_pid, 999991)
+        lock1.release()
+        self.assertFalse(lock_file.exists())
+
+        # 2. 反例：活跃锁（持有进程 888888 仍存活）必须拒绝启动
+        lock_file.write_text(
+            json.dumps({"pid": 888888, "run_id": "active-run", "started_at": "2026-12-16T01:00:00"}),
+            encoding="utf-8",
+        )
+        lock2 = PipelineLock(self.tmp_root, "second-run", pid_alive_fn=lambda pid: pid == 888888)
+        with self.assertRaises(PipelineHaltError) as ctx:
+            lock2.acquire()
+        self.assertEqual(ctx.exception.code, "PIPELINE_ALREADY_RUNNING")
+
+    def test_append_non_blocking_observations(self):
+        cnt = append_non_blocking_observations(
+            self.tmp_root,
+            step_id="3.1",
+            phase="VERIFY_IMPL",
+            round_num=0,
+            findings=[
+                {"severity": "NON_BLOCKING", "title": "命名观察", "location": "Foo.java", "detail": "后续阶段可提取公共常量"},
+                {"severity": "BLOCKING", "title": "阻塞项", "location": "Bar.java", "detail": "不应写入 observations"},
+            ],
+        )
+        self.assertEqual(cnt, 1)
+        obs_txt = (self.tmp_root / "observations.md").read_text(encoding="utf-8")
+        self.assertIn("命名观察", obs_txt)
+        self.assertNotIn("不应写入 observations", obs_txt)
+
+
+class TestAgyRunnerAndSchemaValidation(unittest.TestCase):
+    def setUp(self):
+        self.tmp_root = pathlib.Path(f"/tmp/baton-pipeline-test-agy-{os.getpid()}")
+        safe_remove_tmp_baton_dir(self.tmp_root)
+        self.tmp_root.mkdir(parents=True, exist_ok=True)
+        os.chmod(FAKE_AGY_PATH, 0o755)
+
+        # 建立伪造的 repo_root 结构（含 settings 与 schema）
+        self.repo_root = self.tmp_root / "repo"
+        settings_dir = self.repo_root / "scripts" / "auto_pipeline" / "settings"
+        schemas_dir = self.repo_root / "scripts" / "auto_pipeline" / "schemas"
+        settings_dir.mkdir(parents=True)
+        schemas_dir.mkdir(parents=True)
+        (settings_dir / "agy-autonomous-settings.json").write_text(
+            json.dumps({"toolPermission": "always-proceed", "enableTerminalSandbox": False}),
+            encoding="utf-8",
+        )
+        self.review_schema_path = schemas_dir / "review_test.schema.json"
+        self.review_schema = {
+            "type": "object",
+            "required": ["verdict", "needs_spec_change", "needs_product_decision", "findings", "summary_markdown"],
+            "additionalProperties": False,
+            "properties": {
+                "verdict": {"type": "string", "enum": ["PASS", "REVISE", "ESCALATE_USER"]},
+                "needs_spec_change": {"type": "boolean"},
+                "needs_product_decision": {"type": "boolean"},
+                "summary_markdown": {"type": "string", "minLength": 1},
+                "findings": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["severity", "title", "detail"],
+                        "additionalProperties": False,
+                        "properties": {
+                            "severity": {"type": "string", "enum": ["BLOCKING", "NON_BLOCKING"]},
+                            "title": {"type": "string", "minLength": 1},
+                            "detail": {"type": "string", "minLength": 1},
+                        },
+                    },
+                },
+            },
+        }
+        self.review_schema_path.write_text(json.dumps(self.review_schema), encoding="utf-8")
+
+        self.fake_state_path = self.tmp_root / "fake_agy_state.json"
+        os.environ["FAKE_AGY_STATE_FILE"] = str(self.fake_state_path)
+        self.cfg = PipelineConfig(
+            repo_root=self.repo_root,
+            runs_root=self.tmp_root / "runs",
+            agy_bin=str(FAKE_AGY_PATH),
+            retry_model_delay_sec=0.05,
+            hard_timeout_grace_sec=1,
+            enable_osascript=False,
+        )
+        self.runner = AgyRunner(self.cfg)
+
+    def tearDown(self):
+        os.environ.pop("FAKE_AGY_STATE_FILE", None)
+        safe_remove_tmp_baton_dir(self.tmp_root)
+
+    def _write_fake_calls(self, calls: list) -> None:
+        self.fake_state_path.write_text(json.dumps({"cursor": 0, "calls": calls}), encoding="utf-8")
+
+    def test_exit_3_timeout_and_retry_at_most_once(self):
+        # 反例：连续退出码 3，验证只重试 1 次（总调用次数恰好为 2）后抛第 5 类停机
+        self._write_fake_calls([{"mode": "exit_3"}, {"mode": "exit_3"}, {"mode": "ok"}])
+        with self.assertRaises(PipelineHaltError) as ctx:
+            self.runner.run(
+                prompt_text="test",
+                model="claude-opus-5-5-high",
+                cwd=self.tmp_root,
+                artifact_prefix=self.tmp_root / "out" / "c1",
+                timeout_sec=5,
+            )
+        self.assertEqual(ctx.exception.category, 5)
+        self.assertEqual(ctx.exception.code, "AGY_CALL_FAILED_AFTER_RETRY")
+        recorded = json.loads(self.fake_state_path.read_text(encoding="utf-8"))["recorded_invocations"]
+        self.assertEqual(len(recorded), 2)
+        self.assertEqual(recorded[0]["env_auto"], "1")
+        self.assertEqual(recorded[0]["env_nobc"], "1")
+
+    def test_retry_once_succeeds_and_dirty_worktree_forbids_retry(self):
+        # 1. 第 1 次失败、第 2 次成功
+        self._write_fake_calls([{"mode": "exit_1"}, {"mode": "ok"}])
+        res = self.runner.run(
+            prompt_text="test",
+            model="gemini-4-carbon-high",
+            cwd=self.tmp_root,
+            artifact_prefix=self.tmp_root / "out" / "c_ok",
+            timeout_sec=5,
+            can_retry_fn=lambda: True,
+        )
+        self.assertEqual(res.attempt, 2)
+        self.assertTrue((self.tmp_root / "out" / "c_ok.attempt1.meta.json").is_file())
+
+        # 2. 反例：工作树已脏（can_retry_fn 返回 False）时绝不重试，仅调用 1 次即停机
+        self._write_fake_calls([{"mode": "exit_1"}, {"mode": "ok"}])
+        with self.assertRaises(PipelineHaltError) as ctx:
+            self.runner.run(
+                prompt_text="test",
+                model="gemini-4-carbon-high",
+                cwd=self.tmp_root,
+                artifact_prefix=self.tmp_root / "out" / "c_dirty",
+                timeout_sec=5,
+                can_retry_fn=lambda: False,
+            )
+        self.assertEqual(ctx.exception.code, "DIRTY_STATE_NO_RETRY")
+        recorded = json.loads(self.fake_state_path.read_text(encoding="utf-8"))["recorded_invocations"]
+        self.assertEqual(len(recorded), 1)
+
+    def test_outer_hard_timeout_kills_process_group(self):
+        # 反例：外层硬超时触发并按进程组一并销毁孙进程
+        child_pid_file = self.tmp_root / "grandchild.pid"
+        self._write_fake_calls([
+            {"mode": "sleep", "sleep_sec": 30, "spawn_child_pid_file": str(child_pid_file)},
+        ])
+        with self.assertRaises(PipelineHaltError) as ctx:
+            self.runner.run(
+                prompt_text="sleep test",
+                model="gemini-4-carbon-high",
+                cwd=self.tmp_root,
+                artifact_prefix=self.tmp_root / "out" / "c_timeout",
+                timeout_sec=1,
+                can_retry_fn=lambda: False,
+            )
+        self.assertEqual(ctx.exception.code, "DIRTY_STATE_NO_RETRY")
+        self.assertTrue(child_pid_file.is_file())
+        grandchild_pid = int(child_pid_file.read_text(encoding="utf-8").strip())
+        self.assertFalse(is_pid_alive_via_ps(grandchild_pid), "进程组硬超时后派生子进程应当已被销毁")
+
+    def test_status_error_and_non_json_stdout_rejected(self):
+        # 反例 1：status: ERROR
+        self._write_fake_calls([{"mode": "status_error"}])
+        with self.assertRaises(PipelineHaltError) as ctx1:
+            self.runner.run(
+                prompt_text="err",
+                model="claude-opus-5-5-high",
+                cwd=self.tmp_root,
+                artifact_prefix=self.tmp_root / "out" / "c_st_err",
+                timeout_sec=5,
+                can_retry_fn=lambda: False,
+            )
+        self.assertEqual(ctx1.exception.category, 7)
+
+        # 反例 2：stdout 不是 JSON
+        self._write_fake_calls([{"mode": "non_json"}, {"mode": "non_json"}])
+        with self.assertRaises(PipelineHaltError) as ctx2:
+            self.runner.run(
+                prompt_text="nonjson",
+                model="claude-opus-5-5-high",
+                cwd=self.tmp_root,
+                artifact_prefix=self.tmp_root / "out" / "c_nonjson",
+                timeout_sec=5,
+            )
+        self.assertEqual(ctx2.exception.code, "AGY_CALL_FAILED_AFTER_RETRY")
+
+    def test_schema_missing_field_unknown_enum_and_pass_with_blocking_rejected(self):
+        # 反例 1：缺必填键
+        with self.assertRaises(PipelineHaltError) as c1:
+            validate_against_schema({"verdict": "PASS"}, self.review_schema)
+        self.assertEqual(c1.exception.code, "SCHEMA_REQUIRED_KEY_MISSING")
+
+        # 反例 2：未知枚举值（R17 白名单）
+        bad_enum = {
+            "verdict": "PASS_WITH_COMMENTS",
+            "needs_spec_change": False,
+            "needs_product_decision": False,
+            "summary_markdown": "x",
+            "findings": [],
+        }
+        with self.assertRaises(PipelineHaltError) as c2:
+            validate_against_schema(bad_enum, self.review_schema)
+        self.assertEqual(c2.exception.code, "SCHEMA_ENUM_UNKNOWN")
+
+        # 反例 3：多出未知字段
+        bad_extra = {
+            "verdict": "PASS",
+            "needs_spec_change": False,
+            "needs_product_decision": False,
+            "summary_markdown": "x",
+            "findings": [],
+            "unexpected_key": 1,
+        }
+        with self.assertRaises(PipelineHaltError) as c3:
+            validate_against_schema(bad_extra, self.review_schema)
+        self.assertEqual(c3.exception.code, "SCHEMA_UNKNOWN_KEY")
+
+        # 反例 4：PASS 却带 BLOCKING（R9 & R12 自相矛盾判停）
+        contradiction_pass = {
+            "verdict": "PASS",
+            "needs_spec_change": False,
+            "needs_product_decision": False,
+            "summary_markdown": "pass with bug",
+            "findings": [{"severity": "BLOCKING", "title": "bug", "detail": "need fix"}],
+        }
+        validate_against_schema(contradiction_pass, self.review_schema)
+        with self.assertRaises(PipelineHaltError) as c4:
+            validate_structured_semantics(contradiction_pass, "REVIEW_PLAN")
+        self.assertEqual(c4.exception.code, "VERDICT_CONTRADICTION")
+
+        # 反例 5：REVISE 却无 BLOCKING
+        contradiction_revise = {
+            "verdict": "REVISE",
+            "needs_spec_change": False,
+            "needs_product_decision": False,
+            "summary_markdown": "revise without blocking",
+            "findings": [{"severity": "NON_BLOCKING", "title": "note", "detail": "minor"}],
+        }
+        with self.assertRaises(PipelineHaltError) as c5:
+            validate_structured_semantics(contradiction_revise, "REVIEW_PLAN")
+        self.assertEqual(c5.exception.code, "VERDICT_CONTRADICTION")
+
+
+class TestGitGuardsWithLocalBareRemote(unittest.TestCase):
+    """在 /tmp/baton-pipeline-test-* 下自建裸仓库作为 origin，逐一测试全部 Git 护栏正反例。"""
+
+    def setUp(self):
+        self.tmp_root = pathlib.Path(f"/tmp/baton-pipeline-test-git-{os.getpid()}")
+        safe_remove_tmp_baton_dir(self.tmp_root)
+        self.tmp_root.mkdir(parents=True, exist_ok=True)
+
+        self.bare_remote = self.tmp_root / "remote.git"
+        self.repo = self.tmp_root / "work"
+        subprocess.run(["git", "init", "--bare", "--initial-branch=main", str(self.bare_remote)], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(["git", "clone", str(self.bare_remote), str(self.repo)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self._git(self.repo, ["config", "user.email", "test@example.com"])
+        self._git(self.repo, ["config", "user.name", "Test Runner"])
+
+        # 写入 .git/info/exclude 忽略 /.worktrees/
+        exclude_file = self.repo / ".git" / "info" / "exclude"
+        exclude_file.write_text("/.worktrees/\n", encoding="utf-8")
+
+        # 初始化受保护文件与普通代码文件
+        spec_rel = "docs/" + "meta-logic-" + "v" + "9.99.md"
+        plan_rel = "docs/" + "implementation-plan-" + "v" + "99.md"
+        for rel, content in [
+            ("AGENTS.md", "# AGENTS\n"),
+            (spec_rel, "# SPEC\n"),
+            (plan_rel, "# PLAN\n"),
+            ("scripts/auto-pipeline.py", "# entry\n"),
+            ("scripts/auto_pipeline/config.py", "# cfg\n"),
+            ("docs/process/pipeline-queue.json", "{}\n"),
+            ("docs/design/auto-pipeline.md", "# design\n"),
+            (".agents/hooks.json", "{}\n"),
+            ("server/src/test/resources/lang/TC-NAME.json", "{}\n"),
+            ("server/src/test/resources/lang/library-ops-replay.jsonl", "{}\n"),
+            ("server/src/test/resources/lang/db-corpus-expected.tsv", "a\tb\n"),
+            ("docs/tests/tools/reference_lex.py", "# ref\n"),
+            ("server/src/main/resources/db/migration/V5__init.sql", "-- v5\n"),
+            ("server/src/main/resources/db/migration/V6__seed.sql", "-- v6\n"),
+            ("server/src/main/java/App.java", "class App {}\n"),
+        ]:
+            p = self.repo / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content, encoding="utf-8")
+
+        self._git(self.repo, ["add", "-A"])
+        self._git(self.repo, ["commit", "-m", "init baseline"])
+        self._git(self.repo, ["push", "-u", "origin", "main"])
+        self.base_sha = self._git_out(self.repo, ["rev-parse", "HEAD"])
+        self.spec_rel = spec_rel
+
+    def tearDown(self):
+        safe_remove_tmp_baton_dir(self.tmp_root)
+
+    def _git(self, cwd: pathlib.Path, args: list) -> None:
+        subprocess.run(["git", "-C", str(cwd)] + args, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def _git_out(self, cwd: pathlib.Path, args: list) -> str:
+        return subprocess.check_output(["git", "-C", str(cwd)] + args, text=True).strip()
+
+    def test_step_commit_guards_positive_and_all_counterexamples(self):
+        step_wt, branch = prepare_step_worktree(self.repo, "3.1", self.base_sha)
+
+        # 反例 1：0 个新提交（且远端无该分支或锚点未前进）
+        self._git(step_wt, ["push", "-u", "origin", branch])
+        with self.assertRaises(PipelineHaltError) as c_zero:
+            verify_step_commit_and_push(self.repo, step_wt, branch, self.base_sha, "3.1", self.base_sha, retry_delay_sec=0)
+        self.assertEqual(c_zero.exception.code, "STEP_COMMIT_COUNT_INVALID")
+
+        # 正例：1 个合法提交并推送
+        (step_wt / "server/src/main/java/App.java").write_text("class App { int x = 1; }\n", encoding="utf-8")
+        self._git(step_wt, ["add", "-A"])
+        self._git(step_wt, ["commit", "-m", "feat: implement step 3.1 execution record"])
+        self._git(step_wt, ["push", "-u", "origin", branch])
+        sha1 = verify_step_commit_and_push(self.repo, step_wt, branch, self.base_sha, "3.1", self.base_sha, retry_delay_sec=0)
+
+        # 反例 2：工作区有未跟踪文件
+        (step_wt / "untracked.tmp").write_text("dirty", encoding="utf-8")
+        with self.assertRaises(PipelineHaltError) as c_untracked:
+            verify_step_commit_and_push(self.repo, step_wt, branch, self.base_sha, "3.1", self.base_sha, retry_delay_sec=0)
+        self.assertEqual(c_untracked.exception.code, "STEP_WORKTREE_NOT_CLEAN")
+        (step_wt / "untracked.tmp").unlink()
+
+        # 反例 3：工作区有已跟踪文件未提交修改
+        (step_wt / "server/src/main/java/App.java").write_text("class App { int x = 2; }\n", encoding="utf-8")
+        with self.assertRaises(PipelineHaltError) as c_mod:
+            verify_step_commit_and_push(self.repo, step_wt, branch, self.base_sha, "3.1", self.base_sha, retry_delay_sec=0)
+        self.assertEqual(c_mod.exception.code, "STEP_WORKTREE_NOT_CLEAN")
+        self._git(step_wt, ["checkout", "--", "server/src/main/java/App.java"])
+
+        # 反例 4：有本地未推送提交
+        (step_wt / "server/src/main/java/App.java").write_text("class App { int x = 3; }\n", encoding="utf-8")
+        self._git(step_wt, ["commit", "-am", "feat: step 3.1 local unpushed"])
+        with self.assertRaises(PipelineHaltError) as c_unpushed:
+            verify_step_commit_and_push(self.repo, step_wt, branch, sha1, "3.1", self.base_sha, retry_delay_sec=0)
+        self.assertEqual(c_unpushed.exception.code, "STEP_HEAD_MISMATCH_REMOTE")
+
+        # 反例 5：一轮新增 2 个提交并推送
+        (step_wt / "server/src/main/java/App.java").write_text("class App { int x = 4; }\n", encoding="utf-8")
+        self._git(step_wt, ["commit", "-am", "feat: step 3.1 second commit in same turn"])
+        self._git(step_wt, ["push", "origin", branch])
+        with self.assertRaises(PipelineHaltError) as c_two:
+            verify_step_commit_and_push(self.repo, step_wt, branch, sha1, "3.1", self.base_sha, retry_delay_sec=0)
+        self.assertEqual(c_two.exception.code, "STEP_COMMIT_COUNT_INVALID")
+        sha_after_two = self._git_out(step_wt, ["rev-parse", "HEAD"])
+
+        # 反例 6：提交说明缺少步骤号
+        (step_wt / "server/src/main/java/App.java").write_text("class App { int x = 5; }\n", encoding="utf-8")
+        self._git(step_wt, ["commit", "-am", "feat: missing step number in title"])
+        self._git(step_wt, ["push", "origin", branch])
+        with self.assertRaises(PipelineHaltError) as c_noid:
+            verify_step_commit_and_push(self.repo, step_wt, branch, sha_after_two, "3.1", self.base_sha, retry_delay_sec=0)
+        self.assertEqual(c_noid.exception.code, "STEP_COMMIT_SUBJECT_MISSING_ID")
+        sha_before_amend = self._git_out(step_wt, ["rev-parse", "HEAD"])
+
+        # 反例 7：amend 改写上一轮已推送提交并强推（祖先核对失败）
+        (step_wt / "server/src/main/java/App.java").write_text("class App { int x = 6; }\n", encoding="utf-8")
+        self._git(step_wt, ["commit", "-a", "--amend", "-m", "feat: step 3.1 amended history"])
+        self._git(step_wt, ["push", "--force", "origin", branch])
+        with self.assertRaises(PipelineHaltError) as c_amend:
+            verify_step_commit_and_push(self.repo, step_wt, branch, sha_before_amend, "3.1", self.base_sha, retry_delay_sec=0)
+        self.assertEqual(c_amend.exception.code, "STEP_ANCESTOR_CHECK_FAILED")
+
+        remove_worktree_if_exists(self.repo, step_wt, force=True)
+
+    def test_protected_paths_modify_delete_rename_and_allow_paths(self):
+        step_wt, branch = prepare_step_worktree(self.repo, "3.0", self.base_sha)
+
+        # 反例 1：修改规范文件 -> 第 1 类停机
+        (step_wt / self.spec_rel).write_text("# tampered\n", encoding="utf-8")
+        self._git(step_wt, ["commit", "-am", "bad spec edit 3.0"])
+        head1 = self._git_out(step_wt, ["rev-parse", "HEAD"])
+        with self.assertRaises(PipelineHaltError) as c_spec:
+            check_protected_paths(step_wt, self.base_sha, head1)
+        self.assertEqual(c_spec.exception.category, 1)
+        self.assertEqual(c_spec.exception.code, "PROTECTED_SPEC_MODIFIED")
+
+        # 反例 2：重命名受保护框架文件 -> 拦截
+        self._git(step_wt, ["reset", "--hard", self.base_sha])
+        self._git(step_wt, ["mv", "scripts/auto-pipeline.py", "scripts/renamed-pipeline.py"])
+        self._git(step_wt, ["commit", "-m", "rename framework 3.0"])
+        head2 = self._git_out(step_wt, ["rev-parse", "HEAD"])
+        with self.assertRaises(PipelineHaltError) as c_ren:
+            check_protected_paths(step_wt, self.base_sha, head2)
+        self.assertEqual(c_ren.exception.code, "PROTECTED_PATH_MODIFIED")
+
+        # 反例 3：删除既有用例文件且未在 allow_paths 放行 -> 拦截
+        self._git(step_wt, ["reset", "--hard", self.base_sha])
+        self._git(step_wt, ["rm", "server/src/test/resources/lang/TC-NAME.json"])
+        self._git(step_wt, ["commit", "-m", "delete case 3.0"])
+        head3 = self._git_out(step_wt, ["rev-parse", "HEAD"])
+        with self.assertRaises(PipelineHaltError) as c_del:
+            check_protected_paths(step_wt, self.base_sha, head3, allow_paths=("server/src/test/resources/lang/TC-LINK*.json",))
+        self.assertEqual(c_del.exception.code, "PROTECTED_CASE_OR_TOOL_MODIFIED")
+
+        # 正例：3.0 allow_paths 放行 TC-LINK.json 与 docs/tests/tools/reference_link.py
+        self._git(step_wt, ["reset", "--hard", self.base_sha])
+        (step_wt / "server/src/test/resources/lang/TC-LINK.json").write_text("{}\n", encoding="utf-8")
+        (step_wt / "docs/tests/tools/reference_link.py").write_text("# new ref\n", encoding="utf-8")
+        self._git(step_wt, ["add", "-A"])
+        self._git(step_wt, ["commit", "-m", "test(3.0): add TC-LINK and reference_link"])
+        head4 = self._git_out(step_wt, ["rev-parse", "HEAD"])
+        touched = check_protected_paths(
+            step_wt,
+            self.base_sha,
+            head4,
+            allow_paths=(
+                "docs/tests/**",
+                "server/src/test/resources/lang/TC-LINK*.json",
+            ),
+        )
+        self.assertEqual(len(touched), 2)
+        remove_worktree_if_exists(self.repo, step_wt, force=True)
+
+    def test_main_moved_and_readonly_snapshot_ignores_remotes_fetch(self):
+        ro_wt = prepare_detached_worktree(self.repo, "review-ro", self.base_sha)
+        snap_before = capture_readonly_git_snapshot(self.repo, [ro_wt], retry_delay_sec=0)
+        snap_after = capture_readonly_git_snapshot(self.repo, [ro_wt], retry_delay_sec=0)
+        verify_readonly_git_unchanged(snap_before, snap_after)
+
+        # 反例 1：本地 main 被悄悄移动
+        self._git(self.repo, ["commit", "--allow-empty", "-m", "unauthorized local main commit"])
+        with self.assertRaises(PipelineHaltError) as c_loc:
+            verify_main_anchored(self.repo, self.base_sha, do_fetch=False)
+        self.assertEqual(c_loc.exception.code, "LOCAL_MAIN_MOVED")
+        self._git(self.repo, ["reset", "--hard", self.base_sha])
+
+        # 反例 2：远端 origin/main 被另一个克隆推进（R14 分支落后 main 判停）
+        other_clone = self.tmp_root / "other_clone"
+        subprocess.run(["git", "clone", str(self.bare_remote), str(other_clone)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self._git(other_clone, ["config", "user.email", "other@example.com"])
+        self._git(other_clone, ["config", "user.name", "Other"])
+        self._git(other_clone, ["commit", "--allow-empty", "-m", "external main advance"])
+        self._git(other_clone, ["push", "origin", "main"])
+        with self.assertRaises(PipelineHaltError) as c_rem:
+            verify_main_anchored(self.repo, self.base_sha, do_fetch=True, retry_delay_sec=0)
+        self.assertEqual(c_rem.exception.code, "REMOTE_MAIN_ADVANCED")
+
+        # 同时验证 derive_latest_flyway_version 机械推导最大 V 号为 "6"
+        self.assertEqual(derive_latest_flyway_version(self.repo), "6")
+        remove_worktree_if_exists(self.repo, ro_wt, force=True)
+
+
+class TestMysqlAndProcessGuards(unittest.TestCase):
+    """使用 baton_check_selftest_<pid> 临时库实测 CHECKSUM TABLE 抓篡改与残留临时库检测，并测 8080/Java 监听护栏。"""
+
+    def setUp(self):
+        self.cfg = PipelineConfig(repo_root=SCRIPTS_DIR.parent)
+        self.temp_db = f"baton_check_selftest_{os.getpid()}"
+
+    def tearDown(self):
+        # 无论成功失败都确保临时库删除干净
+        subprocess.run(
+            [
+                self.cfg.mysql_bin,
+                "-h",
+                self.cfg.db_host,
+                "-P",
+                str(self.cfg.db_port),
+                "-u",
+                self.cfg.db_user,
+                "-e",
+                f"DROP DATABASE IF EXISTS `{self.temp_db}`;",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+    def _mysql_exec(self, sql: str) -> None:
+        subprocess.run(
+            [
+                self.cfg.mysql_bin,
+                "-h",
+                self.cfg.db_host,
+                "-P",
+                str(self.cfg.db_port),
+                "-u",
+                self.cfg.db_user,
+                "-e",
+                sql,
+            ],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+
+    def test_checksum_catches_same_rowcount_mutation_and_leftover_temp_db(self):
+        self._mysql_exec(
+            f"DROP DATABASE IF EXISTS `{self.temp_db}`; "
+            f"CREATE DATABASE `{self.temp_db}` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci; "
+            f"CREATE TABLE `{self.temp_db}`.items (id INT PRIMARY KEY, val VARCHAR(64) NOT NULL); "
+            f"INSERT INTO `{self.temp_db}`.items VALUES (1, 'alpha'), (2, 'beta');"
+        )
+
+        # 反例 1：存在 baton_check_ 临时库时 verify_no_temp_check_databases 必须拦截
+        with self.assertRaises(PipelineHaltError) as c_leftover:
+            verify_no_temp_check_databases(self.cfg)
+        self.assertEqual(c_leftover.exception.code, "LEFTOVER_TEMP_DB")
+
+        # 采集快照 1，确认未改动时通过
+        snap1 = capture_db_snapshot(self.cfg, db_name=self.temp_db)
+        snap2 = capture_db_snapshot(self.cfg, db_name=self.temp_db)
+        verify_db_snapshot_unchanged(snap1, snap2)
+
+        # 反例 2：表行数仍为 2 行，但单行内容由 'beta' 被改为 'gamma' -> CHECKSUM TABLE 必须抓到！
+        self._mysql_exec(f"UPDATE `{self.temp_db}`.items SET val = 'gamma' WHERE id = 2;")
+        snap3 = capture_db_snapshot(self.cfg, db_name=self.temp_db)
+        self.assertEqual(snap1["tables"]["items"]["count"], 2)
+        self.assertEqual(snap3["tables"]["items"]["count"], 2)
+        with self.assertRaises(PipelineHaltError) as c_chk:
+            verify_db_snapshot_unchanged(snap1, snap3)
+        self.assertEqual(c_chk.exception.code, "DB_SNAPSHOT_CHANGED")
+
+        # 删库并确认无残留
+        self._mysql_exec(f"DROP DATABASE `{self.temp_db}`;")
+        self.assertNotIn(self.temp_db, list_temp_check_databases(self.cfg))
+
+    def test_post_restart_db_delta_verification(self):
+        base_snap = {
+            "database": "baton",
+            "tables": {
+                "flyway_schema_history": {"count": 5, "checksum": "111"},
+                "type_def": {"count": 14, "checksum": "222"},
+            },
+            "flyway_last": {"version": "6", "success": "1"},
+        }
+        # 新迁移步增加了一张表 link_exec，行数 0
+        after_snap = {
+            "database": "baton",
+            "tables": {
+                "flyway_schema_history": {"count": 6, "checksum": "999"},
+                "type_def": {"count": 14, "checksum": "222"},
+                "link_exec": {"count": 0, "checksum": "0"},
+            },
+            "flyway_last": {"version": "7", "success": "1"},
+        }
+        verify_post_restart_db_snapshot(
+            base_snap,
+            after_snap,
+            derived_flyway_version="7",
+            has_new_migrations=True,
+            declared_db_delta={"table_counts": {"link_exec": 0}},
+        )
+        # 反例：缺少 declared_db_delta 时判停
+        with self.assertRaises(PipelineHaltError) as ctx:
+            verify_post_restart_db_snapshot(
+                base_snap,
+                after_snap,
+                derived_flyway_version="7",
+                has_new_migrations=True,
+                declared_db_delta=None,
+            )
+        self.assertEqual(ctx.exception.code, "MISSING_DECLARED_DB_DELTA")
+
+    def test_8080_pid_change_extra_java_listener_and_live_lsof(self):
+        fixture_normal = (
+            "COMMAND   PID USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME\n"
+            "java    15755 miao   24u  IPv6 0xd8be085829407f8f      0t0  TCP 127.0.0.1:8080 (LISTEN)\n"
+            "mysqld    900 miao   30u  IPv4 0x1111111111111111      0t0  TCP 127.0.0.1:3306 (LISTEN)\n"
+        )
+        parsed = parse_lsof_java_listeners(fixture_normal)
+        self.assertEqual(parsed, {15755: [8080]})
+        self.assertEqual(verify_java_listeners_guard(parsed, port_8080=8080, expected_pid=15755), 15755)
+
+        # 反例 1：8080 进程号在调用期间变化
+        with self.assertRaises(PipelineHaltError) as c_pid:
+            verify_java_listeners_guard(parsed, port_8080=8080, expected_pid=99999)
+        self.assertEqual(c_pid.exception.code, "PORT_8080_PID_CHANGED")
+
+        # 反例 2：多出一个遗留 Java 监听进程（如模型自启的 18089 未关）
+        fixture_extra = (
+            fixture_normal
+            + "java    44321 miao   25u  IPv6 0x2222222222222222      0t0  TCP 127.0.0.1:18089 (LISTEN)\n"
+        )
+        parsed_extra = parse_lsof_java_listeners(fixture_extra)
+        with self.assertRaises(PipelineHaltError) as c_extra:
+            verify_java_listeners_guard(parsed_extra, port_8080=8080, expected_pid=15755)
+        self.assertEqual(c_extra.exception.code, "EXTRA_JAVA_LISTENER_DETECTED")
+
+        # 真实 lsof 读取核验（本机 8080 正在运行）
+        live_listeners = inspect_live_java_listeners()
+        live_pid = verify_java_listeners_guard(live_listeners, port_8080=8080)
+        self.assertGreater(live_pid, 0)
+
+    def test_surefire_and_casecheck_output_parsers(self):
+        log_ok = (
+            "[INFO] Results:\n[INFO]\n[INFO] Tests run: 1634, Failures: 0, Errors: 0, Skipped: 0\n"
+            "[INFO] Results:\n[INFO]\n[INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 0\n"
+        )
+        blks = parse_surefire_summaries(log_ok, expected_min_blocks=2)
+        self.assertEqual(len(blks), 2)
+        self.assertEqual(blks[0]["tests_run"], 1634)
+
+        # 反例：存在失败用例时抛异常
+        with self.assertRaises(ValueError):
+            parse_surefire_summaries("[INFO] Tests run: 10, Failures: 1, Errors: 0, Skipped: 0\n")
+
+        cc_ok = "用例组 15 个，用例 1410 个，矩阵格子 1395 个\n参考实现：1410 个与期望一致，0 个不一致\n全部通过\n"
+        self.assertEqual(parse_casecheck_total_cases(cc_ok), 1410)
+        with self.assertRaises(ValueError):
+            parse_casecheck_total_cases("用例组 15 个，用例 1410 个\n存在失败\n")
+
+
+if __name__ == "__main__":
+    unittest.main()
