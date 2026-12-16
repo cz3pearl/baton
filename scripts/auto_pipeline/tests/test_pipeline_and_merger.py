@@ -560,24 +560,29 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
             "updated_at": "2026-12-16T15:00:00",
         }
         save_validated_state(run_dir / "state.json", state)
+        orig_state_bytes = (run_dir / "state.json").read_bytes()
 
         engine = PipelineEngine(self.cfg, self._make_deps())
 
-        # 反例 B：步骤工作树存在脏文件 -> 拒绝续跑
+        # 反例 B：步骤工作树存在脏文件 -> 拒绝续跑，state.json 逐字节不变
         (step_wt / "dirty.txt").write_text("dirty", encoding="utf-8")
-        rc_dirty = engine.resume("latest")
+        err_dirty = io.StringIO()
+        with contextlib.redirect_stderr(err_dirty):
+            rc_dirty = engine.resume("latest")
         self.assertEqual(rc_dirty, EXIT_CODE_HALT)
-        st_dirty = load_validated_state(run_dir / "state.json")
-        self.assertEqual(st_dirty["halt_code"], "RESUME_STEP_WORKTREE_DIRTY")
+        self.assertIn("RESUME_STEP_WORKTREE_DIRTY", err_dirty.getvalue())
+        self.assertEqual((run_dir / "state.json").read_bytes(), orig_state_bytes)
         (step_wt / "dirty.txt").unlink()
 
-        # 反例 C：步骤工作树存在未推送本地提交（与 prev_branch_anchor_sha 不一致）-> 拒绝续跑
+        # 反例 C：步骤工作树存在未推送本地提交（与 prev_branch_anchor_sha 不一致）-> 拒绝续跑，state.json 逐字节不变
         (step_wt / "server/src/main/java/A.java").write_text("class A { int x = 2; }\n", encoding="utf-8")
         self._git(step_wt, ["commit", "-am", "feat: unpushed 3.1"])
-        rc_mismatch = engine.resume("latest")
+        err_mismatch = io.StringIO()
+        with contextlib.redirect_stderr(err_mismatch):
+            rc_mismatch = engine.resume("latest")
         self.assertEqual(rc_mismatch, EXIT_CODE_HALT)
-        st_mismatch = load_validated_state(run_dir / "state.json")
-        self.assertEqual(st_mismatch["halt_code"], "RESUME_ANCHOR_MISMATCH")
+        self.assertIn("RESUME_ANCHOR_MISMATCH", err_mismatch.getvalue())
+        self.assertEqual((run_dir / "state.json").read_bytes(), orig_state_bytes)
 
     def test_merge_stage_2_and_3_resume_require_baseline_and_enforce_pid_change(self):
         # 先把前置门禁置为 RESOLVED，并在 main 上构造已快进合入的提交（模拟 MERGE_STAGE_1 已完成，origin/main == verified_sha）
@@ -996,24 +1001,30 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
         engine = PipelineEngine(self.cfg, self._make_deps())
         run_dir = self._run_step_3_1_until_plan_escalation(engine, needs_spec=False)
 
-        # main 未合入答复（origin/main == base_main_sha）时续跑 -> 拒绝，代码 RESUME_ESCALATION_UNANSWERED，退出码 20
-        rc_unans = engine.resume("latest")
+        # main 未合入答复（origin/main == base_main_sha）时续跑 -> 拒绝，代码 RESUME_ESCALATION_UNANSWERED，退出码 20，且 state.json 与 HALTED.md 不变
+        orig_state_bytes = (run_dir / "state.json").read_bytes()
+        orig_halted_bytes = (run_dir / "HALTED.md").read_bytes()
+        err_unans = io.StringIO()
+        with contextlib.redirect_stderr(err_unans):
+            rc_unans = engine.resume("latest")
         self.assertEqual(rc_unans, EXIT_CODE_HALT)
-        st_unans = load_validated_state(run_dir / "state.json")
-        self.assertEqual(st_unans["status"], "HALTED_FOR_USER")
-        self.assertEqual(st_unans["halt_category"], 2)
-        self.assertEqual(st_unans["halt_code"], "RESUME_ESCALATION_UNANSWERED")
-        self.assertIn("docs/process/decisions.md", st_unans["halt_reason"])
-        self.assertIn("main", st_unans["halt_reason"])
+        self.assertIn("RESUME_ESCALATION_UNANSWERED", err_unans.getvalue())
+        self.assertIn("docs/process/decisions.md", err_unans.getvalue())
+        self.assertIn("main", err_unans.getvalue())
+        self.assertEqual((run_dir / "state.json").read_bytes(), orig_state_bytes)
+        self.assertEqual((run_dir / "HALTED.md").read_bytes(), orig_halted_bytes)
 
-        # 类别 1（需要修改规范）未合入时同样拒绝续跑
+        # 类别 1（需要修改规范）未合入时同样拒绝续跑且 state.json 不变
+        st_unans = load_validated_state(run_dir / "state.json")
         st_unans["halt_category"] = 1
         save_validated_state(run_dir / "state.json", st_unans)
-        rc_cat1 = engine.resume("latest")
+        orig_cat1_bytes = (run_dir / "state.json").read_bytes()
+        err_cat1 = io.StringIO()
+        with contextlib.redirect_stderr(err_cat1):
+            rc_cat1 = engine.resume("latest")
         self.assertEqual(rc_cat1, EXIT_CODE_HALT)
-        st_cat1 = load_validated_state(run_dir / "state.json")
-        self.assertEqual(st_cat1["halt_category"], 1)
-        self.assertEqual(st_cat1["halt_code"], "RESUME_ESCALATION_UNANSWERED")
+        self.assertIn("RESUME_ESCALATION_UNANSWERED", err_cat1.getvalue())
+        self.assertEqual((run_dir / "state.json").read_bytes(), orig_cat1_bytes)
 
     def test_escalation_post_impl_resume_rejected(self):
         base_sha = self._prepare_resolved_gate_for_3_1()
@@ -1047,22 +1058,28 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
                 "updated_at": "2026-12-16T19:00:00",
             }
             save_validated_state(run_dir / "state.json", st)
+            orig_st_bytes = (run_dir / "state.json").read_bytes()
             engine = PipelineEngine(self.cfg, self._make_deps())
-            rc = engine.resume("latest")
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                rc = engine.resume("latest")
             self.assertEqual(rc, EXIT_CODE_HALT)
-            after_st = load_validated_state(run_dir / "state.json")
-            self.assertEqual(after_st["halt_code"], "RESUME_ESCALATION_POST_IMPL")
-            self.assertIn("--abandon", after_st["halt_reason"])
+            self.assertIn("RESUME_ESCALATION_POST_IMPL", err_buf.getvalue())
+            self.assertIn("--abandon", err_buf.getvalue())
+            self.assertEqual((run_dir / "state.json").read_bytes(), orig_st_bytes)
 
-        # 即使把决定合入了 main，实施及之后阶段的上报运行依然拒绝续跑并提示 --abandon
+        # 即使把决定合入了 main，实施及之后阶段的上报运行依然拒绝续跑并提示 --abandon，且 state.json 不变
+        orig_st2_bytes = (run_dir / "state.json").read_bytes()
         (self.repo / "docs/process/decisions.md").write_text("# decisions\n\n## DEC-TEST\n", encoding="utf-8")
         self._git(self.repo, ["commit", "-am", "add decision on main"])
         self._git(self.repo, ["push", "origin", "main"])
-        rc2 = engine.resume("latest")
+        err_buf2 = io.StringIO()
+        with contextlib.redirect_stderr(err_buf2):
+            rc2 = engine.resume("latest")
         self.assertEqual(rc2, EXIT_CODE_HALT)
-        after_st2 = load_validated_state(run_dir / "state.json")
-        self.assertEqual(after_st2["halt_code"], "RESUME_ESCALATION_POST_IMPL")
-        self.assertIn("--abandon", after_st2["halt_reason"])
+        self.assertIn("RESUME_ESCALATION_POST_IMPL", err_buf2.getvalue())
+        self.assertIn("--abandon", err_buf2.getvalue())
+        self.assertEqual((run_dir / "state.json").read_bytes(), orig_st2_bytes)
 
     def test_escalation_answered_resume_writes_r2_attaches_r1_review_and_preserves_r1(self):
         self._prepare_resolved_gate_for_3_1()
@@ -1553,6 +1570,258 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
         # 确认远端残留分支未被自动清理
         rem_out = self._git_out(self.repo, ["ls-remote", "--heads", "origin", "step-3.1"])
         self.assertIn(leftover_sha, rem_out)
+
+    def test_poc_a_rejected_unpushed_resume_preserves_state_and_allows_resume_after_push(self):
+        self._prepare_resolved_gate_for_3_1()
+        engine = PipelineEngine(self.cfg, self._make_deps())
+        run_dir = self._run_step_3_1_until_plan_escalation(engine, needs_spec=False)
+        step_dir = run_dir / "steps" / "3.1"
+        orig_state_bytes = (run_dir / "state.json").read_bytes()
+        orig_halted_bytes = (run_dir / "HALTED.md").read_bytes()
+
+        # 用户本地提交了决定但忘记 git push -> 续跑被 RESUME_MAIN_NOT_SYNCED 拒绝，state.json 与 HALTED.md 逐字节不变
+        (self.repo / "docs/process/decisions.md").write_text("# decisions\n\n## DEC-POC-A\n", encoding="utf-8")
+        self._git(self.repo, ["commit", "-am", "docs(process): answer locally without push"])
+        err_buf = io.StringIO()
+        with contextlib.redirect_stderr(err_buf):
+            rc1 = engine.resume("latest")
+        self.assertEqual(rc1, EXIT_CODE_HALT)
+        self.assertIn("RESUME_MAIN_NOT_SYNCED", err_buf.getvalue())
+        self.assertIn("RESUME_MAIN_NOT_SYNCED", (run_dir / "pipeline.log").read_text(encoding="utf-8"))
+        self.assertEqual((run_dir / "state.json").read_bytes(), orig_state_bytes)
+        self.assertEqual((run_dir / "HALTED.md").read_bytes(), orig_halted_bytes)
+
+        # 补推到 origin/main 后再续跑 -> 正常回到 DRAFT_PLAN 并写出 r2
+        self._git(self.repo, ["push", "origin", "main"])
+        self._write_fake_calls([
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "poca-d2",
+                    "status": "SUCCESS",
+                    "response": "# 3.1 第 2 轮方案\n\n## 与提示不一致之处\n无\n",
+                },
+            },
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "poca-rv2",
+                    "status": "SUCCESS",
+                    "response": "pass",
+                    "structured_output": {
+                        "verdict": "PASS",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "findings": [],
+                        "review_markdown": "# 第 2 轮审查通过\n\n## 与提示不一致之处\n无\n",
+                    },
+                },
+            },
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "poca-gi1",
+                    "status": "SUCCESS",
+                    "response": "ok",
+                    "structured_output": {
+                        "verdict": "READY",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "escalation_reason": "",
+                        "subgoals": [
+                            {"id": "sg1", "title": "实现 3.1", "prompt_markdown": "实现 3.1 并提交推送。"}
+                        ],
+                    },
+                },
+            },
+            {
+                "mode": "ok",
+                "git_actions": {
+                    "write_files": {"server/src/main/java/PocA.java": "class PocA {}\n"},
+                    "commits": ["feat(link): 实现 3.1 (step 3.1)"],
+                    "push": True,
+                    "branch": "step-3.1",
+                },
+                "envelope": {
+                    "conversation_id": "poca-im1",
+                    "status": "SUCCESS",
+                    "response": "完成提交。\n\n## 与方案不一致之处\n无\n",
+                },
+            },
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "poca-vi1",
+                    "status": "SUCCESS",
+                    "response": "pass",
+                    "structured_output": {
+                        "verdict": "PASS",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "findings": [],
+                        "fix_subgoals": [],
+                        "declared_db_delta": None,
+                        "review_markdown": "# 核验通过\n\n## 与提示不一致之处\n无\n",
+                    },
+                },
+            },
+        ])
+        rc2 = engine.resume("latest")
+        self.assertEqual(rc2, EXIT_CODE_OK)
+        self.assertTrue((step_dir / "02-plan-r2.md").is_file())
+        self.assertTrue((step_dir / "03-review-plan-r2.md").is_file())
+        self.assertEqual(load_validated_state(run_dir / "state.json")["status"], "COMPLETED")
+
+    def test_poc_b_post_impl_escalation_rejects_before_dirty_main_and_preserves_state(self):
+        base_sha = self._prepare_resolved_gate_for_3_1()
+        step_wt, branch = prepare_step_worktree(self.repo, "3.1", base_sha)
+        (step_wt / "server/src/main/java/PocB.java").parent.mkdir(parents=True, exist_ok=True)
+        (step_wt / "server/src/main/java/PocB.java").write_text("class PocB {}\n", encoding="utf-8")
+        self._git(step_wt, ["add", "-A"])
+        self._git(step_wt, ["commit", "-m", "feat: poc b (step 3.1)"])
+        self._git(step_wt, ["push", "-u", "origin", branch])
+        step_sha = self._git_out(step_wt, ["rev-parse", "HEAD"])
+
+        run_dir = self.runs_root / "20261216-210000"
+        step_dir = run_dir / "steps" / "3.1"
+        step_dir.mkdir(parents=True)
+        (step_dir / "02-plan-r1.md").write_text("# plan r1\n", encoding="utf-8")
+        (step_dir / "03-review-plan-r1.md").write_text("# review r1\n", encoding="utf-8")
+        (step_dir / "05b-suite-r0.json").write_text("{}\n", encoding="utf-8")
+        os.symlink(run_dir.name, self.runs_root / "latest")
+        st = {
+            "schema_version": 1,
+            "run_id": run_dir.name,
+            "mode": "step",
+            "status": "HALTED_FOR_USER",
+            "step_id": "3.1",
+            "phase": "VERIFY_IMPL",
+            "plan_fix_round": 0,
+            "impl_fix_round": 0,
+            "subgoal_index": 1,
+            "subgoal_total": 1,
+            "req_code": "REQ-POC-B",
+            "base_main_sha": base_sha,
+            "prev_branch_anchor_sha": step_sha,
+            "suite_sha": step_sha,
+            "verified_sha": None,
+            "pre_restart_pid": None,
+            "declared_db_delta": None,
+            "completed_steps": [],
+            "halt_category": 2,
+            "halt_code": "ESCALATE_TO_USER",
+            "halt_reason": "post impl escalation",
+            "updated_at": "2026-12-16T21:00:00",
+        }
+        save_validated_state(run_dir / "state.json", st)
+        (run_dir / "HALTED.md").write_text("# original halted md\n", encoding="utf-8")
+        orig_state_bytes = (run_dir / "state.json").read_bytes()
+        orig_halted_bytes = (run_dir / "HALTED.md").read_bytes()
+
+        # 主工作区有未跟踪文件时续跑 -> 先命中 RESUME_ESCALATION_POST_IMPL，且 state.json 与 HALTED.md 不变
+        dirty_file = self.repo / "UNTRACKED_TEMP.txt"
+        dirty_file.write_text("oops\n", encoding="utf-8")
+        engine = PipelineEngine(self.cfg, self._make_deps())
+        err1 = io.StringIO()
+        with contextlib.redirect_stderr(err1):
+            rc1 = engine.resume("latest")
+        self.assertEqual(rc1, EXIT_CODE_HALT)
+        self.assertIn("RESUME_ESCALATION_POST_IMPL", err1.getvalue())
+        self.assertEqual((run_dir / "state.json").read_bytes(), orig_state_bytes)
+        self.assertEqual((run_dir / "HALTED.md").read_bytes(), orig_halted_bytes)
+
+        # 清掉脏文件后再续跑（即便预置了 PASS 假响应）-> 仍被 RESUME_ESCALATION_POST_IMPL 拒绝，绝不进入 VERIFY_IMPL 或合入
+        dirty_file.unlink()
+        self._write_fake_calls([
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "bypass-vi",
+                    "status": "SUCCESS",
+                    "response": "pass",
+                    "structured_output": {
+                        "verdict": "PASS",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "findings": [],
+                        "fix_subgoals": [],
+                        "declared_db_delta": None,
+                        "review_markdown": "# bypassed\n\n## 与提示不一致之处\n无\n",
+                    },
+                },
+            }
+        ])
+        err2 = io.StringIO()
+        with contextlib.redirect_stderr(err2):
+            rc2 = engine.resume("latest")
+        self.assertEqual(rc2, EXIT_CODE_HALT)
+        self.assertIn("RESUME_ESCALATION_POST_IMPL", err2.getvalue())
+        self.assertEqual((run_dir / "state.json").read_bytes(), orig_state_bytes)
+        self.assertEqual((run_dir / "HALTED.md").read_bytes(), orig_halted_bytes)
+        self.assertEqual(self._git_out(self.repo, ["rev-parse", "origin/main"]), base_sha)
+
+    def test_rejected_resume_for_category_4_preserves_state_json_and_halted_md_and_notifies(self):
+        base_sha = self._prepare_resolved_gate_for_3_1()
+        step_wt, branch = prepare_step_worktree(self.repo, "3.1", base_sha)
+        (step_wt / "server/src/main/java/Cat4.java").parent.mkdir(parents=True, exist_ok=True)
+        (step_wt / "server/src/main/java/Cat4.java").write_text("class Cat4 {}\n", encoding="utf-8")
+        self._git(step_wt, ["add", "-A"])
+        self._git(step_wt, ["commit", "-m", "feat: cat4 (step 3.1)"])
+        self._git(step_wt, ["push", "-u", "origin", branch])
+        step_sha = self._git_out(step_wt, ["rev-parse", "HEAD"])
+
+        run_dir = self.runs_root / "20261216-210500"
+        run_dir.mkdir(parents=True)
+        os.symlink(run_dir.name, self.runs_root / "latest")
+        st = {
+            "schema_version": 1,
+            "run_id": run_dir.name,
+            "mode": "step",
+            "status": "HALTED_FOR_USER",
+            "step_id": "3.1",
+            "phase": "IMPLEMENT",
+            "plan_fix_round": 0,
+            "impl_fix_round": 0,
+            "subgoal_index": 1,
+            "subgoal_total": 2,
+            "req_code": "REQ-CAT-4",
+            "base_main_sha": base_sha,
+            "prev_branch_anchor_sha": step_sha,
+            "suite_sha": None,
+            "verified_sha": None,
+            "pre_restart_pid": None,
+            "declared_db_delta": None,
+            "completed_steps": [],
+            "halt_category": 4,
+            "halt_code": "STEP_COMMIT_COUNT_INVALID",
+            "halt_reason": "original category 4 halt reason",
+            "updated_at": "2026-12-16T21:05:00",
+        }
+        save_validated_state(run_dir / "state.json", st)
+        (run_dir / "HALTED.md").write_text("# Original Category 4 Halted Record\n", encoding="utf-8")
+        orig_state_bytes = (run_dir / "state.json").read_bytes()
+        orig_halted_bytes = (run_dir / "HALTED.md").read_bytes()
+
+        (step_wt / "dirty_cat4.txt").write_text("dirty\n", encoding="utf-8")
+        notified = []
+        orig_notify = auto_pipeline_cli.send_macos_notification
+        auto_pipeline_cli.send_macos_notification = lambda msg, **kw: (notified.append((msg, kw)) or True)
+        try:
+            engine = PipelineEngine(self.cfg, self._make_deps())
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                rc = engine.resume("latest")
+        finally:
+            auto_pipeline_cli.send_macos_notification = orig_notify
+
+        self.assertEqual(rc, EXIT_CODE_HALT)
+        self.assertEqual((run_dir / "state.json").read_bytes(), orig_state_bytes)
+        self.assertEqual((run_dir / "HALTED.md").read_bytes(), orig_halted_bytes)
+        self.assertIn("RESUME_STEP_WORKTREE_DIRTY", err_buf.getvalue())
+        log_txt = (run_dir / "pipeline.log").read_text(encoding="utf-8")
+        self.assertIn("cat=7", log_txt)
+        self.assertIn("RESUME_STEP_WORKTREE_DIRTY", log_txt)
+        self.assertEqual(len(notified), 1)
 
 
 if __name__ == "__main__":

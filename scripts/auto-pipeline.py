@@ -37,6 +37,7 @@ from auto_pipeline.agy_runner import (
 )
 from auto_pipeline.config import (
     CASECHECK_CMD,
+    EXIT_CODE_HALT,
     EXIT_CODE_OK,
     IMPLEMENTER_MODEL,
     MAX_IMPL_FIX_ROUNDS,
@@ -352,7 +353,7 @@ class PipelineEngine:
             try:
                 self._verify_and_prepare_resume_anchors(run_dir, state, queue)
             except PipelineHaltError as err:
-                return self._halt(run_dir, state, err)
+                return self._reject_resume(run_dir, state, err)
 
             state["status"] = "RUNNING"
             state["halt_category"] = None
@@ -502,6 +503,19 @@ class PipelineEngine:
         if phase not in VALID_PHASES:
             raise PipelineHaltError(7, "RESUME_UNKNOWN_PHASE", f"未知阶段: {phase!r}")
 
+        pre_impl_phases = {"PREFLIGHT", "GEN_PLAN_PROMPT", "DRAFT_PLAN", "REVIEW_PLAN", "GEN_IMPL_PROMPT"}
+        base_sha = state.get("base_main_sha")
+        prev_anchor = state.get("prev_branch_anchor_sha")
+        halt_cat = state.get("halt_category")
+
+        if halt_cat in (1, 2):
+            if phase not in pre_impl_phases or (base_sha is not None and prev_anchor is not None and prev_anchor != base_sha):
+                raise PipelineHaltError(
+                    halt_cat,
+                    "RESUME_ESCALATION_POST_IMPL",
+                    "处在实施及之后的阶段上报（类别 1 或 2）不支持续跑：请先用 `--abandon` 放弃这次运行，记录决定后再重新开始该步。",
+                )
+
         self._verify_no_temp_dbs(label="续跑前检查")
         git_fetch_origin(self.cfg.repo_root, retry_delay_sec=self.cfg.retry_git_delay_sec)
 
@@ -537,18 +551,8 @@ class PipelineEngine:
 
         slug = step_slug(cur_id)
         step_wt = self.cfg.worktrees_dir / f"step-{slug}"
-        pre_impl_phases = {"PREFLIGHT", "GEN_PLAN_PROMPT", "DRAFT_PLAN", "REVIEW_PLAN", "GEN_IMPL_PROMPT"}
-        base_sha = state.get("base_main_sha")
-        prev_anchor = state.get("prev_branch_anchor_sha")
-        halt_cat = state.get("halt_category")
 
         if halt_cat in (1, 2):
-            if phase not in pre_impl_phases or (base_sha is not None and prev_anchor is not None and prev_anchor != base_sha):
-                raise PipelineHaltError(
-                    halt_cat,
-                    "RESUME_ESCALATION_POST_IMPL",
-                    "处在实施及之后的阶段上报（类别 1 或 2）不支持续跑：请先用 `--abandon` 放弃这次运行，记录决定后再重新开始该步。",
-                )
             if not base_sha or rem_main == base_sha:
                 raise PipelineHaltError(
                     halt_cat,
@@ -625,6 +629,18 @@ class PipelineEngine:
             return
 
         raise PipelineHaltError(7, "RESUME_PHASE_UNHANDLED", f"白名单拒绝在此状态续跑: {phase!r}")
+
+    def _reject_resume(self, run_dir: pathlib.Path, state: Dict[str, Any], err: PipelineHaltError) -> int:
+        """拒绝续跑时绝不修改 state.json 与 HALTED.md，只写 pipeline.log、打印 stderr、发 osascript 通知并返回退出码 20。"""
+        self._log(run_dir, f"RESUME_REJECTED [cat={err.category} code={err.code} exit={EXIT_CODE_HALT}]: {err.detail}")
+        print(str(err), file=sys.stderr)
+        send_macos_notification(
+            f"步骤 {state.get('step_id')}: {err.detail}",
+            title="Baton 自动推进拒绝续跑",
+            subtitle=f"第 {err.category} 类 · {err.code}",
+            enabled=self.cfg.enable_osascript,
+        )
+        return EXIT_CODE_HALT
 
     def _halt(self, run_dir: pathlib.Path, state: Dict[str, Any], err: PipelineHaltError) -> int:
         state["status"] = "HALTED_FOR_USER"
