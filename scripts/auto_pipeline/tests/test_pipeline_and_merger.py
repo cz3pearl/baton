@@ -1823,6 +1823,175 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
         self.assertIn("RESUME_STEP_WORKTREE_DIRTY", log_txt)
         self.assertEqual(len(notified), 1)
 
+    def test_poc_c_pre_impl_resume_deletes_orphan_local_step_branch_and_syncs_review_ro(self):
+        s1 = self._prepare_resolved_gate_for_3_1()
+        engine = PipelineEngine(self.cfg, self._make_deps())
+        run_dir = self._run_step_3_1_until_plan_escalation(engine, needs_spec=False)
+        step_wt = self.repo / ".worktrees" / "step-3.1"
+        review_wt = self.repo / ".worktrees" / "review-ro"
+        remove_worktree_if_exists(self.repo, step_wt, force=True)
+        self.assertFalse(step_wt.exists())
+        self.assertEqual(self._git_out(self.repo, ["rev-parse", "refs/heads/step-3.1"]), s1)
+        self.assertEqual(self._git_out(review_wt, ["rev-parse", "HEAD"]), s1)
+
+        (self.repo / "docs/process/decisions.md").write_text("# decisions\n\n## DEC-POC-C\n", encoding="utf-8")
+        self._git(self.repo, ["commit", "-am", "docs(process): answer poc c"])
+        self._git(self.repo, ["push", "origin", "main"])
+        s2 = self._git_out(self.repo, ["rev-parse", "HEAD"])
+        self.assertNotEqual(s1, s2)
+
+        # 用 fake_agy 在 DRAFT_PLAN(r2) 后停在 REVIEW_PLAN(r2) 上报，直接核对 step-3.1 与 review-ro 均已在新基线 s2 上
+        self._write_fake_calls([
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "pocc-d2",
+                    "status": "SUCCESS",
+                    "response": "# r2\n\n## 与提示不一致之处\n无\n",
+                },
+            },
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "pocc-rv2",
+                    "status": "SUCCESS",
+                    "response": "esc",
+                    "structured_output": {
+                        "verdict": "ESCALATE_USER",
+                        "needs_spec_change": False,
+                        "needs_product_decision": True,
+                        "findings": [],
+                        "review_markdown": "# stop\n\n## 与提示不一致之处\n无\n",
+                    },
+                },
+            },
+        ])
+        rc = engine.resume("latest")
+        self.assertEqual(rc, EXIT_CODE_HALT)
+        self.assertEqual(self._git_out(step_wt, ["rev-parse", "HEAD"]), s2)
+        self.assertEqual(self._git_out(self.repo, ["rev-parse", "refs/heads/step-3.1"]), s2)
+        self.assertEqual(self._git_out(review_wt, ["rev-parse", "HEAD"]), s2)
+        self.assertTrue((step_wt / "docs/process/decisions.md").read_text(encoding="utf-8").endswith("## DEC-POC-C\n"))
+
+    def test_pre_impl_resume_halts_when_origin_main_rewound_or_rewritten(self):
+        s1 = self._prepare_resolved_gate_for_3_1()
+        (self.repo / "docs/process/decisions.md").write_text("# decisions\n\n## DEC-S2\n", encoding="utf-8")
+        self._git(self.repo, ["commit", "-am", "advance to s2"])
+        self._git(self.repo, ["push", "origin", "main"])
+        s2 = self._git_out(self.repo, ["rev-parse", "HEAD"])
+
+        run_dir = self.runs_root / "20261216-212000"
+        run_dir.mkdir(parents=True)
+        os.symlink(run_dir.name, self.runs_root / "latest")
+        st = {
+            "schema_version": 1,
+            "run_id": run_dir.name,
+            "mode": "step",
+            "status": "HALTED_FOR_USER",
+            "step_id": "3.1",
+            "phase": "DRAFT_PLAN",
+            "plan_fix_round": 0,
+            "impl_fix_round": 0,
+            "subgoal_index": 0,
+            "subgoal_total": 0,
+            "req_code": "REQ-REWIND",
+            "base_main_sha": s2,
+            "prev_branch_anchor_sha": s2,
+            "suite_sha": None,
+            "verified_sha": None,
+            "pre_restart_pid": None,
+            "declared_db_delta": None,
+            "completed_steps": [],
+            "halt_category": 5,
+            "halt_code": "AGY_CALL_FAILED_AFTER_RETRY",
+            "halt_reason": "timeout",
+            "updated_at": "2026-12-16T21:20:00",
+        }
+        save_validated_state(run_dir / "state.json", st)
+
+        # 将本地与远端 main 回退回 s1（merge-base --is-ancestor s2 s1 退出码为 1）-> 第 7 类判停
+        self._git(self.repo, ["reset", "--hard", s1])
+        self._git(self.repo, ["push", "--force", "origin", "main"])
+        orig_bytes = (run_dir / "state.json").read_bytes()
+        engine = PipelineEngine(self.cfg, self._make_deps())
+        err1 = io.StringIO()
+        with contextlib.redirect_stderr(err1):
+            rc1 = engine.resume("latest")
+        self.assertEqual(rc1, EXIT_CODE_HALT)
+        self.assertIn("RESUME_MAIN_NOT_FAST_FORWARD", err1.getvalue())
+        self.assertEqual((run_dir / "state.json").read_bytes(), orig_bytes)
+
+        # base_main_sha 为不存在的提交（merge-base --is-ancestor 退出码非 0/1，为 128）-> 区分错误码判停
+        st["base_main_sha"] = "deadbeef" * 5
+        st["prev_branch_anchor_sha"] = "deadbeef" * 5
+        save_validated_state(run_dir / "state.json", st)
+        err2 = io.StringIO()
+        with contextlib.redirect_stderr(err2):
+            rc2 = engine.resume("latest")
+        self.assertEqual(rc2, EXIT_CODE_HALT)
+        self.assertIn("RESUME_MAIN_ANCESTOR_CHECK_FAILED", err2.getvalue())
+
+    def test_pre_impl_resume_halts_when_local_step_branch_points_elsewhere(self):
+        s1 = self._prepare_resolved_gate_for_3_1()
+        engine = PipelineEngine(self.cfg, self._make_deps())
+        run_dir = self._run_step_3_1_until_plan_escalation(engine, needs_spec=False)
+        step_wt = self.repo / ".worktrees" / "step-3.1"
+        # 在 step-3.1 上做一个额外本地提交后再移除工作树，使本地 refs/heads/step-3.1 != base_sha (s1)
+        self._git(step_wt, ["commit", "--allow-empty", "-m", "stray local commit on step-3.1"])
+        other_sha = self._git_out(step_wt, ["rev-parse", "HEAD"])
+        remove_worktree_if_exists(self.repo, step_wt, force=True)
+
+        (self.repo / "docs/process/decisions.md").write_text("# decisions\n\n## DEC-OTHER\n", encoding="utf-8")
+        self._git(self.repo, ["commit", "-am", "docs(process): advance main"])
+        self._git(self.repo, ["push", "origin", "main"])
+
+        orig_bytes = (run_dir / "state.json").read_bytes()
+        err_buf = io.StringIO()
+        with contextlib.redirect_stderr(err_buf):
+            rc = engine.resume("latest")
+        self.assertEqual(rc, EXIT_CODE_HALT)
+        self.assertIn("RESUME_PRE_IMPL_BRANCH_MISMATCH", err_buf.getvalue())
+        self.assertEqual(self._git_out(self.repo, ["rev-parse", "refs/heads/step-3.1"]), other_sha)
+        self.assertEqual((run_dir / "state.json").read_bytes(), orig_bytes)
+
+    def test_prepare_step_worktree_allow_existing_clean_enforces_expected_head_sha(self):
+        s1 = self._prepare_resolved_gate_for_3_1()
+        step_wt, branch = prepare_step_worktree(self.repo, "3.1", s1)
+        self._git(step_wt, ["commit", "--allow-empty", "-m", "step commit 1 (step 3.1)"])
+        step_sha = self._git_out(step_wt, ["rev-parse", "HEAD"])
+
+        # 1. 工作树仍在，allow_existing_clean=True 但未传 expected_head_sha（期望等于 s1）-> 判停
+        with self.assertRaises(PipelineHaltError) as ctx_wt:
+            prepare_step_worktree(self.repo, "3.1", s1, allow_existing_clean=True)
+        self.assertEqual(ctx_wt.exception.category, 7)
+
+        # 2. 显式传入 expected_head_sha=step_sha -> 允许复用
+        wt_ok, br_ok = prepare_step_worktree(
+            self.repo,
+            "3.1",
+            s1,
+            allow_existing_clean=True,
+            expected_head_sha=step_sha,
+        )
+        self.assertEqual(wt_ok, step_wt)
+        self.assertEqual(br_ok, branch)
+
+        # 3. 工作树已移除，但本地分支仍在 step_sha != s1，未传 expected_head_sha -> 判停
+        remove_worktree_if_exists(self.repo, step_wt, force=True)
+        with self.assertRaises(PipelineHaltError) as ctx_br:
+            prepare_step_worktree(self.repo, "3.1", s1, allow_existing_clean=True)
+        self.assertEqual(ctx_br.exception.category, 7)
+
+        # 4. 工作树已移除，显式传入 expected_head_sha=step_sha -> 正常挂回 step_sha
+        wt_re, _ = prepare_step_worktree(
+            self.repo,
+            "3.1",
+            s1,
+            allow_existing_clean=True,
+            expected_head_sha=step_sha,
+        )
+        self.assertEqual(self._git_out(wt_re, ["rev-parse", "HEAD"]), step_sha)
+
 
 if __name__ == "__main__":
     unittest.main()

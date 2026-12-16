@@ -6,7 +6,7 @@ from __future__ import annotations
 import os
 import pathlib
 import subprocess
-from typing import Tuple
+from typing import Optional, Tuple
 
 from .config import PipelineHaltError, build_subprocess_env, step_slug
 
@@ -100,24 +100,26 @@ def prepare_step_worktree(
     step_id: str,
     base_main_sha: str,
     allow_existing_clean: bool = False,
+    expected_head_sha: Optional[str] = None,
 ) -> Tuple[pathlib.Path, str]:
-    """创建或复用步骤实施工作树 .worktrees/step-<slug>（分支 step-<slug>）。"""
+    """创建或复用步骤实施工作树 .worktrees/step-<slug>（分支 step-<slug>），严格核对分支头等于期望提交。"""
     slug = step_slug(step_id)
     branch_name = f"step-{slug}"
+    expected_sha = expected_head_sha if expected_head_sha is not None else base_main_sha
     wt_dir = repo_root / ".worktrees" / branch_name
     wt_dir.parent.mkdir(parents=True, exist_ok=True)
     _run_git(repo_root, ["worktree", "prune"])
 
     if wt_dir.exists():
+        st = _run_git(wt_dir, ["status", "--porcelain"])
+        head_res = _run_git(wt_dir, ["rev-parse", "HEAD"])
+        br_res = _run_git(wt_dir, ["symbolic-ref", "--short", "HEAD"])
         if not allow_existing_clean:
-            st = _run_git(wt_dir, ["status", "--porcelain"])
-            head_res = _run_git(wt_dir, ["rev-parse", "HEAD"])
-            br_res = _run_git(wt_dir, ["symbolic-ref", "--short", "HEAD"])
             if (
                 st.returncode == 0
                 and st.stdout.strip() == ""
                 and head_res.returncode == 0
-                and head_res.stdout.strip() == base_main_sha
+                and head_res.stdout.strip() == expected_sha
                 and br_res.returncode == 0
                 and br_res.stdout.strip() == branch_name
             ):
@@ -127,29 +129,59 @@ def prepare_step_worktree(
                 "STEP_WORKTREE_ALREADY_EXISTS",
                 f"步骤工作树 {wt_dir} 已存在且不在干净基线状态，拒绝覆盖",
             )
-        st = _run_git(wt_dir, ["status", "--porcelain"])
         if st.returncode != 0 or st.stdout.strip() != "":
             raise PipelineHaltError(
                 7,
                 "STEP_WORKTREE_DIRTY",
                 f"步骤工作树 {wt_dir} 存在未提交改动: {st.stdout.strip()}",
             )
+        if br_res.returncode != 0 or br_res.stdout.strip() != branch_name:
+            raise PipelineHaltError(
+                7,
+                "STEP_WORKTREE_BRANCH_MISMATCH",
+                f"步骤工作树 {wt_dir} 当前分支 ({br_res.stdout.strip()!r}) 不等于 {branch_name!r}",
+            )
+        actual_head = head_res.stdout.strip() if head_res.returncode == 0 else ""
+        if head_res.returncode != 0 or actual_head != expected_sha:
+            raise PipelineHaltError(
+                7,
+                "STEP_BRANCH_ALREADY_EXISTS",
+                f"步骤工作树 {wt_dir} 当前分支头 ({actual_head}) 不等于期望头 {expected_sha}",
+            )
         return wt_dir, branch_name
 
-    # 检查本地是否已有同名分支
-    br_check = _run_git(repo_root, ["show-ref", "--verify", f"refs/heads/{branch_name}"])
+    # 检查本地是否已有同名分支（show-ref --verify --quiet 按白名单校验退出码：0=存在，1=不存在，其他=错误）
+    br_check = _run_git(repo_root, ["show-ref", "--verify", "--quiet", f"refs/heads/{branch_name}"])
     if br_check.returncode == 0:
-        if not allow_existing_clean:
-            br_sha = br_check.stdout.strip().split()[0]
-            if br_sha != base_main_sha:
-                raise PipelineHaltError(
-                    7,
-                    "STEP_BRANCH_ALREADY_EXISTS",
-                    f"本地分支 {branch_name} 已存在 ({br_sha}) 且不等于基线 {base_main_sha}",
-                )
+        br_rev = _run_git(repo_root, ["rev-parse", "--verify", f"refs/heads/{branch_name}"])
+        br_sha = br_rev.stdout.strip() if br_rev.returncode == 0 else ""
+        if br_rev.returncode != 0 or not br_sha:
+            raise PipelineHaltError(
+                7,
+                "STEP_BRANCH_SHOW_REF_FAILED",
+                f"解析本地分支 refs/heads/{branch_name} 哈希失败 (rc={br_rev.returncode}): {br_rev.stderr.strip()}",
+            )
+        if br_sha != expected_sha:
+            raise PipelineHaltError(
+                7,
+                "STEP_BRANCH_ALREADY_EXISTS",
+                f"本地分支 {branch_name} 已存在 ({br_sha}) 且不等于期望头 {expected_sha}",
+            )
         add_res = _run_git(repo_root, ["worktree", "add", str(wt_dir), branch_name])
-    else:
+    elif br_check.returncode == 1:
+        if expected_sha != base_main_sha:
+            raise PipelineHaltError(
+                7,
+                "STEP_BRANCH_MISSING_FOR_EXPECTED_HEAD",
+                f"本地分支 {branch_name} 不存在，无法检出期望头 {expected_sha} (base_main_sha={base_main_sha})",
+            )
         add_res = _run_git(repo_root, ["worktree", "add", "-b", branch_name, str(wt_dir), base_main_sha])
+    else:
+        raise PipelineHaltError(
+            7,
+            "STEP_BRANCH_SHOW_REF_FAILED",
+            f"检查本地分支 refs/heads/{branch_name} 失败 (rc={br_check.returncode}): {br_check.stderr.strip()}",
+        )
 
     if add_res.returncode != 0:
         raise PipelineHaltError(

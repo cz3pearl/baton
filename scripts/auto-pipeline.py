@@ -561,7 +561,147 @@ class PipelineEngine:
                 )
 
         if phase in pre_impl_phases and (base_sha is None or prev_anchor == base_sha):
-            # 尚无任何步骤提交：检查步骤工作树若存在必须干净且无提交；若 main 因用户写入决定前进了则同步新基线
+            # 尚无任何步骤提交：检查步骤工作树与本地步骤分支；若 main 因用户写入决定前进了则严格按序清理并同步新基线
+            branch_ref = f"refs/heads/step-{slug}"
+            if base_sha and rem_main != base_sha:
+                # 1. origin/main 必须是原 base_sha 的快进后代（区分退出码 0 / 1 / 其他）
+                anc_res = subprocess.run(
+                    ["git", "-C", str(self.cfg.repo_root), "merge-base", "--is-ancestor", base_sha, rem_main],
+                    env=build_subprocess_env(),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                if anc_res.returncode == 1:
+                    raise PipelineHaltError(
+                        7,
+                        "RESUME_MAIN_NOT_FAST_FORWARD",
+                        f"origin/main ({rem_main}) 不是原基线 base_main_sha ({base_sha}) 的后代（发生回退或改写），拒绝续跑",
+                    )
+                if anc_res.returncode != 0:
+                    raise PipelineHaltError(
+                        7,
+                        "RESUME_MAIN_ANCESTOR_CHECK_FAILED",
+                        f"检查 base_main_sha ({base_sha}) 与 origin/main ({rem_main}) 祖先关系失败 (rc={anc_res.returncode}): {anc_res.stderr.strip()}",
+                    )
+
+                # 2. 确认远端没有 step-<slug>
+                verify_no_remote_step_branch(
+                    self.cfg.repo_root,
+                    cur_id,
+                    retry_delay_sec=self.cfg.retry_git_delay_sec,
+                )
+
+                # 3. 步骤工作树存在时：必须干净且 HEAD == base_sha，然后移除
+                if step_wt.exists():
+                    wt_st_res = subprocess.run(
+                        ["git", "-C", str(step_wt), "status", "--porcelain"],
+                        env=build_subprocess_env(),
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                    wt_head_res = subprocess.run(
+                        ["git", "-C", str(step_wt), "rev-parse", "HEAD"],
+                        env=build_subprocess_env(),
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                    if wt_st_res.returncode != 0 or wt_head_res.returncode != 0:
+                        raise PipelineHaltError(
+                            7,
+                            "RESUME_PRE_IMPL_WORKTREE_INSPECT_FAILED",
+                            f"无法检查步骤工作树 {step_wt}: status_rc={wt_st_res.returncode}, head_rc={wt_head_res.returncode}",
+                        )
+                    wt_st = wt_st_res.stdout.strip()
+                    wt_head = wt_head_res.stdout.strip()
+                    if wt_st != "" or wt_head != base_sha:
+                        raise PipelineHaltError(
+                            7,
+                            "RESUME_PRE_IMPL_WORKTREE_DIRTY",
+                            f"实施前阶段但步骤工作树已被改动 (status={wt_st!r}, head={wt_head})，拒绝续跑",
+                        )
+                    try:
+                        remove_worktree_if_exists(self.cfg.repo_root, step_wt, force=True)
+                    except PipelineHaltError as wt_err:
+                        raise PipelineHaltError(7, "RESUME_PRE_IMPL_WORKTREE_REMOVE_FAILED", wt_err.detail) from wt_err
+
+                # 4. 不论工作树在不在，都检查本地 refs/heads/step-<slug>：存在则必须指向 base_sha，删除后复核已不存在
+                br_show = subprocess.run(
+                    ["git", "-C", str(self.cfg.repo_root), "show-ref", "--verify", "--quiet", branch_ref],
+                    env=build_subprocess_env(),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                if br_show.returncode == 0:
+                    br_rev = subprocess.run(
+                        ["git", "-C", str(self.cfg.repo_root), "rev-parse", "--verify", branch_ref],
+                        env=build_subprocess_env(),
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                    br_sha = br_rev.stdout.strip() if br_rev.returncode == 0 else ""
+                    if br_rev.returncode != 0 or not br_sha:
+                        raise PipelineHaltError(
+                            7,
+                            "RESUME_PRE_IMPL_SHOW_REF_FAILED",
+                            f"解析本地分支 {branch_ref} 哈希失败 (rc={br_rev.returncode}): {br_rev.stderr.strip()}",
+                        )
+                    if br_sha != base_sha:
+                        raise PipelineHaltError(
+                            7,
+                            "RESUME_PRE_IMPL_BRANCH_MISMATCH",
+                            f"实施前阶段本地分支 step-{slug} ({br_sha}) 不等于原基线 {base_sha}，拒绝续跑",
+                        )
+                    del_br = subprocess.run(
+                        ["git", "-C", str(self.cfg.repo_root), "branch", "-D", f"step-{slug}"],
+                        env=build_subprocess_env(),
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                    if del_br.returncode != 0:
+                        raise PipelineHaltError(
+                            7,
+                            "RESUME_PRE_IMPL_BRANCH_DELETE_FAILED",
+                            f"删除旧基线本地分支 step-{slug} 失败 (rc={del_br.returncode}): {del_br.stderr.strip()}",
+                        )
+                    br_gone = subprocess.run(
+                        ["git", "-C", str(self.cfg.repo_root), "show-ref", "--verify", "--quiet", branch_ref],
+                        env=build_subprocess_env(),
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                    if br_gone.returncode != 1:
+                        raise PipelineHaltError(
+                            7,
+                            "RESUME_PRE_IMPL_BRANCH_STILL_EXISTS",
+                            f"删除本地分支 step-{slug} 后复核仍未消失 (rc={br_gone.returncode})",
+                        )
+                elif br_show.returncode != 1:
+                    raise PipelineHaltError(
+                        7,
+                        "RESUME_PRE_IMPL_SHOW_REF_FAILED",
+                        f"检查本地分支 {branch_ref} 失败 (rc={br_show.returncode}): {br_show.stderr.strip()}",
+                    )
+
+                # 5. 将 .worktrees/review-ro 重置到新基线 rem_main
+                try:
+                    prepare_detached_worktree(self.cfg.repo_root, "review-ro", rem_main)
+                except PipelineHaltError as rv_err:
+                    raise PipelineHaltError(7, "RESUME_REVIEW_WORKTREE_SYNC_FAILED", rv_err.detail) from rv_err
+
+                self._log(run_dir, f"实施前阶段检测到 main 更新 ({base_sha[:7]} -> {rem_main[:7]})，已清理旧分支并同步基线继续")
+                state["base_main_sha"] = rem_main
+                state["prev_branch_anchor_sha"] = rem_main
+                if state.get("halt_category") in (1, 2) and phase == "REVIEW_PLAN":
+                    state["phase"] = "DRAFT_PLAN"
+                return
+
             if step_wt.exists():
                 wt_st = subprocess.check_output(["git", "-C", str(step_wt), "status", "--porcelain"], text=True).strip()
                 wt_head = subprocess.check_output(["git", "-C", str(step_wt), "rev-parse", "HEAD"], text=True).strip()
@@ -571,15 +711,41 @@ class PipelineEngine:
                         "RESUME_PRE_IMPL_WORKTREE_DIRTY",
                         f"实施前阶段但步骤工作树已被改动 (status={wt_st!r}, head={wt_head})，拒绝续跑",
                     )
-                if base_sha and rem_main != base_sha:
-                    remove_worktree_if_exists(self.cfg.repo_root, step_wt, force=True)
-                    subprocess.run(["git", "-C", str(self.cfg.repo_root), "branch", "-D", f"step-{slug}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if base_sha and rem_main != base_sha:
-                self._log(run_dir, f"实施前阶段检测到 main 更新 ({base_sha[:7]} -> {rem_main[:7]})，更新基线继续")
-                state["base_main_sha"] = rem_main
-                state["prev_branch_anchor_sha"] = rem_main
-                if state.get("halt_category") in (1, 2) and phase == "REVIEW_PLAN":
-                    state["phase"] = "DRAFT_PLAN"
+            elif base_sha:
+                br_show_same = subprocess.run(
+                    ["git", "-C", str(self.cfg.repo_root), "show-ref", "--verify", "--quiet", branch_ref],
+                    env=build_subprocess_env(),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                if br_show_same.returncode == 0:
+                    br_rev_same = subprocess.run(
+                        ["git", "-C", str(self.cfg.repo_root), "rev-parse", "--verify", branch_ref],
+                        env=build_subprocess_env(),
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                    br_sha = br_rev_same.stdout.strip() if br_rev_same.returncode == 0 else ""
+                    if br_rev_same.returncode != 0 or not br_sha:
+                        raise PipelineHaltError(
+                            7,
+                            "RESUME_PRE_IMPL_SHOW_REF_FAILED",
+                            f"解析本地分支 {branch_ref} 哈希失败 (rc={br_rev_same.returncode}): {br_rev_same.stderr.strip()}",
+                        )
+                    if br_sha != base_sha:
+                        raise PipelineHaltError(
+                            7,
+                            "RESUME_PRE_IMPL_BRANCH_MISMATCH",
+                            f"实施前阶段本地分支 step-{slug} ({br_sha}) 不等于基线 {base_sha}，拒绝续跑",
+                        )
+                elif br_show_same.returncode != 1:
+                    raise PipelineHaltError(
+                        7,
+                        "RESUME_PRE_IMPL_SHOW_REF_FAILED",
+                        f"检查本地分支 {branch_ref} 失败 (rc={br_show_same.returncode}): {br_show_same.stderr.strip()}",
+                    )
             return
 
         # 实施及合入阶段：严格核对现场锚点
@@ -1076,6 +1242,7 @@ class PipelineEngine:
                 prev_rev = latest_rev_path.read_text(encoding="utf-8") if latest_rev_path is not None else None
                 prev_rev_round = max_rev_num if latest_rev_path is not None else None
 
+                review_wt = prepare_detached_worktree(self.cfg.repo_root, "review-ro", base_sha)
                 step_wt, _ = prepare_step_worktree(self.cfg.repo_root, item.item_id, base_sha, allow_existing_clean=True)
                 p2_text = build_draft_plan_prompt(
                     repo_root=self.cfg.repo_root,
@@ -1221,7 +1388,13 @@ class PipelineEngine:
         if state["phase"] == "IMPLEMENT":
             approved_plan_path, approved_review_path = _resolve_approved_plan_and_review(step_dir)
             subgoals_data = json.loads((step_dir / "04-impl-subgoals.json").read_text(encoding="utf-8"))["subgoals"]
-            step_wt, branch_name = prepare_step_worktree(self.cfg.repo_root, item.item_id, base_sha, allow_existing_clean=True)
+            step_wt, branch_name = prepare_step_worktree(
+                self.cfg.repo_root,
+                item.item_id,
+                base_sha,
+                allow_existing_clean=True,
+                expected_head_sha=state["prev_branch_anchor_sha"],
+            )
             total_sg = len(subgoals_data)
             state["subgoal_total"] = total_sg
             while state["subgoal_index"] < total_sg:
@@ -1389,7 +1562,13 @@ class PipelineEngine:
                 approved_plan_path, approved_review_path = _resolve_approved_plan_and_review(step_dir)
                 fix_round_num = state["impl_fix_round"] + 1
                 fix_sgs = json.loads((step_dir / f"07-fix-r{fix_round_num}-subgoals.json").read_text(encoding="utf-8"))["subgoals"]
-                step_wt, branch_name = prepare_step_worktree(self.cfg.repo_root, item.item_id, base_sha, allow_existing_clean=True)
+                step_wt, branch_name = prepare_step_worktree(
+                    self.cfg.repo_root,
+                    item.item_id,
+                    base_sha,
+                    allow_existing_clean=True,
+                    expected_head_sha=state["prev_branch_anchor_sha"],
+                )
                 total_fix = len(fix_sgs)
                 state["subgoal_total"] = total_fix
                 while state["subgoal_index"] < total_fix:
