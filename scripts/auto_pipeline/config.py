@@ -13,6 +13,7 @@ from typing import Dict, List, Optional, Tuple
 
 # 角色与模型固定配置
 REVIEWER_MODEL = "claude-opus-5-5-high"
+REVIEWER_FALLBACK_MODEL = "gemini-4-carbon-high"
 IMPLEMENTER_MODEL = "gemini-4-carbon-high"
 EFFORT_LEVEL = "high"
 

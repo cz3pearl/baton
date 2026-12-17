@@ -2545,6 +2545,217 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
             self.assertIn("类别7", err_buf.getvalue())
             self.assertEqual((run_dir / "state.json").read_bytes(), orig_bytes)
 
+    def test_resume_from_halted_review_plan_r3_after_main_ff_with_opus_quota_fallback_and_direct_memory(self):
+        """端到端模拟 20261216-225324 从 REVIEW_PLAN(r3) 停机点在 main 快进合入框架提交后续跑：
+        核对基线同步、Opus rc=3 额度耗尽自动切 Carbon、同进程后续阶段直连 Carbon、calls.jsonl/pipeline.log/run-config.json 及辅助文件名兼容。
+        """
+        old_base_sha = self._prepare_resolved_gate_for_3_1()
+        prepare_detached_worktree(self.repo, "review-ro", old_base_sha)
+        prepare_step_worktree(self.repo, "3.1", old_base_sha)
+
+        run_dir = self.runs_root / "20261216-225324-sim"
+        step_dir = run_dir / "steps" / "3.1"
+        step_dir.mkdir(parents=True)
+        os.symlink(run_dir.name, self.runs_root / "latest")
+
+        (step_dir / "01-plan-prompt.md").write_text("请只读出 3.1 方案。\n", encoding="utf-8")
+        for r in (1, 2, 3):
+            (step_dir / f"02-plan-r{r}.md").write_text(f"# 3.1 方案 r{r} (base={old_base_sha})\n\n## 与提示不一致之处\n无\n", encoding="utf-8")
+        for r in (1, 2):
+            (step_dir / f"03-review-plan-r{r}.md").write_text(f"# 3.1 审查 r{r}\n\n## 与提示不一致之处\n无\n", encoding="utf-8")
+        # 模拟停机前已留下的 r3 失败产物（绝不可被覆盖）
+        orig_r3_out_bytes = b'{"status":"ERROR","error":"Third-party quota reached.","finished_reason":"error"}\n'
+        (step_dir / "03-review-plan-r3.in.md").write_text("old r3 prompt\n", encoding="utf-8")
+        (step_dir / "03-review-plan-r3.out.json").write_bytes(orig_r3_out_bytes)
+        (step_dir / "03-review-plan-r3.err.log").write_text("old err\n", encoding="utf-8")
+        (step_dir / "03-review-plan-r3.meta.json").write_text("{}\n", encoding="utf-8")
+        (step_dir / "03-review-plan-r3.attempt1.out.json").write_bytes(orig_r3_out_bytes)
+        (step_dir / "03-review-plan-r3.attempt1.err.log").write_text("old att1 err\n", encoding="utf-8")
+        (step_dir / "03-review-plan-r3.attempt1.meta.json").write_text("{}\n", encoding="utf-8")
+
+        st = {
+            "schema_version": 1,
+            "run_id": run_dir.name,
+            "mode": "step",
+            "status": "HALTED_FOR_USER",
+            "step_id": "3.1",
+            "phase": "REVIEW_PLAN",
+            "plan_fix_round": 2,
+            "impl_fix_round": 0,
+            "subgoal_index": 0,
+            "subgoal_total": 0,
+            "req_code": "REQ-SIM-012",
+            "base_main_sha": old_base_sha,
+            "prev_branch_anchor_sha": old_base_sha,
+            "suite_sha": None,
+            "verified_sha": None,
+            "pre_restart_pid": None,
+            "declared_db_delta": None,
+            "completed_steps": [],
+            "halt_category": 5,
+            "halt_code": "AGY_CALL_FAILED_AFTER_RETRY",
+            "halt_reason": "agy 调用重试 1 次后仍失败 (exit=3)",
+            "updated_at": "2026-12-16T23:57:36",
+        }
+        save_validated_state(run_dir / "state.json", st)
+
+        # 模拟 ops-fallback 在 main 上快进合入 2 个框架提交
+        (self.repo / "docs/design").mkdir(parents=True, exist_ok=True)
+        (self.repo / "docs/design/auto-pipeline.md").write_text("# ops-auto fallback v1\n", encoding="utf-8")
+        self._git(self.repo, ["add", "-A"])
+        self._git(self.repo, ["commit", "-m", "ops-auto: commit 1 quota fallback"])
+        (self.repo / "docs/design/auto-pipeline.md").write_text("# ops-auto fallback v2\n", encoding="utf-8")
+        self._git(self.repo, ["commit", "-am", "ops-auto: [文档] commit 2 sync docs"])
+        self._git(self.repo, ["push", "origin", "main"])
+        new_main_sha = self._git_out(self.repo, ["rev-parse", "HEAD"])
+        self.assertNotEqual(old_base_sha, new_main_sha)
+
+        quota_429_call = {
+            "mode": "custom",
+            "exit_code": 3,
+            "envelope": {
+                "conversation_id": "opus-429-r3",
+                "status": "ERROR",
+                "response": "",
+                "error": "Third-party quota reached. Please switch to Gemini models.",
+                "finished_reason": "error",
+            },
+            "stderr": (
+                "error: Third-party quota reached.\n"
+                'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Third-party quota reached.","status":"RESOURCE_EXHAUSTED","error_code":429}\n'
+            ),
+        }
+        self._write_fake_calls([
+            # 1. REVIEW_PLAN(r3) 首探 Opus -> 429 额度耗尽
+            quota_429_call,
+            # 2. REVIEW_PLAN(r3) 自动回退 Carbon -> PASS
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "carbon-rv3",
+                    "status": "SUCCESS",
+                    "response": "pass r3",
+                    "structured_output": {
+                        "verdict": "PASS",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "findings": [],
+                        "review_markdown": "# 第 3 轮审查通过\n\n## 与提示不一致之处\n无\n",
+                    },
+                },
+            },
+            # 3. GEN_IMPL_PROMPT 同进程记忆直连 Carbon -> READY
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "carbon-gi",
+                    "status": "SUCCESS",
+                    "response": "ready",
+                    "structured_output": {
+                        "verdict": "READY",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "escalation_reason": "",
+                        "subgoals": [
+                            {"id": "sg1", "title": "实现 3.1", "prompt_markdown": "实现 3.1 并推送。"}
+                        ],
+                    },
+                },
+            },
+            # 4. IMPLEMENT s1 (Carbon)
+            {
+                "mode": "ok",
+                "git_actions": {
+                    "write_files": {"server/src/main/java/Sim31.java": "class Sim31 {}\n"},
+                    "commits": ["feat(link): 实现 3.1 (step 3.1)"],
+                    "push": True,
+                    "branch": "step-3.1",
+                },
+                "envelope": {
+                    "conversation_id": "carbon-im1",
+                    "status": "SUCCESS",
+                    "response": "已提交推送。\n\n## 与方案不一致之处\n无\n",
+                },
+            },
+            # 5. VERIFY_IMPL r0 同进程记忆直连 Carbon -> PASS
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "carbon-vi0",
+                    "status": "SUCCESS",
+                    "response": "pass vi0",
+                    "structured_output": {
+                        "verdict": "PASS",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "findings": [],
+                        "fix_subgoals": [],
+                        "declared_db_delta": None,
+                        "review_markdown": "# 核验通过\n\n## 与提示不一致之处\n无\n",
+                    },
+                },
+            },
+        ])
+
+        engine = PipelineEngine(self.cfg, self._make_deps())
+        rc = engine.resume("latest")
+        self.assertEqual(rc, EXIT_CODE_OK)
+        st_done = load_validated_state(run_dir / "state.json")
+        self.assertEqual(st_done["status"], "COMPLETED")
+        self.assertEqual(st_done["base_main_sha"], new_main_sha)
+
+        # 旧 r3 产物分毫未改，新调用写到 -resume1 且保留 .quota-primary.*
+        self.assertEqual((step_dir / "03-review-plan-r3.out.json").read_bytes(), orig_r3_out_bytes)
+        self.assertTrue((step_dir / "03-review-plan-r3-resume1.quota-primary.out.json").is_file())
+        self.assertTrue((step_dir / "03-review-plan-r3-resume1.out.json").is_file())
+        self.assertTrue((step_dir / "03-review-plan-r3.md").is_file())
+        r3_resume_in = (step_dir / "03-review-plan-r3-resume1.in.md").read_text(encoding="utf-8")
+        self.assertIn(new_main_sha, r3_resume_in)
+        self.assertIn("git merge-base --is-ancestor", r3_resume_in)
+
+        # 核对全流程仅调用 5 次 agy（1 次 Opus 429 + 4 次 Carbon，GEN_IMPL_PROMPT 与 VERIFY_IMPL 未再撞 Opus）
+        recorded = json.loads(self.fake_state_path.read_text(encoding="utf-8"))["recorded_invocations"]
+        self.assertEqual(len(recorded), 5)
+        self.assertIn("claude-opus-5-5-high", recorded[0]["argv"])
+        for idx in (1, 2, 3, 4):
+            self.assertIn("gemini-4-carbon-high", recorded[idx]["argv"])
+
+        # 核对 calls.jsonl 与 pipeline.log
+        call_lines = [
+            json.loads(ln)
+            for ln in (run_dir / "calls.jsonl").read_text(encoding="utf-8").splitlines()
+            if ln.strip()
+        ]
+        review_calls = [c for c in call_lines if c["phase"] in ("REVIEW_PLAN(r3)", "GEN_IMPL_PROMPT", "VERIFY_IMPL(r0)")]
+        self.assertEqual(len(review_calls), 3)
+        for c in review_calls:
+            self.assertEqual(c["model"], "gemini-4-carbon-high")
+            self.assertEqual(c["fallback_from"], "claude-opus-5-5-high")
+        impl_calls = [c for c in call_lines if c["phase"].startswith("IMPLEMENT(")]
+        self.assertEqual(len(impl_calls), 1)
+        self.assertEqual(impl_calls[0]["model"], "gemini-4-carbon-high")
+        self.assertNotIn("fallback_from", impl_calls[0])
+        self.assertIn("额度耗尽，已自动回退至 gemini-4-carbon-high", (run_dir / "pipeline.log").read_text(encoding="utf-8"))
+
+        # 核对 _extract_triggering_gen_impl_escalation_reason 兼容 .quota-primary[N].out.json 且白名单拦截未知文件名
+        (step_dir / "04-gen-impl-prompt.quota-primary.out.json").write_text('{"status":"ERROR"}\n', encoding="utf-8")
+        (step_dir / "04-gen-impl-prompt.quota-primary2.out.json").write_text('{"status":"ERROR"}\n', encoding="utf-8")
+        self.assertIsNone(
+            auto_pipeline_cli._extract_triggering_gen_impl_escalation_reason(step_dir, require_present=False)
+        )
+        (step_dir / "04-gen-impl-prompt.bogus.out.json").write_text("{}\n", encoding="utf-8")
+        with self.assertRaises(PipelineHaltError) as ctx_bogus:
+            auto_pipeline_cli._extract_triggering_gen_impl_escalation_reason(step_dir, require_present=False)
+        self.assertEqual(ctx_bogus.exception.code, "GEN_IMPL_ARTIFACT_FILENAME_INVALID")
+        (step_dir / "04-gen-impl-prompt.bogus.out.json").unlink()
+
+        # 核对新开运行 run-config.json 包含 reviewer_fallback_model
+        dry_run_dir, _ = engine._init_new_run("dry-run-step", "3.0", suffix="-cfgcheck")
+        run_cfg = json.loads((dry_run_dir / "run-config.json").read_text(encoding="utf-8"))
+        self.assertEqual(run_cfg["reviewer_model"], "claude-opus-5-5-high")
+        self.assertEqual(run_cfg["reviewer_fallback_model"], "gemini-4-carbon-high")
+        self.assertEqual(run_cfg["implementer_model"], "gemini-4-carbon-high")
+
 
 if __name__ == "__main__":
     unittest.main()

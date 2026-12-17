@@ -144,6 +144,14 @@ def main() -> int:
         }
         sys.stdout.write(json.dumps(env, ensure_ascii=False) + "\n")
         return 0
+    if mode == "custom":
+        if "stdout" in spec:
+            sys.stdout.write(spec["stdout"])
+        elif "envelope" in spec:
+            sys.stdout.write(json.dumps(spec["envelope"], ensure_ascii=False) + "\n")
+        if "stderr" in spec:
+            sys.stderr.write(spec["stderr"])
+        return int(spec.get("exit_code", 0))
 
     envelope = spec.get("envelope") or {
         "conversation_id": f"fake-conv-{idx}",

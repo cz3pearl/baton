@@ -60,6 +60,7 @@ from auto_pipeline.notifier import (
 from auto_pipeline.prompts import (
     build_gen_impl_prompt,
     build_gen_plan_prompt,
+    build_review_plan_prompt,
     build_verify_impl_prompt,
 )
 from auto_pipeline.worktrees import (
@@ -583,6 +584,355 @@ class TestAgyRunnerAndSchemaValidation(unittest.TestCase):
         with self.assertRaises(PipelineHaltError) as c_pid:
             verify_java_listeners_guard({22222: [8080]}, port_8080=8080, expected_pid=15755)
         self.assertEqual(c_pid.exception.code, "PORT_8080_PID_CHANGED")
+
+    def test_real_rc3_quota_exhausted_falls_back_to_carbon_and_remembers_in_process(self):
+        real_quota_err = (
+            "error: Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 71h33m19s.\n"
+            'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 71h33m19s.","status":"RESOURCE_EXHAUSTED","error_code":429,"code_kind":"http","retryable":true,"error_id":"0e64570f-7a50-4e70-8a5f-9ce33165d0a0-1"}\n'
+        )
+        real_quota_out = {
+            "conversation_id": "17ad1440-7de6-434f-875a-d76b2806a664",
+            "status": "ERROR",
+            "response": "",
+            "error": "Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 71h33m19s.",
+            "duration_seconds": 0,
+            "num_turns": 1,
+            "finished_reason": "error",
+        }
+        prepared = []
+        self._write_fake_calls([
+            {"mode": "custom", "exit_code": 3, "envelope": real_quota_out, "stderr": real_quota_err},
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "carbon-fallback-1",
+                    "status": "SUCCESS",
+                    "response": "carbon ok 1",
+                },
+            },
+        ])
+        prefix1 = self.tmp_root / "out" / "q1"
+        res1 = self.runner.run(
+            prompt_text="review plan r3",
+            model="claude-opus-5-5-high",
+            fallback_model="gemini-4-carbon-high",
+            cwd=self.tmp_root,
+            artifact_prefix=prefix1,
+            timeout_sec=30,
+            can_retry_fn=lambda: True,
+            prepare_retry_fn=lambda: prepared.append("prepared"),
+        )
+        self.assertEqual(res1.actual_model, "gemini-4-carbon-high")
+        self.assertEqual(res1.fallback_from, "claude-opus-5-5-high")
+        self.assertEqual(res1.attempt, 1)
+        self.assertEqual(res1.conversation_id, "carbon-fallback-1")
+        self.assertEqual(prepared, ["prepared"])
+        self.assertIn("claude-opus-5-5-high", self.runner._quota_exhausted_models)
+
+        # 核对主模型失败文件已保存为 .quota-primary.{out.json,err.log,meta.json}，且 meta 精确区分 quota_exhausted 与 timed_out
+        qp_meta_path = self.tmp_root / "out" / "q1.quota-primary.meta.json"
+        self.assertTrue((self.tmp_root / "out" / "q1.quota-primary.out.json").is_file())
+        self.assertTrue((self.tmp_root / "out" / "q1.quota-primary.err.log").is_file())
+        self.assertTrue(qp_meta_path.is_file())
+        qp_meta = json.loads(qp_meta_path.read_text(encoding="utf-8"))
+        self.assertEqual(qp_meta["model"], "claude-opus-5-5-high")
+        self.assertEqual(qp_meta["exit_code"], 3)
+        self.assertTrue(qp_meta["quota_exhausted"])
+        self.assertFalse(qp_meta["timed_out"])
+
+        rec1 = json.loads(self.fake_state_path.read_text(encoding="utf-8"))["recorded_invocations"]
+        self.assertEqual(len(rec1), 2)
+        self.assertIn("claude-opus-5-5-high", rec1[0]["argv"])
+        self.assertIn("gemini-4-carbon-high", rec1[1]["argv"])
+
+        # 同一进程后续调用直接走 fallback_model，不再重复撞 429
+        self._write_fake_calls([
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "carbon-direct-2",
+                    "status": "SUCCESS",
+                    "response": "carbon ok 2",
+                },
+            }
+        ])
+        res2 = self.runner.run(
+            prompt_text="gen impl prompt",
+            model="claude-opus-5-5-high",
+            fallback_model="gemini-4-carbon-high",
+            cwd=self.tmp_root,
+            artifact_prefix=self.tmp_root / "out" / "q2",
+            timeout_sec=30,
+        )
+        self.assertEqual(res2.actual_model, "gemini-4-carbon-high")
+        self.assertEqual(res2.fallback_from, "claude-opus-5-5-high")
+        rec2 = json.loads(self.fake_state_path.read_text(encoding="utf-8"))["recorded_invocations"]
+        self.assertEqual(len(rec2), 1)
+        self.assertIn("gemini-4-carbon-high", rec2[0]["argv"])
+
+        # 新建 AgyRunner 实例（模拟新进程重启或新 --resume）：集合为空，仍先探一次主模型，额度恢复后自动用回 Opus
+        fresh_runner = AgyRunner(self.cfg)
+        self.assertEqual(len(fresh_runner._quota_exhausted_models), 0)
+        self._write_fake_calls([
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "opus-recovered",
+                    "status": "SUCCESS",
+                    "response": "opus back",
+                },
+            }
+        ])
+        res3 = fresh_runner.run(
+            prompt_text="verify impl",
+            model="claude-opus-5-5-high",
+            fallback_model="gemini-4-carbon-high",
+            cwd=self.tmp_root,
+            artifact_prefix=self.tmp_root / "out" / "q3",
+            timeout_sec=30,
+        )
+        self.assertEqual(res3.actual_model, "claude-opus-5-5-high")
+        self.assertIsNone(res3.fallback_from)
+
+    def test_quota_primary_archiving_never_overwrites_existing_files_and_envelope_only_quota(self):
+        # 预置 .quota-primary.out.json，且测试仅 out_path JSON 命中额度白名单（无 AGY_ERROR 行）时递增保存为 .quota-primary2.*
+        out_dir = self.tmp_root / "out_no_overwrite"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        preexisting = out_dir / "q_inc.quota-primary.out.json"
+        preexisting.write_text('{"sentinel":"KEEP_ME"}\n', encoding="utf-8")
+
+        runner = AgyRunner(self.cfg)
+        self._write_fake_calls([
+            {
+                "mode": "custom",
+                "exit_code": 3,
+                "envelope": {
+                    "conversation_id": "env-only-quota",
+                    "status": "ERROR",
+                    "response": "",
+                    "error": "RESOURCE_EXHAUSTED: Monthly model quota exceeded",
+                },
+                "stderr": "error: quota exceeded\n",
+            },
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "fb-ok",
+                    "status": "SUCCESS",
+                    "response": "ok",
+                },
+            },
+        ])
+        res = runner.run(
+            prompt_text="test non overwrite",
+            model="claude-opus-5-5-high",
+            fallback_model="gemini-4-carbon-high",
+            cwd=self.tmp_root,
+            artifact_prefix=out_dir / "q_inc",
+            timeout_sec=30,
+        )
+        self.assertEqual(res.actual_model, "gemini-4-carbon-high")
+        self.assertEqual(preexisting.read_text(encoding="utf-8"), '{"sentinel":"KEEP_ME"}\n')
+        self.assertTrue((out_dir / "q_inc.quota-primary2.out.json").is_file())
+        self.assertTrue((out_dir / "q_inc.quota-primary2.err.log").is_file())
+        self.assertTrue((out_dir / "q_inc.quota-primary2.meta.json").is_file())
+
+    def test_real_rc3_print_timeout_and_non_quota_errors_never_misclassify_or_switch_model(self):
+        # 1. 真实 3.0 试运行 rc=3 print_timeout 样本：不得误切备用模型
+        real_timeout_err = (
+            "[agy] print timeout after 25m0s with turn in progress; returning partial output\n"
+            "error: print timeout after 25m0s with the turn still in progress; the response is partial\n"
+            'AGY_ERROR: {"short_error":"print timeout after 25m0s with the turn still in progress; the response is partial","status":"DEADLINE_EXCEEDED","retryable":false,"reason":"print_timeout"}\n'
+        )
+        real_timeout_out = {
+            "conversation_id": "ee8b8273-c992-4b9a-a8b3-cc000bfb3a6d",
+            "status": "ERROR",
+            "response": "",
+            "error": "print timeout after 25m0s with the turn still in progress; the response is partial",
+            "duration_seconds": 774.257252,
+            "num_turns": 1,
+            "finished_reason": "print_timeout",
+        }
+        runner = AgyRunner(self.cfg)
+        self._write_fake_calls([
+            {"mode": "custom", "exit_code": 3, "envelope": real_timeout_out, "stderr": real_timeout_err},
+            {"mode": "custom", "exit_code": 3, "envelope": real_timeout_out, "stderr": real_timeout_err},
+        ])
+        with self.assertRaises(PipelineHaltError) as ctx_to:
+            runner.run(
+                prompt_text="timeout test",
+                model="claude-opus-5-5-high",
+                fallback_model="gemini-4-carbon-high",
+                cwd=self.tmp_root,
+                artifact_prefix=self.tmp_root / "out" / "to_real",
+                timeout_sec=30,
+                can_retry_fn=lambda: True,
+            )
+        self.assertEqual(ctx_to.exception.category, 5)
+        self.assertEqual(ctx_to.exception.code, "AGY_CALL_FAILED_AFTER_RETRY")
+        self.assertIn("--print-timeout", ctx_to.exception.detail)
+        self.assertEqual(len(runner._quota_exhausted_models), 0)
+        rec_to = json.loads(self.fake_state_path.read_text(encoding="utf-8"))["recorded_invocations"]
+        self.assertEqual(len(rec_to), 2)
+        self.assertIn("claude-opus-5-5-high", rec_to[0]["argv"])
+        self.assertIn("claude-opus-5-5-high", rec_to[1]["argv"])
+        to_meta = json.loads((self.tmp_root / "out" / "to_real.meta.json").read_text(encoding="utf-8"))
+        self.assertTrue(to_meta["timed_out"])
+        self.assertFalse(to_meta["quota_exhausted"])
+
+        # 2. rc=3 但属于明确的非超时、非额度错误（如 401 UNAUTHENTICATED，或无 quota 字样的瞬时 429 QPS 限流）：
+        #    既不切备用模型，也不误写成 --print-timeout，而是保留真实 short_error
+        auth_err = 'AGY_ERROR: {"short_error":"UNAUTHENTICATED (code 401): Login token expired","status":"UNAUTHENTICATED","error_code":401}\n'
+        auth_out = {"status": "ERROR", "response": "", "error": "Login token expired", "finished_reason": "error"}
+        self._write_fake_calls([
+            {"mode": "custom", "exit_code": 3, "envelope": auth_out, "stderr": auth_err},
+            {"mode": "custom", "exit_code": 3, "envelope": auth_out, "stderr": auth_err},
+        ])
+        with self.assertRaises(PipelineHaltError) as ctx_auth:
+            runner.run(
+                prompt_text="auth err test",
+                model="claude-opus-5-5-high",
+                fallback_model="gemini-4-carbon-high",
+                cwd=self.tmp_root,
+                artifact_prefix=self.tmp_root / "out" / "auth_rc3",
+                timeout_sec=30,
+                can_retry_fn=lambda: True,
+            )
+        self.assertEqual(ctx_auth.exception.category, 5)
+        self.assertNotIn("--print-timeout", ctx_auth.exception.detail)
+        self.assertIn("UNAUTHENTICATED (code 401): Login token expired", ctx_auth.exception.detail)
+        self.assertEqual(len(runner._quota_exhausted_models), 0)
+        auth_meta = json.loads((self.tmp_root / "out" / "auth_rc3.meta.json").read_text(encoding="utf-8"))
+        self.assertFalse(auth_meta["timed_out"])
+        self.assertFalse(auth_meta["quota_exhausted"])
+
+        qps_429_err = 'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Too many requests per second","status":"RESOURCE_EXHAUSTED","error_code":429}\n'
+        qps_429_out = {"status": "ERROR", "response": "", "error": "Too many requests per second", "finished_reason": "error"}
+        self._write_fake_calls([
+            {"mode": "custom", "exit_code": 3, "envelope": qps_429_out, "stderr": qps_429_err},
+            {"mode": "custom", "exit_code": 3, "envelope": qps_429_out, "stderr": qps_429_err},
+        ])
+        with self.assertRaises(PipelineHaltError) as ctx_qps:
+            runner.run(
+                prompt_text="qps 429 test",
+                model="claude-opus-5-5-high",
+                fallback_model="gemini-4-carbon-high",
+                cwd=self.tmp_root,
+                artifact_prefix=self.tmp_root / "out" / "qps_rc3",
+                timeout_sec=30,
+                can_retry_fn=lambda: True,
+            )
+        self.assertEqual(ctx_qps.exception.category, 5)
+        self.assertEqual(len(runner._quota_exhausted_models), 0)
+        self.assertNotIn("--print-timeout", ctx_qps.exception.detail)
+
+    def test_quota_fallback_dirty_state_halts_and_fallback_gets_full_retry_budget(self):
+        quota_call = {
+            "mode": "custom",
+            "exit_code": 3,
+            "envelope": {"status": "ERROR", "response": "", "error": "Third-party quota reached."},
+            "stderr": 'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Third-party quota reached.","status":"RESOURCE_EXHAUSTED","error_code":429}\n',
+        }
+
+        # 1. 反例：can_retry_fn=False 时命中额度耗尽也立即抛第 7 类 DIRTY_STATE_NO_RETRY，不回退调用备用模型
+        dirty_runner = AgyRunner(self.cfg)
+        self._write_fake_calls([quota_call, {"mode": "ok"}])
+        with self.assertRaises(PipelineHaltError) as ctx_dirty:
+            dirty_runner.run(
+                prompt_text="dirty quota",
+                model="claude-opus-5-5-high",
+                fallback_model="gemini-4-carbon-high",
+                cwd=self.tmp_root,
+                artifact_prefix=self.tmp_root / "out" / "q_dirty",
+                timeout_sec=30,
+                can_retry_fn=lambda: False,
+            )
+        self.assertEqual(ctx_dirty.exception.category, 7)
+        self.assertEqual(ctx_dirty.exception.code, "DIRTY_STATE_NO_RETRY")
+        self.assertEqual(len(dirty_runner._quota_exhausted_models), 0)
+        rec_dirty = json.loads(self.fake_state_path.read_text(encoding="utf-8"))["recorded_invocations"]
+        self.assertEqual(len(rec_dirty), 1)
+
+        # 2. 正例：回退到备用模型后，备用模型第 1 次失败、第 2 次重试成功（享有完整常规重试预算）
+        retry_runner = AgyRunner(self.cfg)
+        self._write_fake_calls([
+            quota_call,
+            {"mode": "exit_1", "stderr": "transient network glitch\n"},
+            {
+                "mode": "ok",
+                "envelope": {"conversation_id": "fb-retry-ok", "status": "SUCCESS", "response": "recovered on attempt 2"},
+            },
+        ])
+        res_ok = retry_runner.run(
+            prompt_text="fallback retry ok",
+            model="claude-opus-5-5-high",
+            fallback_model="gemini-4-carbon-high",
+            cwd=self.tmp_root,
+            artifact_prefix=self.tmp_root / "out" / "q_fb_retry",
+            timeout_sec=30,
+            can_retry_fn=lambda: True,
+        )
+        self.assertEqual(res_ok.actual_model, "gemini-4-carbon-high")
+        self.assertEqual(res_ok.fallback_from, "claude-opus-5-5-high")
+        self.assertEqual(res_ok.attempt, 2)
+        self.assertTrue((self.tmp_root / "out" / "q_fb_retry.quota-primary.out.json").is_file())
+        self.assertTrue((self.tmp_root / "out" / "q_fb_retry.attempt1.meta.json").is_file())
+        rec_retry = json.loads(self.fake_state_path.read_text(encoding="utf-8"))["recorded_invocations"]
+        self.assertEqual(len(rec_retry), 3)
+        self.assertIn("claude-opus-5-5-high", rec_retry[0]["argv"])
+        self.assertIn("gemini-4-carbon-high", rec_retry[1]["argv"])
+        self.assertIn("gemini-4-carbon-high", rec_retry[2]["argv"])
+
+        # 3. 反例：回退到备用模型后，备用模型连续 2 次失败 -> 按第 5 类 AGY_CALL_FAILED_AFTER_RETRY 停机
+        fail_runner = AgyRunner(self.cfg)
+        self._write_fake_calls([
+            quota_call,
+            {"mode": "exit_1", "stderr": "carbon fail 1\n"},
+            {"mode": "exit_1", "stderr": "carbon fail 2\n"},
+            {"mode": "ok"},
+        ])
+        with self.assertRaises(PipelineHaltError) as ctx_fb_fail:
+            fail_runner.run(
+                prompt_text="fallback double fail",
+                model="claude-opus-5-5-high",
+                fallback_model="gemini-4-carbon-high",
+                cwd=self.tmp_root,
+                artifact_prefix=self.tmp_root / "out" / "q_fb_fail",
+                timeout_sec=30,
+                can_retry_fn=lambda: True,
+            )
+        self.assertEqual(ctx_fb_fail.exception.category, 5)
+        self.assertEqual(ctx_fb_fail.exception.code, "AGY_CALL_FAILED_AFTER_RETRY")
+        self.assertIn("carbon fail 2", ctx_fb_fail.exception.detail)
+        rec_fb_fail = json.loads(self.fake_state_path.read_text(encoding="utf-8"))["recorded_invocations"]
+        self.assertEqual(len(rec_fb_fail), 3)
+
+    def test_build_review_plan_prompt_includes_base_main_sha_fast_forward_instruction(self):
+        step_info = PlanStepInfo(
+            step_id="2.11",
+            raw_row="| 2.11 | 页面体验修正 | 冒烟测试全部通过 | — |",
+            what_to_do="页面体验修正",
+            acceptance="冒烟测试全部通过",
+            spec_section="—",
+            case_groups=(),
+        )
+        base_sha = "f" * 64
+        p_rev = build_review_plan_prompt(
+            repo_root=self.repo_root,
+            run_id="20261216-225324",
+            step_slug_val="2.11",
+            spec_rel="docs/spec.md",
+            plan_rel="docs/plan.md",
+            step_info=step_info,
+            plan_prompt_path=self.tmp_root / "01-plan-prompt.md",
+            draft_plan_path=self.tmp_root / "02-plan-r3.md",
+            plan_round=3,
+            allow_paths=(),
+            base_main_sha=base_sha,
+        )
+        self.assertIn(base_sha, p_rev)
+        self.assertIn("git merge-base --is-ancestor", p_rev)
+        self.assertIn("不得仅因方案记录的旧基线 SHA 与当前 `HEAD` 不同", p_rev)
 
 
 class TestGitGuardsWithLocalBareRemote(unittest.TestCase):

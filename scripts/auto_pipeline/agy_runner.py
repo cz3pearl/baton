@@ -37,6 +37,8 @@ class AgyCallResult:
     out_path: pathlib.Path
     err_path: pathlib.Path
     meta_path: pathlib.Path
+    actual_model: str
+    fallback_from: Optional[str] = None
 
 
 def validate_against_schema(data: Any, schema: Dict[str, Any], path: str = "$") -> None:
@@ -319,18 +321,168 @@ def _terminate_process_group(proc: subprocess.Popen) -> None:
 
 
 class _CallAttemptFailure(Exception):
-    def __init__(self, reason: str, exit_code: int, timed_out: bool = False):
+    def __init__(
+        self,
+        reason: str,
+        exit_code: int,
+        timed_out: bool = False,
+        quota_exhausted: bool = False,
+    ):
         super().__init__(reason)
         self.reason = reason
         self.exit_code = exit_code
         self.timed_out = timed_out
+        self.quota_exhausted = quota_exhausted
+
+
+def _parse_agy_error_objects(raw_err: str) -> List[Dict[str, Any]]:
+    """从 stderr 中安全提取全部合法的 `AGY_ERROR: {...}` JSON 对象行。"""
+    objs: List[Dict[str, Any]] = []
+    marker = "AGY_ERROR:"
+    for raw_ln in raw_err.splitlines():
+        ln = raw_ln.strip()
+        if not ln:
+            continue
+        pos = ln.find(marker)
+        if pos == -1:
+            continue
+        payload_txt = ln[pos + len(marker) :].strip()
+        if not payload_txt.startswith("{"):
+            continue
+        try:
+            parsed = json.loads(payload_txt)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            objs.append(parsed)
+    return objs
+
+
+def _is_quota_exhausted_by_whitelist(
+    envelope: Optional[Dict[str, Any]],
+    agy_errors: List[Dict[str, Any]],
+) -> bool:
+    """R17 额度耗尽严格白名单判定：
+    ① AGY_ERROR 中 status == "RESOURCE_EXHAUSTED"（或 error_code == 429）且 short_error（不分大小写）含 "third-party quota reached" 或 "quota"；
+    ② out_path JSON 中 status == "ERROR" 且 error（不分大小写）含 "third-party quota reached"（或同时含 "resource_exhausted" 与 "quota"）。
+    """
+    for ae in agy_errors:
+        ae_status = ae.get("status")
+        ae_code = ae.get("error_code")
+        is_429_or_res = (
+            ae_status == "RESOURCE_EXHAUSTED"
+            or (isinstance(ae_code, int) and not isinstance(ae_code, bool) and ae_code == 429)
+        )
+        short_err = ae.get("short_error")
+        if is_429_or_res and isinstance(short_err, str):
+            short_lower = short_err.lower()
+            if "third-party quota reached" in short_lower or "quota" in short_lower:
+                return True
+
+    if envelope is not None and envelope.get("status") == "ERROR":
+        env_err = envelope.get("error")
+        if isinstance(env_err, str):
+            err_lower = env_err.lower()
+            if "third-party quota reached" in err_lower or (
+                "resource_exhausted" in err_lower and "quota" in err_lower
+            ):
+                return True
+
+    return False
+
+
+def _has_explicit_non_timeout_error(
+    envelope: Optional[Dict[str, Any]],
+    agy_errors: List[Dict[str, Any]],
+) -> bool:
+    """检查 out_path JSON 或 AGY_ERROR JSON 是否已给出明确的非打印超时错误。"""
+    for ae in agy_errors:
+        if ae.get("reason") == "print_timeout" or ae.get("status") == "DEADLINE_EXCEEDED":
+            continue
+        ae_status = ae.get("status")
+        ae_code = ae.get("error_code")
+        short_err = ae.get("short_error")
+        if isinstance(short_err, str) and "print timeout" in short_err.lower():
+            continue
+        if (
+            (isinstance(ae_status, str) and bool(ae_status.strip()))
+            or (isinstance(ae_code, int) and not isinstance(ae_code, bool))
+            or (isinstance(short_err, str) and bool(short_err.strip()))
+        ):
+            return True
+
+    if envelope is not None:
+        fin_reason = envelope.get("finished_reason")
+        env_err = envelope.get("error")
+        env_err_lower = env_err.lower() if isinstance(env_err, str) else ""
+        if fin_reason == "print_timeout" or "print timeout" in env_err_lower:
+            return False
+        if isinstance(fin_reason, str) and fin_reason.strip() not in ("", "print_timeout"):
+            return True
+        if envelope.get("status") == "ERROR" and bool(env_err_lower.strip()):
+            return True
+
+    return False
+
+
+def _extract_failure_summary(
+    envelope: Optional[Dict[str, Any]],
+    agy_errors: List[Dict[str, Any]],
+    err_lines: List[str],
+) -> Optional[str]:
+    """按优先级提取真实失败摘要：AGY_ERROR.short_error -> envelope['error'] -> stderr 末行。"""
+    for ae in reversed(agy_errors):
+        short_err = ae.get("short_error")
+        if isinstance(short_err, str) and short_err.strip():
+            return short_err.strip()
+    if envelope is not None:
+        env_err = envelope.get("error")
+        if isinstance(env_err, str) and env_err.strip():
+            return env_err.strip()
+    if err_lines:
+        return err_lines[-1]
+    return None
 
 
 class AgyRunner:
-    """封装 agy -p 调用、进程组硬超时、落盘记录、单次安全重试与双重 Schema 校验。"""
+    """封装 agy -p 调用、进程组硬超时、落盘记录、单次安全重试、额度耗尽自动回退与双重 Schema 校验。"""
 
     def __init__(self, cfg: PipelineConfig):
         self.cfg = cfg
+        self._quota_exhausted_models: set[str] = set()
+
+    @staticmethod
+    def _archive_triplet_non_overwriting(
+        artifact_prefix: pathlib.Path,
+        src_stem: str,
+        tag_base: str,
+        sep_for_index: str = "",
+    ) -> None:
+        """将 `<src_stem>.{out.json,err.log,meta.json}` 不覆盖地改名归档为 `<prefix>.<tag_base>[N].*`。"""
+        parent = artifact_prefix.parent
+        base_name = artifact_prefix.name
+        exts = (".out.json", ".err.log", ".meta.json")
+        if not any((parent / f"{src_stem}{ext}").exists() for ext in exts):
+            return
+
+        idx = 1
+        while True:
+            tag = tag_base if idx == 1 else f"{tag_base}{sep_for_index}{idx}"
+            if not any((parent / f"{base_name}.{tag}{ext}").exists() for ext in exts):
+                break
+            idx += 1
+
+        for ext in exts:
+            src = parent / f"{src_stem}{ext}"
+            if src.exists():
+                os.replace(src, parent / f"{base_name}.{tag}{ext}")
+
+    def _archive_quota_primary_files(self, artifact_prefix: pathlib.Path, current_attempt: int) -> None:
+        """主模型命中额度耗尽时，将其失败产物不覆盖地保存为 `<prefix>.quota-primary[N].{out.json,err.log,meta.json}`。"""
+        base_name = artifact_prefix.name
+        if current_attempt == 2:
+            self._archive_triplet_non_overwriting(artifact_prefix, f"{base_name}.attempt1", "quota-primary")
+        self._archive_triplet_non_overwriting(artifact_prefix, base_name, "quota-primary")
 
     def run(
         self,
@@ -343,6 +495,7 @@ class AgyRunner:
         schema_path: Optional[pathlib.Path] = None,
         can_retry_fn: Optional[Callable[[], bool]] = None,
         prepare_retry_fn: Optional[Callable[[], None]] = None,
+        fallback_model: Optional[str] = None,
     ) -> AgyCallResult:
         artifact_prefix.parent.mkdir(parents=True, exist_ok=True)
         in_path = artifact_prefix.parent / f"{artifact_prefix.name}.in.md"
@@ -358,99 +511,134 @@ class AgyRunner:
         if not settings_path.is_file():
             raise PipelineHaltError(7, "SETTINGS_FILE_MISSING", f"会话权限模板不存在: {settings_path}")
 
-        cmd: List[str] = [
-            self.cfg.agy_bin,
-            "-p",
-            prompt_text,
-            "--model",
-            model,
-            "--effort",
-            EFFORT_LEVEL,
-            "--output-format",
-            "json",
-            "--print-timeout",
-            f"{timeout_sec}s",
-            "--disable-slash-commands",
-            "--settings",
-            str(settings_path),
-        ]
-        if schema_path is not None:
-            cmd.extend(["--json-schema", str(schema_path)])
+        def _build_cmd(target_model: str) -> List[str]:
+            c: List[str] = [
+                self.cfg.agy_bin,
+                "-p",
+                prompt_text,
+                "--model",
+                target_model,
+                "--effort",
+                EFFORT_LEVEL,
+                "--output-format",
+                "json",
+                "--print-timeout",
+                f"{timeout_sec}s",
+                "--disable-slash-commands",
+                "--settings",
+                str(settings_path),
+            ]
+            if schema_path is not None:
+                c.extend(["--json-schema", str(schema_path)])
+            return c
 
-        last_failure: Optional[_CallAttemptFailure] = None
-        for attempt in (1, 2):
-            if attempt == 2:
-                if can_retry_fn is not None and not can_retry_fn():
-                    raise PipelineHaltError(
-                        7,
-                        "DIRTY_STATE_NO_RETRY",
-                        f"第 1 次调用失败（{last_failure.reason if last_failure else ''}）且现场不再满足安全重试条件，拒绝盲目重跑",
+        has_fallback = bool(fallback_model and fallback_model != model)
+        if has_fallback and model in self._quota_exhausted_models:
+            active_model = fallback_model  # type: ignore[assignment]
+            fallback_from: Optional[str] = model
+        else:
+            active_model = model
+            fallback_from = None
+
+        while True:
+            last_failure: Optional[_CallAttemptFailure] = None
+            switched_to_fallback = False
+
+            for attempt in (1, 2):
+                if attempt == 2:
+                    if can_retry_fn is not None and not can_retry_fn():
+                        raise PipelineHaltError(
+                            7,
+                            "DIRTY_STATE_NO_RETRY",
+                            f"第 1 次调用失败（{last_failure.reason if last_failure else ''}）且现场不再满足安全重试条件，拒绝盲目重跑",
+                        )
+                    if prepare_retry_fn is not None:
+                        prepare_retry_fn()
+                    if self.cfg.retry_model_delay_sec > 0:
+                        time.sleep(self.cfg.retry_model_delay_sec)
+
+                try:
+                    envelope, rc, elapsed, out_path, err_path, meta_path = self._run_single_attempt(
+                        cmd=_build_cmd(active_model),
+                        active_model=active_model,
+                        cwd=cwd,
+                        artifact_prefix=artifact_prefix,
+                        attempt=attempt,
+                        timeout_sec=timeout_sec,
                     )
-                if prepare_retry_fn is not None:
-                    prepare_retry_fn()
-                if self.cfg.retry_model_delay_sec > 0:
-                    time.sleep(self.cfg.retry_model_delay_sec)
+                except _CallAttemptFailure as fail:
+                    last_failure = fail
+                    if fail.quota_exhausted and has_fallback and fallback_from is None:
+                        if can_retry_fn is not None and not can_retry_fn():
+                            raise PipelineHaltError(
+                                7,
+                                "DIRTY_STATE_NO_RETRY",
+                                f"主模型 {active_model} 额度耗尽（{fail.reason}）且现场不再满足安全重试条件，拒绝回退重跑",
+                            ) from fail
+                        if prepare_retry_fn is not None:
+                            prepare_retry_fn()
+                        self._archive_quota_primary_files(artifact_prefix, current_attempt=attempt)
+                        self._quota_exhausted_models.add(active_model)
+                        fallback_from = active_model
+                        active_model = fallback_model  # type: ignore[assignment]
+                        switched_to_fallback = True
+                        break
+                    if attempt == 1:
+                        continue
+                    raise PipelineHaltError(
+                        5,
+                        "AGY_CALL_FAILED_AFTER_RETRY",
+                        f"agy 调用重试 1 次后仍失败 (exit={fail.exit_code}): {fail.reason}",
+                    ) from fail
 
-            try:
-                envelope, rc, elapsed, out_path, err_path, meta_path = self._run_single_attempt(
-                    cmd=cmd,
-                    cwd=cwd,
-                    artifact_prefix=artifact_prefix,
+                # 调用返回了合法 JSON 且 status == SUCCESS；接下来做 Schema 白名单校验（Schema 不合规属第 7 类，不盲目重试）
+                structured: Optional[Dict[str, Any]] = None
+                if loaded_schema is not None:
+                    if "structured_output" not in envelope or envelope["structured_output"] is None:
+                        raise PipelineHaltError(
+                            7,
+                            "MISSING_STRUCTURED_OUTPUT",
+                            f"{artifact_prefix.name}: 传入了 --json-schema 但返回信封缺少 structured_output",
+                        )
+                    raw_so = envelope["structured_output"]
+                    validate_against_schema(raw_so, loaded_schema)
+                    structured = raw_so
+
+                conv_id = str(envelope.get("conversation_id") or "")
+                resp_text = envelope.get("response")
+                if not isinstance(resp_text, str):
+                    raise PipelineHaltError(7, "ENVELOPE_RESPONSE_INVALID", "agy 返回信封的 response 不是字符串")
+
+                return AgyCallResult(
                     attempt=attempt,
-                    timeout_sec=timeout_sec,
+                    exit_code=rc,
+                    duration_seconds=elapsed,
+                    conversation_id=conv_id,
+                    status="SUCCESS",
+                    response=resp_text,
+                    structured_output=structured,
+                    envelope=envelope,
+                    out_path=out_path,
+                    err_path=err_path,
+                    meta_path=meta_path,
+                    actual_model=active_model,
+                    fallback_from=fallback_from,
                 )
-            except _CallAttemptFailure as fail:
-                last_failure = fail
-                if attempt == 1:
-                    continue
-                raise PipelineHaltError(
-                    5,
-                    "AGY_CALL_FAILED_AFTER_RETRY",
-                    f"agy 调用重试 1 次后仍失败 (exit={fail.exit_code}): {fail.reason}",
-                ) from fail
 
-            # 调用返回了合法 JSON 且 status == SUCCESS；接下来做 Schema 白名单校验（Schema 不合规属第 7 类，不盲目重试）
-            structured: Optional[Dict[str, Any]] = None
-            if loaded_schema is not None:
-                if "structured_output" not in envelope or envelope["structured_output"] is None:
-                    raise PipelineHaltError(
-                        7,
-                        "MISSING_STRUCTURED_OUTPUT",
-                        f"{artifact_prefix.name}: 传入了 --json-schema 但返回信封缺少 structured_output",
-                    )
-                raw_so = envelope["structured_output"]
-                validate_against_schema(raw_so, loaded_schema)
-                structured = raw_so
+            if switched_to_fallback:
+                continue
 
-            conv_id = str(envelope.get("conversation_id") or "")
-            resp_text = envelope.get("response")
-            if not isinstance(resp_text, str):
-                raise PipelineHaltError(7, "ENVELOPE_RESPONSE_INVALID", "agy 返回信封的 response 不是字符串")
-
-            return AgyCallResult(
-                attempt=attempt,
-                exit_code=rc,
-                duration_seconds=elapsed,
-                conversation_id=conv_id,
-                status="SUCCESS",
-                response=resp_text,
-                structured_output=structured,
-                envelope=envelope,
-                out_path=out_path,
-                err_path=err_path,
-                meta_path=meta_path,
+            raise PipelineHaltError(
+                5,
+                "AGY_CALL_FAILED",
+                f"agy 调用失败: {last_failure.reason if last_failure else 'unknown'}",
             )
-
-        raise PipelineHaltError(
-            5,
-            "AGY_CALL_FAILED",
-            f"agy 调用失败: {last_failure.reason if last_failure else 'unknown'}",
-        )
 
     def _run_single_attempt(
         self,
         *,
         cmd: List[str],
+        active_model: str,
         cwd: pathlib.Path,
         artifact_prefix: pathlib.Path,
         attempt: int,
@@ -460,21 +648,18 @@ class AgyRunner:
         err_path = artifact_prefix.parent / f"{artifact_prefix.name}.err.log"
         meta_path = artifact_prefix.parent / f"{artifact_prefix.name}.meta.json"
         if attempt == 2:
-            # 保留第 1 次失败现场供排障
-            att1_out = artifact_prefix.parent / f"{artifact_prefix.name}.attempt1.out.json"
-            att1_err = artifact_prefix.parent / f"{artifact_prefix.name}.attempt1.err.log"
-            att1_meta = artifact_prefix.parent / f"{artifact_prefix.name}.attempt1.meta.json"
-            if out_path.exists():
-                os.replace(out_path, att1_out)
-            if err_path.exists():
-                os.replace(err_path, att1_err)
-            if meta_path.exists():
-                os.replace(meta_path, att1_meta)
+            # 保留第 1 次失败现场供排障（不覆盖任何既有文件）
+            self._archive_triplet_non_overwriting(
+                artifact_prefix,
+                artifact_prefix.name,
+                "attempt1",
+                sep_for_index="-",
+            )
 
         hard_limit = timeout_sec + self.cfg.hard_timeout_grace_sec
         started_iso = datetime.datetime.now().isoformat(timespec="seconds")
         t0 = time.monotonic()
-        timed_out = False
+        outer_timed_out = False
         rc = -1
 
         env = build_subprocess_env()
@@ -491,49 +676,114 @@ class AgyRunner:
             try:
                 rc = proc.wait(timeout=hard_limit)
             except subprocess.TimeoutExpired:
-                timed_out = True
+                outer_timed_out = True
                 _terminate_process_group(proc)
                 rc = -9
 
         elapsed = round(time.monotonic() - t0, 3)
         ended_iso = datetime.datetime.now().isoformat(timespec="seconds")
+
+        raw_out = out_path.read_text(encoding="utf-8", errors="replace").strip() if out_path.is_file() else ""
+        raw_err = err_path.read_text(encoding="utf-8", errors="replace") if err_path.is_file() else ""
+        err_lines = [ln.strip() for ln in raw_err.splitlines() if ln.strip()]
+        agy_errors = _parse_agy_error_objects(raw_err)
+
+        envelope: Optional[Dict[str, Any]] = None
+        out_json_parse_err: Optional[str] = None
+        if raw_out:
+            try:
+                parsed_out = json.loads(raw_out)
+                if isinstance(parsed_out, dict):
+                    envelope = parsed_out
+                else:
+                    out_json_parse_err = "agy stdout JSON 顶层不是对象"
+            except json.JSONDecodeError as exc:
+                out_json_parse_err = f"agy stdout 不是合法 JSON: {exc}"
+                # 非 0 退出时若 stdout 前部混有提示行、末尾仍有 JSON 信封行，仅提取用于错误分类
+                if rc != 0:
+                    for ln in reversed(raw_out.splitlines()):
+                        s_ln = ln.strip()
+                        if s_ln.startswith("{"):
+                            try:
+                                cand = json.loads(s_ln)
+                                if isinstance(cand, dict):
+                                    envelope = cand
+                                    break
+                            except json.JSONDecodeError:
+                                pass
+
+        is_succeeded = (
+            not outer_timed_out
+            and rc == 0
+            and out_json_parse_err is None
+            and envelope is not None
+            and envelope.get("status") == "SUCCESS"
+        )
+
+        quota_exhausted = False
+        timed_out = False
+        failure_reason = ""
+        if not is_succeeded:
+            if outer_timed_out:
+                timed_out = True
+                failure_reason = f"超过外层硬超时 {hard_limit}s，已按进程组销毁"
+            else:
+                quota_exhausted = _is_quota_exhausted_by_whitelist(envelope, agy_errors)
+                if not quota_exhausted:
+                    explicit_print_timeout = (
+                        (envelope is not None and envelope.get("finished_reason") == "print_timeout")
+                        or any(
+                            ae.get("reason") == "print_timeout" or ae.get("status") == "DEADLINE_EXCEEDED"
+                            for ae in agy_errors
+                        )
+                    )
+                    explicit_non_timeout = _has_explicit_non_timeout_error(envelope, agy_errors)
+                    timed_out = bool(explicit_print_timeout or (rc == 3 and not explicit_non_timeout))
+
+                summary = _extract_failure_summary(envelope, agy_errors, err_lines)
+                if quota_exhausted:
+                    failure_reason = f"agy 模型额度耗尽 (exit={rc}): {summary or 'RESOURCE_EXHAUSTED (quota)'}"
+                elif timed_out:
+                    failure_reason = (
+                        f"agy 退出码 {rc}（--print-timeout 超时）: {summary}"
+                        if summary
+                        else f"agy 退出码 {rc}（--print-timeout 超时）"
+                    )
+                elif rc != 0:
+                    failure_reason = f"agy 非零退出码 {rc}: {summary or '<empty stderr>'}"
+                elif not raw_out:
+                    failure_reason = "agy stdout 为空"
+                elif out_json_parse_err is not None:
+                    failure_reason = out_json_parse_err
+                else:
+                    st = envelope.get("status") if envelope is not None else None
+                    err_msg = summary or f"status={st!r}"
+                    failure_reason = f"agy 返回状态非 SUCCESS ({err_msg})"
+
         cmd_redacted = list(cmd)
         if len(cmd_redacted) >= 3:
             cmd_redacted[2] = f"<prompt:{len(cmd[2])} chars>"
         meta = {
             "attempt": attempt,
+            "model": active_model,
             "started_at": started_iso,
             "ended_at": ended_iso,
             "duration_seconds": elapsed,
             "exit_code": rc,
             "timed_out": timed_out,
+            "quota_exhausted": quota_exhausted,
             "cwd": str(cwd),
             "cmd": cmd_redacted,
         }
         meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-        if timed_out:
-            raise _CallAttemptFailure(f"超过外层硬超时 {hard_limit}s，已按进程组销毁", rc, timed_out=True)
-        if rc == 3:
-            raise _CallAttemptFailure("agy 退出码 3（--print-timeout 超时）", rc, timed_out=True)
-        if rc != 0:
-            err_preview = err_path.read_text(encoding="utf-8", errors="replace").strip().splitlines()
-            tail = err_preview[-1] if err_preview else "<empty stderr>"
-            raise _CallAttemptFailure(f"agy 非零退出码 {rc}: {tail}", rc)
+        if not is_succeeded:
+            raise _CallAttemptFailure(
+                failure_reason,
+                rc,
+                timed_out=timed_out,
+                quota_exhausted=quota_exhausted,
+            )
 
-        raw_out = out_path.read_text(encoding="utf-8", errors="replace").strip()
-        if not raw_out:
-            raise _CallAttemptFailure("agy stdout 为空", rc)
-        try:
-            envelope = json.loads(raw_out)
-        except json.JSONDecodeError as exc:
-            raise _CallAttemptFailure(f"agy stdout 不是合法 JSON: {exc}", rc) from exc
-
-        if not isinstance(envelope, dict):
-            raise _CallAttemptFailure("agy stdout JSON 顶层不是对象", rc)
-        st = envelope.get("status")
-        if st != "SUCCESS":
-            err_msg = envelope.get("error") or f"status={st!r}"
-            raise _CallAttemptFailure(f"agy 返回状态非 SUCCESS ({err_msg})", rc)
-
+        assert envelope is not None
         return envelope, rc, elapsed, out_path, err_path, meta_path

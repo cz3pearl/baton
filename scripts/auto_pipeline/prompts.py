@@ -140,9 +140,16 @@ def build_review_plan_prompt(
     draft_plan_path: pathlib.Path,
     plan_round: int,
     allow_paths: Sequence[str],
+    base_main_sha: Optional[str] = None,
     port_8080: int = 8080,
 ) -> str:
     allow_json = json.dumps(list(allow_paths), ensure_ascii=False)
+    baseline_block = ""
+    if base_main_sha:
+        baseline_block = (
+            f"- 当前只读审查工作树基线（`origin/main`）：`{base_main_sha}`\n"
+            f"  - 基线快进兼容说明：当前只读审查工作树位于 `{base_main_sha}`；若待审方案是在实施前停机续跑前基于更早的 `main` 祖先提交起草的（`git merge-base --is-ancestor <方案内基线> {base_main_sha}` 为真），请用 `git diff --name-status <方案内基线>..{base_main_sha}` 核对该快进区间是否触碰本步涉及的业务/测试文件——若仅涉及自动推进框架等无关文件，不得仅因方案记录的旧基线 SHA 与当前 `HEAD` 不同（或旧基线 `.worktrees/step-{step_slug_val}` 在续跑同步基线时已被清理，核对源码请直接在当前只读审查工作树按相对路径读取）而判 `BLOCKING`。\n"
+        )
     return (
         f"你是 Baton 自动推进框架中的独立审查者，当前审查步骤 `{step_info.step_id}` 的第 `{plan_round}` 轮方案。\n\n"
         + _common_hard_boundaries_reviewer(run_id, step_slug_val, port_8080)
@@ -151,7 +158,9 @@ def build_review_plan_prompt(
         + "\n## 待审材料\n"
         f"- 方案提示词：`{plan_prompt_path}`\n"
         f"- 实施者提交的第 `{plan_round}` 轮方案：`{draft_plan_path}`\n"
-        f"- 本步受保护路径放行白名单 `allow_paths`：`{allow_json}`\n\n"
+        f"- 本步受保护路径放行白名单 `allow_paths`：`{allow_json}`\n"
+        + baseline_block
+        + "\n"
         "## 审查与结构化输出要求（严守 R9、R12，不粉饰太平）\n"
         "1. 对照规范、`review-checklist.md`（若为 `x.0` 步须重点对照第二章“用例设计步骤（x.0）”全部 6 项）及现有代码，逐项核查方案边界、分层同源、并发/事务安全、受保护路径合规性与反例测试覆盖。\n"
         "2. 每条发现必须标注 `severity`（`BLOCKING` 或 `NON_BLOCKING`）：\n"

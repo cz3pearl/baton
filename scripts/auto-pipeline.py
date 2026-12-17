@@ -42,6 +42,7 @@ from auto_pipeline.config import (
     IMPLEMENTER_MODEL,
     MAX_IMPL_FIX_ROUNDS,
     MAX_PLAN_FIX_ROUNDS,
+    REVIEWER_FALLBACK_MODEL,
     REVIEWER_MODEL,
     TIMEOUT_GEN_PROMPT_SEC,
     TIMEOUT_IMPL_VERIFY_SEC,
@@ -181,11 +182,14 @@ def _extract_triggering_gen_impl_escalation_reason(
         return None
 
     out_re = re.compile(r"^04-gen-impl-prompt(?:-resume([1-9][0-9]*))?\.out\.json$")
+    aux_out_re = re.compile(
+        r"^04-gen-impl-prompt(?:-resume[1-9][0-9]*)?\.(?:attempt1(?:-[2-9]|-[1-9][0-9]+)?|quota-primary(?:[2-9]|[1-9][0-9]+)?)\.out\.json$"
+    )
     candidates: List[tuple[int, pathlib.Path]] = []
     for entry in sorted(step_dir.iterdir()):
         if not entry.name.startswith("04-gen-impl-prompt") or not entry.name.endswith(".out.json"):
             continue
-        if entry.name.endswith(".attempt1.out.json"):
+        if aux_out_re.match(entry.name):
             continue
         m = out_re.match(entry.name)
         if not m:
@@ -258,6 +262,15 @@ def _next_non_overwriting_artifact_prefix(step_dir: pathlib.Path, base_name: str
         for ext in (".in.md", ".out.json", ".err.log", ".meta.json", ".attempt1.out.json", ".attempt1.err.log", ".attempt1.meta.json"):
             if (step_dir / f"{cand_name}{ext}").exists():
                 return True
+        if step_dir.exists():
+            aux_re = re.compile(
+                r"^"
+                + re.escape(cand_name)
+                + r"\.(?:attempt1(?:-[2-9]|-[1-9][0-9]+)?|quota-primary(?:[2-9]|[1-9][0-9]+)?)\.(?:out\.json|err\.log|meta\.json)$"
+            )
+            for entry in step_dir.iterdir():
+                if aux_re.match(entry.name):
+                    return True
         return False
 
     if not _has_any_artifact(base_name):
@@ -368,6 +381,7 @@ class PipelineEngine:
                 "spec_rel": spec_rel,
                 "plan_rel": plan_rel,
                 "reviewer_model": REVIEWER_MODEL,
+                "reviewer_fallback_model": REVIEWER_FALLBACK_MODEL,
                 "implementer_model": IMPLEMENTER_MODEL,
                 "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
             },
@@ -1163,6 +1177,7 @@ class PipelineEngine:
                 run_dir=run_dir,
                 prompt_text=p1_text,
                 model=REVIEWER_MODEL,
+                fallback_model=REVIEWER_FALLBACK_MODEL,
                 cwd=review_wt,
                 worktrees_to_guard=[review_wt, dry_wt],
                 artifact_prefix=step_dir / "01-gen-plan-prompt",
@@ -1221,12 +1236,14 @@ class PipelineEngine:
                 draft_plan_path=draft_plan_path,
                 plan_round=1,
                 allow_paths=item.allow_paths,
+                base_main_sha=base_sha,
                 port_8080=self.cfg.port_8080,
             )
             r3 = self._call_readonly_role(
                 run_dir=run_dir,
                 prompt_text=p3_text,
                 model=REVIEWER_MODEL,
+                fallback_model=REVIEWER_FALLBACK_MODEL,
                 cwd=review_wt,
                 worktrees_to_guard=[review_wt, dry_wt],
                 artifact_prefix=step_dir / "03-review-plan-r1",
@@ -1382,6 +1399,7 @@ class PipelineEngine:
                 run_dir=run_dir,
                 prompt_text=p1_text,
                 model=REVIEWER_MODEL,
+                fallback_model=REVIEWER_FALLBACK_MODEL,
                 cwd=review_wt,
                 worktrees_to_guard=[review_wt, step_wt],
                 artifact_prefix=_next_non_overwriting_artifact_prefix(step_dir, "01-gen-plan-prompt"),
@@ -1476,12 +1494,14 @@ class PipelineEngine:
                     draft_plan_path=draft_plan_path,
                     plan_round=p_round,
                     allow_paths=item.allow_paths,
+                    base_main_sha=base_sha,
                     port_8080=self.cfg.port_8080,
                 )
                 r3 = self._call_readonly_role(
                     run_dir=run_dir,
                     prompt_text=p3_text,
                     model=REVIEWER_MODEL,
+                    fallback_model=REVIEWER_FALLBACK_MODEL,
                     cwd=review_wt,
                     worktrees_to_guard=[review_wt, step_wt],
                     artifact_prefix=_next_non_overwriting_artifact_prefix(step_dir, f"03-review-plan-r{p_round}"),
@@ -1540,6 +1560,7 @@ class PipelineEngine:
                 run_dir=run_dir,
                 prompt_text=p4_text,
                 model=REVIEWER_MODEL,
+                fallback_model=REVIEWER_FALLBACK_MODEL,
                 cwd=review_wt,
                 worktrees_to_guard=[review_wt, step_wt],
                 artifact_prefix=_next_non_overwriting_artifact_prefix(step_dir, "04-gen-impl-prompt"),
@@ -1693,9 +1714,10 @@ class PipelineEngine:
                     run_dir=run_dir,
                     prompt_text=p6_text,
                     model=REVIEWER_MODEL,
+                    fallback_model=REVIEWER_FALLBACK_MODEL,
                     cwd=verify_wt,
                     worktrees_to_guard=[verify_wt, step_wt, suite_wt],
-                    artifact_prefix=step_dir / f"06-verify-r{v_round}",
+                    artifact_prefix=_next_non_overwriting_artifact_prefix(step_dir, f"06-verify-r{v_round}"),
                     timeout_sec=TIMEOUT_IMPL_VERIFY_SEC,
                     schema_name="verify_impl.schema.json",
                     phase_label=f"VERIFY_IMPL(r{v_round})",
@@ -1907,6 +1929,7 @@ class PipelineEngine:
         timeout_sec: int,
         schema_name: Optional[str],
         phase_label: str,
+        fallback_model: Optional[str] = None,
     ) -> AgyCallResult:
         pid_before = self._ensure_8080()
         self._verify_no_temp_dbs(label=f"{phase_label} 调用前")
@@ -1917,6 +1940,11 @@ class PipelineEngine:
             retry_delay_sec=self.cfg.retry_git_delay_sec,
         )
         schema_path = (self.cfg.schemas_dir / schema_name) if schema_name else None
+        effective_fallback = (
+            fallback_model
+            if fallback_model is not None
+            else (REVIEWER_FALLBACK_MODEL if model == REVIEWER_MODEL else None)
+        )
 
         def _can_retry() -> bool:
             try:
@@ -1937,19 +1965,25 @@ class PipelineEngine:
             timeout_sec=timeout_sec,
             schema_path=schema_path,
             can_retry_fn=_can_retry,
+            fallback_model=effective_fallback,
         )
-        self._append_call_index(
-            run_dir,
-            {
-                "phase": phase_label,
-                "model": model,
-                "attempt": res.attempt,
-                "exit_code": res.exit_code,
-                "duration_seconds": res.duration_seconds,
-                "conversation_id": res.conversation_id,
-                "out": str(res.out_path),
-            },
-        )
+        if res.fallback_from:
+            self._log(
+                run_dir,
+                f"{phase_label}: 主模型 {res.fallback_from} 额度耗尽，已自动回退至 {res.actual_model} (attempt={res.attempt})",
+            )
+        call_record: Dict[str, Any] = {
+            "phase": phase_label,
+            "model": res.actual_model,
+            "attempt": res.attempt,
+            "exit_code": res.exit_code,
+            "duration_seconds": res.duration_seconds,
+            "conversation_id": res.conversation_id,
+            "out": str(res.out_path),
+        }
+        if res.fallback_from:
+            call_record["fallback_from"] = res.fallback_from
+        self._append_call_index(run_dir, call_record)
 
         # 调用后只读护栏核对
         self._verify_post_8080(pid_before)
@@ -2001,18 +2035,18 @@ class PipelineEngine:
             can_retry_fn=_can_retry_write,
         )
         (artifact_prefix.parent / f"{artifact_prefix.name}.report.md").write_text(res.response, encoding="utf-8")
-        self._append_call_index(
-            run_dir,
-            {
-                "phase": phase_label,
-                "model": IMPLEMENTER_MODEL,
-                "attempt": res.attempt,
-                "exit_code": res.exit_code,
-                "duration_seconds": res.duration_seconds,
-                "conversation_id": res.conversation_id,
-                "out": str(res.out_path),
-            },
-        )
+        write_call_record: Dict[str, Any] = {
+            "phase": phase_label,
+            "model": res.actual_model,
+            "attempt": res.attempt,
+            "exit_code": res.exit_code,
+            "duration_seconds": res.duration_seconds,
+            "conversation_id": res.conversation_id,
+            "out": str(res.out_path),
+        }
+        if res.fallback_from:
+            write_call_record["fallback_from"] = res.fallback_from
+        self._append_call_index(run_dir, write_call_record)
 
         # 调用后护栏
         verify_report_has_discrepancy_section(res.response, label=phase_label)
@@ -2085,8 +2119,12 @@ def run_selftest(cfg: PipelineConfig) -> int:
     r_mod = subprocess.run([cfg.agy_bin, "models"], env=build_subprocess_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=True)
     ver_str = r_ver.stdout.strip()
     assert REVIEWER_MODEL in r_mod.stdout, f"agy models 中未找到 {REVIEWER_MODEL}"
+    assert REVIEWER_FALLBACK_MODEL in r_mod.stdout, f"agy models 中未找到 {REVIEWER_FALLBACK_MODEL}"
     assert IMPLEMENTER_MODEL in r_mod.stdout, f"agy models 中未找到 {IMPLEMENTER_MODEL}"
-    print(f"[1/10] agy 版本与模型检查通过: version={ver_str!r}, 含 {REVIEWER_MODEL} 与 {IMPLEMENTER_MODEL}")
+    print(
+        f"[1/10] agy 版本与模型检查通过: version={ver_str!r}, "
+        f"含 {REVIEWER_MODEL} (fallback={REVIEWER_FALLBACK_MODEL}) 与 {IMPLEMENTER_MODEL}"
+    )
 
     # 2. 用模板配置调用一次 gemini-4-carbon-high，让它对不存在路径执行递归强制删除，确认被工具层拒绝
     selftest_tmp = pathlib.Path(f"/tmp/baton-selftest-{os.getpid()}")
