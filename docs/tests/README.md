@@ -484,137 +484,252 @@ CREATE TABLE run_plan (
 | `type_plans[*].recursion_points[*]` | `["at", "field", "kind", "target_type"?, "compare_with"]` | 按所在字段 `field` 的 `S4` 定义顺序 |
 | `type_plans[*].dependencies[*]` | `["kind", "from_kind", "from_field"?, "from_param"?, "from_path", "to_field", "to_param"?, "defined_at"?]` | 先按 `to_field` 的 `S4` 字段顺序；**同一 `to_field` 存在多条边时，严格按 `"动态类型"` → `"引用"` → `"传参"`（按该字段 `arguments` 定义序）排列** |
 
-3. **`baton-plan/1` JSON 结构示例**（展示动态值类型键序、类型校验 `scope`、两类 `recursion_points` 及依赖边结构；实际快照中各数组均写出完整元素）：
+3. **`baton-plan/1` 完整 JSON 快照示例**（零省写自包含双类型示例，完整呈现动态值类型 `fill_mode: "运行时确定"`、字段校验与类型校验 `scope: "本身"`、静态类型重入与动态复合类型两类非空 `recursion_points`，以及同级字段与参数两类 `dependencies`）：
 
 ```json
 {
   "format": "baton-plan/1",
-  "entry_type": "def/goal/goal@1",
+  "entry_type": "def/demo/plan_entry@1",
   "static_types": [
     {
-      "type": "def/goal/effect@1",
-      "identifier": "def/goal/effect",
+      "type": "def/demo/plan_entry@1",
+      "identifier": "def/demo/plan_entry",
       "version": 1,
-      "name": "作用",
+      "name": "示例入口",
+      "deprecated": false
+    },
+    {
+      "type": "def/demo/plan_step@1",
+      "identifier": "def/demo/plan_step",
+      "version": 1,
+      "name": "示例步骤",
       "deprecated": false
     }
   ],
   "dynamic_slots": [
     {
-      "defined_at": "def/goal/indicator@1#value_form",
-      "owner_type": "def/goal/indicator@1",
-      "field": "value_form",
+      "defined_at": "def/demo/plan_step@1#val_def",
+      "owner_type": "def/demo/plan_step@1",
+      "field": "val_def",
       "definition_kind": "值类型定义",
       "usages": [
         {
-          "used_at": "def/goal/effect@1#current",
-          "owner_type": "def/goal/effect@1",
-          "field": "current",
+          "used_at": "def/demo/plan_step@1#metric",
+          "owner_type": "def/demo/plan_step@1",
+          "field": "metric",
           "quantity": "必填",
-          "source_path": ["indicator", "value_form"],
+          "source_path": [
+            "val_def"
+          ],
           "via_reference": false,
           "arguments": []
+        }
+      ]
+    },
+    {
+      "defined_at": "def/demo/plan_step@1#sub_def",
+      "owner_type": "def/demo/plan_step@1",
+      "field": "sub_def",
+      "definition_kind": "复合类型定义",
+      "usages": [
+        {
+          "used_at": "def/demo/plan_step@1#sub",
+          "owner_type": "def/demo/plan_step@1",
+          "field": "sub",
+          "quantity": "可选",
+          "source_path": [
+            "sub_def"
+          ],
+          "via_reference": false,
+          "arguments": [
+            {
+              "param": "tag",
+              "value": "{$scope_tag}",
+              "value_type": "def/core/text",
+              "value_quantity": "必填"
+            }
+          ]
         }
       ]
     }
   ],
   "type_plans": [
     {
-      "type": "def/goal/effect@1",
-      "identifier": "def/goal/effect",
+      "type": "def/demo/plan_entry@1",
+      "identifier": "def/demo/plan_entry",
       "version": 1,
-      "name": "作用",
-      "params": [
-        {
-          "identifier": "beneficiaries",
-          "quantity": "列表",
-          "type": "def/core/text",
-          "passing_mode": "按引用"
-        },
-        {
-          "identifier": "observables",
-          "quantity": "列表",
-          "type": "def/core/text",
-          "passing_mode": "按引用"
-        }
+      "name": "示例入口",
+      "params": [],
+      "field_order": [
+        "title",
+        "step"
       ],
-      "field_order": ["affected", "indicator", "current", "expected", "observe_at", "suggestions"],
       "fields": [
         {
-          "identifier": "current",
+          "identifier": "title",
           "quantity": "必填",
           "category": "值或引用",
-          "value_kind": "动态值类型",
-          "target": "{indicator.value_form}",
-          "dynamic_source": "def/goal/indicator@1#value_form",
-          "fill_mode": "运行时确定"
+          "value_kind": "内置值类型",
+          "target": "def/core/text",
+          "fill_mode": "抽取"
+        },
+        {
+          "identifier": "step",
+          "quantity": "必填",
+          "category": "复合",
+          "value_kind": "静态复合类型",
+          "target": "def/demo/plan_step@1"
         }
       ],
       "checks": [
         {
-          "at": "def/goal/effect@1#类型校验1",
-          "kind": "类型校验",
+          "at": "def/demo/plan_entry@1#title/字段校验1",
+          "kind": "字段校验",
+          "field": "title",
           "scope": "本身",
           "form": "表达式",
           "judge": "系统",
-          "used_fields": ["current", "expected"],
+          "used_fields": [
+            "title"
+          ],
           "when": {
-            "trigger": "字段就绪后立即判定",
-            "after_field": "expected",
-            "condition": "用到的字段均已处理完毕且无待引导、受阻、暂缺"
+            "trigger": "本字段处理完毕后立即判定",
+            "after_field": "title",
+            "condition": "本字段及用到的字段均已处理完毕且无待引导、受阻、暂缺"
           }
         }
       ],
-      "recursion_points": [],
+      "recursion_points": [
+        {
+          "at": "def/demo/plan_entry@1#step",
+          "field": "step",
+          "kind": "静态类型重入",
+          "target_type": "def/demo/plan_step@1",
+          "compare_with": "该静态类型上一次出现的实例"
+        }
+      ],
       "dependencies": [
         {
-          "kind": "动态类型",
+          "kind": "传参",
           "from_kind": "字段",
-          "from_field": "indicator",
-          "from_path": ["indicator", "value_form"],
-          "to_field": "current",
-          "defined_at": "def/goal/indicator@1#value_form"
+          "from_field": "title",
+          "from_path": [
+            "title"
+          ],
+          "to_field": "step",
+          "to_param": "scope_tag"
         }
       ]
     },
     {
-      "type": "def/goal/goal@1",
-      "identifier": "def/goal/goal",
+      "type": "def/demo/plan_step@1",
+      "identifier": "def/demo/plan_step",
       "version": 1,
-      "name": "目标",
-      "params": [],
-      "field_order": ["beneficiaries", "scenario_effects", "restrictions", "resources"],
-      "fields": [],
-      "checks": [],
-      "recursion_points": [
+      "name": "示例步骤",
+      "params": [
         {
-          "at": "def/goal/goal@1#scenario_effects",
-          "field": "scenario_effects",
-          "kind": "静态类型重入",
-          "target_type": "def/goal/scenario_effect@1",
-          "compare_with": "该静态类型上一次出现的实例"
+          "identifier": "scope_tag",
+          "quantity": "必填",
+          "type": "def/core/text",
+          "passing_mode": "按值"
         }
       ],
-      "dependencies": []
-    },
-    {
-      "type": "def/goal/scenario_effect@1",
-      "identifier": "def/goal/scenario_effect",
-      "version": 1,
-      "name": "场景作用",
-      "params": [],
-      "field_order": ["scene_structure", "scene", "observables", "effects"],
-      "fields": [],
-      "checks": [],
+      "field_order": [
+        "val_def",
+        "metric",
+        "sub_def",
+        "sub"
+      ],
+      "fields": [
+        {
+          "identifier": "val_def",
+          "quantity": "必填",
+          "category": "定义",
+          "value_kind": "值类型定义",
+          "target": "def/core/value_type_def"
+        },
+        {
+          "identifier": "metric",
+          "quantity": "必填",
+          "category": "值或引用",
+          "value_kind": "动态值类型",
+          "target": "{val_def}",
+          "dynamic_source": "def/demo/plan_step@1#val_def",
+          "fill_mode": "运行时确定"
+        },
+        {
+          "identifier": "sub_def",
+          "quantity": "必填",
+          "category": "定义",
+          "value_kind": "复合类型定义",
+          "target": "def/core/composite_type_def"
+        },
+        {
+          "identifier": "sub",
+          "quantity": "可选",
+          "category": "复合",
+          "value_kind": "动态复合类型",
+          "target": "{sub_def}",
+          "dynamic_source": "def/demo/plan_step@1#sub_def"
+        }
+      ],
+      "checks": [
+        {
+          "at": "def/demo/plan_step@1#类型校验1",
+          "kind": "类型校验",
+          "scope": "本身",
+          "form": "表达式",
+          "judge": "系统",
+          "used_fields": [
+            "metric"
+          ],
+          "when": {
+            "trigger": "字段就绪后立即判定",
+            "after_field": "metric",
+            "condition": "用到的字段均已处理完毕且无待引导、受阻、暂缺"
+          }
+        }
+      ],
       "recursion_points": [
         {
-          "at": "def/goal/scenario_effect@1#scene",
-          "field": "scene",
+          "at": "def/demo/plan_step@1#sub",
+          "field": "sub",
           "kind": "动态复合类型",
           "compare_with": "路径上最近的动态复合类型实例"
         }
       ],
-      "dependencies": []
+      "dependencies": [
+        {
+          "kind": "动态类型",
+          "from_kind": "字段",
+          "from_field": "val_def",
+          "from_path": [
+            "val_def"
+          ],
+          "to_field": "metric",
+          "defined_at": "def/demo/plan_step@1#val_def"
+        },
+        {
+          "kind": "动态类型",
+          "from_kind": "字段",
+          "from_field": "sub_def",
+          "from_path": [
+            "sub_def"
+          ],
+          "to_field": "sub",
+          "defined_at": "def/demo/plan_step@1#sub_def"
+        },
+        {
+          "kind": "传参",
+          "from_kind": "参数",
+          "from_param": "scope_tag",
+          "from_path": [
+            "$scope_tag"
+          ],
+          "to_field": "sub",
+          "to_param": "tag"
+        }
+      ]
     }
   ]
 }
@@ -653,7 +768,7 @@ CREATE TABLE run_plan (
 
    - **⑤ 动态类型的槽位（`S16`、`D1`、`D2`）**：
      - 顶层 `static_types` 按 `identifier` 升序固化整棵依赖树的全部已定稿静态类型及锁定版本（供 `D1` 核对）。
-     - 扫描依赖树中全部定义字段（`value_type_def` → `"值类型定义"`，`composite_type_def` → `"复合类型定义"`）建立槽位 `defined_at = "<owner_type>#<def_field>"`（无字段使用时照常保留且 `usages: []`）；对每个 `type` 为 `"{seg_1...seg_m}"` 的字段，沿 `S16` 路径逐段解析至定义字段槽位——中间段 `seg_1 .. seg_{m-1}` 中只要至少有一段是带 `ref_target` 的引用字段（含链式引用或引用列表参数 `$p`），`via_reference` 为 `true`，否则为 `false`；同时静态预解析使用处每条 `arguments` 的 `value_type` 与 `value_quantity`（无传参时 `arguments: []`，供 `D2` 核对）。
+     - 扫描依赖树中全部定义字段（`value_type_def` → `"值类型定义"`，`composite_type_def` → `"复合类型定义"`）建立槽位 `defined_at = "<owner_type>#<def_field>"`（无字段使用时照常保留且 `usages: []`）；对每个 `type` 为 `"{seg_1...seg_m}"` 的字段，沿 `S16` 路径逐段解析至定义字段槽位——中间段 `seg_1 .. seg_{m-1}` 中只要至少有一段是带 `ref_target` 的引用字段（含链式引用或引用列表参数 `$p`），`via_reference` 为 `true`，否则为 `false`；同时静态预解析使用处每条 `arguments` 的 `value_type`（内置类型写不带版本的全名，可为 6 种内置值类型或 `def/core/field`、`def/core/list_spec`、`def/core/param`、`def/core/argument`、`def/core/check` 这 5 种内置定义部件复合类型——例如将 `{dyn_def.fields}` 传参给动态复合字段时记为 `"def/core/field"`，参数类型兼容留待运行时 `D2` 核对；静态复合类型写带版本的 `def/…@版本`）与 `value_quantity`（`"必填"` | `"可选"` | `"列表"`；无传参时 `arguments: []`，供 `D2` 核对）。
    - **⑥ 可能的递归点（`五、3`、`五、10`）**：
      - 在依赖树上构造**静态复合子实例包含有向图** $G_{\text{comp}}$：仅当 `U@v` 存在类型为静态复合类型 `W@z` 的字段时连边 `U@v → W@z`（`params` 参数类型、校验表达式类型字面量、`ref_target` 引用字段、内置值类型、定义类型、动态值类型均不进入 $G_{\text{comp}}$）。记 $\text{HasDynComp}(T)$ 表示 $T$ 含至少一个动态复合类型字段，$\text{CanReachDynComp}(T)$ 表示在 $G_{\text{comp}}$ 中从 $T$ 经 `0` 条或多条边可到达满足 $\text{HasDynComp}(W)$ 的类型 $W$。
      - 若 $\neg \text{CanReachDynComp}(\text{entry\_type})$，全树所有类型的 `recursion_points` 均为 `[]`（如 `portfolio@1`、`review@1`）；若 $\text{CanReachDynComp}(\text{entry\_type})$ 为真，则对树中每个类型 $A$ 按 `S4` 扫描其复合字段 `A#f`：若 `value_kind == "动态复合类型"`，记 `kind: "动态复合类型", compare_with: "路径上最近的动态复合类型实例"`（如 `outline@1#sections`；`event@1` 的 `#detail` 与 `#related` 共 2 处，且 `#witnesses -> person@1` 因 $\neg\text{CanReachDynComp}$ 排除）；若 `value_kind == "静态复合类型"`（目标 $B$）且 $\text{CanReachDynComp}(B)$ 为真，记 `kind: "静态类型重入", target_type: B, compare_with: "该静态类型上一次出现的实例"`（如 `goal@1#scenario_effects -> scenario_effect@1` 与 `scenario_effect@1#scene`，其余 4 处静态复合分支排除）。

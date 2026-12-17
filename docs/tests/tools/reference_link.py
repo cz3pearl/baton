@@ -26,6 +26,7 @@ import reference_model as M  # noqa: E402
 import reference_syntax as S  # noqa: E402
 
 CaseStateError = LIB.CaseStateError
+FormatError = CaseStateError
 
 DEFAULT_SAMPLES_DIR = os.path.normpath(os.path.join(HERE, "..", "..", "design", "types"))
 
@@ -33,6 +34,7 @@ EXEC_STATUSES = {"已创建", "已就绪", "执行中", "已结束"}
 EXEC_OUTCOMES = {"完成", "未完成", "已作废"}
 CORRUPTED_ALLOWED_CAPABILITIES = {"link.check", "link.prepare_execution"}
 SIX_VALUE_BUILTINS = C.VALUE_BUILTINS - {"def/core/type_ref"}
+ALLOWED_ARG_VALUE_BUILTINS = SIX_VALUE_BUILTINS | C.COMPONENTS
 
 MAX_IDENT_LEN = 32
 MAX_STAGE_LEN = 64
@@ -177,6 +179,11 @@ def validate_plan_snapshot(plan, strict_key_order=True):
         out_static.append(st_obj)
     if static_idents != sorted(static_idents) or len(static_idents) != len(set(static_idents)):
         raise CaseStateError("plan.static_types: 必须按 identifier 严格升序排列且不重复")
+    if not out_static:
+        raise CaseStateError("plan.static_types: 不能为空（至少包含 entry_type）")
+    static_type_set = {st["type"] for st in out_static}
+    if top["entry_type"] not in static_type_set:
+        raise CaseStateError(f"plan.entry_type: {top['entry_type']!r} 必须出现在 plan.static_types 中")
 
     # 2. dynamic_slots[*]
     out_slots = []
@@ -228,12 +235,16 @@ def validate_plan_snapshot(plan, strict_key_order=True):
             prev_usage_owner = u_owner_ident
 
             out_args = []
+            seen_u_params = set()
             for aidx, arg in enumerate(u_obj["arguments"]):
                 awhere = f"{uwhere}.arguments[{aidx}]"
                 a_obj = _check_plan_obj(
                     arg, USAGE_ARG_KEYS, set(USAGE_ARG_KEYS), set(USAGE_ARG_KEYS), awhere, strict_key_order
                 )
-                _require_ident(a_obj["param"], f"{awhere}.param")
+                aparam = _require_ident(a_obj["param"], f"{awhere}.param")
+                if aparam in seen_u_params:
+                    raise CaseStateError(f"{awhere}.param: 同一使用处参数 {aparam!r} 传参重复")
+                seen_u_params.add(aparam)
                 if not isinstance(a_obj["value"], str) or "error" in S.arg_value(a_obj["value"]):
                     raise CaseStateError(f"{awhere}.value: 传参值不合句法 {a_obj['value']!r}")
                 if not isinstance(a_obj["value_type"], str):
@@ -243,9 +254,16 @@ def validate_plan_snapshot(plan, strict_key_order=True):
                     raise CaseStateError(f"{awhere}.value_type: 类型名不合法 {a_obj['value_type']!r}")
                 vtk = vt["ok"]
                 if vtk["kind"] == "builtin":
-                    if vtk["name"] not in SIX_VALUE_BUILTINS:
-                        raise CaseStateError(f"{awhere}.value_type: 内置类型须为 6 种值类型之一")
-                elif vtk["kind"] != "static" or "version" not in vtk:
+                    if vtk["name"] not in ALLOWED_ARG_VALUE_BUILTINS:
+                        raise CaseStateError(
+                            f"{awhere}.value_type: 内置类型须为 6 种内置值类型或 5 种内置定义部件复合类型之一"
+                        )
+                elif vtk["kind"] == "static" and "version" in vtk:
+                    if a_obj["value_type"] not in static_type_set:
+                        raise CaseStateError(
+                            f"{awhere}.value_type: 静态复合类型 {a_obj['value_type']!r} 不在 plan.static_types 闭包中"
+                        )
+                else:
                     raise CaseStateError(f"{awhere}.value_type: 复合类型须写带版本静态类型名")
                 if a_obj["value_quantity"] not in M.QUANTITY:
                     raise CaseStateError(f"{awhere}.value_quantity: 数量不合法")
@@ -283,16 +301,15 @@ def validate_plan_snapshot(plan, strict_key_order=True):
 
         # params[*]
         out_params = []
-        seen_pids = set()
+        param_map = {}
         for pidx, pm in enumerate(tp_obj["params"]):
             pwhere = f"{where}.params[{pidx}]"
             pm_obj = _check_plan_obj(
                 pm, PARAM_PLAN_KEYS, set(PARAM_PLAN_KEYS), set(PARAM_PLAN_KEYS), pwhere, strict_key_order
             )
             pid = _require_ident(pm_obj["identifier"], f"{pwhere}.identifier")
-            if pid in seen_pids:
+            if pid in param_map:
                 raise CaseStateError(f"{pwhere}.identifier: 参数标识符重复 {pid!r}")
-            seen_pids.add(pid)
             if pm_obj["quantity"] not in M.QUANTITY:
                 raise CaseStateError(f"{pwhere}.quantity: 取值不合法")
             if not isinstance(pm_obj["type"], str):
@@ -300,17 +317,27 @@ def validate_plan_snapshot(plan, strict_key_order=True):
             pt = L.type_ref(pm_obj["type"])
             if "error" in pt or pt["ok"]["kind"] == "dynamic":
                 raise CaseStateError(f"{pwhere}.type: 参数类型不合法 {pm_obj['type']!r}")
-            if pt["ok"]["kind"] == "static" and "version" not in pt["ok"]:
-                raise CaseStateError(f"{pwhere}.type: 静态参数类型须带版本号")
+            if pt["ok"]["kind"] == "builtin":
+                if pt["ok"]["name"] not in SIX_VALUE_BUILTINS:
+                    raise CaseStateError(f"{pwhere}.type: 内置参数类型须为 6 种值类型之一 {pm_obj['type']!r}")
+            else:
+                if "version" not in pt["ok"]:
+                    raise CaseStateError(f"{pwhere}.type: 静态参数类型须带版本号")
+                if pm_obj["type"] not in static_type_set:
+                    raise CaseStateError(f"{pwhere}.type: 静态参数类型 {pm_obj['type']!r} 不在 plan.static_types 闭包中")
             if pm_obj["passing_mode"] not in ("按值", "按引用"):
                 raise CaseStateError(f"{pwhere}.passing_mode: 取值不合法 {pm_obj['passing_mode']!r}")
             if pm_obj["passing_mode"] == "按引用" and pm_obj["quantity"] != "列表":
                 raise CaseStateError(f"{pwhere}.passing_mode: 非列表参数不能按引用传递")
+            param_map[pid] = pm_obj
             out_params.append(pm_obj)
         tp_obj["params"] = out_params
+        param_names = set(param_map.keys())
 
         # field_order
         field_order = tp_obj["field_order"]
+        if not field_order:
+            raise CaseStateError(f"{where}.field_order: 至少须包含 1 个字段")
         seen_fo = set()
         for fidx, fid in enumerate(field_order):
             _require_ident(fid, f"{where}.field_order[{fidx}]")
@@ -344,6 +371,8 @@ def validate_plan_snapshot(plan, strict_key_order=True):
             elif cat == "定义":
                 if vk not in ("值类型定义", "复合类型定义"):
                     raise CaseStateError(f"{fwhere}.value_kind: 与 category='定义' 不匹配 ({vk!r})")
+                if fd_obj["quantity"] != "必填":
+                    raise CaseStateError(f"{fwhere}.quantity: 定义字段必须为 '必填'")
             elif cat == "复合":
                 if vk not in ("静态复合类型", "动态复合类型"):
                     raise CaseStateError(f"{fwhere}.value_kind: 与 category='复合' 不匹配 ({vk!r})")
@@ -373,10 +402,30 @@ def validate_plan_snapshot(plan, strict_key_order=True):
             if vk == "引用":
                 if not re.fullmatch(rf"\$?{L.IDENT}", tgt):
                     raise CaseStateError(f"{fwhere}.target: 引用目标不合法 {tgt!r}")
+                if tgt.startswith("$"):
+                    pref = param_map.get(tgt[1:])
+                    if pref is None or pref["quantity"] != "列表":
+                        raise CaseStateError(f"{fwhere}.target: 引用目标 {tgt!r} 必须是本类型已声明的列表参数")
+                else:
+                    if tgt not in fo_index or fo_index[tgt] >= fo_index[fid]:
+                        raise CaseStateError(f"{fwhere}.target: 引用目标 {tgt!r} 必须是排在本字段前面的本类型字段")
+                    prev_fd = next((x for x in out_fields if x["identifier"] == tgt), None)
+                    if prev_fd is None or prev_fd["quantity"] != "列表":
+                        raise CaseStateError(f"{fwhere}.target: 被引用字段 {tgt!r} 必须是列表字段")
             elif vk in ("动态值类型", "动态复合类型"):
                 rt = L.type_ref(tgt)
                 if "error" in rt or rt["ok"]["kind"] != "dynamic":
                     raise CaseStateError(f"{fwhere}.target: 动态类型路径不合法 {tgt!r}")
+                d_path = rt["ok"]["path"]
+                if d_path[0] not in fo_index or fo_index[d_path[0]] >= fo_index[fid]:
+                    raise CaseStateError(f"{fwhere}.target: 动态路径首段 {d_path[0]!r} 必须是排在本字段前面的字段")
+                ds_owner, ds_field = fd_obj["dynamic_source"].split("#", 1)
+                if ds_owner not in static_type_set:
+                    raise CaseStateError(f"{fwhere}.dynamic_source: 所属类型 {ds_owner!r} 不在 plan.static_types 闭包中")
+                if d_path[-1] != ds_field:
+                    raise CaseStateError(
+                        f"{fwhere}.target: 动态路径末段 {d_path[-1]!r} 与 dynamic_source 定义字段 {ds_field!r} 不一致"
+                    )
             elif vk == "内置值类型":
                 if tgt not in SIX_VALUE_BUILTINS:
                     raise CaseStateError(f"{fwhere}.target: 内置值类型不合法 {tgt!r}")
@@ -388,13 +437,20 @@ def validate_plan_snapshot(plan, strict_key_order=True):
                     raise CaseStateError(f"{fwhere}.target: 必须为 def/core/composite_type_def")
             elif vk == "静态复合类型":
                 _require_versioned_static_type(tgt, f"{fwhere}.target")
+                if tgt not in static_type_set:
+                    raise CaseStateError(f"{fwhere}.target: 静态复合类型 {tgt!r} 不在 plan.static_types 闭包中")
             out_fields.append(fd_obj)
+        if [f["identifier"] for f in out_fields] != field_order:
+            raise CaseStateError(f"{where}.fields: 必须与 field_order 按 S4 顺序完整对应，不得缺项或为空")
         tp_obj["fields"] = out_fields
+        field_map = {f["identifier"]: f for f in out_fields}
 
         # checks[*]
         out_checks = []
         seen_type_check = False
         last_check_field_pos = -1
+        field_check_seq = 0
+        type_check_seq = 0
         for cidx, ck in enumerate(tp_obj["checks"]):
             cwhere = f"{where}.checks[{cidx}]"
             c_req = {"at", "kind", "scope", "form", "judge", "when"}
@@ -412,17 +468,30 @@ def validate_plan_snapshot(plan, strict_key_order=True):
                 cf = _require_ident(ck_obj["field"], f"{cwhere}.field")
                 if cf not in fo_index:
                     raise CaseStateError(f"{cwhere}.field: {cf!r} 不在 field_order 中")
-                if fo_index[cf] < last_check_field_pos:
+                cur_cf_pos = fo_index[cf]
+                if cur_cf_pos < last_check_field_pos:
                     raise CaseStateError(f"{cwhere}: 字段校验未按 S4 字段顺序排列")
-                last_check_field_pos = fo_index[cf]
-                if not ck_obj["at"].startswith(f"{tp_obj['type']}#{cf}/字段校验"):
-                    raise CaseStateError(f"{cwhere}.at: 与所属类型及字段不匹配")
-                if ck_obj["scope"] not in M.SCOPE:
-                    raise CaseStateError(f"{cwhere}.scope: 取值不合法")
+                if cur_cf_pos > last_check_field_pos:
+                    last_check_field_pos = cur_cf_pos
+                    field_check_seq = 1
+                else:
+                    field_check_seq += 1
+                exp_at = f"{tp_obj['type']}#{cf}/字段校验{field_check_seq}"
+                if ck_obj["at"] != exp_at:
+                    raise CaseStateError(f"{cwhere}.at: 序号须从 1 连续递增，期望 {exp_at!r}，实际 {ck_obj['at']!r}")
+                cf_plan = field_map[cf]
+                if cf_plan["quantity"] == "列表":
+                    if ck_obj["scope"] not in ("每项", "整体"):
+                        raise CaseStateError(f"{cwhere}.scope: 列表字段校验的 scope 须为 '每项' 或 '整体'")
+                else:
+                    if ck_obj["scope"] != "本身":
+                        raise CaseStateError(f"{cwhere}.scope: 非列表字段校验的 scope 须为 '本身'")
             else:
                 seen_type_check = True
-                if not ck_obj["at"].startswith(f"{tp_obj['type']}#类型校验"):
-                    raise CaseStateError(f"{cwhere}.at: 与所属类型不匹配")
+                type_check_seq += 1
+                exp_at = f"{tp_obj['type']}#类型校验{type_check_seq}"
+                if ck_obj["at"] != exp_at:
+                    raise CaseStateError(f"{cwhere}.at: 序号须从 1 连续递增，期望 {exp_at!r}，实际 {ck_obj['at']!r}")
                 if ck_obj["scope"] != "本身":
                     raise CaseStateError(f"{cwhere}.scope: 类型校验的 scope 必须恒为 '本身'")
 
@@ -444,6 +513,8 @@ def validate_plan_snapshot(plan, strict_key_order=True):
                     _require_ident(ufid, f"{cwhere}.used_fields[{uidx}]")
                     if ufid not in fo_index or fo_index[ufid] <= prev_uf_pos:
                         raise CaseStateError(f"{cwhere}.used_fields: 须属于本类型字段并按 S4 严格升序去重")
+                    if kind == "字段校验" and fo_index[ufid] > fo_index[ck_obj["field"]]:
+                        raise CaseStateError(f"{cwhere}.used_fields: 字段校验不能引用排在本字段后面的字段")
                     prev_uf_pos = fo_index[ufid]
 
             w_obj = _check_plan_obj(
@@ -455,10 +526,55 @@ def validate_plan_snapshot(plan, strict_key_order=True):
 
             if kind == "字段校验":
                 exp_after = ck_obj["field"]
-            elif form == "表达式" and ck_obj["used_fields"]:
-                exp_after = ck_obj["used_fields"][-1]
+                cf_plan = field_map[ck_obj["field"]]
+                fcat = cf_plan["category"]
+                fq = cf_plan["quantity"]
+                cscope = ck_obj["scope"]
+                if form == "表达式":
+                    if fcat == "定义":
+                        exp_trig = "本字段生成定义数据后立即判定"
+                        exp_cond = "本字段及用到的字段均已处理完毕且无待引导、受阻、暂缺"
+                    elif fq == "列表" and cscope == "每项":
+                        exp_trig = "本字段每项处理完毕后立即判定"
+                        exp_cond = "当前项及用到的字段均已处理完毕且无待引导、受阻、暂缺"
+                    else:
+                        exp_trig = "本字段处理完毕后立即判定"
+                        exp_cond = "本字段及用到的字段均已处理完毕且无待引导、受阻、暂缺"
+                else:
+                    exp_cond = None
+                    if fcat == "值或引用":
+                        if cscope == "本身":
+                            exp_trig = "内容通过类型检查之后"
+                        elif cscope == "每项":
+                            exp_trig = "每项内容通过类型检查之后"
+                        else:
+                            exp_trig = "全部项通过类型检查之后"
+                    elif fcat == "复合":
+                        if fq != "列表":
+                            exp_trig = "定位出处之后、进入下层实例之前"
+                        elif cscope == "整体":
+                            exp_trig = "列项通过列全核验之后、进入下层实例之前"
+                        else:
+                            exp_trig = "列项通过列全核验之后、该项进入下层实例之前"
+                    else:
+                        exp_trig = "生成定义数据之后、静态语义检查之前"
             else:
-                exp_after = None
+                if form == "表达式":
+                    exp_cond = "用到的字段均已处理完毕且无待引导、受阻、暂缺"
+                    if ck_obj["used_fields"]:
+                        exp_after = ck_obj["used_fields"][-1]
+                        exp_trig = "字段就绪后立即判定"
+                    else:
+                        exp_after = None
+                        exp_trig = "实例开始时立即判定"
+                else:
+                    exp_after = None
+                    exp_cond = None
+                    exp_trig = "全部字段处理完后、还原检查之前"
+
+            if w_obj["trigger"] != exp_trig:
+                raise CaseStateError(f"{cwhere}.when.trigger: 期望 {exp_trig!r}，实际 {w_obj['trigger']!r}")
+
             if exp_after is None:
                 if "after_field" in w_obj:
                     raise CaseStateError(f"{cwhere}.when.after_field: 此分支不应写出 after_field")
@@ -469,8 +585,8 @@ def validate_plan_snapshot(plan, strict_key_order=True):
             if ("condition" in w_obj) != (form == "表达式"):
                 raise CaseStateError(f"{cwhere}.when.condition: 仅当 form=='表达式' 时写出")
             if form == "表达式":
-                if not isinstance(w_obj["condition"], str) or not w_obj["condition"]:
-                    raise CaseStateError(f"{cwhere}.when.condition: 必须是非空字符串")
+                if w_obj["condition"] != exp_cond:
+                    raise CaseStateError(f"{cwhere}.when.condition: 期望 {exp_cond!r}，实际 {w_obj['condition']!r}")
 
             ck_obj["when"] = w_obj
             out_checks.append(ck_obj)
@@ -496,11 +612,20 @@ def validate_plan_snapshot(plan, strict_key_order=True):
                 raise CaseStateError(f"{rwhere}.kind: 取值不合法 {rk!r}")
             if ("target_type" in rp_obj) != (rk == "静态类型重入"):
                 raise CaseStateError(f"{rwhere}.target_type: 仅当 kind=='静态类型重入' 时写出")
+            rf_plan = field_map[rf]
             if rk == "静态类型重入":
                 _require_versioned_static_type(rp_obj["target_type"], f"{rwhere}.target_type")
+                if rp_obj["target_type"] not in static_type_set:
+                    raise CaseStateError(f"{rwhere}.target_type: {rp_obj['target_type']!r} 不在 plan.static_types 闭包中")
+                if rf_plan["value_kind"] != "静态复合类型" or rf_plan["target"] != rp_obj["target_type"]:
+                    raise CaseStateError(
+                        f"{rwhere}: 静态类型重入须对应 value_kind=='静态复合类型' 且 target=={rp_obj['target_type']!r} 的字段"
+                    )
                 if rp_obj["compare_with"] != "该静态类型上一次出现的实例":
                     raise CaseStateError(f"{rwhere}.compare_with: 静态类型重入取值不对")
             else:
+                if rf_plan["value_kind"] != "动态复合类型":
+                    raise CaseStateError(f"{rwhere}: 动态复合类型递归点须对应 value_kind=='动态复合类型' 的字段")
                 if rp_obj["compare_with"] != "路径上最近的动态复合类型实例":
                     raise CaseStateError(f"{rwhere}.compare_with: 动态复合类型取值不对")
             out_rps.append(rp_obj)
@@ -510,6 +635,8 @@ def validate_plan_snapshot(plan, strict_key_order=True):
         out_deps = []
         last_dep_sort_key = (-1, -1)
         seen_arg_to_params = set()
+        dyn_dep_fields = []
+        ref_dep_fields = []
         for didx, dp in enumerate(tp_obj["dependencies"]):
             dwhere = f"{where}.dependencies[{didx}]"
             d_req = {"kind", "from_kind", "from_path", "to_field"}
@@ -540,6 +667,8 @@ def validate_plan_snapshot(plan, strict_key_order=True):
                     _require_ident(seg, f"{dwhere}.from_path[{sidx}]")
             else:
                 fpm = _require_ident(dp_obj["from_param"], f"{dwhere}.from_param")
+                if fpm not in param_names:
+                    raise CaseStateError(f"{dwhere}.from_param: 参数 {fpm!r} 未在本类型 params 中声明")
                 if fp[0] != f"${fpm}":
                     raise CaseStateError(f"{dwhere}.from_path[0]: 必须等于 '$'+from_param")
                 for sidx, seg in enumerate(fp[1:], 1):
@@ -570,12 +699,216 @@ def validate_plan_snapshot(plan, strict_key_order=True):
             if cur_sort_key < last_dep_sort_key or (dk != "传参" and cur_sort_key == last_dep_sort_key):
                 raise CaseStateError(f"{dwhere}: dependencies 排序违反 (to_field S4序, 动态类型->引用->传参)")
             last_dep_sort_key = cur_sort_key
+
+            tf_plan = field_map[tf]
+            if dk == "动态类型":
+                if tf_plan["value_kind"] not in ("动态值类型", "动态复合类型"):
+                    raise CaseStateError(f"{dwhere}: 动态类型依赖的目标字段 {tf!r} 必须是动态类型字段")
+                if dp_obj["defined_at"] != tf_plan["dynamic_source"]:
+                    raise CaseStateError(f"{dwhere}.defined_at: 与目标字段 {tf!r} 的 dynamic_source 不一致")
+                if "{" + ".".join(fp) + "}" != tf_plan["target"]:
+                    raise CaseStateError(f"{dwhere}.from_path: 与目标字段 {tf!r} 的 target 不一致")
+                dyn_dep_fields.append(tf)
+            elif dk == "引用":
+                if tf_plan["value_kind"] != "引用" or fp != [tf_plan["target"]]:
+                    raise CaseStateError(f"{dwhere}: 引用依赖必须对应引用字段且 from_path 等于其 target")
+                ref_dep_fields.append(tf)
+            else:
+                if tf_plan["value_kind"] not in ("静态复合类型", "动态复合类型"):
+                    raise CaseStateError(f"{dwhere}: 传参依赖的目标字段 {tf!r} 必须是复合类型字段")
             out_deps.append(dp_obj)
+
+        exp_dyn_dep_fields = [
+            f["identifier"] for f in out_fields if f["value_kind"] in ("动态值类型", "动态复合类型")
+        ]
+        if dyn_dep_fields != exp_dyn_dep_fields:
+            raise CaseStateError(f"{where}.dependencies: 动态类型字段与 '动态类型' 依赖边不完整对应")
+        exp_ref_dep_fields = [f["identifier"] for f in out_fields if f["value_kind"] == "引用"]
+        if ref_dep_fields != exp_ref_dep_fields:
+            raise CaseStateError(f"{where}.dependencies: 引用字段与 '引用' 依赖边不完整对应")
+
         tp_obj["dependencies"] = out_deps
         out_type_plans.append(tp_obj)
 
     if tp_idents != sorted(tp_idents) or len(tp_idents) != len(set(tp_idents)):
         raise CaseStateError("plan.type_plans: 必须按 identifier 严格升序排列且不重复")
+
+    # 4. 跨节结构自洽校验：type_plans <-> static_types、跨类型传参/递归点、dynamic_slots <-> type_plans
+    if len(out_type_plans) != len(out_static):
+        raise CaseStateError(
+            f"plan.type_plans: 元素个数 ({len(out_type_plans)}) 必须与 plan.static_types ({len(out_static)}) 相等"
+        )
+    for idx, (st_obj, tp_obj) in enumerate(zip(out_static, out_type_plans)):
+        st_head = (st_obj["type"], st_obj["identifier"], st_obj["version"], st_obj["name"])
+        tp_head = (tp_obj["type"], tp_obj["identifier"], tp_obj["version"], tp_obj["name"])
+        if tp_head != st_head:
+            raise CaseStateError(
+                f"plan.type_plans[{idx}]: 头部元数据 {tp_head!r} 与 plan.static_types[{idx}] {st_head!r} 不一致"
+            )
+
+    tp_by_type = {tp["type"]: tp for tp in out_type_plans}
+    comp_edges_check = {}
+    has_dyn_comp_check = {}
+    for tp_obj in out_type_plans:
+        f_map = {f["identifier"]: f for f in tp_obj["fields"]}
+        comp_edges_check[tp_obj["type"]] = [
+            f["target"] for f in tp_obj["fields"] if f["value_kind"] == "静态复合类型"
+        ]
+        has_dyn_comp_check[tp_obj["type"]] = any(
+            f["value_kind"] == "动态复合类型" for f in tp_obj["fields"]
+        )
+        for didx, dp_obj in enumerate(tp_obj["dependencies"]):
+            if dp_obj["kind"] == "传参":
+                tfd = f_map[dp_obj["to_field"]]
+                if tfd["value_kind"] == "静态复合类型":
+                    target_tp = tp_by_type[tfd["target"]]
+                    target_pnames = {p["identifier"] for p in target_tp["params"]}
+                    if dp_obj["to_param"] not in target_pnames:
+                        raise CaseStateError(
+                            f"plan.type_plans({tp_obj['type']}).dependencies[{didx}].to_param: "
+                            f"{dp_obj['to_param']!r} 不在目标类型 {tfd['target']} 的 params 中"
+                        )
+
+    def _can_reach_dyn_comp_check(start_type):
+        seen = set()
+        stack = [start_type]
+        while stack:
+            cur = stack.pop()
+            if cur in seen:
+                continue
+            seen.add(cur)
+            if has_dyn_comp_check.get(cur, False):
+                return True
+            for nxt in comp_edges_check.get(cur, ()):
+                if nxt not in seen:
+                    stack.append(nxt)
+        return False
+
+    entry_reaches_dyn_check = _can_reach_dyn_comp_check(top["entry_type"])
+    for tp_obj in out_type_plans:
+        expected_rps = []
+        if entry_reaches_dyn_check:
+            for f in tp_obj["fields"]:
+                if f["value_kind"] == "动态复合类型":
+                    expected_rps.append((f["identifier"], "动态复合类型", None))
+                elif f["value_kind"] == "静态复合类型" and _can_reach_dyn_comp_check(f["target"]):
+                    expected_rps.append((f["identifier"], "静态类型重入", f["target"]))
+        actual_rps = [
+            (rp["field"], rp["kind"], rp.get("target_type"))
+            for rp in tp_obj["recursion_points"]
+        ]
+        if actual_rps != expected_rps:
+            raise CaseStateError(
+                f"plan.type_plans({tp_obj['type']}).recursion_points: "
+                f"与闭包复合可达性不一致，实际 {actual_rps!r}，期望 {expected_rps!r}"
+            )
+
+    expected_defs = OrderedDict()
+    for tp_obj in out_type_plans:
+        for fidx, fd_obj in enumerate(tp_obj["fields"]):
+            if fd_obj["category"] == "定义":
+                def_at = f"{tp_obj['type']}#{fd_obj['identifier']}"
+                expected_defs[def_at] = {
+                    "order_key": (tp_obj["identifier"], fidx),
+                    "owner_type": tp_obj["type"],
+                    "field": fd_obj["identifier"],
+                    "definition_kind": fd_obj["value_kind"],
+                }
+
+    expected_usages_by_slot = OrderedDict((k, []) for k in expected_defs)
+    for tp_obj in out_type_plans:
+        dep_arg_by_field = {}
+        for dp_obj in tp_obj["dependencies"]:
+            if dp_obj["kind"] == "传参":
+                dep_arg_by_field.setdefault(dp_obj["to_field"], []).append(
+                    (dp_obj["to_param"], dp_obj["from_path"])
+                )
+        for fidx, fd_obj in enumerate(tp_obj["fields"]):
+            if "dynamic_source" in fd_obj:
+                dsrc = fd_obj["dynamic_source"]
+                if dsrc not in expected_defs:
+                    raise CaseStateError(
+                        f"plan.type_plans({tp_obj['type']}).fields({fd_obj['identifier']}).dynamic_source: "
+                        f"{dsrc!r} 未对应 type_plans 中的定义字段"
+                    )
+                exp_def = expected_defs[dsrc]
+                exp_vk = "动态值类型" if exp_def["definition_kind"] == "值类型定义" else "动态复合类型"
+                if fd_obj["value_kind"] != exp_vk:
+                    raise CaseStateError(
+                        f"plan.type_plans({tp_obj['type']}).fields({fd_obj['identifier']}).value_kind: "
+                        f"与槽位 {dsrc} 的 definition_kind={exp_def['definition_kind']!r} 不匹配"
+                    )
+                expected_usages_by_slot[dsrc].append({
+                    "used_at": f"{tp_obj['type']}#{fd_obj['identifier']}",
+                    "order_key": (tp_obj["identifier"], fidx),
+                    "owner_type": tp_obj["type"],
+                    "field": fd_obj["identifier"],
+                    "quantity": fd_obj["quantity"],
+                    "source_path": fd_obj["target"][1:-1].split("."),
+                    "dep_name_args": dep_arg_by_field.get(fd_obj["identifier"], []),
+                })
+
+    seen_slot_defs = set()
+    prev_slot_order_key = None
+    for sidx, sl_obj in enumerate(out_slots):
+        swhere = f"plan.dynamic_slots[{sidx}]"
+        def_at = sl_obj["defined_at"]
+        if def_at in seen_slot_defs:
+            raise CaseStateError(f"{swhere}.defined_at: 动态槽位重复 {def_at!r}")
+        seen_slot_defs.add(def_at)
+        if def_at not in expected_defs:
+            raise CaseStateError(f"{swhere}.defined_at: {def_at!r} 未对应 type_plans 中的定义字段")
+        exp_def = expected_defs[def_at]
+        if (sl_obj["owner_type"] != exp_def["owner_type"]
+                or sl_obj["field"] != exp_def["field"]
+                or sl_obj["definition_kind"] != exp_def["definition_kind"]):
+            raise CaseStateError(f"{swhere}: 槽位 owner_type/field/definition_kind 与所属 type_plan 定义字段不一致")
+        if prev_slot_order_key is not None and exp_def["order_key"] <= prev_slot_order_key:
+            raise CaseStateError(f"{swhere}: dynamic_slots 未按 (owner_identifier, S4 字段序) 严格升序排列")
+        prev_slot_order_key = exp_def["order_key"]
+
+    if [s["defined_at"] for s in out_slots] != list(expected_defs.keys()):
+        raise CaseStateError("plan.dynamic_slots: 槽位集合或顺序与 type_plans 中全部定义字段不一致")
+
+    for sidx, sl_obj in enumerate(out_slots):
+        swhere = f"plan.dynamic_slots[{sidx}]"
+        def_at = sl_obj["defined_at"]
+        exp_ulist = expected_usages_by_slot[def_at]
+        exp_umap = {eu["used_at"]: eu for eu in exp_ulist}
+        seen_used_at = set()
+        prev_usage_order_key = None
+        for uidx, u_obj in enumerate(sl_obj["usages"]):
+            uwhere = f"{swhere}.usages[{uidx}]"
+            uat = u_obj["used_at"]
+            if uat in seen_used_at:
+                raise CaseStateError(f"{uwhere}.used_at: 使用处重复 {uat!r}")
+            seen_used_at.add(uat)
+            if uat not in exp_umap:
+                raise CaseStateError(f"{uwhere}.used_at: {uat!r} 未对应引用槽位 {def_at!r} 的动态字段")
+            eu = exp_umap[uat]
+            if (u_obj["owner_type"] != eu["owner_type"]
+                    or u_obj["field"] != eu["field"]
+                    or u_obj["quantity"] != eu["quantity"]
+                    or u_obj["source_path"] != eu["source_path"]):
+                raise CaseStateError(f"{uwhere}: 使用处元数据与所属 type_plan 字段不一致")
+            if prev_usage_order_key is not None and eu["order_key"] <= prev_usage_order_key:
+                raise CaseStateError(f"{uwhere}: usages 未按 (owner_identifier, S4 字段序) 严格升序排列")
+            prev_usage_order_key = eu["order_key"]
+            if sl_obj["definition_kind"] == "值类型定义":
+                if u_obj["arguments"]:
+                    raise CaseStateError(f"{uwhere}.arguments: 动态值类型使用处不能带传参")
+            else:
+                usage_name_args = []
+                for a_obj in u_obj["arguments"]:
+                    av = S.arg_value(a_obj["value"])["ok"]
+                    if "name" in av:
+                        usage_name_args.append((a_obj["param"], av["name"]))
+                if usage_name_args != eu["dep_name_args"]:
+                    raise CaseStateError(
+                        f"{uwhere}.arguments: 名字传参与所属 type_plan 的传参 dependencies 不一致"
+                    )
+        if [u["used_at"] for u in sl_obj["usages"]] != [eu["used_at"] for eu in exp_ulist]:
+            raise CaseStateError(f"{swhere}.usages: 使用处集合或顺序与 type_plans 中引用该槽位的字段不一致")
 
     return OrderedDict([
         ("format", "baton-plan/1"),
@@ -788,9 +1121,14 @@ def _extract_used_fields_s4(expr_text, field_order):
 def _format_resolved_type(ra):
     kind, name, ver = ra
     if kind == "value":
+        assert name in SIX_VALUE_BUILTINS, f"意外的内置值类型传参解析结果：{ra}"
         return name
-    assert kind == "final", f"意外的传参值类型解析结果：{ra}"
-    return f"{name}@{ver}"
+    if kind == "builtin":
+        assert name in C.COMPONENTS, f"意外的内置复合传参解析结果：{ra}"
+        return name
+    if kind == "final":
+        return f"{name}@{ver}"
+    raise AssertionError(f"意外的传参值类型解析结果：{ra}")
 
 
 def build_execution_plan(runtime, entry_type_text, resolved_entries):

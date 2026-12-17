@@ -61,7 +61,8 @@
         "正例.动态复合类型多处使用及传参的类型与数量预解析（event@1供D2核对，含无传参使用处arguments为空数组）",
         "正例.跨层静态复合字段路径使用下层动态类型（review@1#recheck与effect@1#current）",
         "边界.定义后无任何字段用作类型的动态定义字段仍生成usages为空数组的槽位（metric@1#target、effect@1#expected）",
-        "边界.经过引用字段（引用本类型列表字段、链式引用、引用列表参数$p）到达下层定义字段的动态类型路径（via_reference为true）"
+        "边界.经过引用字段（引用本类型列表字段、链式引用、引用列表参数$p）到达下层定义字段的动态类型路径（via_reference为true）",
+        "边界.向动态复合类型字段传参composite_type_def内置复合定义部件子字段（如{dyn_def.fields}）预解析为不带版本内置部件类型供D2核对"
       ]
     },
     {
@@ -27146,6 +27147,208 @@
       },
       "expect": {
         "error": "PLAN_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-PLAN-052",
+      "capability": "link.prepare_execution",
+      "covers": [
+        "DYNAMIC_SLOTS/边界.向动态复合类型字段传参composite_type_def内置复合定义部件子字段（如{dyn_def.fields}）预解析为不带版本内置部件类型供D2核对"
+      ],
+      "title": "动态复合字段传参传入 composite_type_def 的 fields/params/type_checks 内置部件子字段，预解析为不带版本内置复合类型供 D2 核对",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/dyn_comp_part_arg",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "动态复合部件传参验证",
+              "sentence": "结构为{dyn_def}，实例为{u}。",
+              "fields": [
+                {
+                  "identifier": "dyn_def",
+                  "name": "动态复合结构",
+                  "quantity": "必填",
+                  "type": "def/core/composite_type_def",
+                  "description": "运行时定义的动态复合结构"
+                },
+                {
+                  "identifier": "u",
+                  "name": "动态实例",
+                  "quantity": "必填",
+                  "type": "{dyn_def}",
+                  "arguments": [
+                    {
+                      "param": "fields_arg",
+                      "value": "{dyn_def.fields}"
+                    },
+                    {
+                      "param": "params_arg",
+                      "value": "{dyn_def.params}"
+                    },
+                    {
+                      "param": "checks_arg",
+                      "value": "{dyn_def.type_checks}"
+                    }
+                  ],
+                  "description": "按动态复合结构提取的实例"
+                }
+              ]
+            }
+          ]
+        },
+        "stage": "part_arg_stage",
+        "entry_type": "def/a/dyn_comp_part_arg@1"
+      },
+      "expect": {
+        "ok": {
+          "linked": true,
+          "execution": {
+            "execution_id": "r01",
+            "root_instance_id": "r01",
+            "stage": "part_arg_stage",
+            "entry_type": "def/a/dyn_comp_part_arg@1",
+            "status": "已就绪"
+          },
+          "plan": {
+            "format": "baton-plan/1",
+            "entry_type": "def/a/dyn_comp_part_arg@1",
+            "static_types": [
+              {
+                "type": "def/a/dyn_comp_part_arg@1",
+                "identifier": "def/a/dyn_comp_part_arg",
+                "version": 1,
+                "name": "动态复合部件传参验证",
+                "deprecated": false
+              }
+            ],
+            "dynamic_slots": [
+              {
+                "defined_at": "def/a/dyn_comp_part_arg@1#dyn_def",
+                "owner_type": "def/a/dyn_comp_part_arg@1",
+                "field": "dyn_def",
+                "definition_kind": "复合类型定义",
+                "usages": [
+                  {
+                    "used_at": "def/a/dyn_comp_part_arg@1#u",
+                    "owner_type": "def/a/dyn_comp_part_arg@1",
+                    "field": "u",
+                    "quantity": "必填",
+                    "source_path": [
+                      "dyn_def"
+                    ],
+                    "via_reference": false,
+                    "arguments": [
+                      {
+                        "param": "fields_arg",
+                        "value": "{dyn_def.fields}",
+                        "value_type": "def/core/field",
+                        "value_quantity": "列表"
+                      },
+                      {
+                        "param": "params_arg",
+                        "value": "{dyn_def.params}",
+                        "value_type": "def/core/param",
+                        "value_quantity": "列表"
+                      },
+                      {
+                        "param": "checks_arg",
+                        "value": "{dyn_def.type_checks}",
+                        "value_type": "def/core/check",
+                        "value_quantity": "列表"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "type_plans": [
+              {
+                "type": "def/a/dyn_comp_part_arg@1",
+                "identifier": "def/a/dyn_comp_part_arg",
+                "version": 1,
+                "name": "动态复合部件传参验证",
+                "params": [],
+                "field_order": [
+                  "dyn_def",
+                  "u"
+                ],
+                "fields": [
+                  {
+                    "identifier": "dyn_def",
+                    "quantity": "必填",
+                    "category": "定义",
+                    "value_kind": "复合类型定义",
+                    "target": "def/core/composite_type_def"
+                  },
+                  {
+                    "identifier": "u",
+                    "quantity": "必填",
+                    "category": "复合",
+                    "value_kind": "动态复合类型",
+                    "target": "{dyn_def}",
+                    "dynamic_source": "def/a/dyn_comp_part_arg@1#dyn_def"
+                  }
+                ],
+                "checks": [],
+                "recursion_points": [
+                  {
+                    "at": "def/a/dyn_comp_part_arg@1#u",
+                    "field": "u",
+                    "kind": "动态复合类型",
+                    "compare_with": "路径上最近的动态复合类型实例"
+                  }
+                ],
+                "dependencies": [
+                  {
+                    "kind": "动态类型",
+                    "from_kind": "字段",
+                    "from_field": "dyn_def",
+                    "from_path": [
+                      "dyn_def"
+                    ],
+                    "to_field": "u",
+                    "defined_at": "def/a/dyn_comp_part_arg@1#dyn_def"
+                  },
+                  {
+                    "kind": "传参",
+                    "from_kind": "字段",
+                    "from_field": "dyn_def",
+                    "from_path": [
+                      "dyn_def",
+                      "fields"
+                    ],
+                    "to_field": "u",
+                    "to_param": "fields_arg"
+                  },
+                  {
+                    "kind": "传参",
+                    "from_kind": "字段",
+                    "from_field": "dyn_def",
+                    "from_path": [
+                      "dyn_def",
+                      "params"
+                    ],
+                    "to_field": "u",
+                    "to_param": "params_arg"
+                  },
+                  {
+                    "kind": "传参",
+                    "from_kind": "字段",
+                    "from_field": "dyn_def",
+                    "from_path": [
+                      "dyn_def",
+                      "type_checks"
+                    ],
+                    "to_field": "u",
+                    "to_param": "checks_arg"
+                  }
+                ]
+              }
+            ]
+          }
+        }
       }
     }
   ]
