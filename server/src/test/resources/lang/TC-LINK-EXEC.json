@@ -1,0 +1,2032 @@
+{
+  "format": "baton-cases/1",
+  "group": "TC-LINK-EXEC",
+  "title": "执行记录与全局标识",
+  "spec_version": "9.17",
+  "matrix": [
+    {
+      "row": "IDENT_GEN",
+      "title": "全局标识生成器与 G3 不复用",
+      "spec": "一、1“实例标识”；五、2；五、12 G3；R1；计划 3.1",
+      "cells": [
+        "正例.空库首次分配单个标识r01",
+        "正例.批量连续分配多个标识单调递增不重复",
+        "正例.已有预置历史标识与已执行标识时顺延不碰撞",
+        "保证.G3执行作废后继续分配标识绝不复用已作废标识",
+        "边界.count为上限100正常分配",
+        "错误.allocate_id结构非法（顶层非对象或count为null/空容器）",
+        "错误.allocate_id含未知键",
+        "错误.allocate_id的count非整数或布尔或越界（0、负数、101）"
+      ]
+    },
+    {
+      "row": "EXEC_RECORD",
+      "title": "单环节执行记录创建、读取与作废保留",
+      "spec": "一、1“环节标识”；一、3“实例位置”；五、2；五、16；V9；R1、R7；计划 3.1",
+      "cells": [
+        "正例.创建单环节执行（执行标识即根实例标识，初始状态已创建）",
+        "正例.同一入口版本连续创建多次执行获得不同全局标识",
+        "正例.入口版本为不再推荐（deprecated）或非最新旧版本均可创建执行",
+        "正例.按执行标识读取已创建执行与已结束各结局（完成、未完成、已作废）执行",
+        "正例.作废已创建执行（不带取代执行）并保留原记录（V9）",
+        "正例.作废执行并记录取代它的新执行标识superseded_by",
+        "边界.环节标识长度恰好等于列宽上限64正常创建",
+        "错误.create_execution结构非法、含未知键或缺必填键",
+        "错误.create_execution环节标识词法非法（IDENTIFIER_INVALID）",
+        "错误.create_execution入口类型词法非法或动态类型（TYPE_INVALID）",
+        "错误.create_execution入口类型为内置类型（TYPE_BUILTIN，V10）",
+        "错误.create_execution入口类型不带版本号（NOT_FINALIZED）",
+        "错误.create_execution入口版本不存在或仅有未定稿草稿（VERSION_NOT_FOUND）",
+        "错误.create_execution环节标识超过64字符列宽回滚且不消耗全局标识（STORAGE_CONFLICT）",
+        "错误.get_execution结构非法、含未知键或缺必填键",
+        "错误.get_execution执行标识词法非法（EXECUTION_ID_INVALID）",
+        "错误.get_execution执行标识不存在（EXECUTION_NOT_FOUND）",
+        "错误.void_execution结构非法、含未知键或缺必填键",
+        "错误.void_execution执行标识或superseded_by词法非法（EXECUTION_ID_INVALID）",
+        "错误.void_execution的superseded_by指向自身（FORMAT_VALUE_INVALID）",
+        "错误.void_execution目标执行或superseded_by不存在（EXECUTION_NOT_FOUND）",
+        "错误.void_execution重复作废已作废或已结束的执行（EXECUTION_ALREADY_ENDED）",
+        "顺序.外层格式错误先于环节标识与入口类型词法检查",
+        "顺序.环节标识词法错误先于入口类型检查，版本不存在先于列宽STORAGE_CONFLICT"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "TC-LINK-EXEC-001",
+      "capability": "link.allocate_id",
+      "covers": [
+        "IDENT_GEN/正例.空库首次分配单个标识r01"
+      ],
+      "title": "空库省略 count 默认分配首个全局标识 r01",
+      "input": {},
+      "expect": {
+        "ok": {
+          "ids": [
+            "r01"
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-002",
+      "capability": "link.allocate_id",
+      "covers": [
+        "IDENT_GEN/正例.空库首次分配单个标识r01"
+      ],
+      "title": "空库显式指定 count=1 分配首个全局标识 r01",
+      "input": {
+        "count": 1
+      },
+      "expect": {
+        "ok": {
+          "ids": [
+            "r01"
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-003",
+      "capability": "link.allocate_id",
+      "covers": [
+        "IDENT_GEN/正例.批量连续分配多个标识单调递增不重复"
+      ],
+      "title": "批量分配 12 个标识跨越 r09 到 r10 单调递增无重复",
+      "input": {
+        "count": 12
+      },
+      "expect": {
+        "ok": {
+          "ids": [
+            "r01",
+            "r02",
+            "r03",
+            "r04",
+            "r05",
+            "r06",
+            "r07",
+            "r08",
+            "r09",
+            "r10",
+            "r11",
+            "r12"
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-004",
+      "capability": "link.allocate_id",
+      "covers": [
+        "IDENT_GEN/正例.已有预置历史标识与已执行标识时顺延不碰撞"
+      ],
+      "title": "预置 allocated_ids 与 executions 已占用后续候选号时自动顺延跳过不碰撞",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "description": "最小测试条目",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01",
+            "r04"
+          ],
+          "executions": [
+            {
+              "execution_id": "r05",
+              "stage": "extract",
+              "entry_type": "def/a/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "count": 2
+      },
+      "expect": {
+        "ok": {
+          "ids": [
+            "r06",
+            "r07"
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-005",
+      "capability": "link.allocate_id",
+      "covers": [
+        "IDENT_GEN/正例.已有预置历史标识与已执行标识时顺延不碰撞"
+      ],
+      "title": "预置自定义合法实例标识 k7f2 与 r03 时按序号顺延跳过已占用的 r03",
+      "input": {
+        "state": {
+          "allocated_ids": [
+            "k7f2",
+            "r03"
+          ]
+        },
+        "count": 2
+      },
+      "expect": {
+        "ok": {
+          "ids": [
+            "r04",
+            "r05"
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-006",
+      "capability": "link.allocate_id",
+      "covers": [
+        "IDENT_GEN/保证.G3执行作废后继续分配标识绝不复用已作废标识"
+      ],
+      "title": "G3 已作废执行占用的标识永久留在账本中，继续分配绝不复用",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "description": "最小测试条目",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01",
+            "r02"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/a/item@1",
+              "status": "已结束",
+              "outcome": "已作废",
+              "superseded_by": "r02"
+            },
+            {
+              "execution_id": "r02",
+              "stage": "s1",
+              "entry_type": "def/a/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "count": 2
+      },
+      "expect": {
+        "ok": {
+          "ids": [
+            "r03",
+            "r04"
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-007",
+      "capability": "link.allocate_id",
+      "covers": [
+        "IDENT_GEN/边界.count为上限100正常分配"
+      ],
+      "title": "count 取单次分配上限 100 时正常分配 r01 至 r100",
+      "input": {
+        "count": 100
+      },
+      "expect": {
+        "ok": {
+          "ids": [
+            "r01",
+            "r02",
+            "r03",
+            "r04",
+            "r05",
+            "r06",
+            "r07",
+            "r08",
+            "r09",
+            "r10",
+            "r11",
+            "r12",
+            "r13",
+            "r14",
+            "r15",
+            "r16",
+            "r17",
+            "r18",
+            "r19",
+            "r20",
+            "r21",
+            "r22",
+            "r23",
+            "r24",
+            "r25",
+            "r26",
+            "r27",
+            "r28",
+            "r29",
+            "r30",
+            "r31",
+            "r32",
+            "r33",
+            "r34",
+            "r35",
+            "r36",
+            "r37",
+            "r38",
+            "r39",
+            "r40",
+            "r41",
+            "r42",
+            "r43",
+            "r44",
+            "r45",
+            "r46",
+            "r47",
+            "r48",
+            "r49",
+            "r50",
+            "r51",
+            "r52",
+            "r53",
+            "r54",
+            "r55",
+            "r56",
+            "r57",
+            "r58",
+            "r59",
+            "r60",
+            "r61",
+            "r62",
+            "r63",
+            "r64",
+            "r65",
+            "r66",
+            "r67",
+            "r68",
+            "r69",
+            "r70",
+            "r71",
+            "r72",
+            "r73",
+            "r74",
+            "r75",
+            "r76",
+            "r77",
+            "r78",
+            "r79",
+            "r80",
+            "r81",
+            "r82",
+            "r83",
+            "r84",
+            "r85",
+            "r86",
+            "r87",
+            "r88",
+            "r89",
+            "r90",
+            "r91",
+            "r92",
+            "r93",
+            "r94",
+            "r95",
+            "r96",
+            "r97",
+            "r98",
+            "r99",
+            "r100"
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-008",
+      "capability": "link.allocate_id",
+      "covers": [
+        "IDENT_GEN/错误.allocate_id结构非法（顶层非对象或count为null/空容器）"
+      ],
+      "title": "link.allocate_id 顶层输入为数组而非对象报 FORMAT_STRUCTURE_INVALID",
+      "input": [
+        "r01"
+      ],
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-009",
+      "capability": "link.allocate_id",
+      "covers": [
+        "IDENT_GEN/错误.allocate_id结构非法（顶层非对象或count为null/空容器）"
+      ],
+      "title": "link.allocate_id 的 count 为 null 报 FORMAT_STRUCTURE_INVALID",
+      "input": {
+        "count": null
+      },
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-010",
+      "capability": "link.allocate_id",
+      "covers": [
+        "IDENT_GEN/错误.allocate_id结构非法（顶层非对象或count为null/空容器）"
+      ],
+      "title": "link.allocate_id 的 count 为空对象报 FORMAT_STRUCTURE_INVALID",
+      "input": {
+        "count": {}
+      },
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-011",
+      "capability": "link.allocate_id",
+      "covers": [
+        "IDENT_GEN/错误.allocate_id含未知键"
+      ],
+      "title": "link.allocate_id 携带未声明键 prefix 报 FORMAT_KEY_UNKNOWN",
+      "input": {
+        "count": 1,
+        "prefix": "r"
+      },
+      "expect": {
+        "error": "FORMAT_KEY_UNKNOWN"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-012",
+      "capability": "link.allocate_id",
+      "covers": [
+        "IDENT_GEN/错误.allocate_id的count非整数或布尔或越界（0、负数、101）"
+      ],
+      "title": "link.allocate_id 的 count 为布尔值 true 被拒绝报 FORMAT_VALUE_INVALID",
+      "input": {
+        "count": true
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-013",
+      "capability": "link.allocate_id",
+      "covers": [
+        "IDENT_GEN/错误.allocate_id的count非整数或布尔或越界（0、负数、101）"
+      ],
+      "title": "link.allocate_id 的 count 为字符串报 FORMAT_VALUE_INVALID",
+      "input": {
+        "count": "3"
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-014",
+      "capability": "link.allocate_id",
+      "covers": [
+        "IDENT_GEN/错误.allocate_id的count非整数或布尔或越界（0、负数、101）"
+      ],
+      "title": "link.allocate_id 的 count 为 0 报 FORMAT_VALUE_INVALID",
+      "input": {
+        "count": 0
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-015",
+      "capability": "link.allocate_id",
+      "covers": [
+        "IDENT_GEN/错误.allocate_id的count非整数或布尔或越界（0、负数、101）"
+      ],
+      "title": "link.allocate_id 的 count 为负数 -1 报 FORMAT_VALUE_INVALID",
+      "input": {
+        "count": -1
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-016",
+      "capability": "link.allocate_id",
+      "covers": [
+        "IDENT_GEN/错误.allocate_id的count非整数或布尔或越界（0、负数、101）"
+      ],
+      "title": "link.allocate_id 的 count 超过上限为 101 报 FORMAT_VALUE_INVALID",
+      "input": {
+        "count": 101
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-017",
+      "capability": "link.create_execution",
+      "covers": [
+        "EXEC_RECORD/正例.创建单环节执行（执行标识即根实例标识，初始状态已创建）"
+      ],
+      "title": "为已定稿入口类型创建单环节执行，execution_id 直接用作 root_instance_id 且状态为已创建",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "description": "最小测试条目",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ]
+        },
+        "stage": "extract_item",
+        "entry_type": "def/a/item@1"
+      },
+      "expect": {
+        "ok": {
+          "execution": {
+            "execution_id": "r01",
+            "root_instance_id": "r01",
+            "stage": "extract_item",
+            "entry_type": "def/a/item@1",
+            "status": "已创建"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-018",
+      "capability": "link.create_execution",
+      "covers": [
+        "EXEC_RECORD/正例.同一入口版本连续创建多次执行获得不同全局标识"
+      ],
+      "title": "同一环节与同一入口定稿版本再次创建执行获得新全局标识 r02",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "description": "最小测试条目",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "extract_item",
+              "entry_type": "def/a/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "stage": "extract_item",
+        "entry_type": "def/a/item@1"
+      },
+      "expect": {
+        "ok": {
+          "execution": {
+            "execution_id": "r02",
+            "root_instance_id": "r02",
+            "stage": "extract_item",
+            "entry_type": "def/a/item@1",
+            "status": "已创建"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-019",
+      "capability": "link.create_execution",
+      "covers": [
+        "EXEC_RECORD/正例.入口版本为不再推荐（deprecated）或非最新旧版本均可创建执行"
+      ],
+      "title": "入口版本已标为不再推荐（deprecated）且存在更新版本 @2 时仍可按 @1 创建执行",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "deprecated": true,
+              "name": "条目",
+              "description": "最小测试条目",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/item",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "description": "最小测试条目第二版",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题新口径"
+                }
+              ]
+            }
+          ]
+        },
+        "stage": "legacy_run",
+        "entry_type": "def/a/item@1"
+      },
+      "expect": {
+        "ok": {
+          "execution": {
+            "execution_id": "r01",
+            "root_instance_id": "r01",
+            "stage": "legacy_run",
+            "entry_type": "def/a/item@1",
+            "status": "已创建"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-020",
+      "capability": "link.get_execution",
+      "covers": [
+        "EXEC_RECORD/正例.按执行标识读取已创建执行与已结束各结局（完成、未完成、已作废）执行"
+      ],
+      "title": "按执行标识读取处于已创建状态的执行记录（不含 outcome 与 superseded_by）",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "description": "最小测试条目",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/a/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r01"
+      },
+      "expect": {
+        "ok": {
+          "execution": {
+            "execution_id": "r01",
+            "root_instance_id": "r01",
+            "stage": "s1",
+            "entry_type": "def/a/item@1",
+            "status": "已创建"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-021",
+      "capability": "link.get_execution",
+      "covers": [
+        "EXEC_RECORD/正例.按执行标识读取已创建执行与已结束各结局（完成、未完成、已作废）执行"
+      ],
+      "title": "按执行标识读取处于已就绪与执行中状态的执行摘要",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "description": "最小测试条目",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/a/item@1",
+              "status": "已就绪",
+              "plan": {
+                "format": "baton-plan/1",
+                "entry_type": "def/a/item@1",
+                "static_types": [
+                  {
+                    "type": "def/a/item@1",
+                    "identifier": "def/a/item",
+                    "version": 1,
+                    "name": "条目",
+                    "deprecated": false
+                  }
+                ],
+                "dynamic_slots": [],
+                "type_plans": [
+                  {
+                    "type": "def/a/item@1",
+                    "identifier": "def/a/item",
+                    "version": 1,
+                    "name": "条目",
+                    "params": [],
+                    "field_order": [
+                      "title"
+                    ],
+                    "fields": [
+                      {
+                        "identifier": "title",
+                        "quantity": "必填",
+                        "category": "值或引用",
+                        "value_kind": "内置值类型",
+                        "target": "def/core/text",
+                        "fill_mode": "抽取"
+                      }
+                    ],
+                    "checks": [],
+                    "recursion_points": [],
+                    "dependencies": []
+                  }
+                ]
+              }
+            },
+            {
+              "execution_id": "r02",
+              "stage": "s2",
+              "entry_type": "def/a/item@1",
+              "status": "执行中",
+              "plan": {
+                "format": "baton-plan/1",
+                "entry_type": "def/a/item@1",
+                "static_types": [
+                  {
+                    "type": "def/a/item@1",
+                    "identifier": "def/a/item",
+                    "version": 1,
+                    "name": "条目",
+                    "deprecated": false
+                  }
+                ],
+                "dynamic_slots": [],
+                "type_plans": [
+                  {
+                    "type": "def/a/item@1",
+                    "identifier": "def/a/item",
+                    "version": 1,
+                    "name": "条目",
+                    "params": [],
+                    "field_order": [
+                      "title"
+                    ],
+                    "fields": [
+                      {
+                        "identifier": "title",
+                        "quantity": "必填",
+                        "category": "值或引用",
+                        "value_kind": "内置值类型",
+                        "target": "def/core/text",
+                        "fill_mode": "抽取"
+                      }
+                    ],
+                    "checks": [],
+                    "recursion_points": [],
+                    "dependencies": []
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "execution_id": "r02"
+      },
+      "expect": {
+        "ok": {
+          "execution": {
+            "execution_id": "r02",
+            "root_instance_id": "r02",
+            "stage": "s2",
+            "entry_type": "def/a/item@1",
+            "status": "执行中"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-022",
+      "capability": "link.get_execution",
+      "covers": [
+        "EXEC_RECORD/正例.按执行标识读取已创建执行与已结束各结局（完成、未完成、已作废）执行"
+      ],
+      "title": "按执行标识读取已结束且结局为完成的执行记录",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "description": "最小测试条目",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/a/item@1",
+              "status": "已结束",
+              "outcome": "完成"
+            }
+          ]
+        },
+        "execution_id": "r01"
+      },
+      "expect": {
+        "ok": {
+          "execution": {
+            "execution_id": "r01",
+            "root_instance_id": "r01",
+            "stage": "s1",
+            "entry_type": "def/a/item@1",
+            "status": "已结束",
+            "outcome": "完成"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-023",
+      "capability": "link.get_execution",
+      "covers": [
+        "EXEC_RECORD/正例.按执行标识读取已创建执行与已结束各结局（完成、未完成、已作废）执行"
+      ],
+      "title": "按执行标识读取已结束且结局为未完成的执行记录",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "description": "最小测试条目",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/a/item@1",
+              "status": "已结束",
+              "outcome": "未完成"
+            }
+          ]
+        },
+        "execution_id": "r01"
+      },
+      "expect": {
+        "ok": {
+          "execution": {
+            "execution_id": "r01",
+            "root_instance_id": "r01",
+            "stage": "s1",
+            "entry_type": "def/a/item@1",
+            "status": "已结束",
+            "outcome": "未完成"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-024",
+      "capability": "link.get_execution",
+      "covers": [
+        "EXEC_RECORD/正例.按执行标识读取已创建执行与已结束各结局（完成、未完成、已作废）执行"
+      ],
+      "title": "按执行标识读取已结束且结局为已作废（带 superseded_by）的执行记录",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "description": "最小测试条目",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/a/item@1",
+              "status": "已结束",
+              "outcome": "已作废",
+              "superseded_by": "r02"
+            },
+            {
+              "execution_id": "r02",
+              "stage": "s1",
+              "entry_type": "def/a/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r01"
+      },
+      "expect": {
+        "ok": {
+          "execution": {
+            "execution_id": "r01",
+            "root_instance_id": "r01",
+            "stage": "s1",
+            "entry_type": "def/a/item@1",
+            "status": "已结束",
+            "outcome": "已作废",
+            "superseded_by": "r02"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-025",
+      "capability": "link.void_execution",
+      "covers": [
+        "EXEC_RECORD/正例.作废已创建执行（不带取代执行）并保留原记录（V9）"
+      ],
+      "title": "作废已创建态执行（不传 superseded_by），状态转为已结束/已作废并原位保留记录（V9）",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "description": "最小测试条目",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/a/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r01"
+      },
+      "expect": {
+        "ok": {
+          "execution": {
+            "execution_id": "r01",
+            "root_instance_id": "r01",
+            "stage": "s1",
+            "entry_type": "def/a/item@1",
+            "status": "已结束",
+            "outcome": "已作废"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-026",
+      "capability": "link.void_execution",
+      "covers": [
+        "EXEC_RECORD/正例.作废执行并记录取代它的新执行标识superseded_by"
+      ],
+      "title": "作废已就绪态执行并记录取代它的新执行标识 superseded_by，同时保留原计划快照（V9）",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "description": "最小测试条目",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/a/item@1",
+              "status": "已就绪",
+              "plan": {
+                "format": "baton-plan/1",
+                "entry_type": "def/a/item@1",
+                "static_types": [
+                  {
+                    "type": "def/a/item@1",
+                    "identifier": "def/a/item",
+                    "version": 1,
+                    "name": "条目",
+                    "deprecated": false
+                  }
+                ],
+                "dynamic_slots": [],
+                "type_plans": [
+                  {
+                    "type": "def/a/item@1",
+                    "identifier": "def/a/item",
+                    "version": 1,
+                    "name": "条目",
+                    "params": [],
+                    "field_order": [
+                      "title"
+                    ],
+                    "fields": [
+                      {
+                        "identifier": "title",
+                        "quantity": "必填",
+                        "category": "值或引用",
+                        "value_kind": "内置值类型",
+                        "target": "def/core/text",
+                        "fill_mode": "抽取"
+                      }
+                    ],
+                    "checks": [],
+                    "recursion_points": [],
+                    "dependencies": []
+                  }
+                ]
+              }
+            },
+            {
+              "execution_id": "r02",
+              "stage": "s1",
+              "entry_type": "def/a/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "superseded_by": "r02"
+      },
+      "expect": {
+        "ok": {
+          "execution": {
+            "execution_id": "r01",
+            "root_instance_id": "r01",
+            "stage": "s1",
+            "entry_type": "def/a/item@1",
+            "status": "已结束",
+            "outcome": "已作废",
+            "superseded_by": "r02"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-027",
+      "capability": "link.create_execution",
+      "covers": [
+        "EXEC_RECORD/边界.环节标识长度恰好等于列宽上限64正常创建"
+      ],
+      "title": "环节标识长度恰好为列宽上限 64 字符时正常创建执行",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "description": "最小测试条目",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ]
+        },
+        "stage": "s_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "entry_type": "def/a/item@1"
+      },
+      "expect": {
+        "ok": {
+          "execution": {
+            "execution_id": "r01",
+            "root_instance_id": "r01",
+            "stage": "s_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "entry_type": "def/a/item@1",
+            "status": "已创建"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-028",
+      "capability": "link.create_execution",
+      "covers": [
+        "EXEC_RECORD/错误.create_execution结构非法、含未知键或缺必填键"
+      ],
+      "title": "link.create_execution 顶层输入为空对象报 FORMAT_STRUCTURE_INVALID",
+      "input": {},
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-029",
+      "capability": "link.create_execution",
+      "covers": [
+        "EXEC_RECORD/错误.create_execution结构非法、含未知键或缺必填键"
+      ],
+      "title": "link.create_execution 顶层输入为字符串报 FORMAT_STRUCTURE_INVALID",
+      "input": "def/a/item@1",
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-030",
+      "capability": "link.create_execution",
+      "covers": [
+        "EXEC_RECORD/错误.create_execution结构非法、含未知键或缺必填键"
+      ],
+      "title": "link.create_execution 字段值为 null 报 FORMAT_STRUCTURE_INVALID",
+      "input": {
+        "stage": null,
+        "entry_type": "def/a/item@1"
+      },
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-031",
+      "capability": "link.create_execution",
+      "covers": [
+        "EXEC_RECORD/错误.create_execution结构非法、含未知键或缺必填键"
+      ],
+      "title": "link.create_execution 携带未知键 upstream 报 FORMAT_KEY_UNKNOWN",
+      "input": {
+        "stage": "s1",
+        "entry_type": "def/a/item@1",
+        "upstream": "r01"
+      },
+      "expect": {
+        "error": "FORMAT_KEY_UNKNOWN"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-032",
+      "capability": "link.create_execution",
+      "covers": [
+        "EXEC_RECORD/错误.create_execution结构非法、含未知键或缺必填键"
+      ],
+      "title": "link.create_execution 缺少 entry_type 报 FORMAT_KEY_MISSING",
+      "input": {
+        "stage": "s1"
+      },
+      "expect": {
+        "error": "FORMAT_KEY_MISSING"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-033",
+      "capability": "link.create_execution",
+      "covers": [
+        "EXEC_RECORD/错误.create_execution结构非法、含未知键或缺必填键"
+      ],
+      "title": "link.create_execution 给出合法 state 但未写业务键报 FORMAT_KEY_MISSING",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "description": "最小测试条目",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "FORMAT_KEY_MISSING"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-034",
+      "capability": "link.create_execution",
+      "covers": [
+        "EXEC_RECORD/错误.create_execution环节标识词法非法（IDENTIFIER_INVALID）"
+      ],
+      "title": "link.create_execution 的 stage 以数字开头报 IDENTIFIER_INVALID",
+      "input": {
+        "stage": "1stage",
+        "entry_type": "def/a/item@1"
+      },
+      "expect": {
+        "error": "IDENTIFIER_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-035",
+      "capability": "link.create_execution",
+      "covers": [
+        "EXEC_RECORD/错误.create_execution环节标识词法非法（IDENTIFIER_INVALID）"
+      ],
+      "title": "link.create_execution 的 stage 含连字符或大写字母报 IDENTIFIER_INVALID",
+      "input": {
+        "stage": "Stage-A",
+        "entry_type": "def/a/item@1"
+      },
+      "expect": {
+        "error": "IDENTIFIER_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-036",
+      "capability": "link.create_execution",
+      "covers": [
+        "EXEC_RECORD/错误.create_execution环节标识词法非法（IDENTIFIER_INVALID）"
+      ],
+      "title": "link.create_execution 的 stage 为整数非字符串报 IDENTIFIER_INVALID",
+      "input": {
+        "stage": 10,
+        "entry_type": "def/a/item@1"
+      },
+      "expect": {
+        "error": "IDENTIFIER_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-037",
+      "capability": "link.create_execution",
+      "covers": [
+        "EXEC_RECORD/错误.create_execution入口类型词法非法或动态类型（TYPE_INVALID）"
+      ],
+      "title": "link.create_execution 的 entry_type 缺少 def/ 根报 TYPE_INVALID",
+      "input": {
+        "stage": "s1",
+        "entry_type": "item@1"
+      },
+      "expect": {
+        "error": "TYPE_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-038",
+      "capability": "link.create_execution",
+      "covers": [
+        "EXEC_RECORD/错误.create_execution入口类型词法非法或动态类型（TYPE_INVALID）"
+      ],
+      "title": "link.create_execution 的 entry_type 版本号为 0 报 TYPE_INVALID",
+      "input": {
+        "stage": "s1",
+        "entry_type": "def/a/item@0"
+      },
+      "expect": {
+        "error": "TYPE_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-039",
+      "capability": "link.create_execution",
+      "covers": [
+        "EXEC_RECORD/错误.create_execution入口类型词法非法或动态类型（TYPE_INVALID）"
+      ],
+      "title": "link.create_execution 的 entry_type 为动态类型路径 {scene} 报 TYPE_INVALID",
+      "input": {
+        "stage": "s1",
+        "entry_type": "{scene}"
+      },
+      "expect": {
+        "error": "TYPE_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-040",
+      "capability": "link.create_execution",
+      "covers": [
+        "EXEC_RECORD/错误.create_execution入口类型词法非法或动态类型（TYPE_INVALID）"
+      ],
+      "title": "link.create_execution 的 entry_type 为非字符串标量报 TYPE_INVALID",
+      "input": {
+        "stage": "s1",
+        "entry_type": 99
+      },
+      "expect": {
+        "error": "TYPE_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-041",
+      "capability": "link.create_execution",
+      "covers": [
+        "EXEC_RECORD/错误.create_execution入口类型为内置类型（TYPE_BUILTIN，V10）"
+      ],
+      "title": "link.create_execution 的 entry_type 为内置类型 def/core/text 被拒绝报 TYPE_BUILTIN（V10）",
+      "input": {
+        "stage": "s1",
+        "entry_type": "def/core/text"
+      },
+      "expect": {
+        "error": "TYPE_BUILTIN"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-042",
+      "capability": "link.create_execution",
+      "covers": [
+        "EXEC_RECORD/错误.create_execution入口类型不带版本号（NOT_FINALIZED）"
+      ],
+      "title": "link.create_execution 的 entry_type 为不带版本号的静态类型名报 NOT_FINALIZED",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "description": "最小测试条目",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ]
+        },
+        "stage": "s1",
+        "entry_type": "def/a/item"
+      },
+      "expect": {
+        "error": "NOT_FINALIZED"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-043",
+      "capability": "link.create_execution",
+      "covers": [
+        "EXEC_RECORD/错误.create_execution入口版本不存在或仅有未定稿草稿（VERSION_NOT_FOUND）"
+      ],
+      "title": "link.create_execution 请求库中不存在的类型版本报 VERSION_NOT_FOUND",
+      "input": {
+        "stage": "s1",
+        "entry_type": "def/a/missing@1"
+      },
+      "expect": {
+        "error": "VERSION_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-044",
+      "capability": "link.create_execution",
+      "covers": [
+        "EXEC_RECORD/错误.create_execution入口版本不存在或仅有未定稿草稿（VERSION_NOT_FOUND）"
+      ],
+      "title": "link.create_execution 目标类型仅有进行中草稿尚未定稿时报 VERSION_NOT_FOUND",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "草稿设计",
+              "status": "进行中",
+              "types": [
+                {
+                  "identifier": "def/a/draft_only",
+                  "name": "仅草稿",
+                  "sentence": "{title}",
+                  "fields": [
+                    {
+                      "identifier": "title",
+                      "name": "标题",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "标题"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "stage": "s1",
+        "entry_type": "def/a/draft_only@1"
+      },
+      "expect": {
+        "error": "VERSION_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-045",
+      "capability": "link.create_execution",
+      "covers": [
+        "EXEC_RECORD/错误.create_execution入口版本不存在或仅有未定稿草稿（VERSION_NOT_FOUND）"
+      ],
+      "title": "link.create_execution 目标类型仅有 @1 而请求 @2 时报 VERSION_NOT_FOUND",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "description": "最小测试条目",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ]
+        },
+        "stage": "s1",
+        "entry_type": "def/a/item@2"
+      },
+      "expect": {
+        "error": "VERSION_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-046",
+      "capability": "link.create_execution",
+      "covers": [
+        "EXEC_RECORD/错误.create_execution环节标识超过64字符列宽回滚且不消耗全局标识（STORAGE_CONFLICT）"
+      ],
+      "title": "link.create_execution 的 stage 长度 65 超过列宽上限报 STORAGE_CONFLICT，整单回滚不消耗全局标识",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "description": "最小测试条目",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ]
+        },
+        "stage": "s_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "entry_type": "def/a/item@1"
+      },
+      "expect": {
+        "error": "STORAGE_CONFLICT"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-047",
+      "capability": "link.get_execution",
+      "covers": [
+        "EXEC_RECORD/错误.get_execution结构非法、含未知键或缺必填键"
+      ],
+      "title": "link.get_execution 顶层为空对象报 FORMAT_STRUCTURE_INVALID",
+      "input": {},
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-048",
+      "capability": "link.get_execution",
+      "covers": [
+        "EXEC_RECORD/错误.get_execution结构非法、含未知键或缺必填键"
+      ],
+      "title": "link.get_execution 的 execution_id 为 null 报 FORMAT_STRUCTURE_INVALID",
+      "input": {
+        "execution_id": null
+      },
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-049",
+      "capability": "link.get_execution",
+      "covers": [
+        "EXEC_RECORD/错误.get_execution结构非法、含未知键或缺必填键"
+      ],
+      "title": "link.get_execution 含未知键 include_plan 报 FORMAT_KEY_UNKNOWN",
+      "input": {
+        "execution_id": "r01",
+        "include_plan": true
+      },
+      "expect": {
+        "error": "FORMAT_KEY_UNKNOWN"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-050",
+      "capability": "link.get_execution",
+      "covers": [
+        "EXEC_RECORD/错误.get_execution结构非法、含未知键或缺必填键"
+      ],
+      "title": "link.get_execution 给出合法 state 但缺少 execution_id 报 FORMAT_KEY_MISSING",
+      "input": {
+        "state": {}
+      },
+      "expect": {
+        "error": "FORMAT_KEY_MISSING"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-051",
+      "capability": "link.get_execution",
+      "covers": [
+        "EXEC_RECORD/错误.get_execution执行标识词法非法（EXECUTION_ID_INVALID）"
+      ],
+      "title": "link.get_execution 的 execution_id 含下划线不合实例标识词法报 EXECUTION_ID_INVALID",
+      "input": {
+        "execution_id": "r_01"
+      },
+      "expect": {
+        "error": "EXECUTION_ID_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-052",
+      "capability": "link.get_execution",
+      "covers": [
+        "EXEC_RECORD/错误.get_execution执行标识词法非法（EXECUTION_ID_INVALID）"
+      ],
+      "title": "link.get_execution 的 execution_id 以数字开头或非字符串报 EXECUTION_ID_INVALID",
+      "input": {
+        "execution_id": "01r"
+      },
+      "expect": {
+        "error": "EXECUTION_ID_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-053",
+      "capability": "link.get_execution",
+      "covers": [
+        "EXEC_RECORD/错误.get_execution执行标识不存在（EXECUTION_NOT_FOUND）"
+      ],
+      "title": "link.get_execution 查询不存在的执行标识（含仅分配未建执行的标识）报 EXECUTION_NOT_FOUND",
+      "input": {
+        "state": {
+          "allocated_ids": [
+            "r01"
+          ]
+        },
+        "execution_id": "r01"
+      },
+      "expect": {
+        "error": "EXECUTION_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-054",
+      "capability": "link.void_execution",
+      "covers": [
+        "EXEC_RECORD/错误.void_execution结构非法、含未知键或缺必填键"
+      ],
+      "title": "link.void_execution 顶层为空对象报 FORMAT_STRUCTURE_INVALID",
+      "input": {},
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-055",
+      "capability": "link.void_execution",
+      "covers": [
+        "EXEC_RECORD/错误.void_execution结构非法、含未知键或缺必填键"
+      ],
+      "title": "link.void_execution 的 superseded_by 为 null 报 FORMAT_STRUCTURE_INVALID",
+      "input": {
+        "execution_id": "r01",
+        "superseded_by": null
+      },
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-056",
+      "capability": "link.void_execution",
+      "covers": [
+        "EXEC_RECORD/错误.void_execution结构非法、含未知键或缺必填键"
+      ],
+      "title": "link.void_execution 含未知键 reason 报 FORMAT_KEY_UNKNOWN",
+      "input": {
+        "execution_id": "r01",
+        "reason": "upstream_rerun"
+      },
+      "expect": {
+        "error": "FORMAT_KEY_UNKNOWN"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-057",
+      "capability": "link.void_execution",
+      "covers": [
+        "EXEC_RECORD/错误.void_execution结构非法、含未知键或缺必填键"
+      ],
+      "title": "link.void_execution 仅传可选键 superseded_by 而缺少必填键 execution_id 报 FORMAT_KEY_MISSING",
+      "input": {
+        "superseded_by": "r02"
+      },
+      "expect": {
+        "error": "FORMAT_KEY_MISSING"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-058",
+      "capability": "link.void_execution",
+      "covers": [
+        "EXEC_RECORD/错误.void_execution执行标识或superseded_by词法非法（EXECUTION_ID_INVALID）"
+      ],
+      "title": "link.void_execution 的 execution_id 词法非法报 EXECUTION_ID_INVALID",
+      "input": {
+        "execution_id": "R01"
+      },
+      "expect": {
+        "error": "EXECUTION_ID_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-059",
+      "capability": "link.void_execution",
+      "covers": [
+        "EXEC_RECORD/错误.void_execution执行标识或superseded_by词法非法（EXECUTION_ID_INVALID）"
+      ],
+      "title": "link.void_execution 的 superseded_by 含下划线词法非法报 EXECUTION_ID_INVALID",
+      "input": {
+        "execution_id": "r01",
+        "superseded_by": "r_02"
+      },
+      "expect": {
+        "error": "EXECUTION_ID_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-060",
+      "capability": "link.void_execution",
+      "covers": [
+        "EXEC_RECORD/错误.void_execution的superseded_by指向自身（FORMAT_VALUE_INVALID）"
+      ],
+      "title": "link.void_execution 的 superseded_by 与 execution_id 相同自指取代报 FORMAT_VALUE_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "description": "最小测试条目",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/a/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "superseded_by": "r01"
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-061",
+      "capability": "link.void_execution",
+      "covers": [
+        "EXEC_RECORD/错误.void_execution目标执行或superseded_by不存在（EXECUTION_NOT_FOUND）"
+      ],
+      "title": "link.void_execution 目标 execution_id 不存在报 EXECUTION_NOT_FOUND",
+      "input": {
+        "execution_id": "r99"
+      },
+      "expect": {
+        "error": "EXECUTION_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-062",
+      "capability": "link.void_execution",
+      "covers": [
+        "EXEC_RECORD/错误.void_execution目标执行或superseded_by不存在（EXECUTION_NOT_FOUND）"
+      ],
+      "title": "link.void_execution 目标执行存在但 superseded_by 指向的执行不存在报 EXECUTION_NOT_FOUND",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "description": "最小测试条目",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/a/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "superseded_by": "r99"
+      },
+      "expect": {
+        "error": "EXECUTION_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-063",
+      "capability": "link.void_execution",
+      "covers": [
+        "EXEC_RECORD/错误.void_execution重复作废已作废或已结束的执行（EXECUTION_ALREADY_ENDED）"
+      ],
+      "title": "link.void_execution 重复作废已作废的执行报 EXECUTION_ALREADY_ENDED",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "description": "最小测试条目",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/a/item@1",
+              "status": "已结束",
+              "outcome": "已作废"
+            }
+          ]
+        },
+        "execution_id": "r01"
+      },
+      "expect": {
+        "error": "EXECUTION_ALREADY_ENDED"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-064",
+      "capability": "link.void_execution",
+      "covers": [
+        "EXEC_RECORD/错误.void_execution重复作废已作废或已结束的执行（EXECUTION_ALREADY_ENDED）"
+      ],
+      "title": "link.void_execution 作废已结束（完成或未完成）的执行报 EXECUTION_ALREADY_ENDED",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "description": "最小测试条目",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/a/item@1",
+              "status": "已结束",
+              "outcome": "完成"
+            }
+          ]
+        },
+        "execution_id": "r01"
+      },
+      "expect": {
+        "error": "EXECUTION_ALREADY_ENDED"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-065",
+      "capability": "link.create_execution",
+      "covers": [
+        "EXEC_RECORD/顺序.外层格式错误先于环节标识与入口类型词法检查"
+      ],
+      "title": "link.create_execution 同时存在空容器值、未知键与词法错误时先报第 1 层 FORMAT_STRUCTURE_INVALID",
+      "input": {
+        "stage": [],
+        "entry_type": "BAD",
+        "extra": 1
+      },
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-066",
+      "capability": "link.create_execution",
+      "covers": [
+        "EXEC_RECORD/顺序.外层格式错误先于环节标识与入口类型词法检查"
+      ],
+      "title": "link.create_execution 同时存在未知键、缺必填键与非法 stage 时先报 FORMAT_KEY_UNKNOWN",
+      "input": {
+        "stage": "1bad",
+        "extra": 1
+      },
+      "expect": {
+        "error": "FORMAT_KEY_UNKNOWN"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-067",
+      "capability": "link.create_execution",
+      "covers": [
+        "EXEC_RECORD/顺序.环节标识词法错误先于入口类型检查，版本不存在先于列宽STORAGE_CONFLICT"
+      ],
+      "title": "link.create_execution 同时存在非法 stage 与内置 entry_type 时先报 IDENTIFIER_INVALID",
+      "input": {
+        "stage": "1bad",
+        "entry_type": "def/core/text"
+      },
+      "expect": {
+        "error": "IDENTIFIER_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-EXEC-068",
+      "capability": "link.create_execution",
+      "covers": [
+        "EXEC_RECORD/顺序.环节标识词法错误先于入口类型检查，版本不存在先于列宽STORAGE_CONFLICT"
+      ],
+      "title": "link.create_execution 的 stage 超过 64 列宽但 entry_type 版本不存在时先报 VERSION_NOT_FOUND",
+      "input": {
+        "stage": "s_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "entry_type": "def/a/missing@1"
+      },
+      "expect": {
+        "error": "VERSION_NOT_FOUND"
+      }
+    }
+  ]
+}

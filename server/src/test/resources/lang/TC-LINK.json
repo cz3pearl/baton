@@ -1,0 +1,4868 @@
+{
+  "format": "baton-cases/1",
+  "group": "TC-LINK",
+  "title": "链接解析与校验",
+  "spec_version": "9.17",
+  "matrix": [
+    {
+      "row": "RESOLVE_V2",
+      "title": "依赖树解析与 V2 锁定范围",
+      "spec": "五、3“解析”；V2、V3、V10；计划 3.2",
+      "cells": [
+        "正例.单类型无下层静态依赖（仅用内置类型）",
+        "正例.多层字段类型与参数类型递归收集（真实样例portfolio@1与appraisal@1）",
+        "正例.类型校验与字段校验表达式句法树中的静态类型字面量纳入依赖树",
+        "边界.动态类型路径、引用目标、传参值、文本字面量引号内def/与自然语言校验文字均不纳入静态依赖树",
+        "正例.真实样例goal@1含动态类型与多层静态依赖完整解析"
+      ]
+    },
+    {
+      "row": "L1",
+      "title": "依赖树存在且已定稿校验",
+      "spec": "五、3 L1；五、11“版本不可用”；V3、V9；计划 3.2",
+      "cells": [
+        "正例.依赖树含已标为不再推荐（deprecated）的定稿版本合法通过（V9）",
+        "正例.依赖树含版本号低于最新但树内唯一的落后状态定稿版本合法通过（V3）",
+        "不通过.入口类型完全不存在",
+        "不通过.入口类型已有@1但请求不存在的@2",
+        "不通过.入口类型仅有进行中草稿尚未定稿",
+        "不通过.模拟损坏：正常入口引用下层损坏版本（字段类型指向未定稿草稿或未定稿类型，含三层夹心依赖）",
+        "不通过.模拟损坏：下层定稿版本的参数类型指向未定稿草稿或未定稿类型",
+        "不通过.模拟损坏：下层定稿版本的类型校验表达式类型字面量缺失或未定稿（含不存在的内置类型）",
+        "不通过.模拟损坏：下层定稿版本的字段校验表达式类型字面量缺失或未定稿",
+        "多个.多处不同位置L1问题一次全部收集并按（rule, at, target）排序去重且结局为执行未开始"
+      ]
+    },
+    {
+      "row": "L2",
+      "title": "依赖树单类型单版本一致性校验",
+      "spec": "五、3 L2；五、11“版本冲突”；V6；计划 3.2",
+      "cells": [
+        "正例.同一类型的同一版本在多条路径（字段、参数、校验字面量）重复出现合法通过",
+        "不通过.同一类型内两个不同字段直接引用同一类型的@1与@2",
+        "不通过.跨多层菱形依赖路径引入同一类型的@1与@2",
+        "不通过.字段类型与参数类型引入同一类型的不同版本",
+        "不通过.字段或参数与类型校验表达式类型字面量引入同一类型的不同版本",
+        "不通过.字段或参数与字段校验表达式类型字面量引入同一类型的不同版本",
+        "不通过.落后定稿上层内部锁定的历史@1与另一分支引用的新@2冲突",
+        "多个.同一棵依赖树内两个不同静态类型同时发生版本冲突（按conflict_type升序各报一条）"
+      ]
+    },
+    {
+      "row": "LINK_MULTI_AND_ERR",
+      "title": "L1与L2并存及输入错误码优先级",
+      "spec": "五、3；五、11；计划 3.2",
+      "cells": [
+        "多个.同一棵树中夹心损坏分支触发L1且已解析分支触发L2时同时收集L1与L2（L1排在L2前，执行未开始）",
+        "错误.check结构非法（顶层非对象、空对象或null值，FORMAT_STRUCTURE_INVALID）",
+        "错误.check含未知键（FORMAT_KEY_UNKNOWN）",
+        "错误.check缺少entry_type（FORMAT_KEY_MISSING）",
+        "错误.check的entry_type词法非法或为动态类型（TYPE_INVALID）",
+        "错误.check的entry_type为内置类型（TYPE_BUILTIN，V10）",
+        "错误.check的entry_type为不带版本号的静态类型名（NOT_FINALIZED）",
+        "顺序.格式错误先于entry_type词法与类型类别检查"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "TC-LINK-001",
+      "capability": "link.check",
+      "covers": [
+        "RESOLVE_V2/正例.单类型无下层静态依赖（仅用内置类型）"
+      ],
+      "title": "仅使用内置值类型的单类型 def/sample/basic/person@1 依赖树只含自身（V10 内置类型不列入静态依赖清单）",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/sample/basic/person",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "人",
+              "description": "一个人的基本信息。",
+              "sentence": "{name}[，{age}岁 | ，年龄不详][，身高{height}米 | ，身高不详][，生于{birthday} | ，生日不详]，是否会员：{is_member}[，账户余额{balance}元 | ，无账户][，昵称{nicknames} | ，没有昵称]。",
+              "fields": [
+                {
+                  "identifier": "name",
+                  "name": "姓名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "人的姓名"
+                },
+                {
+                  "identifier": "age",
+                  "name": "年龄",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "周岁",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{age} 不低于 0"
+                    },
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{age} 不高于 150"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "height",
+                  "name": "身高",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "口径：米",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{height} 不低于 0.3"
+                    },
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{height} 不高于 2.6"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "birthday",
+                  "name": "生日",
+                  "quantity": "可选",
+                  "type": "def/core/time_point",
+                  "description": "出生日期"
+                },
+                {
+                  "identifier": "is_member",
+                  "name": "是否会员",
+                  "quantity": "必填",
+                  "type": "def/core/boolean",
+                  "description": "是否为会员"
+                },
+                {
+                  "identifier": "balance",
+                  "name": "账户余额",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "口径：元，允许透支",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{balance} 不低于 -1000"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "nicknames",
+                  "name": "昵称",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0,
+                    "max_items": 3
+                  },
+                  "type": "def/core/text",
+                  "description": "别人对他的称呼",
+                  "field_checks": [
+                    {
+                      "scope": "每项",
+                      "form": "自然语言",
+                      "content": "不含敬称"
+                    }
+                  ]
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "自然语言",
+                  "content": "年龄和生日都填写时，两者一致"
+                }
+              ]
+            }
+          ]
+        },
+        "entry_type": "def/sample/basic/person@1"
+      },
+      "expect": {
+        "ok": {
+          "linked": true,
+          "entry_type": "def/sample/basic/person@1",
+          "dependencies": [
+            {
+              "type": "def/sample/basic/person@1",
+              "identifier": "def/sample/basic/person",
+              "version": 1,
+              "name": "人",
+              "deprecated": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-002",
+      "capability": "link.check",
+      "covers": [
+        "RESOLVE_V2/正例.多层字段类型与参数类型递归收集（真实样例portfolio@1与appraisal@1）"
+      ],
+      "title": "真实样例 def/sample/param/portfolio@1 沿多层复合字段与下层参数类型递归收集 6 个静态类型并按 identifier 升序输出",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/sample/basic/person",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "人",
+              "description": "一个人的基本信息。",
+              "sentence": "{name}[，{age}岁 | ，年龄不详][，身高{height}米 | ，身高不详][，生于{birthday} | ，生日不详]，是否会员：{is_member}[，账户余额{balance}元 | ，无账户][，昵称{nicknames} | ，没有昵称]。",
+              "fields": [
+                {
+                  "identifier": "name",
+                  "name": "姓名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "人的姓名"
+                },
+                {
+                  "identifier": "age",
+                  "name": "年龄",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "周岁",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{age} 不低于 0"
+                    },
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{age} 不高于 150"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "height",
+                  "name": "身高",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "口径：米",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{height} 不低于 0.3"
+                    },
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{height} 不高于 2.6"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "birthday",
+                  "name": "生日",
+                  "quantity": "可选",
+                  "type": "def/core/time_point",
+                  "description": "出生日期"
+                },
+                {
+                  "identifier": "is_member",
+                  "name": "是否会员",
+                  "quantity": "必填",
+                  "type": "def/core/boolean",
+                  "description": "是否为会员"
+                },
+                {
+                  "identifier": "balance",
+                  "name": "账户余额",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "口径：元，允许透支",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{balance} 不低于 -1000"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "nicknames",
+                  "name": "昵称",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0,
+                    "max_items": 3
+                  },
+                  "type": "def/core/text",
+                  "description": "别人对他的称呼",
+                  "field_checks": [
+                    {
+                      "scope": "每项",
+                      "form": "自然语言",
+                      "content": "不含敬称"
+                    }
+                  ]
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "自然语言",
+                  "content": "年龄和生日都填写时，两者一致"
+                }
+              ]
+            },
+            {
+              "identifier": "def/sample/list/team",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "团队",
+              "sentence": "{team_name}团队，成员有{members}，负责人是{leader}[，副手为{deputies} | ，没有副手][，标签：{tags} | ，无标签]。",
+              "fields": [
+                {
+                  "identifier": "team_name",
+                  "name": "团队名称",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "团队的名字"
+                },
+                {
+                  "identifier": "members",
+                  "name": "成员",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/sample/basic/person@1",
+                  "field_checks": [
+                    {
+                      "scope": "整体",
+                      "form": "自然语言",
+                      "content": "都是同一个团队的成员"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "leader",
+                  "name": "负责人",
+                  "quantity": "必填",
+                  "ref_target": "members",
+                  "description": "团队负责人"
+                },
+                {
+                  "identifier": "deputies",
+                  "name": "副手",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0
+                  },
+                  "ref_target": "members",
+                  "description": "协助负责人的成员",
+                  "field_checks": [
+                    {
+                      "scope": "每项",
+                      "form": "表达式",
+                      "content": "{deputies} 不等于 {leader}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "tags",
+                  "name": "标签",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0,
+                    "max_items": 5
+                  },
+                  "type": "def/core/text",
+                  "description": "团队的职能标签",
+                  "field_checks": [
+                    {
+                      "scope": "每项",
+                      "form": "表达式",
+                      "content": "{tags} 属于 {\"研发\", \"产品\", \"运营\", \"设计\"}"
+                    }
+                  ]
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{leader} 属于 {members}"
+                }
+              ]
+            },
+            {
+              "identifier": "def/sample/param/task",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "任务",
+              "params": [
+                {
+                  "identifier": "candidates",
+                  "name": "候选人",
+                  "quantity": "列表",
+                  "type": "def/sample/basic/person@1"
+                },
+                {
+                  "identifier": "deadline",
+                  "name": "截止时间",
+                  "quantity": "必填",
+                  "type": "def/core/time_point"
+                }
+              ],
+              "sentence": "{title}，由{assignee}负责，计划于{planned_finish}完成[，{reminder}提醒 | ，不设提醒]。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "任务做什么"
+                },
+                {
+                  "identifier": "assignee",
+                  "name": "执行人",
+                  "quantity": "必填",
+                  "ref_target": "$candidates",
+                  "description": "负责这项任务的人"
+                },
+                {
+                  "identifier": "planned_finish",
+                  "name": "计划完成",
+                  "quantity": "必填",
+                  "type": "def/core/time_point",
+                  "description": "计划完成的日期",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{planned_finish} 不高于 {$deadline}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "reminder",
+                  "name": "提醒",
+                  "quantity": "可选",
+                  "type": "def/core/relative_time",
+                  "description": "相对于“开工”的提醒时间"
+                }
+              ]
+            },
+            {
+              "identifier": "def/sample/param/milestone",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "里程碑",
+              "params": [
+                {
+                  "identifier": "people",
+                  "name": "可用人员",
+                  "quantity": "列表",
+                  "type": "def/sample/basic/person@1"
+                },
+                {
+                  "identifier": "deadline",
+                  "name": "截止时间",
+                  "quantity": "必填",
+                  "type": "def/core/time_point"
+                },
+                {
+                  "identifier": "budget_cap",
+                  "name": "预算上限",
+                  "quantity": "可选",
+                  "type": "def/core/number"
+                }
+              ],
+              "sentence": "里程碑{milestone_name}，于{due}到期[，成本{cost}万元 | ，成本未定]，包括任务{tasks}。",
+              "fields": [
+                {
+                  "identifier": "milestone_name",
+                  "name": "名称",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "里程碑的名字"
+                },
+                {
+                  "identifier": "due",
+                  "name": "到期日",
+                  "quantity": "必填",
+                  "type": "def/core/time_point",
+                  "description": "里程碑到期的日期",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{due} 不高于 {$deadline}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "cost",
+                  "name": "成本",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "口径：万元",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{$budget_cap} 为空 或 {cost} 不高于 {$budget_cap}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "tasks",
+                  "name": "任务",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/sample/param/task@1",
+                  "arguments": [
+                    {
+                      "param": "candidates",
+                      "value": "{$people}"
+                    },
+                    {
+                      "param": "deadline",
+                      "value": "{due}"
+                    }
+                  ]
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "自然语言",
+                  "content": "{milestone_name} 能概括 {tasks} 的共同目的"
+                }
+              ]
+            },
+            {
+              "identifier": "def/sample/param/project",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "项目",
+              "params": [
+                {
+                  "identifier": "allowed_tags",
+                  "name": "允许的标签",
+                  "quantity": "列表",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "org",
+                  "name": "所属组织",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "currency",
+                  "name": "记账货币",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                }
+              ],
+              "sentence": "{project_name}由{sponsor}发起，{team}负责，处于{phase}阶段，截止{deadline}[，预算{budget}万元 | ，预算未定][，重点关注{focus_tag} | ，无重点标签]，里程碑包括{milestones}。",
+              "fields": [
+                {
+                  "identifier": "project_name",
+                  "name": "项目名称",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "项目的名字"
+                },
+                {
+                  "identifier": "sponsor",
+                  "name": "发起方",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "发起项目的组织",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{sponsor} 等于 {$org}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "team",
+                  "name": "团队",
+                  "quantity": "必填",
+                  "type": "def/sample/list/team@1"
+                },
+                {
+                  "identifier": "deadline",
+                  "name": "截止时间",
+                  "quantity": "必填",
+                  "type": "def/core/time_point",
+                  "description": "项目截止日期",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "自然语言",
+                      "content": "是一个工作日"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "phase",
+                  "name": "阶段",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "项目当前所处阶段",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{phase} 属于 {\"立项\", \"执行\", \"收尾\"}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "budget",
+                  "name": "预算",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "口径：万元",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{budget} 不低于 0"
+                    },
+                    {
+                      "scope": "本身",
+                      "form": "自然语言",
+                      "content": "金额以 {$currency} 计"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "focus_tag",
+                  "name": "重点标签",
+                  "quantity": "可选",
+                  "type": "def/core/text",
+                  "description": "本项目重点关注的职能",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{focus_tag} 属于 {$allowed_tags}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "milestones",
+                  "name": "里程碑",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/sample/param/milestone@1",
+                  "arguments": [
+                    {
+                      "param": "people",
+                      "value": "{team.members}"
+                    },
+                    {
+                      "param": "deadline",
+                      "value": "{deadline}"
+                    },
+                    {
+                      "param": "budget_cap",
+                      "value": "{budget}"
+                    }
+                  ]
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{budget} 不为空 或 {phase} 等于 \"立项\""
+                },
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "非 ({phase} 等于 \"收尾\" 且 {focus_tag} 不为空)"
+                }
+              ]
+            },
+            {
+              "identifier": "def/sample/param/portfolio",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "项目集",
+              "sentence": "{owner_org}的项目集，包括{projects}。",
+              "fields": [
+                {
+                  "identifier": "owner_org",
+                  "name": "所属组织",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "项目集所属的组织"
+                },
+                {
+                  "identifier": "projects",
+                  "name": "项目",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/sample/param/project@1",
+                  "arguments": [
+                    {
+                      "param": "allowed_tags",
+                      "value": "{\"研发\", \"产品\", \"运营\"}"
+                    },
+                    {
+                      "param": "org",
+                      "value": "{owner_org}"
+                    },
+                    {
+                      "param": "currency",
+                      "value": "\"人民币\""
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "identifier": "def/sample/time/schedule",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "日程",
+              "sentence": "{event_name}，从{start_at}到{end_at}，全天：{all_day}[，须在{window}内 | ，不限时段][，{remind}提醒 | ，不提醒][，{follow_up}复盘 | ，不复盘]。",
+              "fields": [
+                {
+                  "identifier": "event_name",
+                  "name": "事件名称",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "日程上的事件"
+                },
+                {
+                  "identifier": "start_at",
+                  "name": "开始",
+                  "quantity": "必填",
+                  "type": "def/core/time_point",
+                  "description": "开始时间"
+                },
+                {
+                  "identifier": "end_at",
+                  "name": "结束",
+                  "quantity": "必填",
+                  "type": "def/core/time_point",
+                  "description": "结束时间",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{end_at} 不低于 {start_at}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "all_day",
+                  "name": "全天",
+                  "quantity": "必填",
+                  "type": "def/core/boolean",
+                  "description": "是否全天事件"
+                },
+                {
+                  "identifier": "window",
+                  "name": "时段",
+                  "quantity": "可选",
+                  "type": "def/core/time_span",
+                  "description": "允许安排的时间范围"
+                },
+                {
+                  "identifier": "remind",
+                  "name": "提醒",
+                  "quantity": "可选",
+                  "type": "def/core/relative_time",
+                  "description": "相对于“开始”的提醒时间",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "自然语言",
+                      "content": "所指的事件与本日程有关"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "follow_up",
+                  "name": "复盘",
+                  "quantity": "可选",
+                  "type": "def/core/relative_time",
+                  "description": "相对于“开始”的复盘时间"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{window} 为空 或 {start_at} 属于 {window}"
+                },
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{remind} 为空 或 {follow_up} 为空 或 {remind} 不高于 {follow_up}"
+                },
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{all_day} 等于 否 或 ({start_at} 等于 {end_at})"
+                },
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{start_at} 不低于 2026-01-01 且 {end_at} 属于 2026-01-01 ~ 2027-12-31"
+                },
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{remind} 为空 或 {remind} 不高于 \"开始\" 后 7 天"
+                }
+              ]
+            },
+            {
+              "identifier": "def/sample/dyn/metric",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "度量",
+              "description": "对某个观察对象的一次度量。",
+              "sentence": "{subject}以{value_form}衡量，当前为{current}，目标是{target}。",
+              "fields": [
+                {
+                  "identifier": "subject",
+                  "name": "观察对象",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "被度量的对象"
+                },
+                {
+                  "identifier": "value_form",
+                  "name": "取值形式",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "观察对象取值的类型和范围；在定义数据的描述里写明口径",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{value_form.base} 不等于 def/core/boolean"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "current",
+                  "name": "当前值",
+                  "quantity": "必填",
+                  "type": "{value_form}",
+                  "description": "观察对象现在的取值"
+                },
+                {
+                  "identifier": "target",
+                  "name": "目标",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "希望达到的取值范围",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{target.base} 等于 {value_form.base}"
+                    },
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{target.min_value} 为空 或 {target.min_value} 属于 {value_form}"
+                    },
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{target.max_value} 为空 或 {target.max_value} 属于 {value_form}"
+                    }
+                  ]
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{current} 不属于 {target}"
+                }
+              ]
+            },
+            {
+              "identifier": "def/sample/dyn/review",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "复核",
+              "sentence": "复核{metric}，复核值为{recheck}，结果一致：{consistent}。",
+              "fields": [
+                {
+                  "identifier": "metric",
+                  "name": "度量",
+                  "quantity": "必填",
+                  "type": "def/sample/dyn/metric@1"
+                },
+                {
+                  "identifier": "recheck",
+                  "name": "复核值",
+                  "quantity": "必填",
+                  "type": "{metric.value_form}",
+                  "description": "复核时重新测得的值"
+                },
+                {
+                  "identifier": "consistent",
+                  "name": "是否一致",
+                  "quantity": "必填",
+                  "type": "def/core/boolean",
+                  "description": "复核值与当前值是否一致"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{consistent} 等于 否 或 {recheck} 等于 {metric.current}"
+                }
+              ]
+            },
+            {
+              "identifier": "def/sample/dyn/event",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "事件",
+              "sentence": "{category}事件，见证人{witnesses}，详情按{detail_structure}记录：{detail}[，相关记录{related} | ，无相关记录]。",
+              "fields": [
+                {
+                  "identifier": "category",
+                  "name": "类别",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "事件的类别"
+                },
+                {
+                  "identifier": "witnesses",
+                  "name": "见证人",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/sample/basic/person@1"
+                },
+                {
+                  "identifier": "detail_structure",
+                  "name": "详情的结构",
+                  "quantity": "必填",
+                  "type": "def/core/composite_type_def",
+                  "description": "这一类事件需要说清哪些要素"
+                },
+                {
+                  "identifier": "detail",
+                  "name": "详情",
+                  "quantity": "必填",
+                  "type": "{detail_structure}",
+                  "arguments": [
+                    {
+                      "param": "people",
+                      "value": "{witnesses}"
+                    }
+                  ],
+                  "description": "按结构提取的事件详情"
+                },
+                {
+                  "identifier": "related",
+                  "name": "相关记录",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0
+                  },
+                  "type": "{detail_structure}",
+                  "arguments": [
+                    {
+                      "param": "people",
+                      "value": "{witnesses}"
+                    }
+                  ],
+                  "description": "同类的其他记录"
+                }
+              ]
+            },
+            {
+              "identifier": "def/sample/recursion/outline",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "大纲",
+              "sentence": "{title}，按{section_structure}分为{sections}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "大纲的标题"
+                },
+                {
+                  "identifier": "section_structure",
+                  "name": "章节的结构",
+                  "quantity": "必填",
+                  "type": "def/core/composite_type_def",
+                  "description": "本大纲的章节要说清哪些要素；章节可以再包含子大纲，类型为 def/sample/recursion/outline"
+                },
+                {
+                  "identifier": "sections",
+                  "name": "章节",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "{section_structure}",
+                  "description": "各个章节"
+                }
+              ]
+            },
+            {
+              "identifier": "def/sample/chain/appraisal",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "评审",
+              "params": [
+                {
+                  "identifier": "projects",
+                  "name": "待评项目",
+                  "quantity": "列表",
+                  "type": "def/sample/param/project@1"
+                }
+              ],
+              "sentence": "评审结论为{verdict}[，最佳项目是{best_project} | ，未评出最佳项目][，评语：{comments} | ，无评语]。",
+              "fields": [
+                {
+                  "identifier": "verdict",
+                  "name": "结论",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "评审结论",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{verdict} 属于 {\"通过\", \"不通过\", \"待定\"}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "best_project",
+                  "name": "最佳项目",
+                  "quantity": "可选",
+                  "ref_target": "$projects",
+                  "description": "评出的最佳项目"
+                },
+                {
+                  "identifier": "comments",
+                  "name": "评语",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0
+                  },
+                  "type": "def/core/text",
+                  "description": "评审意见"
+                }
+              ]
+            }
+          ]
+        },
+        "entry_type": "def/sample/param/portfolio@1"
+      },
+      "expect": {
+        "ok": {
+          "linked": true,
+          "entry_type": "def/sample/param/portfolio@1",
+          "dependencies": [
+            {
+              "type": "def/sample/basic/person@1",
+              "identifier": "def/sample/basic/person",
+              "version": 1,
+              "name": "人",
+              "deprecated": false
+            },
+            {
+              "type": "def/sample/list/team@1",
+              "identifier": "def/sample/list/team",
+              "version": 1,
+              "name": "团队",
+              "deprecated": false
+            },
+            {
+              "type": "def/sample/param/milestone@1",
+              "identifier": "def/sample/param/milestone",
+              "version": 1,
+              "name": "里程碑",
+              "deprecated": false
+            },
+            {
+              "type": "def/sample/param/portfolio@1",
+              "identifier": "def/sample/param/portfolio",
+              "version": 1,
+              "name": "项目集",
+              "deprecated": false
+            },
+            {
+              "type": "def/sample/param/project@1",
+              "identifier": "def/sample/param/project",
+              "version": 1,
+              "name": "项目",
+              "deprecated": false
+            },
+            {
+              "type": "def/sample/param/task@1",
+              "identifier": "def/sample/param/task",
+              "version": 1,
+              "name": "任务",
+              "deprecated": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-003",
+      "capability": "link.check",
+      "covers": [
+        "RESOLVE_V2/正例.多层字段类型与参数类型递归收集（真实样例portfolio@1与appraisal@1）"
+      ],
+      "title": "真实样例 def/sample/chain/appraisal@1 入口无静态复合字段，由入口依据参数 $projects 类型递归收集整棵 6 类型依赖树",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/sample/basic/person",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "人",
+              "description": "一个人的基本信息。",
+              "sentence": "{name}[，{age}岁 | ，年龄不详][，身高{height}米 | ，身高不详][，生于{birthday} | ，生日不详]，是否会员：{is_member}[，账户余额{balance}元 | ，无账户][，昵称{nicknames} | ，没有昵称]。",
+              "fields": [
+                {
+                  "identifier": "name",
+                  "name": "姓名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "人的姓名"
+                },
+                {
+                  "identifier": "age",
+                  "name": "年龄",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "周岁",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{age} 不低于 0"
+                    },
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{age} 不高于 150"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "height",
+                  "name": "身高",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "口径：米",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{height} 不低于 0.3"
+                    },
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{height} 不高于 2.6"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "birthday",
+                  "name": "生日",
+                  "quantity": "可选",
+                  "type": "def/core/time_point",
+                  "description": "出生日期"
+                },
+                {
+                  "identifier": "is_member",
+                  "name": "是否会员",
+                  "quantity": "必填",
+                  "type": "def/core/boolean",
+                  "description": "是否为会员"
+                },
+                {
+                  "identifier": "balance",
+                  "name": "账户余额",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "口径：元，允许透支",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{balance} 不低于 -1000"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "nicknames",
+                  "name": "昵称",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0,
+                    "max_items": 3
+                  },
+                  "type": "def/core/text",
+                  "description": "别人对他的称呼",
+                  "field_checks": [
+                    {
+                      "scope": "每项",
+                      "form": "自然语言",
+                      "content": "不含敬称"
+                    }
+                  ]
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "自然语言",
+                  "content": "年龄和生日都填写时，两者一致"
+                }
+              ]
+            },
+            {
+              "identifier": "def/sample/list/team",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "团队",
+              "sentence": "{team_name}团队，成员有{members}，负责人是{leader}[，副手为{deputies} | ，没有副手][，标签：{tags} | ，无标签]。",
+              "fields": [
+                {
+                  "identifier": "team_name",
+                  "name": "团队名称",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "团队的名字"
+                },
+                {
+                  "identifier": "members",
+                  "name": "成员",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/sample/basic/person@1",
+                  "field_checks": [
+                    {
+                      "scope": "整体",
+                      "form": "自然语言",
+                      "content": "都是同一个团队的成员"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "leader",
+                  "name": "负责人",
+                  "quantity": "必填",
+                  "ref_target": "members",
+                  "description": "团队负责人"
+                },
+                {
+                  "identifier": "deputies",
+                  "name": "副手",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0
+                  },
+                  "ref_target": "members",
+                  "description": "协助负责人的成员",
+                  "field_checks": [
+                    {
+                      "scope": "每项",
+                      "form": "表达式",
+                      "content": "{deputies} 不等于 {leader}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "tags",
+                  "name": "标签",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0,
+                    "max_items": 5
+                  },
+                  "type": "def/core/text",
+                  "description": "团队的职能标签",
+                  "field_checks": [
+                    {
+                      "scope": "每项",
+                      "form": "表达式",
+                      "content": "{tags} 属于 {\"研发\", \"产品\", \"运营\", \"设计\"}"
+                    }
+                  ]
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{leader} 属于 {members}"
+                }
+              ]
+            },
+            {
+              "identifier": "def/sample/param/task",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "任务",
+              "params": [
+                {
+                  "identifier": "candidates",
+                  "name": "候选人",
+                  "quantity": "列表",
+                  "type": "def/sample/basic/person@1"
+                },
+                {
+                  "identifier": "deadline",
+                  "name": "截止时间",
+                  "quantity": "必填",
+                  "type": "def/core/time_point"
+                }
+              ],
+              "sentence": "{title}，由{assignee}负责，计划于{planned_finish}完成[，{reminder}提醒 | ，不设提醒]。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "任务做什么"
+                },
+                {
+                  "identifier": "assignee",
+                  "name": "执行人",
+                  "quantity": "必填",
+                  "ref_target": "$candidates",
+                  "description": "负责这项任务的人"
+                },
+                {
+                  "identifier": "planned_finish",
+                  "name": "计划完成",
+                  "quantity": "必填",
+                  "type": "def/core/time_point",
+                  "description": "计划完成的日期",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{planned_finish} 不高于 {$deadline}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "reminder",
+                  "name": "提醒",
+                  "quantity": "可选",
+                  "type": "def/core/relative_time",
+                  "description": "相对于“开工”的提醒时间"
+                }
+              ]
+            },
+            {
+              "identifier": "def/sample/param/milestone",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "里程碑",
+              "params": [
+                {
+                  "identifier": "people",
+                  "name": "可用人员",
+                  "quantity": "列表",
+                  "type": "def/sample/basic/person@1"
+                },
+                {
+                  "identifier": "deadline",
+                  "name": "截止时间",
+                  "quantity": "必填",
+                  "type": "def/core/time_point"
+                },
+                {
+                  "identifier": "budget_cap",
+                  "name": "预算上限",
+                  "quantity": "可选",
+                  "type": "def/core/number"
+                }
+              ],
+              "sentence": "里程碑{milestone_name}，于{due}到期[，成本{cost}万元 | ，成本未定]，包括任务{tasks}。",
+              "fields": [
+                {
+                  "identifier": "milestone_name",
+                  "name": "名称",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "里程碑的名字"
+                },
+                {
+                  "identifier": "due",
+                  "name": "到期日",
+                  "quantity": "必填",
+                  "type": "def/core/time_point",
+                  "description": "里程碑到期的日期",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{due} 不高于 {$deadline}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "cost",
+                  "name": "成本",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "口径：万元",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{$budget_cap} 为空 或 {cost} 不高于 {$budget_cap}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "tasks",
+                  "name": "任务",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/sample/param/task@1",
+                  "arguments": [
+                    {
+                      "param": "candidates",
+                      "value": "{$people}"
+                    },
+                    {
+                      "param": "deadline",
+                      "value": "{due}"
+                    }
+                  ]
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "自然语言",
+                  "content": "{milestone_name} 能概括 {tasks} 的共同目的"
+                }
+              ]
+            },
+            {
+              "identifier": "def/sample/param/project",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "项目",
+              "params": [
+                {
+                  "identifier": "allowed_tags",
+                  "name": "允许的标签",
+                  "quantity": "列表",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "org",
+                  "name": "所属组织",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "currency",
+                  "name": "记账货币",
+                  "quantity": "必填",
+                  "type": "def/core/text"
+                }
+              ],
+              "sentence": "{project_name}由{sponsor}发起，{team}负责，处于{phase}阶段，截止{deadline}[，预算{budget}万元 | ，预算未定][，重点关注{focus_tag} | ，无重点标签]，里程碑包括{milestones}。",
+              "fields": [
+                {
+                  "identifier": "project_name",
+                  "name": "项目名称",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "项目的名字"
+                },
+                {
+                  "identifier": "sponsor",
+                  "name": "发起方",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "发起项目的组织",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{sponsor} 等于 {$org}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "team",
+                  "name": "团队",
+                  "quantity": "必填",
+                  "type": "def/sample/list/team@1"
+                },
+                {
+                  "identifier": "deadline",
+                  "name": "截止时间",
+                  "quantity": "必填",
+                  "type": "def/core/time_point",
+                  "description": "项目截止日期",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "自然语言",
+                      "content": "是一个工作日"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "phase",
+                  "name": "阶段",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "项目当前所处阶段",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{phase} 属于 {\"立项\", \"执行\", \"收尾\"}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "budget",
+                  "name": "预算",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "口径：万元",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{budget} 不低于 0"
+                    },
+                    {
+                      "scope": "本身",
+                      "form": "自然语言",
+                      "content": "金额以 {$currency} 计"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "focus_tag",
+                  "name": "重点标签",
+                  "quantity": "可选",
+                  "type": "def/core/text",
+                  "description": "本项目重点关注的职能",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{focus_tag} 属于 {$allowed_tags}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "milestones",
+                  "name": "里程碑",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/sample/param/milestone@1",
+                  "arguments": [
+                    {
+                      "param": "people",
+                      "value": "{team.members}"
+                    },
+                    {
+                      "param": "deadline",
+                      "value": "{deadline}"
+                    },
+                    {
+                      "param": "budget_cap",
+                      "value": "{budget}"
+                    }
+                  ]
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{budget} 不为空 或 {phase} 等于 \"立项\""
+                },
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "非 ({phase} 等于 \"收尾\" 且 {focus_tag} 不为空)"
+                }
+              ]
+            },
+            {
+              "identifier": "def/sample/param/portfolio",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "项目集",
+              "sentence": "{owner_org}的项目集，包括{projects}。",
+              "fields": [
+                {
+                  "identifier": "owner_org",
+                  "name": "所属组织",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "项目集所属的组织"
+                },
+                {
+                  "identifier": "projects",
+                  "name": "项目",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/sample/param/project@1",
+                  "arguments": [
+                    {
+                      "param": "allowed_tags",
+                      "value": "{\"研发\", \"产品\", \"运营\"}"
+                    },
+                    {
+                      "param": "org",
+                      "value": "{owner_org}"
+                    },
+                    {
+                      "param": "currency",
+                      "value": "\"人民币\""
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "identifier": "def/sample/time/schedule",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "日程",
+              "sentence": "{event_name}，从{start_at}到{end_at}，全天：{all_day}[，须在{window}内 | ，不限时段][，{remind}提醒 | ，不提醒][，{follow_up}复盘 | ，不复盘]。",
+              "fields": [
+                {
+                  "identifier": "event_name",
+                  "name": "事件名称",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "日程上的事件"
+                },
+                {
+                  "identifier": "start_at",
+                  "name": "开始",
+                  "quantity": "必填",
+                  "type": "def/core/time_point",
+                  "description": "开始时间"
+                },
+                {
+                  "identifier": "end_at",
+                  "name": "结束",
+                  "quantity": "必填",
+                  "type": "def/core/time_point",
+                  "description": "结束时间",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{end_at} 不低于 {start_at}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "all_day",
+                  "name": "全天",
+                  "quantity": "必填",
+                  "type": "def/core/boolean",
+                  "description": "是否全天事件"
+                },
+                {
+                  "identifier": "window",
+                  "name": "时段",
+                  "quantity": "可选",
+                  "type": "def/core/time_span",
+                  "description": "允许安排的时间范围"
+                },
+                {
+                  "identifier": "remind",
+                  "name": "提醒",
+                  "quantity": "可选",
+                  "type": "def/core/relative_time",
+                  "description": "相对于“开始”的提醒时间",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "自然语言",
+                      "content": "所指的事件与本日程有关"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "follow_up",
+                  "name": "复盘",
+                  "quantity": "可选",
+                  "type": "def/core/relative_time",
+                  "description": "相对于“开始”的复盘时间"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{window} 为空 或 {start_at} 属于 {window}"
+                },
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{remind} 为空 或 {follow_up} 为空 或 {remind} 不高于 {follow_up}"
+                },
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{all_day} 等于 否 或 ({start_at} 等于 {end_at})"
+                },
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{start_at} 不低于 2026-01-01 且 {end_at} 属于 2026-01-01 ~ 2027-12-31"
+                },
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{remind} 为空 或 {remind} 不高于 \"开始\" 后 7 天"
+                }
+              ]
+            },
+            {
+              "identifier": "def/sample/dyn/metric",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "度量",
+              "description": "对某个观察对象的一次度量。",
+              "sentence": "{subject}以{value_form}衡量，当前为{current}，目标是{target}。",
+              "fields": [
+                {
+                  "identifier": "subject",
+                  "name": "观察对象",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "被度量的对象"
+                },
+                {
+                  "identifier": "value_form",
+                  "name": "取值形式",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "观察对象取值的类型和范围；在定义数据的描述里写明口径",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{value_form.base} 不等于 def/core/boolean"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "current",
+                  "name": "当前值",
+                  "quantity": "必填",
+                  "type": "{value_form}",
+                  "description": "观察对象现在的取值"
+                },
+                {
+                  "identifier": "target",
+                  "name": "目标",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "希望达到的取值范围",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{target.base} 等于 {value_form.base}"
+                    },
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{target.min_value} 为空 或 {target.min_value} 属于 {value_form}"
+                    },
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{target.max_value} 为空 或 {target.max_value} 属于 {value_form}"
+                    }
+                  ]
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{current} 不属于 {target}"
+                }
+              ]
+            },
+            {
+              "identifier": "def/sample/dyn/review",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "复核",
+              "sentence": "复核{metric}，复核值为{recheck}，结果一致：{consistent}。",
+              "fields": [
+                {
+                  "identifier": "metric",
+                  "name": "度量",
+                  "quantity": "必填",
+                  "type": "def/sample/dyn/metric@1"
+                },
+                {
+                  "identifier": "recheck",
+                  "name": "复核值",
+                  "quantity": "必填",
+                  "type": "{metric.value_form}",
+                  "description": "复核时重新测得的值"
+                },
+                {
+                  "identifier": "consistent",
+                  "name": "是否一致",
+                  "quantity": "必填",
+                  "type": "def/core/boolean",
+                  "description": "复核值与当前值是否一致"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{consistent} 等于 否 或 {recheck} 等于 {metric.current}"
+                }
+              ]
+            },
+            {
+              "identifier": "def/sample/dyn/event",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "事件",
+              "sentence": "{category}事件，见证人{witnesses}，详情按{detail_structure}记录：{detail}[，相关记录{related} | ，无相关记录]。",
+              "fields": [
+                {
+                  "identifier": "category",
+                  "name": "类别",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "事件的类别"
+                },
+                {
+                  "identifier": "witnesses",
+                  "name": "见证人",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/sample/basic/person@1"
+                },
+                {
+                  "identifier": "detail_structure",
+                  "name": "详情的结构",
+                  "quantity": "必填",
+                  "type": "def/core/composite_type_def",
+                  "description": "这一类事件需要说清哪些要素"
+                },
+                {
+                  "identifier": "detail",
+                  "name": "详情",
+                  "quantity": "必填",
+                  "type": "{detail_structure}",
+                  "arguments": [
+                    {
+                      "param": "people",
+                      "value": "{witnesses}"
+                    }
+                  ],
+                  "description": "按结构提取的事件详情"
+                },
+                {
+                  "identifier": "related",
+                  "name": "相关记录",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0
+                  },
+                  "type": "{detail_structure}",
+                  "arguments": [
+                    {
+                      "param": "people",
+                      "value": "{witnesses}"
+                    }
+                  ],
+                  "description": "同类的其他记录"
+                }
+              ]
+            },
+            {
+              "identifier": "def/sample/recursion/outline",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "大纲",
+              "sentence": "{title}，按{section_structure}分为{sections}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "大纲的标题"
+                },
+                {
+                  "identifier": "section_structure",
+                  "name": "章节的结构",
+                  "quantity": "必填",
+                  "type": "def/core/composite_type_def",
+                  "description": "本大纲的章节要说清哪些要素；章节可以再包含子大纲，类型为 def/sample/recursion/outline"
+                },
+                {
+                  "identifier": "sections",
+                  "name": "章节",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "{section_structure}",
+                  "description": "各个章节"
+                }
+              ]
+            },
+            {
+              "identifier": "def/sample/chain/appraisal",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "评审",
+              "params": [
+                {
+                  "identifier": "projects",
+                  "name": "待评项目",
+                  "quantity": "列表",
+                  "type": "def/sample/param/project@1"
+                }
+              ],
+              "sentence": "评审结论为{verdict}[，最佳项目是{best_project} | ，未评出最佳项目][，评语：{comments} | ，无评语]。",
+              "fields": [
+                {
+                  "identifier": "verdict",
+                  "name": "结论",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "评审结论",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{verdict} 属于 {\"通过\", \"不通过\", \"待定\"}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "best_project",
+                  "name": "最佳项目",
+                  "quantity": "可选",
+                  "ref_target": "$projects",
+                  "description": "评出的最佳项目"
+                },
+                {
+                  "identifier": "comments",
+                  "name": "评语",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0
+                  },
+                  "type": "def/core/text",
+                  "description": "评审意见"
+                }
+              ]
+            }
+          ]
+        },
+        "entry_type": "def/sample/chain/appraisal@1"
+      },
+      "expect": {
+        "ok": {
+          "linked": true,
+          "entry_type": "def/sample/chain/appraisal@1",
+          "dependencies": [
+            {
+              "type": "def/sample/basic/person@1",
+              "identifier": "def/sample/basic/person",
+              "version": 1,
+              "name": "人",
+              "deprecated": false
+            },
+            {
+              "type": "def/sample/chain/appraisal@1",
+              "identifier": "def/sample/chain/appraisal",
+              "version": 1,
+              "name": "评审",
+              "deprecated": false
+            },
+            {
+              "type": "def/sample/list/team@1",
+              "identifier": "def/sample/list/team",
+              "version": 1,
+              "name": "团队",
+              "deprecated": false
+            },
+            {
+              "type": "def/sample/param/milestone@1",
+              "identifier": "def/sample/param/milestone",
+              "version": 1,
+              "name": "里程碑",
+              "deprecated": false
+            },
+            {
+              "type": "def/sample/param/project@1",
+              "identifier": "def/sample/param/project",
+              "version": 1,
+              "name": "项目",
+              "deprecated": false
+            },
+            {
+              "type": "def/sample/param/task@1",
+              "identifier": "def/sample/param/task",
+              "version": 1,
+              "name": "任务",
+              "deprecated": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-004",
+      "capability": "link.check",
+      "covers": [
+        "RESOLVE_V2/正例.类型校验与字段校验表达式句法树中的静态类型字面量纳入依赖树"
+      ],
+      "title": "类型校验与字段校验表达式句法树中的静态类型字面量纳入依赖树，且继续递归收集其下层字段与参数依赖",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/field_sub",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "字段字面量子类型",
+              "description": "测试类型",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题文字"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/param_sub",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "参数字面量子类型",
+              "description": "测试类型",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题文字"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/field_lit",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "字段校验字面量类型",
+              "description": "测试类型",
+              "sentence": "{sub}",
+              "fields": [
+                {
+                  "identifier": "sub",
+                  "name": "子项",
+                  "quantity": "必填",
+                  "type": "def/a/field_sub@1"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/type_lit",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "类型校验字面量类型",
+              "description": "测试类型",
+              "params": [
+                {
+                  "identifier": "p",
+                  "name": "参数项",
+                  "quantity": "必填",
+                  "type": "def/a/param_sub@1"
+                }
+              ],
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "自然语言",
+                  "content": "标题与 {$p} 一致"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/lit_root",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "字面量根",
+              "description": "测试类型",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{title} 不属于 def/a/field_lit@1"
+                    }
+                  ]
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{title} 不属于 def/a/type_lit@1"
+                }
+              ]
+            }
+          ]
+        },
+        "entry_type": "def/a/lit_root@1"
+      },
+      "expect": {
+        "ok": {
+          "linked": true,
+          "entry_type": "def/a/lit_root@1",
+          "dependencies": [
+            {
+              "type": "def/a/field_lit@1",
+              "identifier": "def/a/field_lit",
+              "version": 1,
+              "name": "字段校验字面量类型",
+              "deprecated": false
+            },
+            {
+              "type": "def/a/field_sub@1",
+              "identifier": "def/a/field_sub",
+              "version": 1,
+              "name": "字段字面量子类型",
+              "deprecated": false
+            },
+            {
+              "type": "def/a/lit_root@1",
+              "identifier": "def/a/lit_root",
+              "version": 1,
+              "name": "字面量根",
+              "deprecated": false
+            },
+            {
+              "type": "def/a/param_sub@1",
+              "identifier": "def/a/param_sub",
+              "version": 1,
+              "name": "参数字面量子类型",
+              "deprecated": false
+            },
+            {
+              "type": "def/a/type_lit@1",
+              "identifier": "def/a/type_lit",
+              "version": 1,
+              "name": "类型校验字面量类型",
+              "deprecated": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-005",
+      "capability": "link.check",
+      "covers": [
+        "RESOLVE_V2/边界.动态类型路径、引用目标、传参值、文本字面量引号内def/与自然语言校验文字均不纳入静态依赖树"
+      ],
+      "title": "动态类型路径、ref_target、传参值文本、表达式文本字面量引号内 def/ 与自然语言校验文字均不计入 V2 静态依赖树",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/decoy",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "未引用干扰类型",
+              "description": "测试类型",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题文字"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/boundary",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "排除边界入口",
+              "description": "测试类型",
+              "sentence": "{items}中选{picked}，按{dyn_def}填{dyn_use}。",
+              "fields": [
+                {
+                  "identifier": "items",
+                  "name": "选项表",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "候选文本列表"
+                },
+                {
+                  "identifier": "picked",
+                  "name": "选中项",
+                  "quantity": "必填",
+                  "ref_target": "items",
+                  "description": "选中的一项",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{picked} 不等于 \"def/a/ghost@99\" 且 {picked} 不等于 \"def/a/decoy@1\""
+                    },
+                    {
+                      "scope": "本身",
+                      "form": "自然语言",
+                      "content": "文字不得直接照抄 def/a/ghost@99 或 def/a/decoy@1"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "dyn_def",
+                  "name": "动态结构",
+                  "quantity": "必填",
+                  "type": "def/core/composite_type_def",
+                  "description": "动态复合定义"
+                },
+                {
+                  "identifier": "dyn_use",
+                  "name": "动态实例",
+                  "quantity": "必填",
+                  "type": "{dyn_def}",
+                  "arguments": [
+                    {
+                      "param": "tag",
+                      "value": "\"def/a/decoy@1\""
+                    }
+                  ],
+                  "description": "动态复合使用处"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "自然语言",
+                  "content": "整体说明不涉及 def/a/ghost@99 与 def/a/decoy@1"
+                }
+              ]
+            }
+          ]
+        },
+        "entry_type": "def/a/boundary@1"
+      },
+      "expect": {
+        "ok": {
+          "linked": true,
+          "entry_type": "def/a/boundary@1",
+          "dependencies": [
+            {
+              "type": "def/a/boundary@1",
+              "identifier": "def/a/boundary",
+              "version": 1,
+              "name": "排除边界入口",
+              "deprecated": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-006",
+      "capability": "link.check",
+      "covers": [
+        "RESOLVE_V2/正例.真实样例goal@1含动态类型与多层静态依赖完整解析"
+      ],
+      "title": "真实样例 def/goal/goal@1 含动态值类型与动态复合类型时完整解析出 6 个静态类型依赖",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/goal/goal",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "目标",
+              "sentence": "{beneficiaries}在{scenario_effects}中获益[；须遵守{restrictions} | ；无限制][；可动用{resources} | ；无可用资源]。",
+              "fields": [
+                {
+                  "identifier": "beneficiaries",
+                  "name": "受益者",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "作用落在其身上的具体角色，每项一个"
+                },
+                {
+                  "identifier": "scenario_effects",
+                  "name": "场景作用",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/goal/scenario_effect@1",
+                  "arguments": [
+                    {
+                      "param": "beneficiaries",
+                      "value": "{beneficiaries}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "restrictions",
+                  "name": "限制",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0
+                  },
+                  "type": "def/goal/restriction@1"
+                },
+                {
+                  "identifier": "resources",
+                  "name": "资源",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0
+                  },
+                  "type": "def/goal/resource@1"
+                }
+              ]
+            },
+            {
+              "identifier": "def/goal/scenario_effect",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "场景作用",
+              "params": [
+                {
+                  "identifier": "beneficiaries",
+                  "name": "受益者",
+                  "quantity": "列表",
+                  "type": "def/core/text"
+                }
+              ],
+              "sentence": "在{scene_structure}“{scene}”中，观察{observables}，产生{effects}。",
+              "fields": [
+                {
+                  "identifier": "scene_structure",
+                  "name": "场景的结构",
+                  "quantity": "必填",
+                  "type": "def/core/composite_type_def",
+                  "description": "这一类场景需要说清哪些要素"
+                },
+                {
+                  "identifier": "scene",
+                  "name": "场景",
+                  "quantity": "必填",
+                  "type": "{scene_structure}",
+                  "description": "作用发生的情境"
+                },
+                {
+                  "identifier": "observables",
+                  "name": "观察项",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "在这个场景里要观察的对象"
+                },
+                {
+                  "identifier": "effects",
+                  "name": "作用",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/goal/effect@1",
+                  "arguments": [
+                    {
+                      "param": "beneficiaries",
+                      "value": "{$beneficiaries}"
+                    },
+                    {
+                      "param": "observables",
+                      "value": "{observables}"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "identifier": "def/goal/effect",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "作用",
+              "params": [
+                {
+                  "identifier": "beneficiaries",
+                  "name": "受益者",
+                  "quantity": "列表",
+                  "type": "def/core/text"
+                },
+                {
+                  "identifier": "observables",
+                  "name": "观察项",
+                  "quantity": "列表",
+                  "type": "def/core/text"
+                }
+              ],
+              "sentence": "让{affected}的{indicator}从{current}变为{expected}[，于{observe_at}观察 | ，不限观察时点][，方案建议：{suggestions} | ，暂无方案建议]。",
+              "fields": [
+                {
+                  "identifier": "affected",
+                  "name": "受益者",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "ref_target": "$beneficiaries",
+                  "description": "这个作用落在谁身上"
+                },
+                {
+                  "identifier": "indicator",
+                  "name": "指标",
+                  "quantity": "必填",
+                  "type": "def/goal/indicator@1",
+                  "arguments": [
+                    {
+                      "param": "observables",
+                      "value": "{$observables}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "current",
+                  "name": "现状",
+                  "quantity": "必填",
+                  "type": "{indicator.value_form}",
+                  "description": "观察对象现在的取值，只写事实"
+                },
+                {
+                  "identifier": "expected",
+                  "name": "期望",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "希望达到的取值范围",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{expected.base} 等于 {indicator.value_form.base}"
+                    },
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{expected.min_value} 为空 或 {expected.min_value} 属于 {indicator.value_form}"
+                    },
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{expected.max_value} 为空 或 {expected.max_value} 属于 {indicator.value_form}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "observe_at",
+                  "name": "观察时点",
+                  "quantity": "可选",
+                  "type": "def/core/relative_time",
+                  "description": "作用要过一段时间才看得出时，写明何时观察"
+                },
+                {
+                  "identifier": "suggestions",
+                  "name": "方案建议",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0
+                  },
+                  "type": "def/core/text",
+                  "description": "实现这个作用的做法，标定阶段可以为空"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{current} 不属于 {expected}"
+                }
+              ]
+            },
+            {
+              "identifier": "def/goal/indicator",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "指标",
+              "params": [
+                {
+                  "identifier": "observables",
+                  "name": "观察项",
+                  "quantity": "列表",
+                  "type": "def/core/text"
+                }
+              ],
+              "sentence": "{subject}（取值形式：{value_form}）",
+              "fields": [
+                {
+                  "identifier": "subject",
+                  "name": "观察对象",
+                  "quantity": "必填",
+                  "ref_target": "$observables",
+                  "description": "这个指标观察的是哪一项"
+                },
+                {
+                  "identifier": "value_form",
+                  "name": "取值形式",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "取值的类型和范围；在定义数据的描述里写明口径"
+                }
+              ]
+            },
+            {
+              "identifier": "def/goal/restriction",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "限制",
+              "sentence": "{content}（{nature}）",
+              "fields": [
+                {
+                  "identifier": "content",
+                  "name": "内容",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "达成过程中不能违反的条件",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "自然语言",
+                      "content": "能判断是否被违反"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "nature",
+                  "name": "性质",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "这条限制能否商量",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{nature} 属于 {\"不可商量\", \"可商量\"}"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "identifier": "def/goal/resource",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "资源",
+              "sentence": "{content}（{status}[，来源：{source} | ，无需说明来源]）",
+              "fields": [
+                {
+                  "identifier": "content",
+                  "name": "内容",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "可以动用的东西"
+                },
+                {
+                  "identifier": "status",
+                  "name": "状态",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "已经有了，还是要去获取",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{status} 属于 {\"已有\", \"还要获取\"}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "source",
+                  "name": "来源",
+                  "quantity": "可选",
+                  "type": "def/core/text",
+                  "description": "还要获取的，从哪里来"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{status} 等于 \"已有\" 或 {source} 不为空"
+                }
+              ]
+            }
+          ]
+        },
+        "entry_type": "def/goal/goal@1"
+      },
+      "expect": {
+        "ok": {
+          "linked": true,
+          "entry_type": "def/goal/goal@1",
+          "dependencies": [
+            {
+              "type": "def/goal/effect@1",
+              "identifier": "def/goal/effect",
+              "version": 1,
+              "name": "作用",
+              "deprecated": false
+            },
+            {
+              "type": "def/goal/goal@1",
+              "identifier": "def/goal/goal",
+              "version": 1,
+              "name": "目标",
+              "deprecated": false
+            },
+            {
+              "type": "def/goal/indicator@1",
+              "identifier": "def/goal/indicator",
+              "version": 1,
+              "name": "指标",
+              "deprecated": false
+            },
+            {
+              "type": "def/goal/resource@1",
+              "identifier": "def/goal/resource",
+              "version": 1,
+              "name": "资源",
+              "deprecated": false
+            },
+            {
+              "type": "def/goal/restriction@1",
+              "identifier": "def/goal/restriction",
+              "version": 1,
+              "name": "限制",
+              "deprecated": false
+            },
+            {
+              "type": "def/goal/scenario_effect@1",
+              "identifier": "def/goal/scenario_effect",
+              "version": 1,
+              "name": "场景作用",
+              "deprecated": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-007",
+      "capability": "link.check",
+      "covers": [
+        "L1/正例.依赖树含已标为不再推荐（deprecated）的定稿版本合法通过（V9）"
+      ],
+      "title": "入口版本与下层依赖版本均标为不再推荐（deprecated: true）时合法通过 L1 并原样输出 deprecated 标记（V9）",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/leaf",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "deprecated": true,
+              "name": "叶子",
+              "description": "测试类型",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题文字"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/root",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "deprecated": true,
+              "name": "根",
+              "description": "测试类型",
+              "sentence": "{leaf}",
+              "fields": [
+                {
+                  "identifier": "leaf",
+                  "name": "叶子项",
+                  "quantity": "必填",
+                  "type": "def/a/leaf@1"
+                }
+              ]
+            }
+          ]
+        },
+        "entry_type": "def/a/root@1"
+      },
+      "expect": {
+        "ok": {
+          "linked": true,
+          "entry_type": "def/a/root@1",
+          "dependencies": [
+            {
+              "type": "def/a/leaf@1",
+              "identifier": "def/a/leaf",
+              "version": 1,
+              "name": "叶子",
+              "deprecated": true
+            },
+            {
+              "type": "def/a/root@1",
+              "identifier": "def/a/root",
+              "version": 1,
+              "name": "根",
+              "deprecated": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-008",
+      "capability": "link.check",
+      "covers": [
+        "L1/正例.依赖树含版本号低于最新但树内唯一的落后状态定稿版本合法通过（V3）"
+      ],
+      "title": "下层类型已有新版本 @2，处于落后状态的入口 @1 按其锁定的旧版本 @1 解析且树内唯一时合法通过 L1（V3）",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/leaf",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "叶子",
+              "description": "测试类型",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题文字"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/leaf",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "叶子新版",
+              "description": "测试类型",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题文字"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/lagging_root",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "落后根",
+              "description": "测试类型",
+              "sentence": "{leaf}",
+              "fields": [
+                {
+                  "identifier": "leaf",
+                  "name": "叶子项",
+                  "quantity": "必填",
+                  "type": "def/a/leaf@1"
+                }
+              ]
+            }
+          ]
+        },
+        "entry_type": "def/a/lagging_root@1"
+      },
+      "expect": {
+        "ok": {
+          "linked": true,
+          "entry_type": "def/a/lagging_root@1",
+          "dependencies": [
+            {
+              "type": "def/a/lagging_root@1",
+              "identifier": "def/a/lagging_root",
+              "version": 1,
+              "name": "落后根",
+              "deprecated": false
+            },
+            {
+              "type": "def/a/leaf@1",
+              "identifier": "def/a/leaf",
+              "version": 1,
+              "name": "叶子",
+              "deprecated": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-009",
+      "capability": "link.check",
+      "covers": [
+        "L1/不通过.入口类型完全不存在"
+      ],
+      "title": "入口类型在类型库中完全不存在时触发 L1 版本不可用，结局为执行未开始",
+      "input": {
+        "entry_type": "def/a/nonexistent@1"
+      },
+      "expect": {
+        "ok": {
+          "linked": false,
+          "outcome": "执行未开始",
+          "problems": [
+            {
+              "rule": "L1",
+              "kind": "版本不可用",
+              "at": "def/a/nonexistent@1",
+              "target": "def/a/nonexistent@1",
+              "hand_to": "设计",
+              "outcome": "执行未开始"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-010",
+      "capability": "link.check",
+      "covers": [
+        "L1/不通过.入口类型已有@1但请求不存在的@2"
+      ],
+      "title": "入口类型仅有已定稿版本 @1 而请求不存在的 @2 时触发 L1 版本不可用",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "description": "测试类型",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题文字"
+                }
+              ]
+            }
+          ]
+        },
+        "entry_type": "def/a/item@2"
+      },
+      "expect": {
+        "ok": {
+          "linked": false,
+          "outcome": "执行未开始",
+          "problems": [
+            {
+              "rule": "L1",
+              "kind": "版本不可用",
+              "at": "def/a/item@2",
+              "target": "def/a/item@2",
+              "hand_to": "设计",
+              "outcome": "执行未开始"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-011",
+      "capability": "link.check",
+      "covers": [
+        "L1/不通过.入口类型仅有进行中草稿尚未定稿"
+      ],
+      "title": "入口类型仅有进行中设计内的草稿而无已定稿版本时触发 L1 版本不可用",
+      "input": {
+        "state": {
+          "designs": [
+            {
+              "name": "未定稿设计",
+              "status": "进行中",
+              "types": [
+                {
+                  "identifier": "def/a/draft_entry",
+                  "name": "草稿入口",
+                  "sentence": "{title}",
+                  "fields": [
+                    {
+                      "identifier": "title",
+                      "name": "标题",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "标题"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "entry_type": "def/a/draft_entry@1"
+      },
+      "expect": {
+        "ok": {
+          "linked": false,
+          "outcome": "执行未开始",
+          "problems": [
+            {
+              "rule": "L1",
+              "kind": "版本不可用",
+              "at": "def/a/draft_entry@1",
+              "target": "def/a/draft_entry@1",
+              "hand_to": "设计",
+              "outcome": "执行未开始"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-012",
+      "capability": "link.check",
+      "covers": [
+        "L1/不通过.模拟损坏：正常入口引用下层损坏版本（字段类型指向未定稿草稿或未定稿类型，含三层夹心依赖）"
+      ],
+      "title": "三层夹心依赖（leaf@1 [正常] <- corrupt_mid@1 [损坏] <- root@1 [正常]）：下层字段指向进行中草稿触发 L1 且不向草稿内部递归",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/leaf",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "底层正常叶子",
+              "description": "测试类型",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题文字"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/root",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "顶层正常入口",
+              "description": "测试类型",
+              "sentence": "{mid}",
+              "fields": [
+                {
+                  "identifier": "mid",
+                  "name": "中间层",
+                  "quantity": "必填",
+                  "type": "def/a/corrupt_mid@1"
+                }
+              ]
+            }
+          ],
+          "corrupted_finalized": [
+            {
+              "identifier": "def/a/corrupt_mid",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "损坏中间层",
+              "description": "测试类型",
+              "sentence": "{ok_leaf}，{broken_draft}",
+              "fields": [
+                {
+                  "identifier": "ok_leaf",
+                  "name": "正常叶子",
+                  "quantity": "必填",
+                  "type": "def/a/leaf@1"
+                },
+                {
+                  "identifier": "broken_draft",
+                  "name": "未锁定草稿字段",
+                  "quantity": "必填",
+                  "type": "def/a/draft_target",
+                  "description": "模拟版本锁定损坏指向草稿"
+                }
+              ]
+            }
+          ],
+          "designs": [
+            {
+              "name": "外部草稿设计",
+              "status": "进行中",
+              "types": [
+                {
+                  "identifier": "def/a/draft_target",
+                  "name": "草稿目标",
+                  "sentence": "{inner}",
+                  "fields": [
+                    {
+                      "identifier": "inner",
+                      "name": "草稿内字段",
+                      "quantity": "必填",
+                      "type": "def/a/deeper_unfinalized",
+                      "description": "草稿内部未定稿引用不应被链接器展开"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "entry_type": "def/a/root@1"
+      },
+      "expect": {
+        "ok": {
+          "linked": false,
+          "outcome": "执行未开始",
+          "problems": [
+            {
+              "rule": "L1",
+              "kind": "版本不可用",
+              "at": "def/a/corrupt_mid@1#broken_draft",
+              "target": "def/a/draft_target",
+              "hand_to": "设计",
+              "outcome": "执行未开始"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-013",
+      "capability": "link.check",
+      "covers": [
+        "L1/不通过.模拟损坏：下层定稿版本的参数类型指向未定稿草稿或未定稿类型"
+      ],
+      "title": "正常入口引用下层损坏定稿版本，其依据参数类型未带版本号指向未定稿类型时精准报在 #$参数 位置",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/root",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "正常入口",
+              "description": "测试类型",
+              "params": [
+                {
+                  "identifier": "sub",
+                  "name": "下层参数",
+                  "quantity": "必填",
+                  "type": "def/a/corrupt_param@1"
+                }
+              ],
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "自然语言",
+                  "content": "{title} 与 {$sub} 匹配"
+                }
+              ]
+            }
+          ],
+          "corrupted_finalized": [
+            {
+              "identifier": "def/a/corrupt_param",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "参数损坏类型",
+              "description": "测试类型",
+              "params": [
+                {
+                  "identifier": "bad_p",
+                  "name": "损坏参数",
+                  "quantity": "必填",
+                  "type": "def/a/unfinalized_p"
+                }
+              ],
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "自然语言",
+                  "content": "参考 {$bad_p}"
+                }
+              ]
+            }
+          ]
+        },
+        "entry_type": "def/a/root@1"
+      },
+      "expect": {
+        "ok": {
+          "linked": false,
+          "outcome": "执行未开始",
+          "problems": [
+            {
+              "rule": "L1",
+              "kind": "版本不可用",
+              "at": "def/a/corrupt_param@1#$bad_p",
+              "target": "def/a/unfinalized_p",
+              "hand_to": "设计",
+              "outcome": "执行未开始"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-014",
+      "capability": "link.check",
+      "covers": [
+        "L1/不通过.模拟损坏：下层定稿版本的类型校验表达式类型字面量缺失或未定稿（含不存在的内置类型）"
+      ],
+      "title": "下层定稿版本的类型校验表达式含缺失定稿版本、未锁定静态类型与不存在的内置类型字面量时逐项报在 #类型校验n",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/root",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "正常入口",
+              "description": "测试类型",
+              "sentence": "{sub}",
+              "fields": [
+                {
+                  "identifier": "sub",
+                  "name": "子项",
+                  "quantity": "必填",
+                  "type": "def/a/corrupt_tc@1"
+                }
+              ]
+            }
+          ],
+          "corrupted_finalized": [
+            {
+              "identifier": "def/a/corrupt_tc",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "类型校验损坏",
+              "description": "测试类型",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{title} 不属于 def/a/missing_ver@3 且 {title} 不属于 def/a/draft_lit"
+                },
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{title} 不属于 def/core/money"
+                }
+              ]
+            }
+          ]
+        },
+        "entry_type": "def/a/root@1"
+      },
+      "expect": {
+        "ok": {
+          "linked": false,
+          "outcome": "执行未开始",
+          "problems": [
+            {
+              "rule": "L1",
+              "kind": "版本不可用",
+              "at": "def/a/corrupt_tc@1#类型校验1",
+              "target": "def/a/draft_lit",
+              "hand_to": "设计",
+              "outcome": "执行未开始"
+            },
+            {
+              "rule": "L1",
+              "kind": "版本不可用",
+              "at": "def/a/corrupt_tc@1#类型校验1",
+              "target": "def/a/missing_ver@3",
+              "hand_to": "设计",
+              "outcome": "执行未开始"
+            },
+            {
+              "rule": "L1",
+              "kind": "版本不可用",
+              "at": "def/a/corrupt_tc@1#类型校验2",
+              "target": "def/core/money",
+              "hand_to": "设计",
+              "outcome": "执行未开始"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-015",
+      "capability": "link.check",
+      "covers": [
+        "L1/不通过.模拟损坏：下层定稿版本的字段校验表达式类型字面量缺失或未定稿"
+      ],
+      "title": "下层定稿版本的字段校验表达式类型字面量缺失或未带版本号时精准报在 #字段/字段校验n",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/root",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "正常入口",
+              "description": "测试类型",
+              "sentence": "{sub}",
+              "fields": [
+                {
+                  "identifier": "sub",
+                  "name": "子项",
+                  "quantity": "必填",
+                  "type": "def/a/corrupt_fc@1"
+                }
+              ]
+            }
+          ],
+          "corrupted_finalized": [
+            {
+              "identifier": "def/a/corrupt_fc",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "字段校验损坏",
+              "description": "测试类型",
+              "sentence": "{code}",
+              "fields": [
+                {
+                  "identifier": "code",
+                  "name": "编码",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "编码",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{code} 不属于 def/a/missing_fc@2"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "entry_type": "def/a/root@1"
+      },
+      "expect": {
+        "ok": {
+          "linked": false,
+          "outcome": "执行未开始",
+          "problems": [
+            {
+              "rule": "L1",
+              "kind": "版本不可用",
+              "at": "def/a/corrupt_fc@1#code/字段校验1",
+              "target": "def/a/missing_fc@2",
+              "hand_to": "设计",
+              "outcome": "执行未开始"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-016",
+      "capability": "link.check",
+      "covers": [
+        "L1/多个.多处不同位置L1问题一次全部收集并按（rule, at, target）排序去重且结局为执行未开始"
+      ],
+      "title": "多分支多位置 L1 问题不在首处停下，同一校验内重复缺失类型字面量按 (at, target) 去重后整体升序返回",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/hub",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "汇总根",
+              "description": "测试类型",
+              "params": [
+                {
+                  "identifier": "b2",
+                  "name": "后分支参数",
+                  "quantity": "必填",
+                  "type": "def/a/branch_b@1"
+                }
+              ],
+              "sentence": "{b1}",
+              "fields": [
+                {
+                  "identifier": "b1",
+                  "name": "前分支",
+                  "quantity": "必填",
+                  "type": "def/a/branch_a@1"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "自然语言",
+                  "content": "{b1} 与 {$b2} 配套"
+                }
+              ]
+            }
+          ],
+          "corrupted_finalized": [
+            {
+              "identifier": "def/a/branch_b",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "分支B",
+              "description": "测试类型",
+              "params": [
+                {
+                  "identifier": "p",
+                  "name": "参数P",
+                  "quantity": "必填",
+                  "type": "def/a/unfin_param"
+                }
+              ],
+              "sentence": "{child}",
+              "fields": [
+                {
+                  "identifier": "child",
+                  "name": "子字段",
+                  "quantity": "必填",
+                  "type": "def/a/unfin_field",
+                  "description": "损坏子字段"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "自然语言",
+                  "content": "使用 {$p}"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/branch_a",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "分支A",
+              "description": "测试类型",
+              "sentence": "{name}，{code}",
+              "fields": [
+                {
+                  "identifier": "name",
+                  "name": "名称",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "名称"
+                },
+                {
+                  "identifier": "code",
+                  "name": "代码",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "代码",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{code} 不属于 def/a/missing_fc@9"
+                    }
+                  ]
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{name} 不属于 def/a/dup_missing@1 且 {code} 不属于 def/a/dup_missing@1"
+                }
+              ]
+            }
+          ]
+        },
+        "entry_type": "def/a/hub@1"
+      },
+      "expect": {
+        "ok": {
+          "linked": false,
+          "outcome": "执行未开始",
+          "problems": [
+            {
+              "rule": "L1",
+              "kind": "版本不可用",
+              "at": "def/a/branch_a@1#code/字段校验1",
+              "target": "def/a/missing_fc@9",
+              "hand_to": "设计",
+              "outcome": "执行未开始"
+            },
+            {
+              "rule": "L1",
+              "kind": "版本不可用",
+              "at": "def/a/branch_a@1#类型校验1",
+              "target": "def/a/dup_missing@1",
+              "hand_to": "设计",
+              "outcome": "执行未开始"
+            },
+            {
+              "rule": "L1",
+              "kind": "版本不可用",
+              "at": "def/a/branch_b@1#$p",
+              "target": "def/a/unfin_param",
+              "hand_to": "设计",
+              "outcome": "执行未开始"
+            },
+            {
+              "rule": "L1",
+              "kind": "版本不可用",
+              "at": "def/a/branch_b@1#child",
+              "target": "def/a/unfin_field",
+              "hand_to": "设计",
+              "outcome": "执行未开始"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-017",
+      "capability": "link.check",
+      "covers": [
+        "L2/正例.同一类型的同一版本在多条路径（字段、参数、校验字面量）重复出现合法通过"
+      ],
+      "title": "同一静态类型的同一版本 @1 在字段、参数、跨层子字段及两类校验表达式字面量中重复出现合法通过 L2",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/shared",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "共享类型",
+              "description": "测试类型",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题文字"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/mid",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "中间层",
+              "description": "测试类型",
+              "sentence": "{s}",
+              "fields": [
+                {
+                  "identifier": "s",
+                  "name": "共享子项",
+                  "quantity": "必填",
+                  "type": "def/a/shared@1"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/diamond_ok",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "菱形通过根",
+              "description": "测试类型",
+              "params": [
+                {
+                  "identifier": "ps",
+                  "name": "共享参数",
+                  "quantity": "必填",
+                  "type": "def/a/shared@1"
+                }
+              ],
+              "sentence": "{direct}，{mid}，{tag}",
+              "fields": [
+                {
+                  "identifier": "direct",
+                  "name": "直接共享",
+                  "quantity": "必填",
+                  "type": "def/a/shared@1"
+                },
+                {
+                  "identifier": "mid",
+                  "name": "中间项",
+                  "quantity": "必填",
+                  "type": "def/a/mid@1"
+                },
+                {
+                  "identifier": "tag",
+                  "name": "标记",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标记文本",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{tag} 不属于 def/a/shared@1"
+                    }
+                  ]
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{$ps.title} 不属于 def/a/shared@1"
+                }
+              ]
+            }
+          ]
+        },
+        "entry_type": "def/a/diamond_ok@1"
+      },
+      "expect": {
+        "ok": {
+          "linked": true,
+          "entry_type": "def/a/diamond_ok@1",
+          "dependencies": [
+            {
+              "type": "def/a/diamond_ok@1",
+              "identifier": "def/a/diamond_ok",
+              "version": 1,
+              "name": "菱形通过根",
+              "deprecated": false
+            },
+            {
+              "type": "def/a/mid@1",
+              "identifier": "def/a/mid",
+              "version": 1,
+              "name": "中间层",
+              "deprecated": false
+            },
+            {
+              "type": "def/a/shared@1",
+              "identifier": "def/a/shared",
+              "version": 1,
+              "name": "共享类型",
+              "deprecated": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-018",
+      "capability": "link.check",
+      "covers": [
+        "L2/不通过.同一类型内两个不同字段直接引用同一类型的@1与@2"
+      ],
+      "title": "同一类型内两个字段分别引用 def/a/base@1 与 def/a/base@2 时触发 L2 版本冲突，报在入口类型本身",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/base",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "基础",
+              "description": "测试类型",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题文字"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/base",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "基础二版",
+              "description": "测试类型",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题文字"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/pair",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "双字段入口",
+              "description": "测试类型",
+              "sentence": "{left}与{right}",
+              "fields": [
+                {
+                  "identifier": "left",
+                  "name": "左项",
+                  "quantity": "必填",
+                  "type": "def/a/base@1"
+                },
+                {
+                  "identifier": "right",
+                  "name": "右项",
+                  "quantity": "必填",
+                  "type": "def/a/base@2"
+                }
+              ]
+            }
+          ]
+        },
+        "entry_type": "def/a/pair@1"
+      },
+      "expect": {
+        "ok": {
+          "linked": false,
+          "outcome": "执行未开始",
+          "problems": [
+            {
+              "rule": "L2",
+              "kind": "版本冲突",
+              "at": "def/a/pair@1",
+              "conflict_type": "def/a/base",
+              "versions": [
+                1,
+                2
+              ],
+              "hand_to": "设计",
+              "outcome": "执行未开始"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-019",
+      "capability": "link.check",
+      "covers": [
+        "L2/不通过.跨多层菱形依赖路径引入同一类型的@1与@2"
+      ],
+      "title": "跨多层菱形依赖路径分别引入同一底层类型的 @1 与 @3（非相邻版本号）时触发 L2 并按升序输出 [1, 3]",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/base",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "基础",
+              "description": "测试类型",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题文字"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/base",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "基础二版",
+              "description": "测试类型",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题文字"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/base",
+              "version": 3,
+              "upgrade_reason": "自身修改",
+              "name": "基础三版",
+              "description": "测试类型",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题文字"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/left_arm",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "左支",
+              "description": "测试类型",
+              "sentence": "{b}",
+              "fields": [
+                {
+                  "identifier": "b",
+                  "name": "底",
+                  "quantity": "必填",
+                  "type": "def/a/base@1"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/right_leaf",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "右叶",
+              "description": "测试类型",
+              "sentence": "{b}",
+              "fields": [
+                {
+                  "identifier": "b",
+                  "name": "底",
+                  "quantity": "必填",
+                  "type": "def/a/base@3"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/right_arm",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "右支",
+              "description": "测试类型",
+              "sentence": "{r}",
+              "fields": [
+                {
+                  "identifier": "r",
+                  "name": "右",
+                  "quantity": "必填",
+                  "type": "def/a/right_leaf@1"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/diamond_top",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "菱形顶",
+              "description": "测试类型",
+              "sentence": "{l}；{r}",
+              "fields": [
+                {
+                  "identifier": "l",
+                  "name": "左支",
+                  "quantity": "必填",
+                  "type": "def/a/left_arm@1"
+                },
+                {
+                  "identifier": "r",
+                  "name": "右支",
+                  "quantity": "必填",
+                  "type": "def/a/right_arm@1"
+                }
+              ]
+            }
+          ]
+        },
+        "entry_type": "def/a/diamond_top@1"
+      },
+      "expect": {
+        "ok": {
+          "linked": false,
+          "outcome": "执行未开始",
+          "problems": [
+            {
+              "rule": "L2",
+              "kind": "版本冲突",
+              "at": "def/a/diamond_top@1",
+              "conflict_type": "def/a/base",
+              "versions": [
+                1,
+                3
+              ],
+              "hand_to": "设计",
+              "outcome": "执行未开始"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-020",
+      "capability": "link.check",
+      "covers": [
+        "L2/不通过.字段类型与参数类型引入同一类型的不同版本"
+      ],
+      "title": "依据参数类型引用 @1 而字段类型引用 @2 时触发 L2 版本冲突",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/base",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "基础",
+              "description": "测试类型",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题文字"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/base",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "基础二版",
+              "description": "测试类型",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题文字"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/fp_conflict",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "字段参数冲突入口",
+              "description": "测试类型",
+              "params": [
+                {
+                  "identifier": "p",
+                  "name": "参数基",
+                  "quantity": "必填",
+                  "type": "def/a/base@1"
+                }
+              ],
+              "sentence": "{f}",
+              "fields": [
+                {
+                  "identifier": "f",
+                  "name": "字段基",
+                  "quantity": "必填",
+                  "type": "def/a/base@2"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "自然语言",
+                  "content": "{$p} 与 {f} 对照"
+                }
+              ]
+            }
+          ]
+        },
+        "entry_type": "def/a/fp_conflict@1"
+      },
+      "expect": {
+        "ok": {
+          "linked": false,
+          "outcome": "执行未开始",
+          "problems": [
+            {
+              "rule": "L2",
+              "kind": "版本冲突",
+              "at": "def/a/fp_conflict@1",
+              "conflict_type": "def/a/base",
+              "versions": [
+                1,
+                2
+              ],
+              "hand_to": "设计",
+              "outcome": "执行未开始"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-021",
+      "capability": "link.check",
+      "covers": [
+        "L2/不通过.字段或参数与类型校验表达式类型字面量引入同一类型的不同版本"
+      ],
+      "title": "字段类型引用 @1 而类型校验表达式类型字面量引用 @2 时触发 L2 版本冲突",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/base",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "基础",
+              "description": "测试类型",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题文字"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/base",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "基础二版",
+              "description": "测试类型",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题文字"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/tc_conflict",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "类型校验冲突入口",
+              "description": "测试类型",
+              "sentence": "{f}：{note}",
+              "fields": [
+                {
+                  "identifier": "f",
+                  "name": "字段基",
+                  "quantity": "必填",
+                  "type": "def/a/base@1"
+                },
+                {
+                  "identifier": "note",
+                  "name": "备注",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "备注"
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{note} 不属于 def/a/base@2"
+                }
+              ]
+            }
+          ]
+        },
+        "entry_type": "def/a/tc_conflict@1"
+      },
+      "expect": {
+        "ok": {
+          "linked": false,
+          "outcome": "执行未开始",
+          "problems": [
+            {
+              "rule": "L2",
+              "kind": "版本冲突",
+              "at": "def/a/tc_conflict@1",
+              "conflict_type": "def/a/base",
+              "versions": [
+                1,
+                2
+              ],
+              "hand_to": "设计",
+              "outcome": "执行未开始"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-022",
+      "capability": "link.check",
+      "covers": [
+        "L2/不通过.字段或参数与字段校验表达式类型字面量引入同一类型的不同版本"
+      ],
+      "title": "依据参数引用 @2 而字段校验表达式类型字面量引用 @1 时触发 L2 版本冲突",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/base",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "基础",
+              "description": "测试类型",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题文字"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/base",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "基础二版",
+              "description": "测试类型",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题文字"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/fc_conflict",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "字段校验冲突入口",
+              "description": "测试类型",
+              "params": [
+                {
+                  "identifier": "p",
+                  "name": "参数基",
+                  "quantity": "必填",
+                  "type": "def/a/base@2"
+                }
+              ],
+              "sentence": "{note}",
+              "fields": [
+                {
+                  "identifier": "note",
+                  "name": "备注",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "备注",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{$p.title} 不属于 def/a/base@1"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "entry_type": "def/a/fc_conflict@1"
+      },
+      "expect": {
+        "ok": {
+          "linked": false,
+          "outcome": "执行未开始",
+          "problems": [
+            {
+              "rule": "L2",
+              "kind": "版本冲突",
+              "at": "def/a/fc_conflict@1",
+              "conflict_type": "def/a/base",
+              "versions": [
+                1,
+                2
+              ],
+              "hand_to": "设计",
+              "outcome": "执行未开始"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-023",
+      "capability": "link.check",
+      "covers": [
+        "L2/不通过.落后定稿上层内部锁定的历史@1与另一分支引用的新@2冲突"
+      ],
+      "title": "级联滞留场景：落后定稿上层 team@1 内部锁定的 person@1 与另一分支 upgraded_box@1 引用的 person@2 发生 L2 冲突",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/person",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "人员",
+              "description": "测试类型",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题文字"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/team",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "落后团队",
+              "description": "测试类型",
+              "sentence": "{member}",
+              "fields": [
+                {
+                  "identifier": "member",
+                  "name": "成员",
+                  "quantity": "必填",
+                  "type": "def/a/person@1"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/person",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "人员二版",
+              "description": "测试类型",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题文字"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/upgraded_box",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "新分支",
+              "description": "测试类型",
+              "sentence": "{owner}",
+              "fields": [
+                {
+                  "identifier": "owner",
+                  "name": "负责人",
+                  "quantity": "必填",
+                  "type": "def/a/person@2"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/stale_entry",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "混合入口",
+              "description": "测试类型",
+              "sentence": "{t}，{u}",
+              "fields": [
+                {
+                  "identifier": "t",
+                  "name": "团队",
+                  "quantity": "必填",
+                  "type": "def/a/team@1"
+                },
+                {
+                  "identifier": "u",
+                  "name": "新分支",
+                  "quantity": "必填",
+                  "type": "def/a/upgraded_box@1"
+                }
+              ]
+            }
+          ]
+        },
+        "entry_type": "def/a/stale_entry@1"
+      },
+      "expect": {
+        "ok": {
+          "linked": false,
+          "outcome": "执行未开始",
+          "problems": [
+            {
+              "rule": "L2",
+              "kind": "版本冲突",
+              "at": "def/a/stale_entry@1",
+              "conflict_type": "def/a/person",
+              "versions": [
+                1,
+                2
+              ],
+              "hand_to": "设计",
+              "outcome": "执行未开始"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-024",
+      "capability": "link.check",
+      "covers": [
+        "L2/多个.同一棵依赖树内两个不同静态类型同时发生版本冲突（按conflict_type升序各报一条）"
+      ],
+      "title": "同一棵依赖树内 def/a/zeta 与 def/a/alpha 同时发生多版本冲突时按 conflict_type 字典序升序各报一条 L2",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/alpha",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "甲一",
+              "description": "测试类型",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题文字"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/alpha",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "甲二",
+              "description": "测试类型",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题文字"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/alpha",
+              "version": 3,
+              "upgrade_reason": "自身修改",
+              "name": "甲三",
+              "description": "测试类型",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题文字"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/zeta",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "乙一",
+              "description": "测试类型",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题文字"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/zeta",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "乙二",
+              "description": "测试类型",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题文字"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/multi_l2",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "多冲突入口",
+              "description": "测试类型",
+              "sentence": "{z2}，{z1}，{a3}，{a1}，{a2}",
+              "fields": [
+                {
+                  "identifier": "z2",
+                  "name": "乙二项",
+                  "quantity": "必填",
+                  "type": "def/a/zeta@2"
+                },
+                {
+                  "identifier": "z1",
+                  "name": "乙一项",
+                  "quantity": "必填",
+                  "type": "def/a/zeta@1"
+                },
+                {
+                  "identifier": "a3",
+                  "name": "甲三项",
+                  "quantity": "必填",
+                  "type": "def/a/alpha@3"
+                },
+                {
+                  "identifier": "a1",
+                  "name": "甲一项",
+                  "quantity": "必填",
+                  "type": "def/a/alpha@1"
+                },
+                {
+                  "identifier": "a2",
+                  "name": "甲二项",
+                  "quantity": "必填",
+                  "type": "def/a/alpha@2"
+                }
+              ]
+            }
+          ]
+        },
+        "entry_type": "def/a/multi_l2@1"
+      },
+      "expect": {
+        "ok": {
+          "linked": false,
+          "outcome": "执行未开始",
+          "problems": [
+            {
+              "rule": "L2",
+              "kind": "版本冲突",
+              "at": "def/a/multi_l2@1",
+              "conflict_type": "def/a/alpha",
+              "versions": [
+                1,
+                2,
+                3
+              ],
+              "hand_to": "设计",
+              "outcome": "执行未开始"
+            },
+            {
+              "rule": "L2",
+              "kind": "版本冲突",
+              "at": "def/a/multi_l2@1",
+              "conflict_type": "def/a/zeta",
+              "versions": [
+                1,
+                2
+              ],
+              "hand_to": "设计",
+              "outcome": "执行未开始"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-025",
+      "capability": "link.check",
+      "covers": [
+        "LINK_MULTI_AND_ERR/多个.同一棵树中夹心损坏分支触发L1且已解析分支触发L2时同时收集L1与L2（L1排在L2前，执行未开始）"
+      ],
+      "title": "同一棵依赖树中夹心损坏分支触发 L1 且已达正常节点触发 L2 时一次收集全部 L1 与 L2（L1 排在 L2 之前）",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/a/shared",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "共享一版",
+              "description": "测试类型",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题文字"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/shared",
+              "version": 2,
+              "upgrade_reason": "自身修改",
+              "name": "共享二版",
+              "description": "测试类型",
+              "sentence": "{title}",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题文字"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/ok_branch",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "正常分支",
+              "description": "测试类型",
+              "sentence": "{s2}",
+              "fields": [
+                {
+                  "identifier": "s2",
+                  "name": "共享二",
+                  "quantity": "必填",
+                  "type": "def/a/shared@2"
+                }
+              ]
+            },
+            {
+              "identifier": "def/a/combo_root",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "组合根",
+              "description": "测试类型",
+              "sentence": "{bad}；{good}",
+              "fields": [
+                {
+                  "identifier": "bad",
+                  "name": "损坏分支",
+                  "quantity": "必填",
+                  "type": "def/a/corrupt_branch@1"
+                },
+                {
+                  "identifier": "good",
+                  "name": "正常分支",
+                  "quantity": "必填",
+                  "type": "def/a/ok_branch@1"
+                }
+              ]
+            }
+          ],
+          "corrupted_finalized": [
+            {
+              "identifier": "def/a/corrupt_branch",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "损坏分支",
+              "description": "测试类型",
+              "sentence": "{s1}，{unfin}",
+              "fields": [
+                {
+                  "identifier": "s1",
+                  "name": "共享一",
+                  "quantity": "必填",
+                  "type": "def/a/shared@1"
+                },
+                {
+                  "identifier": "unfin",
+                  "name": "未定稿引用",
+                  "quantity": "必填",
+                  "type": "def/a/draft_leaf",
+                  "description": "未定稿字段"
+                }
+              ]
+            }
+          ]
+        },
+        "entry_type": "def/a/combo_root@1"
+      },
+      "expect": {
+        "ok": {
+          "linked": false,
+          "outcome": "执行未开始",
+          "problems": [
+            {
+              "rule": "L1",
+              "kind": "版本不可用",
+              "at": "def/a/corrupt_branch@1#unfin",
+              "target": "def/a/draft_leaf",
+              "hand_to": "设计",
+              "outcome": "执行未开始"
+            },
+            {
+              "rule": "L2",
+              "kind": "版本冲突",
+              "at": "def/a/combo_root@1",
+              "conflict_type": "def/a/shared",
+              "versions": [
+                1,
+                2
+              ],
+              "hand_to": "设计",
+              "outcome": "执行未开始"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-LINK-026",
+      "capability": "link.check",
+      "covers": [
+        "LINK_MULTI_AND_ERR/错误.check结构非法（顶层非对象、空对象或null值，FORMAT_STRUCTURE_INVALID）"
+      ],
+      "title": "link.check 顶层输入为字符串非对象报 FORMAT_STRUCTURE_INVALID",
+      "input": "def/a/item@1",
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-027",
+      "capability": "link.check",
+      "covers": [
+        "LINK_MULTI_AND_ERR/错误.check结构非法（顶层非对象、空对象或null值，FORMAT_STRUCTURE_INVALID）"
+      ],
+      "title": "link.check 顶层输入为空对象报 FORMAT_STRUCTURE_INVALID",
+      "input": {},
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-028",
+      "capability": "link.check",
+      "covers": [
+        "LINK_MULTI_AND_ERR/错误.check结构非法（顶层非对象、空对象或null值，FORMAT_STRUCTURE_INVALID）"
+      ],
+      "title": "link.check 的 entry_type 值为 null 或空数组报 FORMAT_STRUCTURE_INVALID",
+      "input": {
+        "entry_type": null
+      },
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-029",
+      "capability": "link.check",
+      "covers": [
+        "LINK_MULTI_AND_ERR/错误.check含未知键（FORMAT_KEY_UNKNOWN）"
+      ],
+      "title": "link.check 携带未知键 stage 报 FORMAT_KEY_UNKNOWN",
+      "input": {
+        "entry_type": "def/a/item@1",
+        "stage": "s1"
+      },
+      "expect": {
+        "error": "FORMAT_KEY_UNKNOWN"
+      }
+    },
+    {
+      "id": "TC-LINK-030",
+      "capability": "link.check",
+      "covers": [
+        "LINK_MULTI_AND_ERR/错误.check缺少entry_type（FORMAT_KEY_MISSING）"
+      ],
+      "title": "link.check 给出合法 state 但缺少必填键 entry_type 报 FORMAT_KEY_MISSING",
+      "input": {
+        "state": {}
+      },
+      "expect": {
+        "error": "FORMAT_KEY_MISSING"
+      }
+    },
+    {
+      "id": "TC-LINK-031",
+      "capability": "link.check",
+      "covers": [
+        "LINK_MULTI_AND_ERR/错误.check的entry_type词法非法或为动态类型（TYPE_INVALID）"
+      ],
+      "title": "link.check 的 entry_type 词法不合法报 TYPE_INVALID",
+      "input": {
+        "entry_type": "bad_name"
+      },
+      "expect": {
+        "error": "TYPE_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-032",
+      "capability": "link.check",
+      "covers": [
+        "LINK_MULTI_AND_ERR/错误.check的entry_type词法非法或为动态类型（TYPE_INVALID）"
+      ],
+      "title": "link.check 的 entry_type 为动态类型路径 {value_form} 或动态定义位置 dyn/… 报 TYPE_INVALID",
+      "input": {
+        "entry_type": "{value_form}"
+      },
+      "expect": {
+        "error": "TYPE_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-033",
+      "capability": "link.check",
+      "covers": [
+        "LINK_MULTI_AND_ERR/错误.check的entry_type词法非法或为动态类型（TYPE_INVALID）"
+      ],
+      "title": "link.check 的 entry_type 为布尔或整数非字符串报 TYPE_INVALID",
+      "input": {
+        "entry_type": 123
+      },
+      "expect": {
+        "error": "TYPE_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-034",
+      "capability": "link.check",
+      "covers": [
+        "LINK_MULTI_AND_ERR/错误.check的entry_type为内置类型（TYPE_BUILTIN，V10）"
+      ],
+      "title": "link.check 的 entry_type 为内置类型 def/core/composite_type_def 被拒绝报 TYPE_BUILTIN（V10）",
+      "input": {
+        "entry_type": "def/core/composite_type_def"
+      },
+      "expect": {
+        "error": "TYPE_BUILTIN"
+      }
+    },
+    {
+      "id": "TC-LINK-035",
+      "capability": "link.check",
+      "covers": [
+        "LINK_MULTI_AND_ERR/错误.check的entry_type为不带版本号的静态类型名（NOT_FINALIZED）"
+      ],
+      "title": "link.check 的 entry_type 为不带版本号的静态类型名报 NOT_FINALIZED",
+      "input": {
+        "entry_type": "def/sample/basic/person"
+      },
+      "expect": {
+        "error": "NOT_FINALIZED"
+      }
+    },
+    {
+      "id": "TC-LINK-036",
+      "capability": "link.check",
+      "covers": [
+        "LINK_MULTI_AND_ERR/顺序.格式错误先于entry_type词法与类型类别检查"
+      ],
+      "title": "link.check 同时含 null 值与未知键时先报 FORMAT_STRUCTURE_INVALID",
+      "input": {
+        "entry_type": null,
+        "extra": 1
+      },
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-LINK-037",
+      "capability": "link.check",
+      "covers": [
+        "LINK_MULTI_AND_ERR/顺序.格式错误先于entry_type词法与类型类别检查"
+      ],
+      "title": "link.check 同时含未知键与内置 entry_type 时先报第 1 层 FORMAT_KEY_UNKNOWN",
+      "input": {
+        "entry_type": "def/core/text",
+        "extra": 1
+      },
+      "expect": {
+        "error": "FORMAT_KEY_UNKNOWN"
+      }
+    },
+    {
+      "id": "TC-LINK-038",
+      "capability": "link.check",
+      "covers": [
+        "LINK_MULTI_AND_ERR/顺序.格式错误先于entry_type词法与类型类别检查"
+      ],
+      "title": "link.check 同时含未知键与缺少 entry_type 时先报 FORMAT_KEY_UNKNOWN",
+      "input": {
+        "extra": 1
+      },
+      "expect": {
+        "error": "FORMAT_KEY_UNKNOWN"
+      }
+    }
+  ]
+}
