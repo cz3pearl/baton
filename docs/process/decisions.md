@@ -81,3 +81,30 @@
   - `scripts/auto_pipeline/guards.py`
   - `scripts/auto_pipeline/merger.py`
   - `scripts/auto_pipeline/tests/**`
+
+---
+
+## DEC-20261217-02：步骤 `3.1` 与 `3.3` 跨步建表边界与前置 `state.executions.plan` 契约解耦决定
+
+- **日期**：`2026-12-17`
+- **事项**：`3.1` 审查者（运行目录 `20261217-112424`，`GEN_PLAN_PROMPT` 类别 2 上报）指出：`docs/design/db-schema.md` 与 `docs/tests/README.md` 规定 `3.1` 只建 `run_ident` + `run_execution`、`3.3` 才建 `run_plan`，但 `3.0` 中的 `TC-LINK-EXEC-021` 与 `TC-LINK-EXEC-026` 在前置 `state.executions` 中提前携带了 `plan`，且原契约无条件要求 `"已就绪"` / `"执行中"` 态必须带 `plan` 并过 `baton-plan/1` 校验落入 `run_plan`；拍板按步骤建表边界解耦契约与用例
+- **用户原话**：
+  > 请解决这个问题，然后继续推进【2. 当前步骤与阶段】 (运行目录: /Users/miao/baton-runs/20261217-112424)
+  >   • 当前步骤 : 3.1 — 执行记录：单环节的执行与全局标识生成器  (需求单: REQ-20261217-006, 模式: run)
+  >   • 运行状态 : HALTED_FOR_USER  |  当前阶段: GEN_PLAN_PROMPT (阶段 1（第一阶段）：审查者生成方案调研提示词)
+  >   • 轮次计数 : 方案修订 0/2 轮  |  代码修正 0/2 轮  |  基线 main: 3857971f21fa
+  >   • 停机原因 : [类别 2 · ESCALATE_TO_USER] GEN_PLAN_PROMPT 上报需用户裁决: 3.1与3.3跨步库表/用例契约冲突(需拍板)：README三、7(一)与db-schema规定3.1只建run_ident+run_execution、3.3才建run_plan，但受保护TC-LINK-EXEC-021/026预置了state.executions[*].plan，且README第381/444/451行要求过baton-plan/1全层校验并读写run_plan(026测保留计划V9)。请拍板：A)3.1不建run_plan，过渡期不落表/导出plan、3.3接通；B)在main微调3.0用例/README拆开；C)授权3.1提前建run_plan。
+  >
+  > 对澄清选项的选择（原样引用）：「(Recommended) 方案 B：按步骤边界微调 3.0（将 state.executions.plan 改为已就绪/执行中态下可选，移除 TC-LINK-EXEC-021/026 中的预置 plan；3.1 严守只建 run_ident+run_execution，run_plan 与计划保留 V9 统一归 3.3 的 TC-PLAN-024 真表验证）」
+- **结论**：
+  1. **严守步骤建表边界**：`3.1` 只建 `run_ident` 与 `run_execution` 表，不提前创建 `run_plan` 表，也不提前实现 `3.3` 的 `baton-plan/1` 结构校验器；`run_plan` 表、`baton-plan/1` 计划生成与结构校验统一在 `3.3` 实现。
+  2. **按步骤能力解耦前置 `state.executions[*].plan` 契约**：
+     - `status == "已创建"` 时一律禁止携带 `plan`；
+     - 在 `3.3` 能力（`link.prepare_execution`、`link.get_plan`）下，当 `status` 为 `"已就绪"` 或 `"执行中"` 时 `plan` 仍为必填（`"已结束"` 时可选）；
+     - 在 `3.1`、`3.2` 能力（`link.allocate_id`、`link.create_execution`、`link.get_execution`、`link.void_execution`、`link.check`）下，当 `status` 为 `"已就绪"`、`"执行中"`、`"已结束"` 时 `plan` 均为可选。`3.1`、`3.2` 尚未创建 `run_plan` 表，`TC-LINK-EXEC` 与 `TC-LINK` 全部用例不携带 `plan`，Java 状态预置器在 `3.1`、`3.2` 直接拒绝携带 `plan` 的预置状态；`3.3` 建出 `run_plan` 表后，凡给出 `plan` 的预置记录须通过 `baton-plan/1` 全层结构校验并存入 `run_plan.plan_json`，未给出 `plan` 的预置记录不写 `run_plan` 行，`export_state()` 严格仅在 `run_plan` 存在对应行时输出 `plan` 键。
+  3. **用例职责归位**：移除 `TC-LINK-EXEC-021` 与 `TC-LINK-EXEC-026` 中提前预置的 `plan` 字段（`TC-LINK-EXEC-021` 纯粹验证读取 `"已就绪"` / `"执行中"` 执行摘要，`TC-LINK-EXEC-026` 纯粹验证作废执行并记录 `superseded_by`）；作废执行后原计划快照保留不变（`V9`）统一归属 `3.3`，由 `TC-PLAN-024` 及 `3.3` 的 `prepare_execution -> void_execution -> get_plan` 串联测试在真实 `run_plan` 表上验证。
+- **影响的文件**：
+  - `docs/process/decisions.md`
+  - `docs/tests/README.md`
+  - `docs/tests/tools/reference_link.py`
+  - `server/src/test/resources/lang/TC-LINK-EXEC.json`
