@@ -332,8 +332,8 @@ CREATE TABLE run_execution (
     CONSTRAINT fk_run_execution_superseded_by FOREIGN KEY (superseded_by_id) REFERENCES run_execution (id),
     CONSTRAINT chk_run_execution_status CHECK (
         (status IN ('CREATED', 'PLANNED', 'RUNNING') AND outcome IS NULL AND ended_at IS NULL AND superseded_by_id IS NULL)
-        OR (status = 'ENDED' AND outcome IN ('COMPLETED', 'INCOMPLETE') AND ended_at IS NOT NULL AND superseded_by_id IS NULL)
-        OR (status = 'ENDED' AND outcome = 'VOIDED' AND ended_at IS NOT NULL)
+        OR (status = 'ENDED' AND outcome IS NOT NULL AND outcome IN ('COMPLETED', 'INCOMPLETE') AND ended_at IS NOT NULL AND superseded_by_id IS NULL)
+        OR (status = 'ENDED' AND outcome IS NOT NULL AND outcome = 'VOIDED' AND ended_at IS NOT NULL)
     )
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='一次单环节执行记录(五、2，五、16，R1，R7)';
 ```
