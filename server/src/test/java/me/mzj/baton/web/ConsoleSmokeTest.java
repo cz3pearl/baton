@@ -53,6 +53,7 @@ import me.mzj.baton.lang.model.CanonicalJsonPrinter;
 import me.mzj.baton.lang.model.LibraryInputReader;
 import me.mzj.baton.lang.model.ModelFormatException;
 import me.mzj.baton.lang.model.TypePackageReader;
+import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
@@ -2135,6 +2136,1519 @@ class ConsoleSmokeTest {
         } finally {
             resetTypeTablesToBuiltinsOnly();
         }
+    }
+
+    @Test
+    @Order(10)
+    void ux211Item01AllWriteOperationsShowVisibleCompletionToast() throws Exception {
+        resetTypeTablesToBuiltinsOnly();
+        try {
+            String baseUrl = "http://127.0.0.1:" + port;
+            HttpClient http = HttpClient.newHttpClient();
+            Path repoRoot = findRepoRoot();
+            String samplesJson = Files.readString(repoRoot.resolve("docs/design/types/samples.json"), StandardCharsets.UTF_8);
+
+            try (BrowserContext context = browser.newContext(
+                    new Browser.NewContextOptions().setViewportSize(1440, 900));
+                 Page page = context.newPage()) {
+                SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+                SoftAssertions soft = new SoftAssertions();
+                try {
+                    page.navigate(baseUrl + "/index.html#concepts/designs");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
+
+                    // 1) 写操作 9a：确认导入（新建设计）
+                    clickAndSettle(tracker, page.locator("#btn-tl-open-import"));
+                    page.locator("#tl-import-textarea").fill(samplesJson);
+                    clickAndSettle(tracker, page.locator("#btn-tl-import-preview"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-confirm-import"));
+                    softAssertSingleVisibleConceptToastInViewport(
+                            page, soft, "确认导入（新建设计）", "已导入设计包“语言样例集·构件样例”（新建设计）。");
+
+                    // 2) 写操作 9b：确认导入（替换设计）
+                    clickAndSettle(tracker, page.locator("#btn-tl-ws-open-import"));
+                    page.locator("#tl-import-textarea").fill(samplesJson);
+                    clickAndSettle(tracker, page.locator("#btn-tl-import-preview"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-confirm-import"));
+                    softAssertSingleVisibleConceptToastInViewport(
+                            page, soft, "确认导入（替换设计）", "已导入设计包“语言样例集·构件样例”（替换设计）。");
+
+                    // 3) 写操作 7：预演后定稿
+                    clickAndSettle(tracker, page.locator("#btn-tl-preview-finalize"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-confirm-finalize-expected"));
+                    softAssertSingleVisibleConceptToastInViewport(
+                            page, soft, "预演后定稿", "已将设计“语言样例集·构件样例”定稿。");
+
+                    // 4) 写操作 1：新建设计
+                    clickAndSettle(tracker, page.locator("#btn-tl-back-to-designs"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-open-create-design"));
+                    page.locator("#tl-new-design-name").fill("写操作提示全测设计");
+                    clickAndSettle(tracker, page.locator("#btn-tl-submit-create-design"));
+                    softAssertSingleVisibleConceptToastInViewport(
+                            page, soft, "新建设计", "已创建设计“写操作提示全测设计”。");
+
+                    // 5) 写操作 3：以最新定稿版本建立底稿（7 字段长表单 person）
+                    clickAndSettle(tracker, page.locator("#btn-tl-open-create-draft"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-create-kind-base"));
+                    page.locator("#tl-base-type-input").fill("def/sample/basic/person");
+                    clickAndSettle(tracker, page.locator("#btn-tl-verify-base-draft"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-confirm-create-base-draft"));
+                    softAssertSingleVisibleConceptToastInViewport(
+                            page, soft, "以最新定稿版本建立底稿", "已以最新定稿版本建立底稿，并经服务端读回逐字核对一致。");
+
+                    // 6) 写操作 4：7 字段长表单底部保存草稿（点击保存后不手动滚屏）
+                    page.locator("#tl-form-description").fill("一个人的基本信息（已更新描述）。");
+                    page.evaluate("() => document.getElementById('btn-tl-verify-draft').scrollIntoView({ behavior: 'instant', block: 'center' })");
+                    clickAndSettle(tracker, page.locator("#btn-tl-verify-draft"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-confirm-save-draft"));
+                    softAssertSingleVisibleConceptToastInViewport(
+                            page, soft, "保存草稿（7字段长表单底部）", "已保存并经服务端读回逐字核对一致。");
+
+                    // 7) 写操作 2：新建全新类型草稿
+                    clickAndSettle(tracker, page.locator("#btn-tl-open-create-draft"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-start-blank-draft"));
+                    page.locator("#tl-form-identifier").fill("def/sample/ux211/new_item");
+                    page.locator("#tl-form-name").fill("新建提示验证项");
+                    page.locator("#tl-form-sentence").fill("{v}。");
+                    page.locator("input[data-field-prop='identifier'][data-field-idx='0']").fill("v");
+                    page.locator("input[data-field-prop='name'][data-field-idx='0']").fill("值");
+                    page.locator("input[data-field-prop='type'][data-field-idx='0']").fill("def/core/text");
+                    page.locator("textarea[data-field-prop='description'][data-field-idx='0']").fill("值描述");
+                    clickAndSettle(tracker, page.locator("#btn-tl-verify-draft"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-confirm-save-draft"));
+                    softAssertSingleVisibleConceptToastInViewport(
+                            page, soft, "新建全新类型草稿", "已保存并经服务端读回逐字核对一致。");
+
+                    // 8) 写操作 5：删除草稿
+                    clickAndSettle(tracker, page.locator("#btn-tl-delete-draft"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-confirm-delete-draft"));
+                    softAssertSingleVisibleConceptToastInViewport(
+                            page, soft, "删除草稿", "已删除草稿“def/sample/ux211/new_item”。");
+
+                    // 9) 写操作 6：放弃设计
+                    clickAndSettle(tracker, page.locator("#btn-tl-abandon-current-design"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-confirm-abandon-design"));
+                    softAssertSingleVisibleConceptToastInViewport(
+                            page, soft, "放弃设计", "已放弃设计“写操作提示全测设计”。");
+
+                    // 10) 写操作 8：直接定稿（含未通过时不弹成功提示条边界 + 通过时弹成功提示条）
+                    httpPostJson200(http, baseUrl, "/api/type-library/designs", "{\"name\":\"直接定稿失败边界\"}");
+                    httpPostJson200(http, baseUrl, "/api/type-library/drafts", """
+                            {
+                              "design": "直接定稿失败边界",
+                              "entry": {
+                                "identifier": "def/sample/ux211/bad_v3",
+                                "name": "引用缺失类型",
+                                "sentence": "{x}。",
+                                "fields": [
+                                  { "identifier": "x", "name": "项", "quantity": "必填", "type": "def/sample/ux211/missing_target" }
+                                ]
+                              }
+                            }
+                            """);
+                    httpPostJson200(http, baseUrl, "/api/type-library/designs", "{\"name\":\"直接定稿成功提示\"}");
+                    httpPostJson200(http, baseUrl, "/api/type-library/drafts", """
+                            {
+                              "design": "直接定稿成功提示",
+                              "entry": {
+                                "identifier": "def/sample/ux211/direct_ok",
+                                "name": "直接定稿成功项",
+                                "sentence": "{x}。",
+                                "fields": [
+                                  { "identifier": "x", "name": "项", "quantity": "必填", "type": "def/core/text", "description": "说明" }
+                                ]
+                              }
+                            }
+                            """);
+                    clickAndSettle(tracker, page.locator("#btn-refresh"));
+                    clickAndSettle(tracker,
+                            page.locator("#tl-designs-tbody button[data-action='open-design-row'][data-design='直接定稿失败边界']"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-direct-finalize"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-confirm-direct-finalize"));
+                    int visibleToastsOnFailedDirectFinalize = countVisibleConceptToasts(page);
+                    soft.assertThat(visibleToastsOnFailedDirectFinalize)
+                            .as("直接定稿返回 finalized=false 时不得展示 .tl-toast-ok 成功提示条")
+                            .isZero();
+
+                    clickAndSettle(tracker, page.locator("#btn-tl-back-to-designs"));
+                    clickAndSettle(tracker,
+                            page.locator("#tl-designs-tbody button[data-action='open-design-row'][data-design='直接定稿成功提示']"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-direct-finalize"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-confirm-direct-finalize"));
+                    softAssertSingleVisibleConceptToastInViewport(
+                            page, soft, "直接定稿", "已将设计“直接定稿成功提示”定稿。");
+
+                    // 11) 写操作 10：标为不再推荐（及常规返回列表再进详情时清空 #tl-detail-toast）
+                    clickAndSettle(tracker, page.locator("#tab-concepts .subtab-nav button[data-tl-subtab='types']"));
+                    clickAndSettle(tracker,
+                            page.locator("#tl-types-tbody tr.clickable-row[data-key='def/sample/basic/person']"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-deprecate-version"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-confirm-deprecate"));
+                    softAssertSingleVisibleConceptToastInViewport(
+                            page, soft, "标为不再推荐", "已将版本 def/sample/basic/person@1 标为不再推荐。");
+
+                    clickAndSettle(tracker, page.locator("#btn-tl-back"));
+                    clickAndSettle(tracker,
+                            page.locator("#tl-types-tbody tr.clickable-row[data-key='def/sample/basic/person']"));
+                    soft.assertThat(countVisibleConceptToasts(page))
+                            .as("常规从列表重新进入类型详情时应清空 #tl-detail-toast")
+                            .isZero();
+
+                    tracker.assertHealthy();
+                    soft.assertAll();
+                } catch (Throwable t) {
+                    throw failWithScreenshot(page, tracker, "ux211-item01-write-toasts", t);
+                }
+            }
+        } finally {
+            resetTypeTablesToBuiltinsOnly();
+        }
+    }
+
+    @Test
+    @Order(11)
+    @SuppressWarnings("unchecked")
+    void ux211Item02FinalizePreviewModalResetsScrollTopOnReopen() throws Exception {
+        resetTypeTablesToBuiltinsOnly();
+        try {
+            String baseUrl = "http://127.0.0.1:" + port;
+            HttpClient http = HttpClient.newHttpClient();
+            Path repoRoot = findRepoRoot();
+            importDesignFileWithoutFinalizeViaHttp(http, baseUrl, repoRoot.resolve("docs/design/types/samples.json"));
+            importDesignFileWithoutFinalizeViaHttp(http, baseUrl, repoRoot.resolve("docs/design/types/goal.json"));
+
+            try (BrowserContext context = browser.newContext(
+                    new Browser.NewContextOptions().setViewportSize(1440, 900));
+                 Page page = context.newPage()) {
+                SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+                try {
+                    page.navigate(baseUrl + "/index.html#concepts/designs");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
+
+                    // 先打开 samples.json（12 个概念）的预演弹窗并滚到底部
+                    clickAndSettle(tracker,
+                            page.locator("#tl-designs-tbody button[data-action='open-design-row'][data-design='语言样例集·构件样例']"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-preview-finalize"));
+                    assertThat(page.locator("#tl-finalize-preview-modal").isVisible()).isTrue();
+
+                    Map<String, Object> scrolled = (Map<String, Object>) page.evaluate("""
+                            () => {
+                              const body = document.getElementById('tl-finalize-preview-body');
+                              const dialog = document.querySelector('#tl-finalize-preview-modal .tl-finalize-preview-dialog');
+                              const target = (body && body.scrollHeight > body.clientHeight) ? body : dialog;
+                              target.scrollTop = target.scrollHeight;
+                              return {
+                                id: target.id || '',
+                                scrollTop: target.scrollTop,
+                                scrollHeight: target.scrollHeight,
+                                clientHeight: target.clientHeight
+                              };
+                            }
+                            """);
+                    assertThat(((Number) scrolled.get("scrollTop")).doubleValue())
+                            .as("首次打开 12 个概念预演弹窗滚到底后 scrollTop 必须 > 200")
+                            .isGreaterThan(200.0);
+
+                    // 取消关闭预演弹窗，切到 goal.json（6 个概念）再次打开预演弹窗
+                    clickAndSettle(tracker,
+                            page.locator("#tl-finalize-preview-modal [data-close='tl-finalize-preview-modal']"));
+                    assertThat(page.locator("#tl-finalize-preview-modal").isVisible()).isFalse();
+
+                    clickAndSettle(tracker, page.locator("#btn-tl-back-to-designs"));
+                    clickAndSettle(tracker,
+                            page.locator("#tl-designs-tbody button[data-action='open-design-row'][data-design='语言样例集·目标拆解']"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-preview-finalize"));
+                    assertThat(page.locator("#tl-finalize-preview-modal").isVisible()).isTrue();
+
+                    Map<String, Object> reopened = (Map<String, Object>) page.evaluate("""
+                            () => {
+                              const body = document.getElementById('tl-finalize-preview-body');
+                              const dialog = document.querySelector('#tl-finalize-preview-modal .tl-finalize-preview-dialog');
+                              const target = body || dialog;
+                              return {
+                                hasBody: Boolean(body),
+                                id: target ? (target.id || '') : '',
+                                scrollTop: target ? target.scrollTop : -1,
+                                dialogScrollTop: dialog ? dialog.scrollTop : -1
+                              };
+                            }
+                            """);
+                    assertThat(((Number) reopened.get("scrollTop")).doubleValue())
+                            .as("再次打开预演弹窗时可滚动容器 scrollTop 必须复位为 0 (实测: " + reopened + ")")
+                            .isZero();
+                    assertThat(((Number) reopened.get("dialogScrollTop")).doubleValue()).isZero();
+                    assertThat(reopened.get("id"))
+                            .as("预演弹窗独立滚动容器 ID 应为 tl-finalize-preview-body")
+                            .isEqualTo("tl-finalize-preview-body");
+
+                    tracker.assertHealthy();
+                } catch (Throwable t) {
+                    throw failWithScreenshot(page, tracker, "ux211-item02-preview-scroll-reset", t);
+                }
+            }
+        } finally {
+            resetTypeTablesToBuiltinsOnly();
+        }
+    }
+
+    @Test
+    @Order(12)
+    void ux211Item03ConceptModalsTrapKeyboardFocusAndNeverEscapeBehindBackdrop() throws Exception {
+        resetTypeTablesToBuiltinsOnly();
+        try {
+            String baseUrl = "http://127.0.0.1:" + port;
+            HttpClient http = HttpClient.newHttpClient();
+
+            // 预置 1 个已定稿类型（供方式二底稿与标为不再推荐弹窗）、1 个正常进行中设计与 1 个静态检查失败设计
+            httpPostJson200(http, baseUrl, "/api/type-library/designs", "{\"name\":\"焦点基准已定稿设计\"}");
+            httpPostJson200(http, baseUrl, "/api/type-library/drafts", """
+                    {
+                      "design": "焦点基准已定稿设计",
+                      "entry": {
+                        "identifier": "def/ux211/focus_base",
+                        "name": "焦点基准类型",
+                        "sentence": "{v}。",
+                        "fields": [
+                          { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "值说明" }
+                        ]
+                      }
+                    }
+                    """);
+            httpPostJson200(http, baseUrl, "/api/type-library/designs/finalize", "{\"design\":\"焦点基准已定稿设计\"}");
+
+            httpPostJson200(http, baseUrl, "/api/type-library/designs", "{\"name\":\"焦点正常进行中设计\"}");
+            httpPostJson200(http, baseUrl, "/api/type-library/drafts", """
+                    {
+                      "design": "焦点正常进行中设计",
+                      "entry": {
+                        "identifier": "def/ux211/focus_draft",
+                        "name": "焦点草稿类型",
+                        "sentence": "{v}。",
+                        "fields": [
+                          { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "草稿说明" }
+                        ]
+                      }
+                    }
+                    """);
+
+            httpPostJson200(http, baseUrl, "/api/type-library/designs", "{\"name\":\"焦点预演失败设计\"}");
+            httpPostJson200(http, baseUrl, "/api/type-library/drafts", """
+                    {
+                      "design": "焦点预演失败设计",
+                      "entry": {
+                        "identifier": "def/ux211/focus_fail_draft",
+                        "name": "预演失败草稿",
+                        "sentence": "{v}。",
+                        "fields": [
+                          { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/ux211/missing_ref" }
+                        ]
+                      }
+                    }
+                    """);
+
+            try (BrowserContext context = browser.newContext(
+                    new Browser.NewContextOptions().setViewportSize(1440, 900));
+                 Page page = context.newPage()) {
+                SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+                SoftAssertions soft = new SoftAssertions();
+                try {
+                    page.navigate(baseUrl + "/index.html#concepts/designs");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
+
+                    // 1. #tl-create-design-modal
+                    clickAndSettle(tracker, page.locator("#btn-tl-open-create-design"));
+                    softVerifyModalAutoFocusAndTabCycle(page, soft, "tl-create-design-modal");
+                    clickAndSettle(tracker, page.locator("#tl-create-design-modal [data-close='tl-create-design-modal']"));
+
+                    // 2. #tl-import-design-modal + 专项反例 1a（未预览时末尾 #btn-tl-confirm-import 为 disabled）
+                    clickAndSettle(tracker, page.locator("#btn-tl-open-import"));
+                    soft.assertThat(page.locator("#btn-tl-confirm-import").isDisabled()).isTrue();
+                    softVerifyModalAutoFocusAndTabCycle(page, soft, "tl-import-design-modal");
+                    page.evaluate("() => document.getElementById('btn-tl-import-preview').focus()");
+                    page.keyboard().press("Tab");
+                    Map<String, Object> importAfterTab = inspectConceptModalFocus(page, "tl-import-design-modal");
+                    soft.assertThat(importAfterTab.get("insideDialog"))
+                            .as("导入弹窗末尾确认按钮 disabled 时，在 #btn-tl-import-preview 按 Tab 不得逃出弹窗")
+                            .isEqualTo(true);
+                    soft.assertThat(importAfterTab.get("activeId"))
+                            .as("导入弹窗在 #btn-tl-import-preview 按 Tab 应跳过 disabled 按钮回到首项 #btn-tl-import-upload")
+                            .isEqualTo("btn-tl-import-upload");
+                    page.keyboard().press("Shift+Tab");
+                    Map<String, Object> importAfterShiftTab = inspectConceptModalFocus(page, "tl-import-design-modal");
+                    soft.assertThat(importAfterShiftTab.get("activeId"))
+                            .as("导入弹窗在首项按 Shift+Tab 应跳过 disabled 按钮跳到 #btn-tl-import-preview")
+                            .isEqualTo("btn-tl-import-preview");
+                    clickAndSettle(tracker, page.locator("#tl-import-design-modal [data-close='tl-import-design-modal']"));
+
+                    // 进入“焦点正常进行中设计”工作台
+                    clickAndSettle(tracker,
+                            page.locator("#tl-designs-tbody button[data-action='open-design-row'][data-design='焦点正常进行中设计']"));
+
+                    // 3. #tl-create-draft-modal（方式一 + 专项反例 1b：方式二未核验时末尾确认按钮 disabled）
+                    clickAndSettle(tracker, page.locator("#btn-tl-open-create-draft"));
+                    softVerifyModalAutoFocusAndTabCycle(page, soft, "tl-create-draft-modal");
+                    clickAndSettle(tracker, page.locator("#btn-tl-create-kind-base"));
+                    soft.assertThat(page.locator("#btn-tl-confirm-create-base-draft").isDisabled()).isTrue();
+                    page.evaluate("() => document.querySelector(\"#tl-create-base-box [data-close='tl-create-draft-modal']\").focus()");
+                    page.keyboard().press("Tab");
+                    Map<String, Object> baseAfterTab = inspectConceptModalFocus(page, "tl-create-draft-modal");
+                    soft.assertThat(baseAfterTab.get("insideDialog"))
+                            .as("新建草稿方式二未核验底稿时，在取消按钮按 Tab 不得逃出弹窗")
+                            .isEqualTo(true);
+                    soft.assertThat(baseAfterTab.get("activeId"))
+                            .as("新建草稿方式二未核验底稿时，在取消按钮按 Tab 应回到 #btn-tl-create-kind-new")
+                            .isEqualTo("btn-tl-create-kind-new");
+                    clickAndSettle(tracker,
+                            page.locator("#tl-create-base-box [data-close='tl-create-draft-modal']"));
+
+                    // 4. #tl-unsaved-confirm-modal
+                    page.locator("#tl-form-name").fill("焦点草稿类型_未保存");
+                    clickAndSettle(tracker, page.locator("#btn-tl-back-to-designs"));
+                    assertThat(page.locator("#tl-unsaved-confirm-modal").isVisible()).isTrue();
+                    softVerifyModalAutoFocusAndTabCycle(page, soft, "tl-unsaved-confirm-modal");
+                    clickAndSettle(tracker, page.locator("#btn-tl-unsaved-stay"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-reset-draft"));
+
+                    // 5. #tl-delete-draft-modal
+                    clickAndSettle(tracker, page.locator("#btn-tl-delete-draft"));
+                    softVerifyModalAutoFocusAndTabCycle(page, soft, "tl-delete-draft-modal");
+                    clickAndSettle(tracker, page.locator("#tl-delete-draft-modal [data-close='tl-delete-draft-modal']"));
+
+                    // 6. #tl-abandon-design-modal
+                    clickAndSettle(tracker, page.locator("#btn-tl-abandon-current-design"));
+                    softVerifyModalAutoFocusAndTabCycle(page, soft, "tl-abandon-design-modal");
+                    clickAndSettle(tracker, page.locator("#tl-abandon-design-modal [data-close='tl-abandon-design-modal']"));
+
+                    // 7. #ai-pack-modal（模拟剪贴板拒绝触发手动复制弹窗）
+                    page.evaluate("""
+                            () => {
+                              const orig = navigator.clipboard && navigator.clipboard.writeText
+                                ? navigator.clipboard.writeText.bind(navigator.clipboard)
+                                : null;
+                              window.__origWriteText211 = orig;
+                              Object.defineProperty(navigator, 'clipboard', {
+                                configurable: true,
+                                value: { writeText: () => Promise.reject(new Error('clipboard blocked')) }
+                              });
+                            }
+                            """);
+                    clickAndSettle(tracker, page.locator("#btn-tl-copy-aipack"));
+                    assertThat(page.locator("#ai-pack-modal").isVisible()).isTrue();
+                    softVerifyModalAutoFocusAndTabCycle(page, soft, "ai-pack-modal");
+                    clickAndSettle(tracker, page.locator("#ai-pack-modal [data-close='ai-pack-modal']"));
+
+                    // 8. #tl-finalize-preview-modal（通过态 + 专项反例 2：点击弹窗 h3 标题与点击遮罩 (10,10) 后按 Tab / Shift+Tab）
+                    clickAndSettle(tracker, page.locator("#btn-tl-preview-finalize"));
+                    softVerifyModalAutoFocusAndTabCycle(page, soft, "tl-finalize-preview-modal");
+
+                    page.locator("#tl-finalize-preview-modal h3").click();
+                    page.keyboard().press("Shift+Tab");
+                    Map<String, Object> h3ShiftTab = inspectConceptModalFocus(page, "tl-finalize-preview-modal");
+                    soft.assertThat(h3ShiftTab.get("insideDialog"))
+                            .as("点击预演弹窗 h3 标题后按 Shift+Tab 焦点必须留在弹窗内 (实际: " + h3ShiftTab.get("activeDesc") + ")")
+                            .isEqualTo(true);
+                    soft.assertThat(h3ShiftTab.get("matchesLast"))
+                            .as("点击预演弹窗 h3 标题后按 Shift+Tab 应聚焦末项")
+                            .isEqualTo(true);
+
+                    page.locator("#tl-finalize-preview-modal h3").click();
+                    page.keyboard().press("Tab");
+                    Map<String, Object> h3Tab = inspectConceptModalFocus(page, "tl-finalize-preview-modal");
+                    soft.assertThat(h3Tab.get("insideDialog"))
+                            .as("点击预演弹窗 h3 标题后按 Tab 焦点必须留在弹窗内")
+                            .isEqualTo(true);
+                    soft.assertThat(h3Tab.get("matchesFirst"))
+                            .as("点击预演弹窗 h3 标题后按 Tab 应聚焦首项")
+                            .isEqualTo(true);
+
+                    page.mouse().click(10, 10);
+                    assertThat(page.locator("#tl-finalize-preview-modal").isVisible()).isTrue();
+                    page.keyboard().press("Shift+Tab");
+                    Map<String, Object> backdropShiftTab = inspectConceptModalFocus(page, "tl-finalize-preview-modal");
+                    soft.assertThat(backdropShiftTab.get("insideDialog"))
+                            .as("点击遮罩 (10,10) 后按 Shift+Tab 焦点不得逃到背后元素")
+                            .isEqualTo(true);
+                    soft.assertThat(backdropShiftTab.get("matchesLast"))
+                            .as("点击遮罩 (10,10) 后按 Shift+Tab 应聚焦末项")
+                            .isEqualTo(true);
+
+                    page.mouse().click(10, 10);
+                    page.keyboard().press("Tab");
+                    Map<String, Object> backdropTab = inspectConceptModalFocus(page, "tl-finalize-preview-modal");
+                    soft.assertThat(backdropTab.get("insideDialog"))
+                            .as("点击遮罩 (10,10) 后按 Tab 焦点不得逃到背后元素")
+                            .isEqualTo(true);
+                    soft.assertThat(backdropTab.get("matchesFirst"))
+                            .as("点击遮罩 (10,10) 后按 Tab 应聚焦首项")
+                            .isEqualTo(true);
+
+                    clickAndSettle(tracker,
+                            page.locator("#tl-finalize-preview-modal [data-close='tl-finalize-preview-modal']"));
+
+                    // 9. #tl-direct-finalize-modal
+                    clickAndSettle(tracker, page.locator("#btn-tl-direct-finalize"));
+                    softVerifyModalAutoFocusAndTabCycle(page, soft, "tl-direct-finalize-modal");
+                    clickAndSettle(tracker, page.locator("#tl-direct-finalize-modal [data-close='tl-direct-finalize-modal']"));
+
+                    // 专项反例 1c：预演检查未通过时 #btn-tl-confirm-finalize-expected 为 disabled，按 Tab 绝不落到背后 #btn-tl-direct-finalize
+                    clickAndSettle(tracker, page.locator("#btn-tl-back-to-designs"));
+                    clickAndSettle(tracker,
+                            page.locator("#tl-designs-tbody button[data-action='open-design-row'][data-design='焦点预演失败设计']"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-preview-finalize"));
+                    soft.assertThat(page.locator("#btn-tl-confirm-finalize-expected").isDisabled()).isTrue();
+                    page.evaluate("() => document.querySelector(\"#tl-finalize-preview-modal [data-close='tl-finalize-preview-modal']\").focus()");
+                    page.keyboard().press("Tab");
+                    Map<String, Object> failPreviewTab = inspectConceptModalFocus(page, "tl-finalize-preview-modal");
+                    soft.assertThat(failPreviewTab.get("insideDialog"))
+                            .as("预演检查未通过（确认定稿按钮 disabled）时，在取消按钮按 Tab 绝不能落到遮罩后的 #btn-tl-direct-finalize (实际: "
+                                    + failPreviewTab.get("activeDesc") + ")")
+                            .isEqualTo(true);
+                    soft.assertThat(failPreviewTab.get("matchesFirst")).isEqualTo(true);
+                    soft.assertThat(failPreviewTab.get("activeId")).isNotEqualTo("btn-tl-direct-finalize");
+                    clickAndSettle(tracker,
+                            page.locator("#tl-finalize-preview-modal [data-close='tl-finalize-preview-modal']"));
+
+                    // 10. #tl-deprecate-modal
+                    clickAndSettle(tracker, page.locator("#tab-concepts .subtab-nav button[data-tl-subtab='types']"));
+                    clickAndSettle(tracker,
+                            page.locator("#tl-types-tbody tr.clickable-row[data-key='def/ux211/focus_base']"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-deprecate-version"));
+                    softVerifyModalAutoFocusAndTabCycle(page, soft, "tl-deprecate-modal");
+                    clickAndSettle(tracker, page.locator("#tl-deprecate-modal [data-close='tl-deprecate-modal']"));
+
+                    // 非白名单边界：需求管理页 #requirement-modal 打开关闭不受影响
+                    clickAndSettle(tracker, page.locator("header .tab-nav button[data-tab='requirements']"));
+                    clickAndSettle(tracker, page.locator("#btn-new-req"));
+                    assertThat(page.locator("#requirement-modal").isVisible()).isTrue();
+                    clickAndSettle(tracker, page.locator("#requirement-modal [data-close='requirement-modal']"));
+                    assertThat(page.locator("#requirement-modal").isVisible()).isFalse();
+
+                    tracker.assertHealthy();
+                    soft.assertAll();
+                } catch (Throwable t) {
+                    throw failWithScreenshot(page, tracker, "ux211-item03-modal-focus-trap", t);
+                }
+            }
+        } finally {
+            resetTypeTablesToBuiltinsOnly();
+        }
+    }
+
+    @Test
+    @Order(13)
+    @SuppressWarnings("unchecked")
+    void ux211Item04LongModalContentScrollsIndependentlyWithStickyBottomActions() throws Exception {
+        resetTypeTablesToBuiltinsOnly();
+        try {
+            String baseUrl = "http://127.0.0.1:" + port;
+            HttpClient http = HttpClient.newHttpClient();
+            Path repoRoot = findRepoRoot();
+            Path samplesPath = repoRoot.resolve("docs/design/types/samples.json");
+            String samplesJson = Files.readString(samplesPath, StandardCharsets.UTF_8);
+
+            importDesignFileWithoutFinalizeViaHttp(http, baseUrl, samplesPath);
+
+            try (BrowserContext context = browser.newContext(
+                    new Browser.NewContextOptions().setViewportSize(1440, 900));
+                 Page page = context.newPage()) {
+                SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+                SoftAssertions soft = new SoftAssertions();
+                try {
+                    page.navigate(baseUrl + "/index.html#concepts/designs");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
+
+                    clickAndSettle(tracker,
+                            page.locator("#tl-designs-tbody button[data-action='open-design-row'][data-design='语言样例集·构件样例']"));
+
+                    // 1) #tl-finalize-preview-modal（samples.json 12 概念长列表溢出）
+                    clickAndSettle(tracker, page.locator("#btn-tl-preview-finalize"));
+                    softAssertStickyModalLayoutAndScroll(
+                            page, soft, "tl-finalize-preview-modal", "tl-finalize-preview-body",
+                            "#tl-finalize-preview-modal .modal-actions", true, 250);
+                    clickAndSettle(tracker,
+                            page.locator("#tl-finalize-preview-modal [data-close='tl-finalize-preview-modal']"));
+
+                    // 2) #tl-import-design-modal（粘贴 samples.json 预览 12 行变更表溢出）
+                    clickAndSettle(tracker, page.locator("#btn-tl-ws-open-import"));
+                    page.locator("#tl-import-textarea").fill(samplesJson);
+                    clickAndSettle(tracker, page.locator("#btn-tl-import-preview"));
+                    softAssertStickyModalLayoutAndScroll(
+                            page, soft, "tl-import-design-modal", "tl-import-modal-body",
+                            "#tl-import-design-modal .modal-actions", true, 180);
+                    clickAndSettle(tracker,
+                            page.locator("#tl-import-design-modal [data-close='tl-import-design-modal']"));
+
+                    // 3) #tl-abandon-design-modal（12 草稿非溢出态底栏可见性核对，不断言 scrollHeight > clientHeight）
+                    clickAndSettle(tracker, page.locator("#btn-tl-abandon-current-design"));
+                    softAssertStickyModalLayoutAndScroll(
+                            page, soft, "tl-abandon-design-modal", "tl-abandon-design-modal-body",
+                            "#tl-abandon-design-modal .modal-actions", false, 0);
+                    clickAndSettle(tracker,
+                            page.locator("#tl-abandon-design-modal [data-close='tl-abandon-design-modal']"));
+
+                    // 4) 定稿 samples.json 后进入新设计，验证 #tl-create-draft-modal 方式一短内容 + 方式二 person 底稿单层滚动溢出
+                    httpPostJson200(http, baseUrl, "/api/type-library/designs/finalize",
+                            "{\"design\":\"语言样例集·构件样例\"}");
+                    httpPostJson200(http, baseUrl, "/api/type-library/designs",
+                            "{\"name\":\"新建草稿底栏滚动测试\"}");
+                    clickAndSettle(tracker, page.locator("#btn-tl-back-to-designs"));
+                    clickAndSettle(tracker,
+                            page.locator("#tl-designs-tbody button[data-action='open-design-row'][data-design='新建草稿底栏滚动测试']"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-open-create-draft"));
+
+                    // 方式一：短内容首屏可见，且方式二 .modal-actions 隐藏
+                    softAssertStickyModalLayoutAndScroll(
+                            page, soft, "tl-create-draft-modal", "tl-create-new-scroll-body",
+                            "#tl-create-new-box .modal-actions", false, 0);
+                    soft.assertThat(page.locator("#tl-create-base-box .modal-actions").isVisible())
+                            .as("方式一激活时方式二的 .modal-actions 应隐藏")
+                            .isFalse();
+
+                    // 方式二：核验 def/sample/basic/person 底稿，解除内层 400px 嵌套滚动上限，由 #tl-create-base-scroll-body 单层滚动溢出
+                    clickAndSettle(tracker, page.locator("#btn-tl-create-kind-base"));
+                    page.locator("#tl-base-type-input").fill("def/sample/basic/person");
+                    clickAndSettle(tracker, page.locator("#btn-tl-verify-base-draft"));
+                    soft.assertThat(page.locator("#tl-create-new-box .modal-actions").isVisible())
+                            .as("方式二激活时方式一的 .modal-actions 应隐藏")
+                            .isFalse();
+                    softAssertStickyModalLayoutAndScroll(
+                            page, soft, "tl-create-draft-modal", "tl-create-base-scroll-body",
+                            "#tl-create-base-box .modal-actions", true, 200);
+                    String innerMaxHeight = (String) page.evaluate(
+                            "() => window.getComputedStyle(document.getElementById('tl-base-verify-result')).maxHeight");
+                    soft.assertThat(innerMaxHeight)
+                            .as(".tl-modal-sticky-shell 内应解除 .tl-base-verify-result 的 400px 嵌套滚动上限")
+                            .isEqualTo("none");
+                    clickAndSettle(tracker,
+                            page.locator("#tl-create-base-box [data-close='tl-create-draft-modal']"));
+
+                    tracker.assertHealthy();
+                    soft.assertAll();
+                } catch (Throwable t) {
+                    throw failWithScreenshot(page, tracker, "ux211-item04-modal-sticky-actions", t);
+                }
+            }
+        } finally {
+            resetTypeTablesToBuiltinsOnly();
+        }
+    }
+
+    @Test
+    @Order(14)
+    void ux211Item05VerifyAndSaveDraftKeepConfirmBarAndSuccessToastInViewport() throws Exception {
+        resetTypeTablesToBuiltinsOnly();
+        try {
+            String baseUrl = "http://127.0.0.1:" + port;
+            HttpClient http = HttpClient.newHttpClient();
+            importAndFinalizeDesignFileViaHttp(http, baseUrl, findRepoRoot().resolve("docs/design/types/samples.json"));
+            httpPostJson200(http, baseUrl, "/api/type-library/designs", "{\"name\":\"保存免折返测试设计\"}");
+
+            try (BrowserContext context = browser.newContext(
+                    new Browser.NewContextOptions().setViewportSize(1440, 900));
+                 Page page = context.newPage()) {
+                SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+                SoftAssertions soft = new SoftAssertions();
+                try {
+                    page.navigate(baseUrl + "/index.html#concepts/designs");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
+
+                    clickAndSettle(tracker,
+                            page.locator("#tl-designs-tbody button[data-action='open-design-row'][data-design='保存免折返测试设计']"));
+
+                    // 以 def/sample/basic/person（7 字段长表单）建立底稿
+                    clickAndSettle(tracker, page.locator("#btn-tl-open-create-draft"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-create-kind-base"));
+                    page.locator("#tl-base-type-input").fill("def/sample/basic/person");
+                    clickAndSettle(tracker, page.locator("#btn-tl-verify-base-draft"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-confirm-create-base-draft"));
+
+                    // 修改描述，滚到表单底部点击 #btn-tl-verify-draft
+                    page.locator("#tl-form-description").fill("一个人的基本信息（免来回滚动核验与保存）。");
+                    page.evaluate("() => document.getElementById('btn-tl-verify-draft').scrollIntoView({ behavior: 'instant', block: 'center' })");
+                    clickAndSettle(tracker, page.locator("#btn-tl-verify-draft"));
+
+                    // 不手动滚屏：断言 #tl-verify-check-box 与 #btn-tl-confirm-save-draft 整块均在 [0, 900] 视口内（不依赖第 6 条新增 DOM）
+                    Map<String, Object> checkBoxGeo = measureElementViewportGeometry(page, "#tl-verify-check-box");
+                    Map<String, Object> confirmBtnGeo = measureElementViewportGeometry(page, "#btn-tl-confirm-save-draft");
+                    soft.assertThat(checkBoxGeo.get("inViewport"))
+                            .as("点击核验修改后不手动滚屏，#tl-verify-check-box 应整块落在 1440×900 视口内: " + checkBoxGeo)
+                            .isEqualTo(true);
+                    soft.assertThat(confirmBtnGeo.get("inViewport"))
+                            .as("点击核验修改后不手动滚屏，#btn-tl-confirm-save-draft 应通过吸底整块落在 1440×900 视口内: " + confirmBtnGeo)
+                            .isEqualTo(true);
+
+                    // 点击 #btn-tl-confirm-save-draft，不手动滚屏：断言 #tl-editor-save-toast 文案及整块在 [0, 900] 视口内
+                    clickAndSettle(tracker, page.locator("#btn-tl-confirm-save-draft"));
+                    Map<String, Object> toastGeo = measureElementViewportGeometry(page, "#tl-editor-save-toast");
+                    soft.assertThat(toastGeo.get("text"))
+                            .as("保存后 #tl-editor-save-toast 文案应精确匹配")
+                            .isEqualTo("已保存并经服务端读回逐字核对一致。");
+                    soft.assertThat(toastGeo.get("inViewport"))
+                            .as("从长表单底部点击确认保存后不手动滚屏，#tl-editor-save-toast 应整块落在 1440×900 视口内: " + toastGeo)
+                            .isEqualTo(true);
+
+                    tracker.assertHealthy();
+                    soft.assertAll();
+                } catch (Throwable t) {
+                    throw failWithScreenshot(page, tracker, "ux211-item05-verify-save-viewport", t);
+                }
+            }
+        } finally {
+            resetTypeTablesToBuiltinsOnly();
+        }
+    }
+
+    @Test
+    @Order(15)
+    @SuppressWarnings("unchecked")
+    void ux211Item06LineDiffSummaryMatchesRenderedDiffRowsAndCanonicalLineRule() throws Exception {
+        resetTypeTablesToBuiltinsOnly();
+        try {
+            String baseUrl = "http://127.0.0.1:" + port;
+            HttpClient http = HttpClient.newHttpClient();
+            importAndFinalizeDesignFileViaHttp(http, baseUrl, findRepoRoot().resolve("docs/design/types/samples.json"));
+            httpPostJson200(http, baseUrl, "/api/type-library/designs", "{\"name\":\"逐行差异三场景核验\"}");
+            httpPostJson200(http, baseUrl, "/api/type-library/drafts",
+                    "{\"design\":\"逐行差异三场景核验\",\"identifier\":\"def/sample/basic/person\"}");
+
+            try (BrowserContext context = browser.newContext(
+                    new Browser.NewContextOptions().setViewportSize(1440, 900));
+                 Page page = context.newPage()) {
+                SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+                AtomicReference<String> lastVerifyCanonicalText = new AtomicReference<>();
+                page.onResponse(resp -> {
+                    try {
+                        if (resp.url().endsWith("/api/type-library/drafts/verify") && resp.status() == 200) {
+                            JsonNode body = JSON.readTree(resp.text());
+                            if (body.has("canonical_text")) {
+                                lastVerifyCanonicalText.set(body.get("canonical_text").asText());
+                            }
+                        }
+                    } catch (Exception ex) {
+                        throw new RuntimeException("解析 /drafts/verify 响应失败", ex);
+                    }
+                });
+
+                try {
+                    page.navigate(baseUrl + "/index.html#concepts/designs");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
+
+                    clickAndSettle(tracker,
+                            page.locator("#tl-designs-tbody button[data-action='open-design-row'][data-design='逐行差异三场景核验']"));
+
+                    // 场景 A：无改动直接核验 -> (0, 0, 106)
+                    lastVerifyCanonicalText.set(null);
+                    clickAndSettle(tracker, page.locator("#btn-tl-verify-draft"));
+                    assertDiffSummaryMatchesDomAndExpected(page, "场景A(无改动)", lastVerifyCanonicalText.get(), 0, 0, 106);
+
+                    // 场景 B：新增可选参数 default_region + 第 2 条类型校验 -> (13, 0, 119)
+                    clickAndSettle(tracker, page.locator("#btn-tl-add-param"));
+                    page.locator("input[data-param-prop='identifier'][data-param-idx='0']").fill("default_region");
+                    page.locator("input[data-param-prop='name'][data-param-idx='0']").fill("默认地区");
+                    page.locator("select[data-param-prop='quantity'][data-param-idx='0']").selectOption("可选");
+                    page.locator("input[data-param-prop='type'][data-param-idx='0']").fill("def/core/text");
+
+                    clickAndSettle(tracker, page.locator("#btn-tl-add-type-check"));
+                    page.locator("select[data-tcheck-prop='form'][data-check-idx='1']").selectOption("自然语言");
+                    page.locator("textarea[data-tcheck-prop='content'][data-check-idx='1']")
+                            .fill("{$default_region} 有值时，口径按该地区习惯核对");
+
+                    lastVerifyCanonicalText.set(null);
+                    clickAndSettle(tracker, page.locator("#btn-tl-verify-draft"));
+                    assertDiffSummaryMatchesDomAndExpected(
+                            page, "场景B(新增参数与类型校验)", lastVerifyCanonicalText.get(), 13, 0, 119);
+
+                    // 场景 C：重置后修改描述并删除原有类型校验 -> (1, 8, 99)
+                    clickAndSettle(tracker, page.locator("#btn-tl-reset-draft"));
+                    page.locator("#tl-form-description").fill("一个人的基本信息（已移除原类型校验）。");
+                    clickAndSettle(tracker,
+                            page.locator("button[data-form-action='remove-type-check'][data-check-idx='0']"));
+
+                    lastVerifyCanonicalText.set(null);
+                    clickAndSettle(tracker, page.locator("#btn-tl-verify-draft"));
+                    assertDiffSummaryMatchesDomAndExpected(
+                            page, "场景C(改描述并删原类型校验)", lastVerifyCanonicalText.get(), 1, 8, 99);
+
+                    tracker.assertHealthy();
+                } catch (Throwable t) {
+                    throw failWithScreenshot(page, tracker, "ux211-item06-diff-summary", t);
+                }
+            }
+        } finally {
+            resetTypeTablesToBuiltinsOnly();
+        }
+    }
+
+    @Test
+    @Order(16)
+    @SuppressWarnings("unchecked")
+    void ux211Item07CheckContentTextareasFitTwoLinesWithoutClipping() throws Exception {
+        resetTypeTablesToBuiltinsOnly();
+        try {
+            String baseUrl = "http://127.0.0.1:" + port;
+            HttpClient http = HttpClient.newHttpClient();
+            importAndFinalizeDesignFileViaHttp(http, baseUrl, findRepoRoot().resolve("docs/design/types/samples.json"));
+            httpPostJson200(http, baseUrl, "/api/type-library/designs", "{\"name\":\"校验输入框高度核验\"}");
+            httpPostJson200(http, baseUrl, "/api/type-library/drafts",
+                    "{\"design\":\"校验输入框高度核验\",\"identifier\":\"def/sample/basic/person\"}");
+
+            try (BrowserContext context = browser.newContext(
+                    new Browser.NewContextOptions().setViewportSize(1440, 900));
+                 Page page = context.newPage()) {
+                SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+                SoftAssertions soft = new SoftAssertions();
+                try {
+                    page.navigate(baseUrl + "/index.html#concepts/designs");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
+
+                    clickAndSettle(tracker,
+                            page.locator("#tl-designs-tbody button[data-action='open-design-row'][data-design='校验输入框高度核验']"));
+
+                    String explicitTwoLines = "第一行校验条件：{age} 不低于 0\n第二行校验条件：{age} 不高于 150";
+                    String wrappedTwoLines = "当年龄、生日与默认地区同时填写时，须核对周岁换算口径与出生日期年份在当地习惯口径下保持一致且无任何矛盾。";
+
+                    for (Map.Entry<String, String> sample : List.of(
+                            Map.entry("显式换行两行", explicitTwoLines),
+                            Map.entry("自动折两行", wrappedTwoLines))) {
+                        Locator fCheckTa = page.locator("textarea[data-fcheck-prop='content']").first();
+                        Locator tCheckTa = page.locator("textarea[data-tcheck-prop='content']").first();
+                        fCheckTa.fill(sample.getValue());
+                        tCheckTa.fill(sample.getValue());
+
+                        Map<String, Object> fMetrics = (Map<String, Object>) page.evaluate("""
+                                () => {
+                                  const el = document.querySelector("textarea[data-fcheck-prop='content']");
+                                  return {
+                                    rows: el.rows,
+                                    clientHeight: el.clientHeight,
+                                    scrollHeight: el.scrollHeight
+                                  };
+                                }
+                                """);
+                        Map<String, Object> tMetrics = (Map<String, Object>) page.evaluate("""
+                                () => {
+                                  const el = document.querySelector("textarea[data-tcheck-prop='content']");
+                                  return {
+                                    rows: el.rows,
+                                    clientHeight: el.clientHeight,
+                                    scrollHeight: el.scrollHeight
+                                  };
+                                }
+                                """);
+
+                        soft.assertThat(((Number) fMetrics.get("rows")).intValue())
+                                .as("字段校验 textarea (" + sample.getKey() + ") rows 应为 3")
+                                .isEqualTo(3);
+                        soft.assertThat(((Number) fMetrics.get("clientHeight")).intValue())
+                                .as("字段校验 textarea (" + sample.getKey() + ") clientHeight 应 >= 56")
+                                .isGreaterThanOrEqualTo(56);
+                        soft.assertThat(((Number) fMetrics.get("scrollHeight")).intValue())
+                                .as("字段校验 textarea (" + sample.getKey() + ") 两行文字不应发生纵向溢出裁切: " + fMetrics)
+                                .isLessThanOrEqualTo(((Number) fMetrics.get("clientHeight")).intValue());
+
+                        soft.assertThat(((Number) tMetrics.get("rows")).intValue())
+                                .as("类型校验 textarea (" + sample.getKey() + ") rows 应为 3")
+                                .isEqualTo(3);
+                        soft.assertThat(((Number) tMetrics.get("clientHeight")).intValue())
+                                .as("类型校验 textarea (" + sample.getKey() + ") clientHeight 应 >= 56")
+                                .isGreaterThanOrEqualTo(56);
+                        soft.assertThat(((Number) tMetrics.get("scrollHeight")).intValue())
+                                .as("类型校验 textarea (" + sample.getKey() + ") 两行文字不应发生纵向溢出裁切: " + tMetrics)
+                                .isLessThanOrEqualTo(((Number) tMetrics.get("clientHeight")).intValue());
+                    }
+
+                    tracker.assertHealthy();
+                    soft.assertAll();
+                } catch (Throwable t) {
+                    throw failWithScreenshot(page, tracker, "ux211-item07-check-textarea-height", t);
+                }
+            }
+        } finally {
+            resetTypeTablesToBuiltinsOnly();
+        }
+    }
+
+    @Test
+    @Order(17)
+    @SuppressWarnings("unchecked")
+    void ux211Item08WrappedWorkspaceActionButtonsMatchEmptyStatePrompt() throws Exception {
+        resetTypeTablesToBuiltinsOnly();
+        try {
+            String baseUrl = "http://127.0.0.1:" + port;
+            HttpClient http = HttpClient.newHttpClient();
+            String longDesc92 = "本设计用于验证当设计说明达到九十个汉字以上导致工作台顶栏右侧的七个操作按钮整排自然折行到标题组下方第二行时，左侧草稿栏与右侧编辑区两处空态提示文字均与顶栏按钮真实位置完全一致无偏差。";
+            assertThat(longDesc92.length()).isGreaterThanOrEqualTo(90);
+
+            ObjectNode createReq = NF.objectNode();
+            createReq.put("name", "长说明按钮折行空态一致性测试");
+            createReq.put("description", longDesc92);
+            httpPostJson200(http, baseUrl, "/api/type-library/designs", JSON.writeValueAsString(createReq));
+
+            try (BrowserContext context = browser.newContext(
+                    new Browser.NewContextOptions().setViewportSize(1440, 900));
+                 Page page = context.newPage()) {
+                SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+                try {
+                    page.navigate(baseUrl + "/index.html#concepts/designs");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
+
+                    clickAndSettle(tracker,
+                            page.locator("#tl-designs-tbody button[data-action='open-design-row'][data-design='长说明按钮折行空态一致性测试']"));
+
+                    Map<String, Object> geo = (Map<String, Object>) page.evaluate("""
+                            () => {
+                              const header = document.getElementById('tl-design-ws-header').getBoundingClientRect();
+                              const titleGroup = document.querySelector('#tl-design-ws-header .concept-detail-title-group').getBoundingClientRect();
+                              const actions = document.getElementById('tl-design-ws-collab-actions').getBoundingClientRect();
+                              const createBtn = document.getElementById('btn-tl-open-create-draft').getBoundingClientRect();
+                              return {
+                                wrappedBelowTitle: actions.top >= titleGroup.bottom - 2,
+                                btnInsideHeader:
+                                  createBtn.top >= header.top - 1 &&
+                                  createBtn.bottom <= header.bottom + 1 &&
+                                  createBtn.left >= header.left - 1 &&
+                                  createBtn.right <= header.right + 1,
+                                titleBottom: titleGroup.bottom,
+                                actionsTop: actions.top
+                              };
+                            }
+                            """);
+                    assertThat(geo.get("wrappedBelowTitle"))
+                            .as("90 字长说明下 #tl-design-ws-collab-actions 应折行至标题组下方: " + geo)
+                            .isEqualTo(true);
+                    assertThat(geo.get("btnInsideHeader"))
+                            .as("#btn-tl-open-create-draft 折行后仍位于 #tl-design-ws-header 顶栏内: " + geo)
+                            .isEqualTo(true);
+
+                    String sidebarEmptyText = page.locator("#tl-design-drafts-list").innerText().trim();
+                    String editorEmptyText = page.locator("#tl-editor-empty-placeholder").innerText().trim();
+                    assertThat(sidebarEmptyText)
+                            .contains("顶栏“+ 新建草稿”")
+                            .doesNotContain("右上角");
+                    assertThat(editorEmptyText)
+                            .contains("顶栏“+ 新建草稿”")
+                            .doesNotContain("右上角");
+
+                    tracker.assertHealthy();
+                } catch (Throwable t) {
+                    throw failWithScreenshot(page, tracker, "ux211-item08-wrapped-header-prompt", t);
+                }
+            }
+        } finally {
+            resetTypeTablesToBuiltinsOnly();
+        }
+    }
+
+    @Test
+    @Order(18)
+    void ux211Item09DesignsEmptyStateMentionsBothCreateAndImport() throws Exception {
+        resetTypeTablesToBuiltinsOnly();
+        try {
+            String baseUrl = "http://127.0.0.1:" + port;
+            try (BrowserContext context = browser.newContext(
+                    new Browser.NewContextOptions().setViewportSize(1440, 900));
+                 Page page = context.newPage()) {
+                SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+                try {
+                    page.navigate(baseUrl + "/index.html#concepts/designs");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
+
+                    String emptyText = page.locator("#tl-designs-tbody").innerText().trim();
+                    assertThat(emptyText).isEqualTo(
+                            "当前没有匹配的设计，可点击右上角“+ 新建设计”创建，或点击“导入设计包”导入。");
+
+                    tracker.assertHealthy();
+                } catch (Throwable t) {
+                    throw failWithScreenshot(page, tracker, "ux211-item09-designs-empty-state", t);
+                }
+            }
+        } finally {
+            resetTypeTablesToBuiltinsOnly();
+        }
+    }
+
+    @Test
+    @Order(19)
+    void ux211Item10FinalizeReportHeadingsDisplayExactVersionAndCascadeCounts() throws Exception {
+        resetTypeTablesToBuiltinsOnly();
+        try {
+            String baseUrl = "http://127.0.0.1:" + port;
+            HttpClient http = HttpClient.newHttpClient();
+            importDesignFileWithoutFinalizeViaHttp(http, baseUrl, findRepoRoot().resolve("docs/design/types/samples.json"));
+
+            try (BrowserContext context = browser.newContext(
+                    new Browser.NewContextOptions().setViewportSize(1440, 900));
+                 Page page = context.newPage()) {
+                SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+                AtomicReference<JsonNode> lastFinalizeResp = new AtomicReference<>();
+                page.onResponse(resp -> {
+                    try {
+                        if (resp.url().endsWith("/api/type-library/designs/finalize") && resp.status() == 200) {
+                            lastFinalizeResp.set(JSON.readTree(resp.text()));
+                        }
+                    } catch (Exception ex) {
+                        throw new RuntimeException("解析 /designs/finalize 响应失败", ex);
+                    }
+                });
+
+                try {
+                    page.navigate(baseUrl + "/index.html#concepts/designs");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
+
+                    // 1) 定稿 samples.json -> versions=12, cascade=0
+                    clickAndSettle(tracker,
+                            page.locator("#tl-designs-tbody button[data-action='open-design-row'][data-design='语言样例集·构件样例']"));
+                    lastFinalizeResp.set(null);
+                    clickAndSettle(tracker, page.locator("#btn-tl-preview-finalize"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-confirm-finalize-expected"));
+
+                    JsonNode res1 = lastFinalizeResp.get();
+                    assertThat(res1).isNotNull();
+                    int vCount1 = res1.path("versions").size();
+                    int cCount1 = res1.path("cascade").size();
+                    assertThat(vCount1).isEqualTo(12);
+                    assertThat(cCount1).isZero();
+
+                    List<String> headings1 = page.locator("#tl-finalize-report-ok h4").allInnerTexts();
+                    assertThat(headings1).containsExactly(
+                            "本设计新定稿版本（共 " + vCount1 + " 项）",
+                            "级联记录（共 " + cCount1 + " 项）");
+
+                    // 2) 为 person 增加可选参数 default_region 并定稿 -> versions=1, cascade=7
+                    httpPostJson200(http, baseUrl, "/api/type-library/designs", "{\"name\":\"人员补充参数项数核验\"}");
+                    httpPostJson200(http, baseUrl, "/api/type-library/drafts",
+                            "{\"design\":\"人员补充参数项数核验\",\"identifier\":\"def/sample/basic/person\"}");
+                    clickAndSettle(tracker, page.locator("#btn-tl-back-to-designs"));
+                    clickAndSettle(tracker,
+                            page.locator("#tl-designs-tbody button[data-action='open-design-row'][data-design='人员补充参数项数核验']"));
+
+                    clickAndSettle(tracker, page.locator("#btn-tl-add-param"));
+                    page.locator("input[data-param-prop='identifier'][data-param-idx='0']").fill("default_region");
+                    page.locator("input[data-param-prop='name'][data-param-idx='0']").fill("默认地区");
+                    page.locator("select[data-param-prop='quantity'][data-param-idx='0']").selectOption("可选");
+                    page.locator("input[data-param-prop='type'][data-param-idx='0']").fill("def/core/text");
+
+                    clickAndSettle(tracker, page.locator("#btn-tl-add-type-check"));
+                    page.locator("select[data-tcheck-prop='form'][data-check-idx='1']").selectOption("自然语言");
+                    page.locator("textarea[data-tcheck-prop='content'][data-check-idx='1']")
+                            .fill("{$default_region} 有值时，口径按该地区习惯核对");
+
+                    clickAndSettle(tracker, page.locator("#btn-tl-verify-draft"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-confirm-save-draft"));
+
+                    lastFinalizeResp.set(null);
+                    clickAndSettle(tracker, page.locator("#btn-tl-preview-finalize"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-confirm-finalize-expected"));
+
+                    JsonNode res2 = lastFinalizeResp.get();
+                    assertThat(res2).isNotNull();
+                    int vCount2 = res2.path("versions").size();
+                    int cCount2 = res2.path("cascade").size();
+                    assertThat(vCount2).isEqualTo(1);
+                    assertThat(cCount2).isEqualTo(7);
+
+                    List<String> headings2 = page.locator("#tl-finalize-report-ok h4").allInnerTexts();
+                    assertThat(headings2).containsExactly(
+                            "本设计新定稿版本（共 " + vCount2 + " 项）",
+                            "级联记录（共 " + cCount2 + " 项）");
+                    assertThat(page.locator("#tl-finalize-report-versions-title").count()).isEqualTo(1);
+                    assertThat(page.locator("#tl-finalize-report-cascade-title").count()).isEqualTo(1);
+
+                    tracker.assertHealthy();
+                } catch (Throwable t) {
+                    throw failWithScreenshot(page, tracker, "ux211-item10-finalize-report-counts", t);
+                }
+            }
+        } finally {
+            resetTypeTablesToBuiltinsOnly();
+        }
+    }
+
+    @Test
+    @Order(20)
+    @SuppressWarnings("unchecked")
+    void ux211Item11TypeListRowDescriptionExposesFullTextViaTitleAndInlineExpand() throws Exception {
+        resetTypeTablesToBuiltinsOnly();
+        try {
+            String baseUrl = "http://127.0.0.1:" + port;
+            HttpClient http = HttpClient.newHttpClient();
+            JsonNode typesResp = httpGetJson200(http, baseUrl, "/api/type-library/types");
+            String typeRefDesc = null;
+            String numberDesc = null;
+            for (JsonNode t : typesResp.path("types")) {
+                String id = t.path("identifier").asText();
+                if ("def/core/type_ref".equals(id)) {
+                    typeRefDesc = t.path("description").asText();
+                } else if ("def/core/number".equals(id)) {
+                    numberDesc = t.path("description").asText();
+                }
+            }
+            assertThat(typeRefDesc).isNotNull().hasSize(129);
+            assertThat(numberDesc).isEqualTo("有序");
+
+            try (BrowserContext context = browser.newContext(
+                    new Browser.NewContextOptions().setViewportSize(1440, 900));
+                 Page page = context.newPage()) {
+                SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+                try {
+                    page.navigate(baseUrl + "/index.html#concepts");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
+
+                    // 1) 默认状态：def/core/type_ref 单行截断（scrollWidth > clientWidth）、title 等于全文、展开按钮可见；短描述行展开按钮隐藏
+                    Map<String, Object> defaultState = (Map<String, Object>) page.evaluate("""
+                            () => {
+                              const longRow = document.querySelector("#tl-types-tbody tr[data-key='def/core/type_ref']");
+                              const longDesc = longRow.querySelector('.tl-row-desc');
+                              const longBtn = longRow.querySelector("button[data-action='toggle-type-desc']");
+                              const shortRow = document.querySelector("#tl-types-tbody tr[data-key='def/core/number']");
+                              const shortDesc = shortRow.querySelector('.tl-row-desc');
+                              const shortBtn = shortRow.querySelector("button[data-action='toggle-type-desc']");
+                              return {
+                                longTruncated: longDesc.scrollWidth > longDesc.clientWidth,
+                                longTitle: longDesc.getAttribute('title'),
+                                longBtnVisible: Boolean(longBtn && !longBtn.classList.contains('hidden') && longBtn.offsetWidth > 0),
+                                longBtnText: longBtn ? longBtn.innerText.trim() : null,
+                                shortTruncated: shortDesc.scrollWidth > shortDesc.clientWidth,
+                                shortTitle: shortDesc.getAttribute('title'),
+                                shortBtnVisible: Boolean(shortBtn && !shortBtn.classList.contains('hidden') && shortBtn.offsetWidth > 0)
+                              };
+                            }
+                            """);
+                    assertThat(defaultState.get("longTruncated")).isEqualTo(true);
+                    assertThat(defaultState.get("longTitle"))
+                            .as("B1 总表 .tl-row-desc 的 title 属性应包含完整描述全文")
+                            .isEqualTo(typeRefDesc);
+                    assertThat(defaultState.get("longBtnVisible"))
+                            .as("发生单行截断的长描述行应展示 button[data-action='toggle-type-desc']")
+                            .isEqualTo(true);
+                    assertThat(defaultState.get("longBtnText")).isEqualTo("展开全文");
+                    assertThat(defaultState.get("shortTruncated")).isEqualTo(false);
+                    assertThat(defaultState.get("shortTitle")).isEqualTo(numberDesc);
+                    assertThat(defaultState.get("shortBtnVisible"))
+                            .as("未截断的短描述行（def/core/number）展开按钮应隐藏")
+                            .isEqualTo(false);
+
+                    // 2) 点击“展开全文”：留在列表页不跳详情，原地完整展示全文无截断
+                    Locator toggleBtn = page.locator(
+                            "#tl-types-tbody tr[data-key='def/core/type_ref'] button[data-action='toggle-type-desc']");
+                    clickAndSettle(tracker, toggleBtn);
+                    assertThat(page.locator("#tl-list-panel").isVisible()).isTrue();
+                    assertThat(page.locator("#tl-detail-panel").isVisible()).isFalse();
+
+                    Map<String, Object> expandedState = (Map<String, Object>) page.evaluate("""
+                            () => {
+                              const longRow = document.querySelector("#tl-types-tbody tr[data-key='def/core/type_ref']");
+                              const longDesc = longRow.querySelector('.tl-row-desc');
+                              const longBtn = longRow.querySelector("button[data-action='toggle-type-desc']");
+                              return {
+                                text: longDesc.innerText.trim(),
+                                btnText: longBtn.innerText.trim(),
+                                noHorizontalClip: longDesc.scrollWidth <= longDesc.clientWidth,
+                                noVerticalClip: longDesc.scrollHeight <= longDesc.clientHeight
+                              };
+                            }
+                            """);
+                    assertThat(expandedState.get("text")).isEqualTo(typeRefDesc);
+                    assertThat(expandedState.get("btnText")).isEqualTo("收起全文");
+                    assertThat(expandedState.get("noHorizontalClip")).isEqualTo(true);
+                    assertThat(expandedState.get("noVerticalClip")).isEqualTo(true);
+
+                    // 3) 点击“收起全文”：恢复单行截断
+                    clickAndSettle(tracker, toggleBtn);
+                    assertThat(page.locator("#tl-list-panel").isVisible()).isTrue();
+                    assertThat(toggleBtn.innerText().trim()).isEqualTo("展开全文");
+                    Boolean collapsedAgain = (Boolean) page.evaluate("""
+                            () => {
+                              const d = document.querySelector("#tl-types-tbody tr[data-key='def/core/type_ref'] .tl-row-desc");
+                              return d.scrollWidth > d.clientWidth;
+                            }
+                            """);
+                    assertThat(collapsedAgain).isTrue();
+
+                    // 4) 点击该行全名单元格：正常打开单类型详情
+                    clickAndSettle(tracker,
+                            page.locator("#tl-types-tbody tr[data-key='def/core/type_ref'] td.mono"));
+                    assertThat(page.locator("#tl-detail-panel").isVisible()).isTrue();
+                    assertThat(page.locator("#tl-detail-id").innerText().trim()).isEqualTo("def/core/type_ref");
+
+                    tracker.assertHealthy();
+                } catch (Throwable t) {
+                    throw failWithScreenshot(page, tracker, "ux211-item11-type-list-desc-expand", t);
+                }
+            }
+        } finally {
+            resetTypeTablesToBuiltinsOnly();
+        }
+    }
+
+    private static void importDesignFileWithoutFinalizeViaHttp(HttpClient http, String baseUrl, Path jsonFile)
+            throws Exception {
+        String rawText = Files.readString(jsonFile, StandardCharsets.UTF_8);
+        ObjectNode prevReq = NF.objectNode();
+        prevReq.put("text", rawText);
+        JsonNode preview = httpPostJson200(http, baseUrl, "/api/type-library/designs/import/preview",
+                JSON.writeValueAsString(prevReq));
+        assertThat(preview.path("valid").asBoolean()).isTrue();
+
+        ObjectNode confirmReq = NF.objectNode();
+        confirmReq.put("text", rawText);
+        confirmReq.set("preview", preview);
+        httpPostJson200(http, baseUrl, "/api/type-library/designs/import",
+                JSON.writeValueAsString(confirmReq));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static int countVisibleConceptToasts(Page page) {
+        Number n = (Number) page.evaluate("""
+                () => {
+                  const list = document.querySelectorAll('#tab-concepts .tl-toast-ok');
+                  let count = 0;
+                  for (const el of list) {
+                    if (el.closest('.hidden')) continue;
+                    const st = window.getComputedStyle(el);
+                    if (st.display === 'none' || st.visibility === 'hidden') continue;
+                    const r = el.getBoundingClientRect();
+                    if (r.width > 0 && r.height > 0) count++;
+                  }
+                  return count;
+                }
+                """);
+        return n.intValue();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void softAssertSingleVisibleConceptToastInViewport(
+            Page page,
+            SoftAssertions soft,
+            String opLabel,
+            String expectedText) {
+        Map<String, Object> info = (Map<String, Object>) page.evaluate("""
+                () => {
+                  const list = document.querySelectorAll('#tab-concepts .tl-toast-ok');
+                  const visible = [];
+                  for (const el of list) {
+                    if (el.closest('.hidden')) continue;
+                    const st = window.getComputedStyle(el);
+                    if (st.display === 'none' || st.visibility === 'hidden') continue;
+                    const r = el.getBoundingClientRect();
+                    if (r.width > 0 && r.height > 0) {
+                      visible.push({
+                        id: el.id || '',
+                        text: (el.innerText || el.textContent || '').trim(),
+                        top: r.top,
+                        bottom: r.bottom,
+                        left: r.left,
+                        right: r.right,
+                        inViewport: r.top >= 0 && r.bottom <= window.innerHeight && r.left >= 0 && r.right <= window.innerWidth
+                      });
+                    }
+                  }
+                  return {
+                    count: visible.length,
+                    first: visible.length > 0 ? visible[0] : null
+                  };
+                }
+                """);
+        int count = ((Number) info.get("count")).intValue();
+        soft.assertThat(count)
+                .as("[" + opLabel + "] 完成后 #tab-concepts 内可见 .tl-toast-ok 应恰有 1 个")
+                .isEqualTo(1);
+        if (count == 1) {
+            Map<String, Object> first = (Map<String, Object>) info.get("first");
+            soft.assertThat(first.get("text"))
+                    .as("[" + opLabel + "] 完成提示文案应精确匹配")
+                    .isEqualTo(expectedText);
+            soft.assertThat(first.get("inViewport"))
+                    .as("[" + opLabel + "] 完成提示条应整块落在 1440×900 视口内: " + first)
+                    .isEqualTo(true);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> inspectConceptModalFocus(Page page, String modalId) {
+        return (Map<String, Object>) page.evaluate("""
+                (mId) => {
+                  const backdrop = document.getElementById(mId);
+                  const dialog = backdrop ? backdrop.querySelector('.modal') : null;
+                  if (!dialog) {
+                    return { insideDialog: false, matchesFirst: false, matchesLast: false, activeId: '', activeDesc: 'no-dialog' };
+                  }
+                  function isStrictlyTabbable(el) {
+                    if (!el || el.matches(':disabled') || el.tabIndex < 0) return false;
+                    if (el.closest('.hidden')) return false;
+                    const closedDetails = el.closest('details:not([open])');
+                    if (closedDetails) {
+                      const directSummary = closedDetails.querySelector(':scope > summary');
+                      if (directSummary !== el) return false;
+                    }
+                    let cur = el;
+                    while (cur && cur !== document.body) {
+                      const st = window.getComputedStyle(cur);
+                      if (st.display === 'none' || st.visibility === 'hidden') return false;
+                      cur = cur.parentElement;
+                    }
+                    const r = el.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                  }
+                  const candidates = dialog.querySelectorAll(
+                    'a[href], button, input:not([type="hidden"]), select, textarea, summary, [tabindex]'
+                  );
+                  const tabbable = Array.from(candidates).filter(isStrictlyTabbable);
+                  const first = tabbable.length > 0 ? tabbable[0] : null;
+                  const last = tabbable.length > 0 ? tabbable[tabbable.length - 1] : null;
+                  const active = document.activeElement;
+                  function desc(el) {
+                    if (!el) return 'null';
+                    const idPart = el.id ? ('#' + el.id) : '';
+                    const txt = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 24);
+                    return el.tagName.toLowerCase() + idPart + (txt ? '(' + txt + ')' : '');
+                  }
+                  return {
+                    tabbableCount: tabbable.length,
+                    insideDialog: Boolean(active && dialog.contains(active)),
+                    matchesFirst: Boolean(first && active === first),
+                    matchesLast: Boolean(last && active === last),
+                    activeId: active && active.id ? active.id : '',
+                    activeDesc: desc(active),
+                    firstDesc: desc(first),
+                    lastDesc: desc(last)
+                  };
+                }
+                """, modalId);
+    }
+
+    private static void focusConceptModalBoundary(Page page, String modalId, boolean focusLast) {
+        page.evaluate("""
+                ([mId, toLast]) => {
+                  const dialog = document.querySelector('#' + mId + ' .modal');
+                  if (!dialog) return;
+                  const candidates = dialog.querySelectorAll(
+                    'a[href], button, input:not([type="hidden"]), select, textarea, summary, [tabindex]'
+                  );
+                  const tabbable = Array.from(candidates).filter((el) => {
+                    if (!el || el.matches(':disabled') || el.tabIndex < 0) return false;
+                    if (el.closest('.hidden')) return false;
+                    const closedDetails = el.closest('details:not([open])');
+                    if (closedDetails && closedDetails.querySelector(':scope > summary') !== el) return false;
+                    let cur = el;
+                    while (cur && cur !== document.body) {
+                      const st = window.getComputedStyle(cur);
+                      if (st.display === 'none' || st.visibility === 'hidden') return false;
+                      cur = cur.parentElement;
+                    }
+                    const r = el.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                  });
+                  if (!tabbable.length) return;
+                  const target = toLast ? tabbable[tabbable.length - 1] : tabbable[0];
+                  target.focus({ preventScroll: true });
+                }
+                """, List.of(modalId, focusLast));
+    }
+
+    private static void softVerifyModalAutoFocusAndTabCycle(Page page, SoftAssertions soft, String modalId) {
+        Map<String, Object> init = inspectConceptModalFocus(page, modalId);
+        soft.assertThat(init.get("insideDialog"))
+                .as("[" + modalId + "] 打开后焦点应自动移入弹窗内部 (实际: " + init.get("activeDesc") + ")")
+                .isEqualTo(true);
+        soft.assertThat(init.get("matchesFirst"))
+                .as("[" + modalId + "] 打开后应聚焦首个可用控件 " + init.get("firstDesc") + " (实际: " + init.get("activeDesc") + ")")
+                .isEqualTo(true);
+
+        focusConceptModalBoundary(page, modalId, true);
+        page.keyboard().press("Tab");
+        Map<String, Object> afterTab = inspectConceptModalFocus(page, modalId);
+        soft.assertThat(afterTab.get("insideDialog"))
+                .as("[" + modalId + "] 在末项 " + init.get("lastDesc") + " 按 Tab 后焦点不得逃出弹窗 (实际: " + afterTab.get("activeDesc") + ")")
+                .isEqualTo(true);
+        soft.assertThat(afterTab.get("matchesFirst"))
+                .as("[" + modalId + "] 在末项按 Tab 应循环回首项 " + init.get("firstDesc"))
+                .isEqualTo(true);
+
+        focusConceptModalBoundary(page, modalId, false);
+        page.keyboard().press("Shift+Tab");
+        Map<String, Object> afterShiftTab = inspectConceptModalFocus(page, modalId);
+        soft.assertThat(afterShiftTab.get("insideDialog"))
+                .as("[" + modalId + "] 在首项 " + init.get("firstDesc") + " 按 Shift+Tab 后焦点不得逃出弹窗 (实际: " + afterShiftTab.get("activeDesc") + ")")
+                .isEqualTo(true);
+        soft.assertThat(afterShiftTab.get("matchesLast"))
+                .as("[" + modalId + "] 在首项按 Shift+Tab 应循环至末项 " + init.get("lastDesc"))
+                .isEqualTo(true);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void softAssertStickyModalLayoutAndScroll(
+            Page page,
+            SoftAssertions soft,
+            String modalId,
+            String scrollBodyId,
+            String actionsSelector,
+            boolean expectOverflow,
+            int scrollDeltaPx) {
+        Map<String, Object> geo = (Map<String, Object>) page.evaluate("""
+                ([mId, bodyId, actSel, delta]) => {
+                  const dialog = document.querySelector('#' + mId + ' .modal');
+                  const body = document.getElementById(bodyId);
+                  const actions = document.querySelector(actSel);
+                  const dRect = dialog.getBoundingClientRect();
+                  const aRectBefore = actions.getBoundingClientRect();
+                  const actionsInViewport =
+                    aRectBefore.width > 0 &&
+                    aRectBefore.height > 0 &&
+                    aRectBefore.top >= 0 &&
+                    aRectBefore.bottom <= window.innerHeight &&
+                    aRectBefore.top >= dRect.top &&
+                    aRectBefore.bottom <= dRect.bottom + 1.5;
+
+                  let bodyScrollHeight = body ? body.scrollHeight : -1;
+                  let bodyClientHeight = body ? body.clientHeight : -1;
+                  let scrollTopAfter = -1;
+                  let topDiff = 0;
+                  let bottomDiff = 0;
+                  if (body && delta > 0) {
+                    body.scrollTop = delta;
+                    scrollTopAfter = body.scrollTop;
+                    const aRectAfter = actions.getBoundingClientRect();
+                    topDiff = Math.abs(aRectAfter.top - aRectBefore.top);
+                    bottomDiff = Math.abs(aRectAfter.bottom - aRectBefore.bottom);
+                  }
+                  return {
+                    hasStickyShell: dialog.classList.contains('tl-modal-sticky-shell'),
+                    hasBody: Boolean(body),
+                    actionsInViewport,
+                    actionsBottom: aRectBefore.bottom,
+                    dialogBottom: dRect.bottom,
+                    viewportHeight: window.innerHeight,
+                    bodyScrollHeight,
+                    bodyClientHeight,
+                    scrollTopAfter,
+                    topDiff,
+                    bottomDiff
+                  };
+                }
+                """, List.of(modalId, scrollBodyId, actionsSelector, scrollDeltaPx));
+
+        soft.assertThat(geo.get("actionsInViewport"))
+                .as("[" + modalId + "] 首屏未滚动时 " + actionsSelector + " 必须固定在弹窗底部且落在 [0, 900] 视口内: " + geo)
+                .isEqualTo(true);
+        soft.assertThat(geo.get("hasStickyShell"))
+                .as("[" + modalId + "] .modal 应挂载 .tl-modal-sticky-shell")
+                .isEqualTo(true);
+        soft.assertThat(geo.get("hasBody"))
+                .as("[" + modalId + "] 应具备独立滚动容器 #" + scrollBodyId)
+                .isEqualTo(true);
+        if (expectOverflow && Boolean.TRUE.equals(geo.get("hasBody"))) {
+            soft.assertThat(((Number) geo.get("bodyScrollHeight")).intValue())
+                    .as("[" + modalId + "] #" + scrollBodyId + " 长内容应产生独立纵向滚动溢出: " + geo)
+                    .isGreaterThan(((Number) geo.get("bodyClientHeight")).intValue());
+            soft.assertThat(((Number) geo.get("scrollTopAfter")).doubleValue())
+                    .as("[" + modalId + "] #" + scrollBodyId + " 滚动后 scrollTop 应生效")
+                    .isGreaterThan(50.0);
+            soft.assertThat(((Number) geo.get("topDiff")).doubleValue())
+                    .as("[" + modalId + "] 滚动正文区后底部 .modal-actions 纵坐标必须保持固定不变")
+                    .isLessThanOrEqualTo(1.0);
+            soft.assertThat(((Number) geo.get("bottomDiff")).doubleValue())
+                    .isLessThanOrEqualTo(1.0);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> measureElementViewportGeometry(Page page, String selector) {
+        return (Map<String, Object>) page.evaluate("""
+                (sel) => {
+                  const el = document.querySelector(sel);
+                  if (!el) return { exists: false, inViewport: false, text: '' };
+                  const st = window.getComputedStyle(el);
+                  const hidden = Boolean(el.closest('.hidden')) || st.display === 'none' || st.visibility === 'hidden';
+                  const r = el.getBoundingClientRect();
+                  const inViewport =
+                    !hidden &&
+                    r.width > 0 &&
+                    r.height > 0 &&
+                    r.top >= 0 &&
+                    r.bottom <= window.innerHeight &&
+                    r.left >= 0 &&
+                    r.right <= window.innerWidth;
+                  return {
+                    exists: true,
+                    hidden,
+                    inViewport,
+                    top: r.top,
+                    bottom: r.bottom,
+                    viewportHeight: window.innerHeight,
+                    text: (el.innerText || el.textContent || '').trim()
+                  };
+                }
+                """, selector);
+    }
+
+    private static int countCanonicalLinesByDocRule(String canonicalText) {
+        assertThat(canonicalText).isNotNull();
+        String normalized = canonicalText.replace("\r\n", "\n");
+        if (normalized.endsWith("\n")) {
+            normalized = normalized.substring(0, normalized.length() - 1);
+        }
+        if (normalized.isEmpty()) {
+            return 0;
+        }
+        return normalized.split("\n", -1).length;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void assertDiffSummaryMatchesDomAndExpected(
+            Page page,
+            String sceneLabel,
+            String verifiedCanonicalText,
+            int expectedAdd,
+            int expectedDel,
+            int expectedNewTotal) {
+        int independentCanonicalLines = countCanonicalLinesByDocRule(verifiedCanonicalText);
+        assertThat(independentCanonicalLines)
+                .as("[" + sceneLabel + "] Java 侧按文档计行规则对 canonical_text 独立计行数")
+                .isEqualTo(expectedNewTotal);
+
+        Map<String, Object> domInfo = (Map<String, Object>) page.evaluate("""
+                () => {
+                  const box = document.getElementById('tl-verify-diff-box');
+                  const summaryEl = document.getElementById('tl-verify-diff-summary');
+                  return {
+                    hasSummary: Boolean(summaryEl),
+                    summaryText: summaryEl ? (summaryEl.innerText || summaryEl.textContent || '').trim() : '',
+                    boxText: box ? (box.innerText || box.textContent || '').trim() : '',
+                    addRows: box ? box.querySelectorAll('.tl-diff-add').length : -1,
+                    delRows: box ? box.querySelectorAll('.tl-diff-del').length : -1,
+                    newRows: box ? box.querySelectorAll('.tl-diff-line:not(.tl-diff-del)').length : -1
+                  };
+                }
+                """);
+        String expectedSummary = "新增 " + expectedAdd + " 行 / 删除 " + expectedDel + " 行 / 新文本共 " + expectedNewTotal + " 行";
+        assertThat(domInfo.get("hasSummary"))
+                .as("[" + sceneLabel + "] #tl-verify-diff-box 顶部应渲染 #tl-verify-diff-summary (实际: " + domInfo.get("boxText") + ")")
+                .isEqualTo(true);
+        assertThat(domInfo.get("summaryText"))
+                .as("[" + sceneLabel + "] 逐行差异统计摘要文案")
+                .isEqualTo(expectedSummary);
+        assertThat(((Number) domInfo.get("addRows")).intValue())
+                .as("[" + sceneLabel + "] DOM 实际渲染的 .tl-diff-add 行数应与摘要新增行数一致")
+                .isEqualTo(expectedAdd);
+        assertThat(((Number) domInfo.get("delRows")).intValue())
+                .as("[" + sceneLabel + "] DOM 实际渲染的 .tl-diff-del 行数应与摘要删除行数一致")
+                .isEqualTo(expectedDel);
+        assertThat(((Number) domInfo.get("newRows")).intValue())
+                .as("[" + sceneLabel + "] DOM 实际渲染的非删除差异行数应与摘要新文本总行数及 canonical_text 独立计行数一致")
+                .isEqualTo(expectedNewTotal)
+                .isEqualTo(independentCanonicalLines);
     }
 
     private static boolean isFormatValidDesignTypeEntry(JsonNode node) {

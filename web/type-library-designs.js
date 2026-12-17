@@ -64,6 +64,18 @@
     el.classList.remove("hidden");
   }
 
+  function showConceptToast(toastId, msg) {
+    window.BatonTypeLibrary?.showConceptToast?.(toastId, msg);
+  }
+
+  function clearConceptToast(toastId) {
+    window.BatonTypeLibrary?.clearConceptToast?.(toastId);
+  }
+
+  function openConceptModal(modalId) {
+    window.BatonTypeLibrary?.openConceptModal?.(modalId);
+  }
+
   async function apiRequest(method, path, bodyObj) {
     const opts = {
       method,
@@ -152,10 +164,7 @@
       return;
     }
     pendingLeaveCallback = onProceed;
-    const modal = document.getElementById("tl-unsaved-confirm-modal");
-    if (modal) {
-      modal.classList.remove("hidden");
-    }
+    openConceptModal("tl-unsaved-confirm-modal");
   }
 
   // ==================== B10 设计列表与新建设计 ====================
@@ -164,6 +173,8 @@
     designsView = "list";
     clearEditorState();
     hideFinalizeReport();
+    clearConceptToast("tl-designs-list-toast");
+    clearConceptToast("tl-design-ws-toast");
     currentDesign = null;
     document.getElementById("tl-designs-list-panel").classList.remove("hidden");
     document.getElementById("tl-design-workspace-panel").classList.add("hidden");
@@ -193,7 +204,7 @@
     if (!tbody) return;
 
     if (!allDesigns.length) {
-      tbody.innerHTML = `<tr><td colspan="5" class="muted-note">当前没有匹配的设计，可点击右上角“+ 新建设计”创建。</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="5" class="muted-note">当前没有匹配的设计，可点击右上角“+ 新建设计”创建，或点击“导入设计包”导入。</td></tr>`;
       return;
     }
 
@@ -230,7 +241,7 @@
     setBoxMessage("tl-create-design-error", "");
     document.getElementById("tl-new-design-name").value = "";
     document.getElementById("tl-new-design-desc").value = "";
-    document.getElementById("tl-create-design-modal").classList.remove("hidden");
+    openConceptModal("tl-create-design-modal");
   }
 
   async function submitCreateDesign() {
@@ -246,6 +257,7 @@
       document.getElementById("tl-create-design-modal").classList.add("hidden");
       const createdName = res && res.design ? res.design.name : nameVal;
       await openDesignWorkspace(createdName, null);
+      showConceptToast("tl-design-ws-toast", `已创建设计“${createdName}”。`);
     } catch (err) {
       setBoxMessage("tl-create-design-error", err.message);
     }
@@ -288,6 +300,8 @@
 
   async function openDesignWorkspace(designName, preferredDraftId, preserveReport) {
     showGlobalError("");
+    clearConceptToast("tl-designs-list-toast");
+    clearConceptToast("tl-design-ws-toast");
     if (!preserveReport) {
       hideFinalizeReport();
     }
@@ -361,7 +375,7 @@
     const listEl = document.getElementById("tl-design-drafts-list");
     if (!drafts.length) {
       listEl.innerHTML = `<div class="muted-note tl-sidebar-empty">${
-        isOpen ? "当前设计尚无草稿，请点击右上角“+ 新建草稿”。" : `该设计${esc(currentDesign.status)}，无进行中草稿。`
+        isOpen ? "当前设计尚无草稿，请点击顶栏“+ 新建草稿”。" : `该设计${esc(currentDesign.status)}，无进行中草稿。`
       }</div>`;
       return;
     }
@@ -396,7 +410,7 @@
     } else if (currentDesign.status !== "进行中") {
       emptyEl.textContent = `当前设计处于“${currentDesign.status}”状态，不可新建或编辑草稿。`;
     } else {
-      emptyEl.textContent = "当前设计内还没有草稿；点击右上角“+ 新建草稿”可创建全新类型或以已定稿类型的最新版本为底稿。";
+      emptyEl.textContent = "当前设计内还没有草稿；点击顶栏“+ 新建草稿”可创建全新类型或以已定稿类型的最新版本为底稿。";
     }
   }
 
@@ -408,6 +422,10 @@
     document.getElementById("btn-tl-create-kind-base").classList.toggle("active", isBase);
     document.getElementById("tl-create-new-box").classList.toggle("hidden", isBase);
     document.getElementById("tl-create-base-box").classList.toggle("hidden", !isBase);
+    const newBody = document.getElementById("tl-create-new-scroll-body");
+    const baseBody = document.getElementById("tl-create-base-scroll-body");
+    if (newBody) newBody.scrollTop = 0;
+    if (baseBody) baseBody.scrollTop = 0;
   }
 
   async function openCreateDraftModal() {
@@ -436,7 +454,7 @@
     }
 
     switchCreateDraftModalTab("new");
-    document.getElementById("tl-create-draft-modal").classList.remove("hidden");
+    openConceptModal("tl-create-draft-modal");
   }
 
   function invalidateBaseVerifyState() {
@@ -573,7 +591,11 @@
   function showDraftEditorContainer(toastMessage) {
     document.getElementById("tl-editor-empty-placeholder").classList.add("hidden");
     document.getElementById("tl-draft-editor-container").classList.remove("hidden");
-    setBoxMessage("tl-editor-save-toast", toastMessage);
+    if (toastMessage) {
+      showConceptToast("tl-editor-save-toast", toastMessage);
+    } else {
+      clearConceptToast("tl-editor-save-toast");
+    }
   }
 
   function resetVerifyPanelForFreshEdit() {
@@ -761,7 +783,7 @@
                     <select data-fcheck-prop="form" data-field-idx="${fIdx}" data-check-idx="${cIdx}" aria-label="字段校验写法">
                       ${renderSelectOptionsHtml(["表达式", "自然语言"], fc.form)}
                     </select>
-                    <textarea rows="1" class="mono tl-flex-grow" data-fcheck-prop="content" data-field-idx="${fIdx}" data-check-idx="${cIdx}" placeholder="校验内容原文">${esc(fc.content)}</textarea>
+                    <textarea rows="3" class="mono tl-flex-grow tl-check-content-textarea" data-fcheck-prop="content" data-field-idx="${fIdx}" data-check-idx="${cIdx}" placeholder="校验内容原文">${esc(fc.content)}</textarea>
                     <button type="button" class="btn btn-sm" data-form-action="remove-field-check" data-field-idx="${fIdx}" data-check-idx="${cIdx}">移除校验</button>
                   </div>
                 `
@@ -872,7 +894,7 @@
               <select data-tcheck-prop="form" data-check-idx="${idx}" aria-label="类型校验写法">
                 ${renderSelectOptionsHtml(["表达式", "自然语言"], tc.form)}
               </select>
-              <textarea rows="1" class="mono tl-flex-grow" data-tcheck-prop="content" data-check-idx="${idx}" placeholder="类型校验内容原文">${esc(tc.content)}</textarea>
+              <textarea rows="3" class="mono tl-flex-grow tl-check-content-textarea" data-tcheck-prop="content" data-check-idx="${idx}" placeholder="类型校验内容原文">${esc(tc.content)}</textarea>
               <button type="button" class="btn btn-sm" data-form-action="move-tcheck-up" data-check-idx="${idx}" ${idx === 0 ? "disabled" : ""}>上移</button>
               <button type="button" class="btn btn-sm" data-form-action="move-tcheck-down" data-check-idx="${idx}" ${idx === formState.typeChecks.length - 1 ? "disabled" : ""}>下移</button>
               <button type="button" class="btn btn-sm" data-form-action="remove-type-check" data-check-idx="${idx}">移除校验</button>
@@ -1089,10 +1111,27 @@
 
   function buildLineDiffHtml(oldText, newText, isCreateMode) {
     const M = model();
-    if (!isCreateMode && oldText === newText) {
-      return `<div class="concept-card-box muted-note">与当前库中已保存的规范文本完全一致（无逐行差异）。</div>`;
+    const baseOld = isCreateMode ? "" : oldText || "";
+    const targetNew = newText || "";
+    const diffRows = M.computeLineDiff(baseOld, targetNew);
+    let addCount = 0;
+    let delCount = 0;
+    let newLineCount = 0;
+    for (const row of diffRows) {
+      if (row.kind === "add") {
+        addCount++;
+        newLineCount++;
+      } else if (row.kind === "del") {
+        delCount++;
+      } else {
+        newLineCount++;
+      }
     }
-    const diffRows = M.computeLineDiff(isCreateMode ? "" : oldText || "", newText || "");
+    const summaryHtml = `<div id="tl-verify-diff-summary" class="tl-diff-summary">新增 ${addCount} 行 / 删除 ${delCount} 行 / 新文本共 ${newLineCount} 行</div>`;
+    const noChangeNoteHtml =
+      !isCreateMode && baseOld === targetNew
+        ? `<div class="muted-note item-sub tl-diff-nochange-note">与当前库中已保存的规范文本完全一致（无逐行差异）。</div>`
+        : "";
     const linesHtml = diffRows
       .map((row) => {
         const prefix = row.kind === "add" ? "+" : row.kind === "del" ? "-" : " ";
@@ -1107,7 +1146,7 @@
         return `<div class="${cls}"><span class="tl-diff-gutter mono">${esc(oldNo.padStart(3, " "))} ${esc(newNo.padStart(3, " "))}</span><span class="tl-diff-sign mono">${prefix}</span><span class="tl-diff-code mono">${esc(row.text)}</span></div>`;
       })
       .join("");
-    return `<div class="tl-diff-container">${linesHtml}</div>`;
+    return `${summaryHtml}${noChangeNoteHtml}<div class="tl-diff-container">${linesHtml}</div>`;
   }
 
   async function verifyCurrentDraft() {
@@ -1167,12 +1206,14 @@
       document.getElementById("tl-verify-ok-body").classList.remove("hidden");
       confirmBtn.textContent = editorMode === "create" ? "确认新建草稿" : "确认保存草稿";
       confirmBtn.disabled = false;
+      verifyPanel.scrollIntoView({ behavior: "instant", block: "start" });
     } catch (err) {
       lastVerifiedResult = null;
       hasUnverifiedChanges = true;
       syncCanonicalSidePane();
       document.getElementById("tl-verify-ok-body").classList.add("hidden");
       setBoxMessage("tl-verify-error-box", err.message);
+      verifyPanel.scrollIntoView({ behavior: "instant", block: "start" });
     }
   }
 
@@ -1269,22 +1310,26 @@
     }
 
     document.getElementById("tl-delete-draft-expected-pre").textContent = detail.canonical_text;
-    document.getElementById("tl-delete-draft-modal").classList.remove("hidden");
+    openConceptModal("tl-delete-draft-modal");
+    const delBody = document.getElementById("tl-delete-draft-modal-body");
+    if (delBody) delBody.scrollTop = 0;
   }
 
   async function confirmDeleteDraft() {
     if (!pendingDeleteContext) return;
     setBoxMessage("tl-delete-draft-error", "");
     try {
-      await apiRequest("POST", "/api/type-library/drafts/delete", {
+      const res = await apiRequest("POST", "/api/type-library/drafts/delete", {
         design: pendingDeleteContext.design,
         identifier: pendingDeleteContext.identifier,
         expected_text: pendingDeleteContext.expectedText
       });
       const targetDesignName = pendingDeleteContext.design;
+      const deletedId = res && res.deleted ? res.deleted : pendingDeleteContext.identifier;
       pendingDeleteContext = null;
       document.getElementById("tl-delete-draft-modal").classList.add("hidden");
       await openDesignWorkspace(targetDesignName, null);
+      showConceptToast("tl-design-ws-toast", `已删除草稿“${deletedId}”。`);
     } catch (err) {
       setBoxMessage("tl-delete-draft-error", err.message);
     }
@@ -1314,7 +1359,9 @@
         .join("")}</ul>`;
     }
 
-    document.getElementById("tl-abandon-design-modal").classList.remove("hidden");
+    openConceptModal("tl-abandon-design-modal");
+    const abandonBody = document.getElementById("tl-abandon-design-modal-body");
+    if (abandonBody) abandonBody.scrollTop = 0;
   }
 
   async function confirmAbandonDesign() {
@@ -1322,16 +1369,18 @@
     setBoxMessage("tl-abandon-design-error", "");
     try {
       const targetName = pendingAbandonContext.design;
-      await apiRequest("POST", "/api/type-library/designs/abandon", {
+      const res = await apiRequest("POST", "/api/type-library/designs/abandon", {
         design: targetName,
         expected_drafts: pendingAbandonContext.expectedDrafts
       });
+      const abandonedDesign = res && res.design ? res.design : targetName;
       pendingAbandonContext = null;
       document.getElementById("tl-abandon-design-modal").classList.add("hidden");
       if (designsView === "workspace" && currentDesign && currentDesign.name === targetName) {
         showDesignsListPanel();
       }
       await loadDesignsList();
+      showConceptToast("tl-designs-list-toast", `已放弃设计“${abandonedDesign}”。`);
     } catch (err) {
       setBoxMessage("tl-abandon-design-error", err.message);
     }
@@ -1693,7 +1742,13 @@
     const listEl = document.getElementById("tl-finalize-concepts-list");
     listEl.innerHTML = concepts.map((c) => renderPreviewConceptCardHtml(c)).join("");
     confirmBtn.disabled = !allPassed;
-    document.getElementById("tl-finalize-preview-modal").classList.remove("hidden");
+    openConceptModal("tl-finalize-preview-modal");
+    const previewBody = document.getElementById("tl-finalize-preview-body");
+    const previewDialog = document.querySelector("#tl-finalize-preview-modal .tl-finalize-preview-dialog");
+    const previewBackdrop = document.getElementById("tl-finalize-preview-modal");
+    if (previewBody) previewBody.scrollTop = 0;
+    if (previewDialog) previewDialog.scrollTop = 0;
+    if (previewBackdrop) previewBackdrop.scrollTop = 0;
   }
 
   function renderPreviewConceptCardHtml(c) {
@@ -1771,10 +1826,13 @@
       });
       pendingFinalizePreview = null;
       document.getElementById("tl-finalize-preview-modal").classList.add("hidden");
-      if (res && res.finalized) {
+      if (res && res.finalized === true) {
         await openDesignWorkspace(targetDesignName, null, true);
       }
       renderFinalizeReport(res);
+      if (res && res.finalized === true) {
+        showConceptToast("tl-design-ws-toast", `已将设计“${targetDesignName}”定稿。`);
+      }
     } catch (err) {
       setBoxMessage("tl-finalize-preview-error", err.message);
     }
@@ -1786,22 +1844,27 @@
     if (!currentDesign || currentDesign.status !== "进行中") return;
     setBoxMessage("tl-direct-finalize-error", "");
     document.getElementById("tl-direct-finalize-design-name").textContent = currentDesign.name;
-    document.getElementById("tl-direct-finalize-modal").classList.remove("hidden");
+    openConceptModal("tl-direct-finalize-modal");
   }
 
   async function confirmDirectFinalize() {
     if (!currentDesign) return;
     setBoxMessage("tl-direct-finalize-error", "");
+    clearConceptToast("tl-design-ws-toast");
+    clearConceptToast("tl-editor-save-toast");
     const targetDesignName = currentDesign.name;
     try {
       const res = await apiRequest("POST", "/api/type-library/designs/finalize", {
         design: targetDesignName
       });
       document.getElementById("tl-direct-finalize-modal").classList.add("hidden");
-      if (res && res.finalized) {
+      if (res && res.finalized === true) {
         await openDesignWorkspace(targetDesignName, null, true);
       }
       renderFinalizeReport(res);
+      if (res && res.finalized === true) {
+        showConceptToast("tl-design-ws-toast", `已将设计“${targetDesignName}”定稿。`);
+      }
     } catch (err) {
       setBoxMessage("tl-direct-finalize-error", err.message);
     }
@@ -1836,6 +1899,10 @@
     okEl.classList.remove("hidden");
 
     const versions = Array.isArray(res.versions) ? res.versions : [];
+    const versionsTitleEl = document.getElementById("tl-finalize-report-versions-title");
+    if (versionsTitleEl) {
+      versionsTitleEl.textContent = `本设计新定稿版本（共 ${versions.length} 项）`;
+    }
     document.getElementById("tl-finalize-report-versions").innerHTML = versions.length
       ? `<ul class="tl-relation-list">${versions
           .map((v) => {
@@ -1846,6 +1913,10 @@
       : `<div class="muted-note">无新定稿版本</div>`;
 
     const cascade = Array.isArray(res.cascade) ? res.cascade : [];
+    const cascadeTitleEl = document.getElementById("tl-finalize-report-cascade-title");
+    if (cascadeTitleEl) {
+      cascadeTitleEl.textContent = `级联记录（共 ${cascade.length} 项）`;
+    }
     let cascadeHtml = cascade.length
       ? `<ul class="tl-relation-list">${cascade
           .map((item) => {
@@ -1943,7 +2014,9 @@
       if (modal && taEl) {
         if (titleEl) titleEl.textContent = `复制 ai-pack 原文（${currentDesign.name}）`;
         taEl.value = rawText;
-        modal.classList.remove("hidden");
+        openConceptModal("ai-pack-modal");
+        const aiBody = document.getElementById("ai-pack-modal-body");
+        if (aiBody) aiBody.scrollTop = 0;
       }
     }
   }
@@ -1966,7 +2039,9 @@
     if (problemPre) problemPre.textContent = "";
     const confirmBtn = document.getElementById("btn-tl-confirm-import");
     if (confirmBtn) confirmBtn.disabled = true;
-    document.getElementById("tl-import-design-modal")?.classList.remove("hidden");
+    openConceptModal("tl-import-design-modal");
+    const importBody = document.getElementById("tl-import-modal-body");
+    if (importBody) importBody.scrollTop = 0;
   }
 
   function markImportTextareaDirty() {
@@ -2067,10 +2142,13 @@
         preview: pendingImportState.preview
       });
       const targetDesign = res && res.design ? res.design : pendingImportState.preview.design;
+      const designAction =
+        res && res.design_action ? res.design_action : pendingImportState.preview.design_action;
       pendingImportState = null;
       document.getElementById("tl-import-design-modal").classList.add("hidden");
       await loadDesignsList();
       await openDesignWorkspace(targetDesign, null);
+      showConceptToast("tl-design-ws-toast", `已导入设计包“${targetDesign}”（${designAction}设计）。`);
     } catch (err) {
       document.getElementById("btn-tl-confirm-import").disabled = true;
       if (err && err.code === "IMPORT_PREVIEW_STALE") {

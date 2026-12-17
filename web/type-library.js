@@ -9,6 +9,21 @@
   let currentDetail = null;
   let currentVersionHistory = [];
   let pendingDeprecateTarget = null;
+  const expandedTypeDescIds = new Set();
+
+  const CONCEPT_MODAL_IDS = [
+    "ai-pack-modal",
+    "tl-create-design-modal",
+    "tl-create-draft-modal",
+    "tl-delete-draft-modal",
+    "tl-abandon-design-modal",
+    "tl-unsaved-confirm-modal",
+    "tl-finalize-preview-modal",
+    "tl-direct-finalize-modal",
+    "tl-import-design-modal",
+    "tl-deprecate-modal"
+  ];
+  const CONCEPT_MODAL_ID_SET = new Set(CONCEPT_MODAL_IDS);
 
   function esc(val) {
     return String(val ?? "")
@@ -36,6 +51,142 @@
     }
     el.textContent = msg;
     el.classList.remove("hidden");
+  }
+
+  function hideAllConceptToasts() {
+    document.querySelectorAll("#tab-concepts .tl-toast-ok").forEach((el) => {
+      el.classList.add("hidden");
+      el.textContent = "";
+    });
+  }
+
+  function clearConceptToast(toastId) {
+    const el = document.getElementById(toastId);
+    if (!el) return;
+    el.classList.add("hidden");
+    el.textContent = "";
+  }
+
+  function showConceptToast(toastId, msg) {
+    hideAllConceptToasts();
+    if (!toastId || !msg) return;
+    const el = document.getElementById(toastId);
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.remove("hidden");
+    el.scrollIntoView({ behavior: "instant", block: "nearest" });
+  }
+
+  function getModalTabbableElements(dialogEl) {
+    if (!dialogEl) return [];
+    const candidates = dialogEl.querySelectorAll(
+      'a[href], button, input:not([type="hidden"]), select, textarea, summary, [tabindex]'
+    );
+    return Array.from(candidates).filter((el) => {
+      if (!el || el.matches(":disabled") || el.tabIndex < 0) {
+        return false;
+      }
+      if (el.closest(".hidden")) {
+        return false;
+      }
+      const closedDetails = el.closest("details:not([open])");
+      if (closedDetails && closedDetails.querySelector(":scope > summary") !== el) {
+        return false;
+      }
+      let cur = el;
+      while (cur && cur !== document.body) {
+        const st = window.getComputedStyle(cur);
+        if (st.display === "none" || st.visibility === "hidden") {
+          return false;
+        }
+        cur = cur.parentElement;
+      }
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    });
+  }
+
+  function getActiveConceptModalDialog() {
+    const visibleBackdrops = document.querySelectorAll(".modal-backdrop:not(.hidden)");
+    let activeBackdrop = null;
+    for (const el of visibleBackdrops) {
+      if (CONCEPT_MODAL_ID_SET.has(el.id) && el.offsetWidth > 0 && el.offsetHeight > 0) {
+        activeBackdrop = el;
+      }
+    }
+    return activeBackdrop ? activeBackdrop.querySelector(".modal") : null;
+  }
+
+  function openConceptModal(modalId) {
+    const backdrop = document.getElementById(modalId);
+    if (!backdrop) return;
+    backdrop.classList.remove("hidden");
+    const dialogEl = backdrop.querySelector(".modal");
+    if (!dialogEl) return;
+    const tabbable = getModalTabbableElements(dialogEl);
+    if (tabbable.length > 0) {
+      tabbable[0].focus({ preventScroll: true });
+    } else {
+      if (!dialogEl.hasAttribute("tabindex")) {
+        dialogEl.setAttribute("tabindex", "-1");
+      }
+      dialogEl.focus({ preventScroll: true });
+    }
+  }
+
+  function handleConceptModalKeydown(e) {
+    if (e.key !== "Tab") return;
+    const dialogEl = getActiveConceptModalDialog();
+    if (!dialogEl) return;
+
+    const tabbable = getModalTabbableElements(dialogEl);
+    if (tabbable.length === 0) {
+      e.preventDefault();
+      if (!dialogEl.hasAttribute("tabindex")) {
+        dialogEl.setAttribute("tabindex", "-1");
+      }
+      dialogEl.focus({ preventScroll: true });
+      return;
+    }
+
+    const first = tabbable[0];
+    const last = tabbable[tabbable.length - 1];
+    const active = document.activeElement;
+
+    if (!active || active === dialogEl || !dialogEl.contains(active)) {
+      e.preventDefault();
+      (e.shiftKey ? last : first).focus({ preventScroll: true });
+      return;
+    }
+
+    if (e.shiftKey) {
+      if (active === first) {
+        e.preventDefault();
+        last.focus({ preventScroll: true });
+        return;
+      }
+      if (!tabbable.includes(active)) {
+        const pos = active.compareDocumentPosition(first);
+        if ((pos & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 || active.contains(first)) {
+          e.preventDefault();
+          last.focus({ preventScroll: true });
+        }
+      }
+      return;
+    }
+
+    if (active === last) {
+      e.preventDefault();
+      first.focus({ preventScroll: true });
+      return;
+    }
+    if (!tabbable.includes(active)) {
+      const pos = last.compareDocumentPosition(active);
+      if ((pos & Node.DOCUMENT_POSITION_FOLLOWING) !== 0) {
+        e.preventDefault();
+        first.focus({ preventScroll: true });
+      }
+    }
   }
 
   async function apiGet(path) {
@@ -141,8 +292,10 @@
 
     tbody.innerHTML = filtered
       .map((row) => {
+        const isDescExpanded = expandedTypeDescIds.has(row.identifier);
         const descHtml = row.description
-          ? `<div class="item-sub tl-row-desc">${esc(row.description)}</div>`
+          ? `<div class="item-sub tl-row-desc${isDescExpanded ? " tl-row-desc-expanded" : ""}" title="${esc(row.description)}">${esc(row.description)}</div>` +
+            `<button type="button" class="btn btn-sm tl-desc-toggle-btn${isDescExpanded ? "" : " hidden"}" data-action="toggle-type-desc" data-key="${esc(row.identifier)}">${isDescExpanded ? "收起全文" : "展开全文"}</button>`
           : "";
 
         let latestVerHtml = `<span class="muted-note">-</span>`;
@@ -179,6 +332,32 @@
         `;
       })
       .join("");
+    syncTypeListDescOverflowButtons();
+  }
+
+  function syncTypeListDescOverflowButtons() {
+    const listPanel = document.getElementById("tl-list-panel");
+    const tbody = document.getElementById("tl-types-tbody");
+    if (!listPanel || !tbody || listPanel.closest(".hidden")) {
+      return;
+    }
+    tbody.querySelectorAll("tr[data-action='open-type']").forEach((tr) => {
+      const typeId = tr.getAttribute("data-key");
+      const descEl = tr.querySelector(".tl-row-desc");
+      const btnEl = tr.querySelector("button[data-action='toggle-type-desc']");
+      if (!descEl || !btnEl) return;
+      const isExpanded = expandedTypeDescIds.has(typeId);
+      if (isExpanded) {
+        descEl.classList.add("tl-row-desc-expanded");
+        btnEl.textContent = "收起全文";
+        btnEl.classList.remove("hidden");
+      } else {
+        descEl.classList.remove("tl-row-desc-expanded");
+        btnEl.textContent = "展开全文";
+        const isOverflowing = descEl.scrollWidth > descEl.clientWidth;
+        btnEl.classList.toggle("hidden", !isOverflowing);
+      }
+    });
   }
 
   async function loadTypeList() {
@@ -189,8 +368,10 @@
 
   function showListPanel() {
     currentView = "list";
+    clearConceptToast("tl-detail-toast");
     document.getElementById("tl-list-panel").classList.remove("hidden");
     document.getElementById("tl-detail-panel").classList.add("hidden");
+    syncTypeListDescOverflowButtons();
   }
 
   function showDetailPanel() {
@@ -785,6 +966,7 @@
 
   async function openTypeDetail(targetSpec) {
     showGlobalError("");
+    clearConceptToast("tl-detail-toast");
     const detail = await apiGet(encodeDetailQuery(targetSpec));
     let versionsList = [];
     if (Array.isArray(detail.versions) && detail.versions.length > 0) {
@@ -885,7 +1067,9 @@
         .join("")}</ul>`;
     }
 
-    document.getElementById("tl-deprecate-modal").classList.remove("hidden");
+    openConceptModal("tl-deprecate-modal");
+    const depBody = document.getElementById("tl-deprecate-modal-body");
+    if (depBody) depBody.scrollTop = 0;
   }
 
   async function confirmDeprecateVersion() {
@@ -893,11 +1077,13 @@
     setDeprecateError("");
     const targetName = pendingDeprecateTarget;
     try {
-      await apiPost("/api/type-library/versions/deprecate", { name: targetName });
+      const res = await apiPost("/api/type-library/versions/deprecate", { name: targetName });
+      const deprecatedName = res && res.name ? res.name : targetName;
       pendingDeprecateTarget = null;
       document.getElementById("tl-deprecate-modal").classList.add("hidden");
       await loadTypeList();
-      await openTypeDetail({ name: targetName });
+      await openTypeDetail({ name: deprecatedName });
+      showConceptToast("tl-detail-toast", `已将版本 ${deprecatedName} 标为不再推荐。`);
     } catch (err) {
       setDeprecateError(err.message);
     }
@@ -960,6 +1146,9 @@
   }
 
   function bindEvents() {
+    document.addEventListener("keydown", handleConceptModalKeydown);
+    window.addEventListener("resize", syncTypeListDescOverflowButtons);
+
     document.querySelectorAll("#tab-concepts .subtab-nav button[data-tl-subtab]").forEach((btn) => {
       btn.addEventListener("click", () => requestSubtabSwitch(btn.getAttribute("data-tl-subtab")));
     });
@@ -987,6 +1176,19 @@
     }
     if (tbody) {
       tbody.addEventListener("click", (e) => {
+        const toggleBtn = e.target.closest("button[data-action='toggle-type-desc']");
+        if (toggleBtn) {
+          const typeId = toggleBtn.getAttribute("data-key");
+          if (typeId) {
+            if (expandedTypeDescIds.has(typeId)) {
+              expandedTypeDescIds.delete(typeId);
+            } else {
+              expandedTypeDescIds.add(typeId);
+            }
+            syncTypeListDescOverflowButtons();
+          }
+          return;
+        }
         const row = e.target.closest("tr[data-action='open-type']");
         if (!row) return;
         const typeId = row.getAttribute("data-key");
@@ -1087,6 +1289,10 @@
     confirmBeforeLeave,
     navigateToTypeDetail,
     buildStructuredDefinitionHtml,
-    buildStaticCheckBoxHtml
+    buildStaticCheckBoxHtml,
+    showConceptToast,
+    clearConceptToast,
+    openConceptModal,
+    getModalTabbableElements
   };
 })();
