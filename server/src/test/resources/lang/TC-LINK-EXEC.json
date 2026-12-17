@@ -741,91 +741,13 @@
               "execution_id": "r01",
               "stage": "s1",
               "entry_type": "def/a/item@1",
-              "status": "已就绪",
-              "plan": {
-                "format": "baton-plan/1",
-                "entry_type": "def/a/item@1",
-                "static_types": [
-                  {
-                    "type": "def/a/item@1",
-                    "identifier": "def/a/item",
-                    "version": 1,
-                    "name": "条目",
-                    "deprecated": false
-                  }
-                ],
-                "dynamic_slots": [],
-                "type_plans": [
-                  {
-                    "type": "def/a/item@1",
-                    "identifier": "def/a/item",
-                    "version": 1,
-                    "name": "条目",
-                    "params": [],
-                    "field_order": [
-                      "title"
-                    ],
-                    "fields": [
-                      {
-                        "identifier": "title",
-                        "quantity": "必填",
-                        "category": "值或引用",
-                        "value_kind": "内置值类型",
-                        "target": "def/core/text",
-                        "fill_mode": "抽取"
-                      }
-                    ],
-                    "checks": [],
-                    "recursion_points": [],
-                    "dependencies": []
-                  }
-                ]
-              }
+              "status": "已就绪"
             },
             {
               "execution_id": "r02",
               "stage": "s2",
               "entry_type": "def/a/item@1",
-              "status": "执行中",
-              "plan": {
-                "format": "baton-plan/1",
-                "entry_type": "def/a/item@1",
-                "static_types": [
-                  {
-                    "type": "def/a/item@1",
-                    "identifier": "def/a/item",
-                    "version": 1,
-                    "name": "条目",
-                    "deprecated": false
-                  }
-                ],
-                "dynamic_slots": [],
-                "type_plans": [
-                  {
-                    "type": "def/a/item@1",
-                    "identifier": "def/a/item",
-                    "version": 1,
-                    "name": "条目",
-                    "params": [],
-                    "field_order": [
-                      "title"
-                    ],
-                    "fields": [
-                      {
-                        "identifier": "title",
-                        "quantity": "必填",
-                        "category": "值或引用",
-                        "value_kind": "内置值类型",
-                        "target": "def/core/text",
-                        "fill_mode": "抽取"
-                      }
-                    ],
-                    "checks": [],
-                    "recursion_points": [],
-                    "dependencies": []
-                  }
-                ]
-              }
+              "status": "执行中"
             }
           ]
         },
@@ -1068,7 +990,7 @@
       "covers": [
         "EXEC_RECORD/正例.作废执行并记录取代它的新执行标识superseded_by"
       ],
-      "title": "作废已就绪态执行并记录取代它的新执行标识 superseded_by，同时保留原计划快照（V9）",
+      "title": "作废已就绪态执行并记录取代它的新执行标识 superseded_by",
       "input": {
         "state": {
           "finalized": [
@@ -1095,46 +1017,7 @@
               "execution_id": "r01",
               "stage": "s1",
               "entry_type": "def/a/item@1",
-              "status": "已就绪",
-              "plan": {
-                "format": "baton-plan/1",
-                "entry_type": "def/a/item@1",
-                "static_types": [
-                  {
-                    "type": "def/a/item@1",
-                    "identifier": "def/a/item",
-                    "version": 1,
-                    "name": "条目",
-                    "deprecated": false
-                  }
-                ],
-                "dynamic_slots": [],
-                "type_plans": [
-                  {
-                    "type": "def/a/item@1",
-                    "identifier": "def/a/item",
-                    "version": 1,
-                    "name": "条目",
-                    "params": [],
-                    "field_order": [
-                      "title"
-                    ],
-                    "fields": [
-                      {
-                        "identifier": "title",
-                        "quantity": "必填",
-                        "category": "值或引用",
-                        "value_kind": "内置值类型",
-                        "target": "def/core/text",
-                        "fill_mode": "抽取"
-                      }
-                    ],
-                    "checks": [],
-                    "recursion_points": [],
-                    "dependencies": []
-                  }
-                ]
-              }
+              "status": "已就绪"
             },
             {
               "execution_id": "r02",

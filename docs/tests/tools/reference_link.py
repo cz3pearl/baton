@@ -1972,12 +1972,14 @@ class LinkRuntime:
                 pending_superseded.append((idx, sb))
 
             canon_plan = None
-            if st in ("已就绪", "执行中"):
-                if "plan" not in rx:
-                    raise CaseStateError(f"state.executions[{idx}]: 状态为 {st!r} 时必须提供 plan")
-            elif st == "已创建":
+            if st == "已创建":
                 if "plan" in rx:
                     raise CaseStateError(f"state.executions[{idx}]: 状态为 '已创建' 时不能携带 plan")
+            elif capability in ("link.prepare_execution", "link.get_plan") and st in ("已就绪", "执行中"):
+                if "plan" not in rx:
+                    raise CaseStateError(
+                        f"state.executions[{idx}]: 能力 {capability} 下状态为 {st!r} 时必须提供 plan"
+                    )
             if "plan" in rx:
                 canon_plan = validate_plan_snapshot(rx["plan"], strict_key_order=True)
                 if canon_plan["entry_type"] != et:
