@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import contextlib
+import http.server
 import importlib.util
 import io
 import json
@@ -11,6 +12,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import threading
 import unittest
 
 SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[2]
@@ -25,7 +27,12 @@ from auto_pipeline.config import (
     PipelineHaltError,
     load_pipeline_queue,
 )
-from auto_pipeline.merger import SuiteCommands, run_merge_stage_1, verify_merge_stage1_cleanup
+from auto_pipeline.merger import (
+    SuiteCommands,
+    run_merge_stage_1,
+    run_merge_stage_3,
+    verify_merge_stage1_cleanup,
+)
 from auto_pipeline.notifier import (
     append_completed_step_ledger,
     load_completed_steps_ledger,
@@ -2755,6 +2762,352 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
         self.assertEqual(run_cfg["reviewer_model"], "claude-opus-5-5-high")
         self.assertEqual(run_cfg["reviewer_fallback_model"], "gemini-4-carbon-high")
         self.assertEqual(run_cfg["implementer_model"], "gemini-4-carbon-high")
+
+    def test_merge_stage_3_dual_metric_x0_transition_and_resume_from_3_0_gen_plan_prompt(self):
+        # 预置语言用例目录：已注册 TC-LEX (3 例)；解决门禁并配置 3.0 allow_paths 放行新增未注册 TC-LINK.json
+        lang_dir = self.repo / "server" / "src" / "test" / "resources" / "lang"
+        lang_dir.mkdir(parents=True, exist_ok=True)
+        (lang_dir / "TC-LEX.json").write_text(
+            json.dumps({
+                "group": "TC-LEX",
+                "cases": [{"id": "TC-LEX-01"}, {"id": "TC-LEX-02"}, {"id": "TC-LEX-03"}],
+            }),
+            encoding="utf-8",
+        )
+        q = {
+            "schema_version": 1,
+            "items": [
+                {"id": "gate-stage-2-retro", "kind": "USER_DECISION_GATE", "title": "门禁", "status": "RESOLVED"},
+                {
+                    "id": "3.0",
+                    "kind": "PLAN_STEP",
+                    "title": "用例设计",
+                    "allow_paths": ["docs/tests/**", "server/src/test/resources/lang/TC-LINK.json"],
+                },
+                {"id": "milestone-3", "kind": "MILESTONE_GATE", "title": "阶段 3 里程碑", "status": "OPEN"},
+            ],
+        }
+        (self.repo / "docs/process/pipeline-queue.json").write_text(
+            json.dumps(q, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        self._git(self.repo, ["add", "-A"])
+        self._git(self.repo, ["commit", "-m", "seed TC-LEX and resolve gate"])
+        self._git(self.repo, ["push", "origin", "main"])
+        old_base_sha = self._git_out(self.repo, ["rev-parse", "HEAD"])
+
+        # 启动模拟 8080 验证台 HTTP 服务（动态控制 treeTotal / runTotal / runPassed / runFailed）
+        wb_mock_state = {"health_status": 200, "tree_total": 3, "run_total": 3, "run_passed": 3, "run_failed": 0}
+
+        class _WorkbenchHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                return
+
+            def do_GET(self):
+                if self.path == "/api/health":
+                    body = json.dumps({"status": "UP"}).encode("utf-8")
+                    self.send_response(wb_mock_state["health_status"])
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if self.path == "/api/workbench/tree":
+                    body = json.dumps({"root": {"id": "root", "totalCases": wb_mock_state["tree_total"]}}).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def do_POST(self):
+                if self.path == "/api/workbench/run":
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if length > 0:
+                        _ = self.rfile.read(length)
+                    body = json.dumps({
+                        "nodeId": "root",
+                        "totalCases": wb_mock_state["run_total"],
+                        "passedCases": wb_mock_state["run_passed"],
+                        "failedCases": wb_mock_state["run_failed"],
+                    }).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _WorkbenchHandler)
+        port = httpd.server_address[1]
+        api_base = f"http://127.0.0.1:{port}"
+        srv_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        srv_thread.start()
+        try:
+            # 1. 直接单测 run_merge_stage_3 的反例与正例
+            m3_dir = self.tmp_root / "m3_unit"
+            cc_8_cmd = [
+                sys.executable,
+                "-c",
+                "print('用例组 2 个，用例 8 个，矩阵格子 8 个\\n全部通过')",
+            ]
+            # 反例 A：Java 已注册数 (3) > casecheck 全仓数 (2) -> MERGE_REGISTERED_EXCEEDS_CASECHECK
+            with self.assertRaises(PipelineHaltError) as c_exc:
+                run_merge_stage_3(
+                    self.cfg,
+                    step_id="3.0",
+                    req_code=None,
+                    base_main_sha=old_base_sha,
+                    verified_sha=old_base_sha,
+                    pre_restart_db=self.fake_db_snap,
+                    has_new_migrations=False,
+                    declared_db_delta=None,
+                    step_dir=m3_dir,
+                    casecheck_cmd=[sys.executable, "-c", "print('用例组 1 个，用例 2 个\\n全部通过')"],
+                    registered_groups_override=["TC-LEX"],
+                    api_base_override=api_base,
+                    skip_live_db_and_ticket=True,
+                )
+            self.assertEqual(c_exc.exception.code, "MERGE_REGISTERED_EXCEEDS_CASECHECK")
+
+            # 反例 B：验证台 tree_total (8) != Java 已注册数 (3) -> MERGE_TREE_CASES_MISMATCH
+            wb_mock_state["tree_total"] = 8
+            with self.assertRaises(PipelineHaltError) as c_tree:
+                run_merge_stage_3(
+                    self.cfg,
+                    step_id="3.0",
+                    req_code=None,
+                    base_main_sha=old_base_sha,
+                    verified_sha=old_base_sha,
+                    pre_restart_db=self.fake_db_snap,
+                    has_new_migrations=False,
+                    declared_db_delta=None,
+                    step_dir=m3_dir,
+                    casecheck_cmd=cc_8_cmd,
+                    registered_groups_override=["TC-LEX"],
+                    api_base_override=api_base,
+                    skip_live_db_and_ticket=True,
+                )
+            self.assertEqual(c_tree.exception.code, "MERGE_TREE_CASES_MISMATCH")
+            wb_mock_state["tree_total"] = 3
+
+            # 反例 C：验证台运行存在失败用例 -> MERGE_WORKBENCH_CASES_FAILED
+            wb_mock_state["run_failed"] = 1
+            wb_mock_state["run_passed"] = 2
+            with self.assertRaises(PipelineHaltError) as c_run:
+                run_merge_stage_3(
+                    self.cfg,
+                    step_id="3.0",
+                    req_code=None,
+                    base_main_sha=old_base_sha,
+                    verified_sha=old_base_sha,
+                    pre_restart_db=self.fake_db_snap,
+                    has_new_migrations=False,
+                    declared_db_delta=None,
+                    step_dir=m3_dir,
+                    casecheck_cmd=cc_8_cmd,
+                    registered_groups_override=["TC-LEX"],
+                    api_base_override=api_base,
+                    skip_live_db_and_ticket=True,
+                )
+            self.assertEqual(c_run.exception.code, "MERGE_WORKBENCH_CASES_FAILED")
+            wb_mock_state["run_failed"] = 0
+            wb_mock_state["run_passed"] = 3
+
+            # 2. 端到端复刻真实 20261217-112424 停机现场：
+            #    mode="run", step_id="3.0", phase="GEN_PLAN_PROMPT", halt_category=2,
+            #    .worktrees/step-3.0 与 .worktrees/review-ro 位于 old_base_sha，01-plan-prompt.md 尚未生成；
+            #    随后 main 快进合入双口径修复提交，执行 --resume latest 完整跑通 3.0（含真实 run_merge_stage_3 双口径校验）并到达 milestone-3 门禁！
+            prepare_detached_worktree(self.repo, "review-ro", old_base_sha)
+            prepare_step_worktree(self.repo, "3.0", old_base_sha)
+            run_dir = self.runs_root / "20261217-112424"
+            step_dir = run_dir / "steps" / "3.0"
+            step_dir.mkdir(parents=True, exist_ok=True)
+            if (self.runs_root / "latest").is_symlink() or (self.runs_root / "latest").exists():
+                (self.runs_root / "latest").unlink()
+            os.symlink(run_dir.name, self.runs_root / "latest")
+
+            (step_dir / "01-gen-plan-prompt.out.json").write_text(
+                json.dumps({
+                    "conversation_id": "esc-3-0",
+                    "status": "SUCCESS",
+                    "response": "escalate",
+                    "structured_output": {
+                        "verdict": "ESCALATE_USER",
+                        "needs_spec_change": False,
+                        "needs_product_decision": True,
+                        "plan_prompt_markdown": "",
+                        "escalation_reason": "x.0 未注册用例合入阻断",
+                    },
+                }),
+                encoding="utf-8",
+            )
+            save_validated_state(
+                run_dir / "state.json",
+                {
+                    "schema_version": 1,
+                    "run_id": run_dir.name,
+                    "mode": "run",
+                    "status": "HALTED_FOR_USER",
+                    "step_id": "3.0",
+                    "phase": "GEN_PLAN_PROMPT",
+                    "plan_fix_round": 0,
+                    "impl_fix_round": 0,
+                    "subgoal_index": 0,
+                    "subgoal_total": 0,
+                    "req_code": "REQ-20261217-004",
+                    "base_main_sha": old_base_sha,
+                    "prev_branch_anchor_sha": old_base_sha,
+                    "suite_sha": None,
+                    "verified_sha": None,
+                    "pre_restart_pid": None,
+                    "declared_db_delta": None,
+                    "completed_steps": ["gate-stage-2-retro"],
+                    "halt_category": 2,
+                    "halt_code": "ESCALATE_TO_USER",
+                    "halt_reason": "[GEN_PLAN_PROMPT] x.0 未注册用例合入阻断",
+                    "updated_at": "2026-12-17T11:36:14",
+                },
+            )
+
+            # main 快进合入 ops-x0-cases 修复提交
+            (self.repo / "docs/process/decisions.md").write_text("# DEC-20261217-01\n", encoding="utf-8")
+            self._git(self.repo, ["commit", "-am", "ops-auto: dual-metric workbench check"])
+            self._git(self.repo, ["push", "origin", "main"])
+            new_main_sha = self._git_out(self.repo, ["rev-parse", "HEAD"])
+
+            new_tc_link_json = json.dumps({
+                "group": "TC-LINK",
+                "cases": [{"id": f"TC-LINK-0{i}"} for i in range(1, 6)],
+            })
+            self._write_fake_calls([
+                # 1. GEN_PLAN_PROMPT (-resume1) -> READY
+                {
+                    "mode": "ok",
+                    "envelope": {
+                        "conversation_id": "g30",
+                        "status": "SUCCESS",
+                        "response": "ready",
+                        "structured_output": {
+                            "verdict": "READY",
+                            "needs_spec_change": False,
+                            "needs_product_decision": False,
+                            "plan_prompt_markdown": "请输出 3.0 用例设计方案。",
+                            "escalation_reason": "",
+                        },
+                    },
+                },
+                # 2. DRAFT_PLAN r1
+                {
+                    "mode": "ok",
+                    "envelope": {
+                        "conversation_id": "d30",
+                        "status": "SUCCESS",
+                        "response": "# 3.0 方案\n\n## 与提示不一致之处\n无\n",
+                    },
+                },
+                # 3. REVIEW_PLAN r1 -> PASS
+                {
+                    "mode": "ok",
+                    "envelope": {
+                        "conversation_id": "rv30",
+                        "status": "SUCCESS",
+                        "response": "pass",
+                        "structured_output": {
+                            "verdict": "PASS",
+                            "needs_spec_change": False,
+                            "needs_product_decision": False,
+                            "findings": [],
+                            "review_markdown": "# 3.0 方案审查通过\n\n## 与提示不一致之处\n无\n",
+                        },
+                    },
+                },
+                # 4. GEN_IMPL_PROMPT -> READY
+                {
+                    "mode": "ok",
+                    "envelope": {
+                        "conversation_id": "gi30",
+                        "status": "SUCCESS",
+                        "response": "ready",
+                        "structured_output": {
+                            "verdict": "READY",
+                            "needs_spec_change": False,
+                            "needs_product_decision": False,
+                            "escalation_reason": "",
+                            "subgoals": [
+                                {"id": "sg1", "title": "编写 3.0 用例", "prompt_markdown": "新增 TC-LINK.json 并推送。"}
+                            ],
+                        },
+                    },
+                },
+                # 5. IMPLEMENT s1：仅新增未注册 TC-LINK.json (5 例)，不改 Java 注册表
+                {
+                    "mode": "ok",
+                    "git_actions": {
+                        "write_files": {"server/src/test/resources/lang/TC-LINK.json": new_tc_link_json},
+                        "commits": ["test(lang): 新增阶段 3 TC-LINK 用例集 (step 3.0)"],
+                        "push": True,
+                        "branch": "step-3.0",
+                    },
+                    "envelope": {
+                        "conversation_id": "im30",
+                        "status": "SUCCESS",
+                        "response": "已提交推送 3.0 用例。\n\n## 与方案不一致之处\n无\n",
+                    },
+                },
+                # 6. VERIFY_IMPL r0 -> PASS
+                {
+                    "mode": "ok",
+                    "envelope": {
+                        "conversation_id": "vi30",
+                        "status": "SUCCESS",
+                        "response": "pass",
+                        "structured_output": {
+                            "verdict": "PASS",
+                            "needs_spec_change": False,
+                            "needs_product_decision": False,
+                            "findings": [],
+                            "fix_subgoals": [],
+                            "declared_db_delta": None,
+                            "review_markdown": "# 3.0 核验通过\n\n## 与提示不一致之处\n无\n",
+                        },
+                    },
+                },
+            ])
+
+            deps = self._make_deps()
+            deps.merge_stage_3_fn = lambda cfg, **kw: run_merge_stage_3(
+                cfg,
+                **kw,
+                casecheck_cmd=cc_8_cmd,
+                registered_groups_override=["TC-LEX"],
+                api_base_override=api_base,
+                skip_live_db_and_ticket=True,
+            )
+            engine = PipelineEngine(self.cfg, deps)
+            rc = engine.resume("latest")
+            self.assertEqual(rc, EXIT_CODE_GATE)
+
+            st_after = load_validated_state(run_dir / "state.json")
+            self.assertIn("3.0", st_after["completed_steps"])
+            self.assertEqual(st_after["step_id"], "milestone-3")
+            self.assertEqual(st_after["halt_code"], "QUEUE_GATE_OPEN")
+            self.assertTrue((step_dir / "01-gen-plan-prompt-resume1.out.json").is_file())
+            m3_json = json.loads((step_dir / "08-merge-stage3.json").read_text(encoding="utf-8"))
+            self.assertEqual(m3_json["derived_casecheck_total_cases"], 8)
+            self.assertEqual(m3_json["derived_registered_total_cases"], 3)
+            self.assertEqual(m3_json["workbench_tree_total_cases"], 3)
+            self.assertEqual(m3_json["workbench_run"]["passedCases"], 3)
+            self.assertEqual(m3_json["workbench_run"]["failedCases"], 0)
+            self.assertNotEqual(self._git_out(self.repo, ["rev-parse", "main"]), new_main_sha)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
 
 
 if __name__ == "__main__":

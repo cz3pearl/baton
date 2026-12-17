@@ -25,6 +25,7 @@ from .guards import (
     capture_db_snapshot,
     check_protected_paths,
     derive_latest_flyway_version,
+    derive_registered_workbench_cases,
     ensure_8080_online,
     git_fetch_origin,
     http_json_request,
@@ -681,9 +682,12 @@ def run_merge_stage_3(
     declared_db_delta: Optional[Dict[str, Any]],
     step_dir: pathlib.Path,
     casecheck_cmd: Optional[List[str]] = None,
+    registered_groups_override: Optional[Sequence[str]] = None,
+    api_base_override: Optional[str] = None,
+    skip_live_db_and_ticket: bool = False,
 ) -> Dict[str, Any]:
-    """8③ MERGE_STAGE_3：脚本推导预期值，执行正式库与验证台只读核对，最后回写需求单 COMPLETED。"""
-    # 1. 在合入后的 main 上推导预期总用例数与最新 Flyway V 号（R3）
+    """8③ MERGE_STAGE_3：脚本双口径推导预期值（全仓 casecheck 总数 + Java 已注册用例总数），执行正式库与验证台只读核对，最后回写需求单 COMPLETED。"""
+    # 1. 在合入后的 main 上推导全仓 casecheck 总用例数、当前 Java 已注册用例总数与最新 Flyway V 号（R3、DEC-20261217-01）
     cc_cmd = casecheck_cmd or list(CASECHECK_CMD)
     r_cc = subprocess.run(
         cc_cmd,
@@ -700,41 +704,56 @@ def run_merge_stage_3(
     if r_cc.returncode != 0:
         raise PipelineHaltError(4, "MERGE_MAIN_CASECHECK_FAILED", f"合入后 main 上 casecheck 失败: {r_cc.stdout[-500:]}")
     try:
-        derived_total_cases = parse_casecheck_total_cases(r_cc.stdout)
+        derived_casecheck_total = parse_casecheck_total_cases(r_cc.stdout)
     except ValueError as exc:
         raise PipelineHaltError(4, "MERGE_CASECHECK_PARSE_FAILED", str(exc)) from exc
+
+    derived_registered_total, registered_groups = derive_registered_workbench_cases(
+        cfg.repo_root,
+        registered_groups_override=registered_groups_override,
+    )
+    if derived_registered_total <= 0 or derived_registered_total > derived_casecheck_total:
+        raise PipelineHaltError(
+            4,
+            "MERGE_REGISTERED_EXCEEDS_CASECHECK",
+            f"Java 已注册用例数 ({derived_registered_total}) 超出合法范围 (1..{derived_casecheck_total}，casecheck 全仓总数={derived_casecheck_total})",
+        )
 
     derived_flyway_ver = derive_latest_flyway_version(cfg.repo_root)
 
     # 2. 核对重启后的正式库（COUNT(*) + CHECKSUM TABLE + Flyway 最后版本）
-    post_restart_db = capture_db_snapshot(cfg)
-    verify_post_restart_db_snapshot(
-        pre_restart_db,
-        post_restart_db,
-        derived_flyway_version=derived_flyway_ver,
-        has_new_migrations=has_new_migrations,
-        declared_db_delta=declared_db_delta,
-    )
+    post_restart_db = pre_restart_db
+    if not skip_live_db_and_ticket:
+        post_restart_db = capture_db_snapshot(cfg)
+        verify_post_restart_db_snapshot(
+            pre_restart_db,
+            post_restart_db,
+            derived_flyway_version=derived_flyway_ver,
+            has_new_migrations=has_new_migrations,
+            declared_db_delta=declared_db_delta,
+        )
 
-    # 3. 固定只读接口：GET /api/health 与 GET /api/workbench/tree
-    st_h, health_obj, _ = http_json_request(f"{cfg.api_base}/api/health", timeout_sec=15.0)
+    # 3. 固定只读接口：GET /api/health 与 GET /api/workbench/tree（核对 Java 已注册用例总数）
+    effective_api_base = api_base_override or cfg.api_base
+    st_h, health_obj, _ = http_json_request(f"{effective_api_base}/api/health", timeout_sec=15.0)
     if st_h != 200:
         raise PipelineHaltError(4, "MERGE_HEALTH_NOT_200", f"GET /api/health 状态码为 {st_h}")
 
-    st_t, tree_obj, _ = http_json_request(f"{cfg.api_base}/api/workbench/tree", timeout_sec=30.0)
+    st_t, tree_obj, _ = http_json_request(f"{effective_api_base}/api/workbench/tree", timeout_sec=30.0)
     if st_t != 200 or not isinstance(tree_obj, dict) or not isinstance(tree_obj.get("root"), dict):
         raise PipelineHaltError(4, "MERGE_WORKBENCH_TREE_INVALID", f"GET /api/workbench/tree 响应异常: status={st_t}")
     tree_total = tree_obj["root"].get("totalCases")
-    if tree_total != derived_total_cases:
+    if tree_total != derived_registered_total:
         raise PipelineHaltError(
             4,
             "MERGE_TREE_CASES_MISMATCH",
-            f"验证台根节点用例数 ({tree_total}) 与脚本在 main 上推导的用例总数 ({derived_total_cases}) 不一致",
+            f"验证台根节点用例数 ({tree_total}) 与脚本在 main 上推导的 Java 已注册用例总数 ({derived_registered_total}) 不一致 "
+            f"(casecheck 全仓总数={derived_casecheck_total})",
         )
 
     # 4. 运行验证台根节点（唯一 POST，在临时 H2 中运行）
     st_r, run_obj, _ = http_json_request(
-        f"{cfg.api_base}/api/workbench/run",
+        f"{effective_api_base}/api/workbench/run",
         method="POST",
         payload={"nodeId": "root"},
         timeout_sec=180.0,
@@ -743,24 +762,26 @@ def run_merge_stage_3(
         raise PipelineHaltError(4, "MERGE_WORKBENCH_RUN_FAILED", f"POST /api/workbench/run 异常: status={st_r}")
     if (
         run_obj.get("failedCases") != 0
-        or run_obj.get("totalCases") != derived_total_cases
-        or run_obj.get("passedCases") != derived_total_cases
+        or run_obj.get("totalCases") != derived_registered_total
+        or run_obj.get("passedCases") != derived_registered_total
     ):
         raise PipelineHaltError(
             4,
             "MERGE_WORKBENCH_CASES_FAILED",
             f"验证台根节点运行不达标: total={run_obj.get('totalCases')}, "
-            f"passed={run_obj.get('passedCases')}, failed={run_obj.get('failedCases')}, expected={derived_total_cases}",
+            f"passed={run_obj.get('passedCases')}, failed={run_obj.get('failedCases')}, "
+            f"expected_registered={derived_registered_total} (casecheck_all={derived_casecheck_total})",
         )
 
     # 5. 运行后再次核对正式库整库快照，必须与运行前完全一致
-    post_wb_db = capture_db_snapshot(cfg)
-    verify_db_snapshot_unchanged(post_restart_db, post_wb_db, label="MERGE_STAGE_3 验证台运行后")
-    verify_no_temp_check_databases(cfg, label="MERGE_STAGE_3 结束")
+    if not skip_live_db_and_ticket:
+        post_wb_db = capture_db_snapshot(cfg)
+        verify_db_snapshot_unchanged(post_restart_db, post_wb_db, label="MERGE_STAGE_3 验证台运行后")
+        verify_no_temp_check_databases(cfg, label="MERGE_STAGE_3 结束")
 
     # 6. 上述全部只读核对完成后，由脚本回写本步需求单 COMPLETED（R1）
     req_completion = None
-    if req_code:
+    if req_code and not skip_live_db_and_ticket:
         req_completion = complete_step_requirement_ticket(
             cfg,
             req_code=req_code,
@@ -769,10 +790,14 @@ def run_merge_stage_3(
             merged_sha=verified_sha,
         )
 
+    step_dir.mkdir(parents=True, exist_ok=True)
     result = {
         "step_id": step_id,
         "verified_sha": verified_sha,
-        "derived_total_cases": derived_total_cases,
+        "derived_total_cases": derived_casecheck_total,
+        "derived_casecheck_total_cases": derived_casecheck_total,
+        "derived_registered_total_cases": derived_registered_total,
+        "registered_case_group_count": len(registered_groups),
         "derived_flyway_version": derived_flyway_ver,
         "health": health_obj,
         "workbench_tree_total_cases": tree_total,

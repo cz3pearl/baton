@@ -63,6 +63,7 @@ from auto_pipeline.guards import (
     capture_db_snapshot,
     capture_readonly_git_snapshot,
     derive_latest_flyway_version,
+    derive_registered_workbench_cases,
     ensure_8080_online,
     git_fetch_origin,
     git_ls_remote_heads,
@@ -2195,7 +2196,7 @@ def run_selftest(cfg: PipelineConfig) -> int:
     assert fw_last and fw_last.get("success") == "1", f"Flyway 最后记录异常: {fw_last}"
     print(f"[6/10] 正式库只读快照通过: 表总数={tbl_cnt}, Flyway 最新版本={fw_last.get('version')} (success={fw_last.get('success')})")
 
-    # 7. 当前 main 上 casecheck 全量核对的用例总数 == GET /api/workbench/tree 根节点用例总数
+    # 7. 当前 main 上 casecheck 全量核对通过，且 Java 已注册用例总数 == GET /api/workbench/tree 根节点用例总数 (<= casecheck 全仓总数)
     r_cc = subprocess.run(
         CASECHECK_CMD,
         cwd=str(cfg.repo_root),
@@ -2206,11 +2207,20 @@ def run_selftest(cfg: PipelineConfig) -> int:
         check=True,
     )
     cc_total = parse_casecheck_total_cases(r_cc.stdout)
+    reg_total, reg_groups = derive_registered_workbench_cases(cfg.repo_root)
+    assert 0 < reg_total <= cc_total, (
+        f"Java 已注册用例数 ({reg_total}) 超出合法范围 1..{cc_total} (casecheck 全仓总数={cc_total})"
+    )
     st_t, tree_obj, _ = http_json_request(f"{cfg.api_base}/api/workbench/tree", timeout_sec=30.0)
     assert st_t == 200 and isinstance(tree_obj, dict), f"/api/workbench/tree 返回 {st_t}"
     wb_total = tree_obj["root"]["totalCases"]
-    assert cc_total == wb_total, f"casecheck 用例数 ({cc_total}) != 验证台根节点用例数 ({wb_total})"
-    print(f"[7/10] 用例总数双源核对通过: main casecheck == GET /api/workbench/tree == {cc_total}")
+    assert reg_total == wb_total, (
+        f"Java 已注册用例数 ({reg_total}) != 验证台根节点用例数 ({wb_total}) (casecheck 全仓总数={cc_total})"
+    )
+    print(
+        f"[7/10] 用例总数双口径核对通过: main casecheck 全仓={cc_total}, "
+        f"Java 已注册 ({len(reg_groups)} 组) == GET /api/workbench/tree == {wb_total}"
+    )
 
     # 8. 发一条 osascript 测试通知
     notif_ok = send_macos_notification(

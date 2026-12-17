@@ -31,10 +31,12 @@ from auto_pipeline.config import (
     load_pipeline_queue,
 )
 from auto_pipeline.guards import (
+    _maven_version_sort_key,
     capture_db_snapshot,
     capture_readonly_git_snapshot,
     check_protected_paths,
     derive_latest_flyway_version,
+    derive_registered_workbench_cases,
     has_new_flyway_migrations,
     inspect_live_java_listeners,
     list_temp_check_databases,
@@ -1366,6 +1368,135 @@ class TestMysqlAndProcessGuards(unittest.TestCase):
         self.assertEqual(parse_casecheck_total_cases(cc_ok), 1410)
         with self.assertRaises(ValueError):
             parse_casecheck_total_cases("用例组 15 个，用例 1410 个\n存在失败\n")
+
+
+class TestDeriveRegisteredWorkbenchCases(unittest.TestCase):
+    """DEC-20261217-01：覆盖 Java DefaultCapabilities 已注册用例组推导、x.0 未注册用例过渡期共存及白名单反例。"""
+
+    def setUp(self):
+        self.tmp_root = pathlib.Path(f"/tmp/baton-pipeline-test-reg-{os.getpid()}")
+        safe_remove_tmp_baton_dir(self.tmp_root)
+        self.tmp_root.mkdir(parents=True, exist_ok=True)
+        self.lang_dir = self.tmp_root / "server" / "src" / "test" / "resources" / "lang"
+        self.lang_dir.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self):
+        safe_remove_tmp_baton_dir(self.tmp_root)
+
+    def test_maven_version_sort_key_numeric_order(self):
+        versions = ["2.17.2", "2.9.9", "2.18.0-rc1", "2.18.0", "2.10.1"]
+        ordered = sorted(versions, key=_maven_version_sort_key)
+        self.assertEqual(ordered, ["2.9.9", "2.10.1", "2.17.2", "2.18.0-rc1", "2.18.0"])
+
+    def test_real_worktree_derives_exact_registered_cases_via_java_probe(self):
+        real_root = SCRIPTS_DIR.parent
+        total, groups = derive_registered_workbench_cases(real_root)
+        self.assertGreaterEqual(total, 1410)
+        self.assertGreaterEqual(len(groups), 15)
+        self.assertEqual(groups[0], "TC-NAME")
+        self.assertIn("TC-V-IO", groups)
+        lang_dir = real_root / "server" / "src" / "test" / "resources" / "lang"
+        independent_sum = sum(
+            len(json.loads((lang_dir / f"{g}.json").read_text(encoding="utf-8"))["cases"])
+            for g in groups
+        )
+        self.assertEqual(total, independent_sum)
+
+    def test_x0_unregistered_case_files_do_not_shift_registered_total_and_counterexamples(self):
+        # 构造模拟仓库：TC-REG-A (2 例)、TC-REG-B (1 例) 已注册；x.0 新增 TC-LINK (5 例)、TC-PLAN (4 例) 尚未在 Java 注册
+        (self.lang_dir / "TC-REG-A.json").write_text(
+            json.dumps({
+                "group": "TC-REG-A",
+                "cases": [{"id": "TC-REG-A-01"}, {"id": "TC-REG-A-02"}],
+            }),
+            encoding="utf-8",
+        )
+        (self.lang_dir / "TC-REG-B.json").write_text(
+            json.dumps({
+                "group": "TC-REG-B",
+                "cases": [{"id": "TC-REG-B-01"}],
+            }),
+            encoding="utf-8",
+        )
+        (self.lang_dir / "TC-LINK.json").write_text(
+            json.dumps({
+                "group": "TC-LINK",
+                "cases": [{"id": f"TC-LINK-0{i}"} for i in range(1, 6)],
+            }),
+            encoding="utf-8",
+        )
+        (self.lang_dir / "TC-PLAN.json").write_text(
+            json.dumps({
+                "group": "TC-PLAN",
+                "cases": [{"id": f"TC-PLAN-0{i}"} for i in range(1, 5)],
+            }),
+            encoding="utf-8",
+        )
+
+        # 正例：x.0 过渡期仅统计已注册组 2 + 1 = 3 例，未注册的 TC-LINK / TC-PLAN 不计入验证台已注册总数
+        reg_total, reg_groups = derive_registered_workbench_cases(
+            self.tmp_root,
+            registered_groups_override=["TC-REG-A", "TC-REG-B"],
+        )
+        self.assertEqual(reg_total, 3)
+        self.assertEqual(reg_groups, ["TC-REG-A", "TC-REG-B"])
+
+        # 反例 1：已注册组列表为空 -> DERIVED_REGISTERED_GROUPS_EMPTY
+        with self.assertRaises(PipelineHaltError) as c_empty:
+            derive_registered_workbench_cases(self.tmp_root, registered_groups_override=[])
+        self.assertEqual(c_empty.exception.code, "DERIVED_REGISTERED_GROUPS_EMPTY")
+
+        # 反例 2：非法组名或空字符串 -> REGISTERED_GROUP_NAME_INVALID
+        for bad_override in (["BAD-NAME"], ["TC-REG-A", ""]):
+            with self.assertRaises(PipelineHaltError) as c_name:
+                derive_registered_workbench_cases(self.tmp_root, registered_groups_override=bad_override)
+            self.assertEqual(c_name.exception.code, "REGISTERED_GROUP_NAME_INVALID")
+
+        # 反例 3：重复组名 -> REGISTERED_GROUP_DUPLICATE
+        with self.assertRaises(PipelineHaltError) as c_dup_grp:
+            derive_registered_workbench_cases(
+                self.tmp_root,
+                registered_groups_override=["TC-REG-A", "TC-REG-A"],
+            )
+        self.assertEqual(c_dup_grp.exception.code, "REGISTERED_GROUP_DUPLICATE")
+
+        # 反例 4：已注册组文件缺失 -> REGISTERED_CASE_FILE_MISSING
+        with self.assertRaises(PipelineHaltError) as c_miss:
+            derive_registered_workbench_cases(
+                self.tmp_root,
+                registered_groups_override=["TC-REG-A", "TC-NO-SUCH"],
+            )
+        self.assertEqual(c_miss.exception.code, "REGISTERED_CASE_FILE_MISSING")
+
+        # 反例 5：文件内 group 字段不匹配 -> REGISTERED_CASE_GROUP_MISMATCH
+        (self.lang_dir / "TC-MISMATCH.json").write_text(
+            json.dumps({"group": "TC-OTHER", "cases": [{"id": "TC-OTHER-01"}]}),
+            encoding="utf-8",
+        )
+        with self.assertRaises(PipelineHaltError) as c_gm:
+            derive_registered_workbench_cases(self.tmp_root, registered_groups_override=["TC-MISMATCH"])
+        self.assertEqual(c_gm.exception.code, "REGISTERED_CASE_GROUP_MISMATCH")
+
+        # 反例 6：跨已注册组出现重复用例 ID -> REGISTERED_CASE_ID_DUPLICATE
+        (self.lang_dir / "TC-DUP-ID.json").write_text(
+            json.dumps({"group": "TC-DUP-ID", "cases": [{"id": "TC-REG-A-01"}]}),
+            encoding="utf-8",
+        )
+        with self.assertRaises(PipelineHaltError) as c_dupid:
+            derive_registered_workbench_cases(
+                self.tmp_root,
+                registered_groups_override=["TC-REG-A", "TC-DUP-ID"],
+            )
+        self.assertEqual(c_dupid.exception.code, "REGISTERED_CASE_ID_DUPLICATE")
+
+        # 反例 7：已注册组总用例数为 0 -> DERIVED_REGISTERED_CASES_ZERO
+        (self.lang_dir / "TC-ZERO.json").write_text(
+            json.dumps({"group": "TC-ZERO", "cases": []}),
+            encoding="utf-8",
+        )
+        with self.assertRaises(PipelineHaltError) as c_zero:
+            derive_registered_workbench_cases(self.tmp_root, registered_groups_override=["TC-ZERO"])
+        self.assertEqual(c_zero.exception.code, "DERIVED_REGISTERED_CASES_ZERO")
 
 
 if __name__ == "__main__":

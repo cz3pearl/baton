@@ -4,12 +4,15 @@
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import re
+import shutil
 import subprocess
 import time
 import urllib.error
 import urllib.request
+import zipfile
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .config import (
@@ -23,6 +26,7 @@ from .config import (
     step_slug,
 )
 from .notifier import is_pid_alive_via_ps
+from .worktrees import safe_remove_tmp_baton_dir
 
 
 def _run_cmd(
@@ -800,6 +804,251 @@ def parse_casecheck_total_cases(log_text: str) -> int:
     if not m:
         raise ValueError("无法从 casecheck 输出中解析用例总数")
     return int(m.group(1))
+
+
+_REGISTERED_GROUP_NAME_RE = re.compile(r"^TC-[A-Z0-9-]+$")
+
+
+def _maven_version_sort_key(ver: str) -> Tuple[Tuple[int, ...], int, str]:
+    base, sep, qualifier = ver.partition("-")
+    nums = tuple(int(tok) if tok.isdigit() else -1 for tok in base.split("."))
+    is_final = 0 if sep else 1
+    return (nums, is_final, qualifier)
+
+
+def derive_registered_workbench_cases(
+    repo_root: pathlib.Path,
+    *,
+    registered_groups_override: Optional[Sequence[str]] = None,
+) -> Tuple[int, List[str]]:
+    """R3、DEC-20261217-01：从当前仓库机械推导 Java DefaultCapabilities.registry().registeredCaseGroups()
+    已注册用例组列表及其对应的 TC-*.json 用例总数（与 WorkbenchCaseRepository.loadSnapshot() 同源对齐，支持 x.0 未注册用例过渡期）。
+    """
+    if registered_groups_override is not None:
+        raw_groups = [str(g).strip() for g in registered_groups_override]
+    else:
+        jdk21_home = "/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home"
+        java_home = os.environ.get("JAVA_HOME") or (jdk21_home if os.path.isdir(jdk21_home) else "")
+        java_bin = os.path.join(java_home, "bin", "java") if java_home else ""
+        if not (java_bin and os.path.isfile(java_bin) and os.access(java_bin, os.X_OK)):
+            java_bin = shutil.which("java") or ""
+        if not java_bin:
+            raise PipelineHaltError(7, "JAVA_BIN_MISSING", "未找到可执行 java 命令，无法推导已注册用例组")
+
+        mvn_bin = shutil.which("mvn") or "/opt/maven/apache-maven-3.9.11/bin/mvn"
+        mvn_env: Dict[str, str] = {}
+        if java_home:
+            mvn_env["JAVA_HOME"] = java_home
+            mvn_env["PATH"] = (
+                f"{java_home}/bin:/opt/maven/apache-maven-3.9.11/bin:/opt/homebrew/bin:/usr/local/bin:{os.environ.get('PATH', '')}"
+            )
+
+        classes_dir = repo_root / "server" / "target" / "classes"
+        def_cls = classes_dir / "me" / "mzj" / "baton" / "lang" / "cases" / "DefaultCapabilities.class"
+        java_src_root = repo_root / "server" / "src" / "main" / "java"
+        lang_src = java_src_root / "me" / "mzj" / "baton" / "lang"
+        need_compile = not def_cls.is_file()
+        if not need_compile and lang_src.is_dir():
+            for jf in lang_src.rglob("*.java"):
+                target_cls = classes_dir / jf.relative_to(java_src_root).with_suffix(".class")
+                if not target_cls.is_file() or jf.stat().st_mtime > target_cls.stat().st_mtime:
+                    need_compile = True
+                    break
+        if need_compile:
+            comp_res = _run_cmd(
+                [mvn_bin, "-f", "server/pom.xml", "compile", "-q"],
+                cwd=repo_root,
+                env_extra=mvn_env or None,
+                timeout=300,
+            )
+            if comp_res.returncode != 0 or not def_cls.is_file():
+                detail = (comp_res.stderr or comp_res.stdout or "").strip()[-400:]
+                raise PipelineHaltError(
+                    4,
+                    "DERIVE_REGISTERED_COMPILE_FAILED",
+                    f"编译 server/pom.xml 以推导已注册用例组失败: {detail}",
+                )
+
+        preferred_jar_names: Dict[str, str] = {}
+        fat_jar = repo_root / "server" / "target" / "baton-0.0.1-SNAPSHOT.jar"
+        if fat_jar.is_file():
+            try:
+                with zipfile.ZipFile(fat_jar, "r") as zf:
+                    for zname in zf.namelist():
+                        if zname.startswith("BOOT-INF/lib/jackson-") and zname.endswith(".jar"):
+                            bname = os.path.basename(zname)
+                            for art in ("jackson-databind", "jackson-core", "jackson-annotations"):
+                                if bname.startswith(art + "-"):
+                                    preferred_jar_names[art] = bname
+            except Exception:
+                pass
+
+        m2_jackson = pathlib.Path.home() / ".m2" / "repository" / "com" / "fasterxml" / "jackson" / "core"
+        fast_cp_parts: Optional[List[str]] = [str(classes_dir)]
+        for art in ("jackson-databind", "jackson-core", "jackson-annotations"):
+            art_dir = m2_jackson / art
+            chosen: Optional[pathlib.Path] = None
+            if art_dir.is_dir():
+                pref_name = preferred_jar_names.get(art)
+                all_jars = sorted(
+                    (
+                        p
+                        for p in art_dir.rglob(f"{art}-*.jar")
+                        if not p.name.endswith("-sources.jar")
+                        and not p.name.endswith("-javadoc.jar")
+                        and not p.name.endswith("-tests.jar")
+                    ),
+                    key=lambda p: (_maven_version_sort_key(p.parent.name), p.name),
+                )
+                if pref_name:
+                    for p in all_jars:
+                        if p.name == pref_name:
+                            chosen = p
+                            break
+                if chosen is None and all_jars:
+                    chosen = all_jars[-1]
+            if chosen is None:
+                fast_cp_parts = None
+                break
+            assert fast_cp_parts is not None
+            fast_cp_parts.append(str(chosen))
+
+        probe_dir = pathlib.Path(f"/tmp/baton-reg-probe-{os.getpid()}-{time.time_ns()}")
+        safe_remove_tmp_baton_dir(probe_dir)
+        probe_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            probe_java = probe_dir / "RegisteredGroupsProbe.java"
+            probe_java.write_text(
+                "import me.mzj.baton.lang.cases.DefaultCapabilities;\n"
+                "public class RegisteredGroupsProbe {\n"
+                "    public static void main(String[] args) {\n"
+                "        for (String g : DefaultCapabilities.registry().registeredCaseGroups()) {\n"
+                "            System.out.println(g);\n"
+                "        }\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            probe_env = {"JAVA_HOME": java_home} if java_home else None
+            probe_res = None
+            if fast_cp_parts is not None:
+                probe_res = _run_cmd(
+                    [java_bin, "-cp", ":".join(fast_cp_parts), str(probe_java)],
+                    cwd=repo_root,
+                    env_extra=probe_env,
+                    timeout=60,
+                )
+            if probe_res is None or probe_res.returncode != 0:
+                cp_file = probe_dir / "runtime.cp"
+                cp_build = _run_cmd(
+                    [
+                        mvn_bin,
+                        "-f",
+                        "server/pom.xml",
+                        "dependency:build-classpath",
+                        "-Dmdep.includeScope=runtime",
+                        f"-Dmdep.outputFile={cp_file}",
+                        "-q",
+                    ],
+                    cwd=repo_root,
+                    env_extra=mvn_env or None,
+                    timeout=180,
+                )
+                if cp_build.returncode != 0 or not cp_file.is_file():
+                    err_tail = (
+                        (probe_res.stderr or probe_res.stdout or "") if probe_res is not None else ""
+                    ).strip()[-200:]
+                    mvn_tail = (cp_build.stderr or cp_build.stdout or "").strip()[-200:]
+                    raise PipelineHaltError(
+                        7,
+                        "DERIVE_REGISTERED_CLASSPATH_FAILED",
+                        f"构建推导已注册用例组的运行类路径失败: probe={err_tail} | mvn={mvn_tail}",
+                    )
+                runtime_cp = cp_file.read_text(encoding="utf-8").strip()
+                full_cp = f"{classes_dir}:{runtime_cp}" if runtime_cp else str(classes_dir)
+                probe_res = _run_cmd(
+                    [java_bin, "-cp", full_cp, str(probe_java)],
+                    cwd=repo_root,
+                    env_extra=probe_env,
+                    timeout=60,
+                )
+            if probe_res.returncode != 0:
+                err_tail = (probe_res.stderr or probe_res.stdout or "").strip()[-400:]
+                raise PipelineHaltError(
+                    7,
+                    "DERIVE_REGISTERED_GROUPS_FAILED",
+                    f"通过 DefaultCapabilities 推导已注册用例组失败 (rc={probe_res.returncode}): {err_tail}",
+                )
+            raw_groups = [ln.strip() for ln in probe_res.stdout.splitlines() if ln.strip()]
+        finally:
+            safe_remove_tmp_baton_dir(probe_dir)
+
+    if not raw_groups:
+        raise PipelineHaltError(7, "DERIVED_REGISTERED_GROUPS_EMPTY", "推导得到的 Java 已注册用例组列表为空")
+
+    lang_dir = repo_root / "server" / "src" / "test" / "resources" / "lang"
+    if not lang_dir.is_dir():
+        raise PipelineHaltError(7, "LANG_CASES_DIR_MISSING", f"找不到语言用例目录: {lang_dir}")
+
+    ordered_groups: List[str] = []
+    seen_groups: set[str] = set()
+    seen_case_ids: Dict[str, str] = {}
+    total_cases = 0
+
+    for g in raw_groups:
+        if not _REGISTERED_GROUP_NAME_RE.match(g):
+            raise PipelineHaltError(
+                7,
+                "REGISTERED_GROUP_NAME_INVALID",
+                f"白名单拒绝非法的已注册用例组名称: {g!r}",
+            )
+        if g in seen_groups:
+            raise PipelineHaltError(
+                7,
+                "REGISTERED_GROUP_DUPLICATE",
+                f"白名单拒绝重复的已注册用例组名称: {g!r}",
+            )
+        seen_groups.add(g)
+        ordered_groups.append(g)
+
+        case_file = lang_dir / f"{g}.json"
+        if not case_file.is_file():
+            raise PipelineHaltError(4, "REGISTERED_CASE_FILE_MISSING", f"找不到已注册用例组文件: {case_file}")
+        try:
+            group_obj = json.loads(case_file.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise PipelineHaltError(4, "REGISTERED_CASE_FILE_INVALID", f"读取已注册用例组文件失败 ({case_file}): {exc}") from exc
+        if not isinstance(group_obj, dict) or group_obj.get("group") != g:
+            raise PipelineHaltError(
+                4,
+                "REGISTERED_CASE_GROUP_MISMATCH",
+                f"已注册用例组文件 group 字段不匹配 ({case_file}): expected={g!r}, actual={group_obj.get('group') if isinstance(group_obj, dict) else None!r}",
+            )
+        cases = group_obj.get("cases")
+        if not isinstance(cases, list):
+            raise PipelineHaltError(4, "REGISTERED_CASES_NOT_LIST", f"已注册用例组文件 cases 不是数组: {case_file}")
+        for idx, item in enumerate(cases):
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"].strip():
+                raise PipelineHaltError(
+                    4,
+                    "REGISTERED_CASE_ITEM_INVALID",
+                    f"已注册用例组 {g} 第 {idx} 项缺少合法字符串 id",
+                )
+            cid = item["id"].strip()
+            prev_g = seen_case_ids.get(cid)
+            if prev_g is not None:
+                raise PipelineHaltError(
+                    4,
+                    "REGISTERED_CASE_ID_DUPLICATE",
+                    f"已注册用例编号重复: {cid}（同时出现在 {prev_g} 与 {g}）",
+                )
+            seen_case_ids[cid] = g
+            total_cases += 1
+
+    if total_cases <= 0:
+        raise PipelineHaltError(7, "DERIVED_REGISTERED_CASES_ZERO", f"已注册用例组 {ordered_groups} 总用例数为 0")
+
+    return total_cases, ordered_groups
 
 
 def derive_latest_flyway_version(repo_root: pathlib.Path) -> str:
