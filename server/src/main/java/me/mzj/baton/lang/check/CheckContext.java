@@ -57,17 +57,25 @@ final class CheckContext {
 
     private final TypeCatalog catalog;
     private final String designName;
+    private final boolean finalizedMode;
     private final Map<String, CompositeTypeDef> packageDraftsByName = new LinkedHashMap<>();
     private final IdentityHashMap<CompositeTypeDef, Boolean> draftIdentities = new IdentityHashMap<>();
     private final List<CheckError> errors = new ArrayList<>();
 
     CheckContext(TypeCatalog catalog, String designName, List<CompositeTypeDef> packageDrafts) {
+        this(catalog, designName, packageDrafts, false);
+    }
+
+    CheckContext(TypeCatalog catalog, String designName, List<CompositeTypeDef> packageDrafts, boolean finalizedMode) {
         this.catalog = Objects.requireNonNull(catalog, "catalog");
         this.designName = designName;
-        for (CompositeTypeDef draft : packageDrafts) {
-            draftIdentities.put(draft, Boolean.TRUE);
-            if (draft.identifier() != null) {
-                packageDraftsByName.put(draft.identifier().format(), draft);
+        this.finalizedMode = finalizedMode;
+        if (!finalizedMode) {
+            for (CompositeTypeDef draft : packageDrafts) {
+                draftIdentities.put(draft, Boolean.TRUE);
+                if (draft.identifier() != null) {
+                    packageDraftsByName.put(draft.identifier().format(), draft);
+                }
             }
         }
     }
@@ -80,7 +88,14 @@ final class CheckContext {
         return designName;
     }
 
+    boolean isFinalizedMode() {
+        return finalizedMode;
+    }
+
     boolean isDraftInstance(CompositeTypeDef def) {
+        if (finalizedMode) {
+            return false;
+        }
         if (draftIdentities.containsKey(def)) {
             return true;
         }
@@ -119,6 +134,7 @@ final class CheckContext {
      * 无法解析或草稿引用了非最新定稿版本 / 本设计已有草稿却写了版本号时，统一返回 {@link ResolvedType.Indeterminate#INSTANCE}。
      */
     ResolvedType resolveTypeRef(TypeRef ref, boolean fromDraft) {
+        boolean effectiveFromDraft = !finalizedMode && fromDraft;
         if (ref instanceof BuiltinTypeRef b) {
             Optional<CatalogEntry.BuiltinEntry> found = catalog.findBuiltin(b);
             if (found.isEmpty()) {
@@ -146,7 +162,7 @@ final class CheckContext {
             String fullName = s.name();
             if (s.version() != null) {
                 int ver = s.version();
-                if (fromDraft) {
+                if (effectiveFromDraft) {
                     if (hasDraftInCurrentDesign(fullName)) {
                         return ResolvedType.Indeterminate.INSTANCE;
                     }
@@ -169,7 +185,7 @@ final class CheckContext {
                         .orElse(ResolvedType.Indeterminate.INSTANCE);
             }
 
-            if (!fromDraft) {
+            if (!effectiveFromDraft) {
                 return ResolvedType.Indeterminate.INSTANCE;
             }
             Optional<CompositeTypeDef> draft = findDraftInCurrentDesign(fullName);

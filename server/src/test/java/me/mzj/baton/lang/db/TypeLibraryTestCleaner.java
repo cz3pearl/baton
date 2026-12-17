@@ -1,19 +1,39 @@
 package me.mzj.baton.lang.db;
 
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
 
 /**
  * 仅用于测试（如 {@code @Tag("mysql")} 临时检查库及约束反向测试）：
- * 按 {@code docs/design/db-schema.md} 二、2 第 9 条的外键安全删除顺序清空全部 {@code type_*} 表。
+ * 先按外键安全顺序清空已存在的 {@code run_*} 表，再按 {@code docs/design/db-schema.md} 二、2 第 9 条清空全部 {@code type_*} 表。
  */
 public final class TypeLibraryTestCleaner {
 
     private TypeLibraryTestCleaner() {
     }
 
+    public static void clearRunTablesIfPresent(Connection conn) throws SQLException {
+        Set<String> tables = queryExistingTableNamesLower(conn);
+        try (Statement stmt = conn.createStatement()) {
+            if (tables.contains("run_execution")) {
+                stmt.executeUpdate("UPDATE run_execution SET upstream_execution_id = NULL, superseded_by_id = NULL "
+                        + "WHERE upstream_execution_id IS NOT NULL OR superseded_by_id IS NOT NULL");
+                stmt.executeUpdate("DELETE FROM run_execution");
+            }
+            if (tables.contains("run_ident")) {
+                stmt.executeUpdate("DELETE FROM run_ident");
+            }
+        }
+    }
+
     public static void clearAllTypeTables(Connection conn) throws SQLException {
+        clearRunTablesIfPresent(conn);
         try (Statement stmt = conn.createStatement()) {
             stmt.executeUpdate("DELETE FROM type_literal_ref");
             stmt.executeUpdate("DELETE FROM type_field_arg");
@@ -29,5 +49,21 @@ public final class TypeLibraryTestCleaner {
             stmt.executeUpdate("DELETE FROM type_design");
             stmt.executeUpdate("DELETE FROM type_def");
         }
+    }
+
+    private static Set<String> queryExistingTableNamesLower(Connection conn) throws SQLException {
+        Set<String> out = new HashSet<>();
+        DatabaseMetaData meta = conn.getMetaData();
+        String catalog = conn.getCatalog();
+        String schema = conn.getSchema();
+        try (ResultSet rs = meta.getTables(catalog, schema, null, new String[]{"TABLE"})) {
+            while (rs.next()) {
+                String name = rs.getString("TABLE_NAME");
+                if (name != null) {
+                    out.add(name.toLowerCase(Locale.ROOT));
+                }
+            }
+        }
+        return out;
     }
 }

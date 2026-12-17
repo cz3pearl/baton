@@ -879,6 +879,121 @@ class WorkbenchControllerTests {
         assertThat(extraKey.path("outcome").asText()).isEqualTo("INVALID_INPUT");
     }
 
+    @Test
+    void manualTrialExercisesLinkExecutionCapabilitiesAndDistinguishesCapabilityErrorFromInvalidState()
+            throws Exception {
+        String baseFinalized = """
+                [{
+                  "identifier": "def/a/item",
+                  "version": 1,
+                  "upgrade_reason": "自身修改",
+                  "name": "条目",
+                  "sentence": "{title}",
+                  "fields": [
+                    { "identifier": "title", "name": "标题", "quantity": "必填", "type": "def/core/text", "description": "标题" }
+                  ]
+                }]
+                """;
+
+        // 1. 4 个第 5 层能力正常调用 -> OK
+        JsonNode allocOk = tryCapability("link.allocate_id", "{\"count\": 2}");
+        assertThat(allocOk.path("outcome").asText()).isEqualTo("OK");
+        assertThat(allocOk.path("output").path("ok").path("ids"))
+                .extracting(JsonNode::asText)
+                .containsExactly("r01", "r02");
+
+        JsonNode createOk = tryCapability("link.create_execution",
+                "{\"state\": {\"finalized\": " + baseFinalized + "}, \"stage\": \"extract\", \"entry_type\": \"def/a/item@1\"}");
+        assertThat(createOk.path("outcome").asText()).isEqualTo("OK");
+        assertThat(createOk.path("output").path("ok").path("execution").path("execution_id").asText()).isEqualTo("r01");
+        assertThat(createOk.path("output").path("ok").path("execution").path("root_instance_id").asText()).isEqualTo("r01");
+        assertThat(createOk.path("output").path("ok").path("execution").path("status").asText()).isEqualTo("已创建");
+
+        JsonNode getOk = tryCapability("link.get_execution", """
+                {
+                  "state": {
+                    "finalized": %s,
+                    "executions": [
+                      { "execution_id": "r01", "stage": "s1", "entry_type": "def/a/item@1", "status": "执行中" }
+                    ]
+                  },
+                  "execution_id": "r01"
+                }
+                """.formatted(baseFinalized));
+        assertThat(getOk.path("outcome").asText()).isEqualTo("OK");
+        assertThat(getOk.path("output").path("ok").path("execution").path("status").asText()).isEqualTo("执行中");
+
+        JsonNode voidOk = tryCapability("link.void_execution", """
+                {
+                  "state": {
+                    "finalized": %s,
+                    "executions": [
+                      { "execution_id": "r01", "stage": "s1", "entry_type": "def/a/item@1", "status": "已就绪" },
+                      { "execution_id": "r02", "stage": "s1", "entry_type": "def/a/item@1", "status": "已创建" }
+                    ]
+                  },
+                  "execution_id": "r01",
+                  "superseded_by": "r02"
+                }
+                """.formatted(baseFinalized));
+        assertThat(voidOk.path("outcome").asText()).isEqualTo("OK");
+        assertThat(voidOk.path("output").path("ok").path("execution").path("status").asText()).isEqualTo("已结束");
+        assertThat(voidOk.path("output").path("ok").path("execution").path("outcome").asText()).isEqualTo("已作废");
+        assertThat(voidOk.path("output").path("ok").path("execution").path("superseded_by").asText()).isEqualTo("r02");
+
+        // 2. 顶层非对象输入（如 ["r01"]）属于第 0 层业务错误码 -> CAPABILITY_ERROR: FORMAT_STRUCTURE_INVALID（不归为 INVALID_INPUT）
+        JsonNode topLevelArrayErr = tryCapability("link.allocate_id", "[\"r01\"]");
+        assertThat(topLevelArrayErr.path("outcome").asText()).isEqualTo("CAPABILITY_ERROR");
+        assertThat(topLevelArrayErr.path("errorCode").asText()).isEqualTo("FORMAT_STRUCTURE_INVALID");
+        assertThat(topLevelArrayErr.path("inputError").isNull()).isTrue();
+
+        JsonNode verMissingErr = tryCapability("link.create_execution",
+                "{\"stage\": \"s1\", \"entry_type\": \"def/a/missing@1\"}");
+        assertThat(verMissingErr.path("outcome").asText()).isEqualTo("CAPABILITY_ERROR");
+        assertThat(verMissingErr.path("errorCode").asText()).isEqualTo("VERSION_NOT_FOUND");
+
+        // 3. 非法 JSON / "state": null / 携带 corrupted_finalized / 携带 executions[*].plan / state.finalized 违反 S 规则 -> INVALID_INPUT
+        for (Map.Entry<String, String> badInput : List.of(
+                Map.entry("link.allocate_id", "{broken json"),
+                Map.entry("link.allocate_id", "{\"state\": null, \"count\": 1}"),
+                Map.entry("link.create_execution", "{\"state\": {\"corrupted_finalized\": []}, \"stage\": \"s1\", \"entry_type\": \"def/a/item@1\"}"),
+                Map.entry("link.get_execution", """
+                        {
+                          "state": {
+                            "finalized": %s,
+                            "executions": [
+                              { "execution_id": "r01", "stage": "s1", "entry_type": "def/a/item@1", "status": "已就绪", "plan": { "format": "baton-plan/1" } }
+                            ]
+                          },
+                          "execution_id": "r01"
+                        }
+                        """.formatted(baseFinalized)),
+                Map.entry("link.create_execution", """
+                        {
+                          "state": {
+                            "finalized": [{
+                              "identifier": "def/a/bad_s1",
+                              "version": 1,
+                              "name": "缺槽位违规条目",
+                              "sentence": "不含槽位的定义句。",
+                              "fields": [
+                                { "identifier": "title", "name": "标题", "quantity": "必填", "type": "def/core/text", "description": "标题" }
+                              ]
+                            }]
+                          },
+                          "stage": "s1",
+                          "entry_type": "def/a/bad_s1@1"
+                        }
+                        """)
+        )) {
+            JsonNode resp = tryCapability(badInput.getKey(), badInput.getValue());
+            assertThat(resp.path("outcome").asText())
+                    .as("非法输入或非法前置 state 应返回 INVALID_INPUT: " + badInput.getKey())
+                    .isEqualTo("INVALID_INPUT");
+            assertThat(resp.path("output").isNull()).isTrue();
+        }
+    }
+
     private JsonNode tryCapability(String capability, String rawInput) throws Exception {
         String body = mockMvc.perform(post("/api/workbench/try")
                         .contentType(MediaType.APPLICATION_JSON)

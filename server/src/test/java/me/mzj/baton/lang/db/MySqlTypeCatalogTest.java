@@ -69,29 +69,39 @@ public class MySqlTypeCatalogTest {
 
     @BeforeAll
     static void initMySqlTemporarySchema() throws SQLException {
+        CheckMySqlContext ctx = initSharedCheckMySqlSchema("MySqlTypeCatalogTest");
+        mysqlDataSource = ctx.dataSource();
+        targetDbName = ctx.dbName();
+    }
+
+    public record CheckMySqlContext(DataSource dataSource, String dbName) {
+    }
+
+    public static CheckMySqlContext initSharedCheckMySqlSchema(String callerTag) throws SQLException {
         String url = resolveConfig("baton.mysql.test.url", "BATON_MYSQL_TEST_URL", null);
         if (url == null || url.isBlank()) {
             throw new IllegalStateException(
                     "运行 @Tag(\"mysql\") 测试必须通过 -Dbaton.mysql.test.url 或 BATON_MYSQL_TEST_URL 指定临时库 URL"
             );
         }
-        targetDbName = extractAndValidateCheckDbName(url);
+        String dbName = extractAndValidateCheckDbName(url);
         String username = resolveConfig("baton.mysql.test.username", "BATON_MYSQL_TEST_USERNAME", "root");
         String password = resolveConfig("baton.mysql.test.password", "BATON_MYSQL_TEST_PASSWORD", "");
 
-        mysqlDataSource = new SimpleMySqlDataSource(url, username, password);
-        MySqlStrictModeChecker.verifyIfMySql(mysqlDataSource);
-        try (Connection conn = mysqlDataSource.getConnection()) {
+        DataSource ds = new SimpleMySqlDataSource(url, username, password);
+        MySqlStrictModeChecker.verifyIfMySql(ds);
+        try (Connection conn = ds.getConnection()) {
             try (Statement stmt = conn.createStatement();
                  ResultSet rs = stmt.executeQuery("SELECT VERSION()")) {
                 if (rs.next()) {
-                    System.out.printf("[MySqlTypeCatalogTest] 已连接临时库 %s (MySQL %s)%n",
-                            targetDbName, rs.getString(1));
+                    System.out.printf("[%s] 已连接临时库 %s (MySQL %s)%n",
+                            callerTag, dbName, rs.getString(1));
                 }
             }
-            dropExistingTypeTablesIfPresent(conn);
-            TypeLibrarySchemaRunner.executeV5Schema(conn);
+            dropExistingTypeAndRunTablesIfPresent(conn);
+            TypeLibrarySchemaRunner.executeV5AndV7Schema(conn);
         }
+        return new CheckMySqlContext(ds, dbName);
     }
 
     public static String extractAndValidateCheckDbName(String jdbcUrl) {
@@ -159,6 +169,15 @@ public class MySqlTypeCatalogTest {
     }
 
     private static void runGroupOnMySql(CapabilityRegistry.Builder builder, String group) throws Exception {
+        runGroupOnMySql(builder, group, targetDbName, "MySqlTypeCatalogTest");
+    }
+
+    public static void runGroupOnMySql(
+            CapabilityRegistry.Builder builder,
+            String group,
+            String dbName,
+            String callerTag
+    ) throws Exception {
         CaseRunner runner = new CaseRunner(builder.build());
 
         CaseGroupFile cases;
@@ -185,7 +204,7 @@ public class MySqlTypeCatalogTest {
 
         if (!failures.isEmpty()) {
             StringBuilder sb = new StringBuilder();
-            sb.append("MySQL (").append(targetDbName).append(") 上 ").append(group).append(" 共有 ")
+            sb.append("MySQL (").append(dbName).append(") 上 ").append(group).append(" 共有 ")
                     .append(failures.size()).append('/').append(cases.cases().size())
                     .append(" 个用例未通过:\n");
             for (CaseRunResult f : failures) {
@@ -196,8 +215,8 @@ public class MySqlTypeCatalogTest {
         }
 
         assertThat(passed).isEqualTo(cases.cases().size());
-        System.out.printf("[MySqlTypeCatalogTest] %s 在 MySQL (%s) 上运行完成：%d 个通过，0 个失败%n",
-                group, targetDbName, passed);
+        System.out.printf("[%s] %s 在 MySQL (%s) 上运行完成：%d 个通过，0 个失败%n",
+                callerTag, group, dbName, passed);
     }
 
     @Test
@@ -946,16 +965,21 @@ public class MySqlTypeCatalogTest {
     }
 
     private static DbCapabilities.SandboxSession openCleanMySqlSession(boolean seedBuiltins) throws SQLException {
-        try (Connection conn = mysqlDataSource.getConnection()) {
+        return openCleanMySqlSession(mysqlDataSource, seedBuiltins);
+    }
+
+    public static DbCapabilities.SandboxSession openCleanMySqlSession(DataSource ds, boolean seedBuiltins)
+            throws SQLException {
+        try (Connection conn = ds.getConnection()) {
             TypeLibraryTestCleaner.clearAllTypeTables(conn);
         }
         if (seedBuiltins) {
-            new JdbcTypeCatalog(mysqlDataSource).storeBuiltinPackage(BuiltinTypes.packageDef());
+            new JdbcTypeCatalog(ds).storeBuiltinPackage(BuiltinTypes.packageDef());
         }
         return new DbCapabilities.SandboxSession() {
             @Override
             public DataSource dataSource() {
-                return mysqlDataSource;
+                return ds;
             }
 
             @Override
@@ -965,8 +989,10 @@ public class MySqlTypeCatalogTest {
         };
     }
 
-    private static void dropExistingTypeTablesIfPresent(Connection conn) throws SQLException {
+    public static void dropExistingTypeAndRunTablesIfPresent(Connection conn) throws SQLException {
         List<String> dropOrder = List.of(
+                "run_execution",
+                "run_ident",
                 "type_literal_ref",
                 "type_field_arg",
                 "type_field_check",

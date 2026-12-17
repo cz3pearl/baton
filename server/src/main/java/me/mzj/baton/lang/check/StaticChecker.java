@@ -2,6 +2,7 @@ package me.mzj.baton.lang.check;
 
 import me.mzj.baton.lang.lex.DefTargetType;
 import me.mzj.baton.lang.lex.DynamicFieldTypeRef;
+import me.mzj.baton.lang.lex.StaticTypeRef;
 import me.mzj.baton.lang.model.CompositeTypeDef;
 import me.mzj.baton.lang.model.FieldDef;
 import me.mzj.baton.lang.model.PackageKind;
@@ -147,6 +148,33 @@ public final class StaticChecker {
         );
         CrossTypeRuleChecker.checkByRefArguments(ctx, targets);
         CrossTypeRuleChecker.checkVersionConflicts(ctx, targets);
+        return ctx.buildSortedResult();
+    }
+
+    /**
+     * 阶段 3 前置状态校验入口：按已定稿条目自身锁定的 {@code @版本} 在给定目录中核对单类型 S 组规则（含 S10），
+     * 不启用草稿级 V3“必须引用最新版本/同设计草稿不带版本”限制与整树 V6，以保留落后版本和 L2 冲突树的合法性。
+     */
+    public static CheckResult checkFinalizedEntry(
+            CompositeTypeDef finalizedDef,
+            StaticTypeRef versionedTarget,
+            TypeCatalog catalog
+    ) {
+        Objects.requireNonNull(finalizedDef, "finalizedDef");
+        Objects.requireNonNull(versionedTarget, "versionedTarget");
+        Objects.requireNonNull(catalog, "catalog");
+        if (versionedTarget.version() == null) {
+            throw new IllegalArgumentException(
+                    "checkFinalizedEntry 的目标类型必须携带定稿版本号: " + versionedTarget.format()
+            );
+        }
+
+        CheckContext ctx = new CheckContext(catalog, null, List.of(), true);
+        checkSingleType(ctx, finalizedDef, versionedTarget, "");
+        List<CrossTypeRuleChecker.TargetEntry> targets = List.of(
+                new CrossTypeRuleChecker.TargetEntry(finalizedDef, versionedTarget, "")
+        );
+        CrossTypeRuleChecker.checkByRefArguments(ctx, targets);
         return ctx.buildSortedResult();
     }
 

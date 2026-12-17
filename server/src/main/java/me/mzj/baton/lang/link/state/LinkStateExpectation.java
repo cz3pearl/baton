@@ -1,0 +1,286 @@
+package me.mzj.baton.lang.link.state;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import me.mzj.baton.lang.cases.JsonResultComparator;
+import me.mzj.baton.lang.link.ExecutionOutcome;
+import me.mzj.baton.lang.link.ExecutionStatus;
+import me.mzj.baton.lang.model.CanonicalJsonPrinter;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
+
+/**
+ * 链接与执行记录操作的后状态核对器（{@code docs/tests/README.md} 三、7（五））：
+ * <ul>
+ *   <li>核对 {@code after.library} 与 {@code before.library} 严格一致；</li>
+ *   <li>只读能力（{@code link.get_execution}）与一切返回 {@code {"error": ...}} 的调用核对 {@code after == before}；</li>
+ *   <li>成功写操作核对返回结果自身不变量（G3 不复用历史标识、{@code root_instance_id == execution_id}、V9 原位作废保留），
+ *       并由 {@code before} 与 {@code ok} 机械构造唯一期望后状态，同时做严格值比较与规范键序比较。</li>
+ * </ul>
+ */
+public final class LinkStateExpectation {
+
+    private static final JsonNodeFactory NF = JsonNodeFactory.instance;
+    private static final int MAX_DIFFS = 5;
+
+    public record Mismatch(String summary, JsonNode expectedState, JsonNode actualState) {
+    }
+
+    private LinkStateExpectation() {
+    }
+
+    public static Optional<Mismatch> verify(
+            String capability,
+            JsonNode input,
+            JsonNode response,
+            JsonNode before,
+            JsonNode after
+    ) {
+        if (before == null || after == null || !before.isObject() || !after.isObject()) {
+            return Optional.of(new Mismatch("操作前后状态快照缺失或非对象", before, after));
+        }
+        if (!equalsValueAndKeyOrder(before.get("library"), after.get("library"))) {
+            return compare("链接阶段能力修改了类型库状态", before, after);
+        }
+        if ("link.get_execution".equals(capability) || response == null || response.has("error")) {
+            return compare("只读或报错后运行状态发生了变化", before, after);
+        }
+
+        JsonNode ok = response.get("ok");
+        if (ok == null || !ok.isObject()) {
+            return Optional.of(new Mismatch("成功响应缺少 ok 对象", before, after));
+        }
+
+        ObjectNode expected = ((ObjectNode) before).deepCopy();
+        ArrayNode expectedAlloc = (ArrayNode) expected.get("allocated_ids");
+        ArrayNode expectedExecs = (ArrayNode) expected.get("executions");
+        if (expectedAlloc == null || expectedExecs == null) {
+            return Optional.of(new Mismatch("before 状态缺少 allocated_ids 或 executions 数组", before, after));
+        }
+
+        Set<String> beforeAllocSet = new HashSet<>();
+        for (JsonNode item : expectedAlloc) {
+            beforeAllocSet.add(item.asText());
+        }
+
+        switch (capability) {
+            case "link.allocate_id" -> {
+                JsonNode idsNode = ok.get("ids");
+                if (idsNode == null || !idsNode.isArray() || idsNode.isEmpty()) {
+                    return Optional.of(new Mismatch("allocate_id 返回的 ids 必须是非空数组", expected, after));
+                }
+                Set<String> batchIds = new HashSet<>();
+                for (JsonNode idNode : idsNode) {
+                    if (!idNode.isTextual()) {
+                        return Optional.of(new Mismatch("allocate_id 返回的标识必须是字符串", expected, after));
+                    }
+                    String id = idNode.textValue();
+                    if (!batchIds.add(id)) {
+                        return Optional.of(new Mismatch("allocate_id 返回的 ids 存在重复: " + id, expected, after));
+                    }
+                    if (beforeAllocSet.contains(id)) {
+                        return Optional.of(new Mismatch(
+                                "allocate_id 复用了已分配标识（违反 G3）: " + id,
+                                expected,
+                                after
+                        ));
+                    }
+                    expectedAlloc.add(id);
+                }
+            }
+            case "link.create_execution" -> {
+                JsonNode ex = ok.get("execution");
+                if (ex == null || !ex.isObject()) {
+                    return Optional.of(new Mismatch("create_execution 返回缺少 execution 对象", expected, after));
+                }
+                String eid = textOrNull(ex, "execution_id");
+                String rootId = textOrNull(ex, "root_instance_id");
+                String stage = textOrNull(ex, "stage");
+                String entryType = textOrNull(ex, "entry_type");
+                String status = textOrNull(ex, "status");
+                if (eid == null || rootId == null || !eid.equals(rootId)) {
+                    return Optional.of(new Mismatch(
+                            "create_execution 返回的 root_instance_id 与 execution_id 不一致",
+                            expected,
+                            after
+                    ));
+                }
+                if (beforeAllocSet.contains(eid)) {
+                    return Optional.of(new Mismatch(
+                            "create_execution 复用了已分配标识（违反 G3）: " + eid,
+                            expected,
+                            after
+                    ));
+                }
+                if (stage == null
+                        || entryType == null
+                        || !ExecutionStatus.CREATED.label().equals(status)
+                        || ex.has("outcome")
+                        || ex.has("superseded_by")
+                        || ex.has("plan")) {
+                    return Optional.of(new Mismatch(
+                            "create_execution 返回的状态或键不合规范",
+                            expected,
+                            after
+                    ));
+                }
+                ObjectNode canonEx = NF.objectNode();
+                canonEx.put("execution_id", eid);
+                canonEx.put("root_instance_id", eid);
+                canonEx.put("stage", stage);
+                canonEx.put("entry_type", entryType);
+                canonEx.put("status", ExecutionStatus.CREATED.label());
+                expectedAlloc.add(eid);
+                expectedExecs.add(canonEx);
+            }
+            case "link.void_execution" -> {
+                JsonNode ex = ok.get("execution");
+                if (ex == null || !ex.isObject()) {
+                    return Optional.of(new Mismatch("void_execution 返回缺少 execution 对象", expected, after));
+                }
+                String eid = textOrNull(ex, "execution_id");
+                String rootId = textOrNull(ex, "root_instance_id");
+                String status = textOrNull(ex, "status");
+                String outcome = textOrNull(ex, "outcome");
+                if (eid == null || !eid.equals(rootId)) {
+                    return Optional.of(new Mismatch(
+                            "void_execution 返回的 root_instance_id 与 execution_id 不一致",
+                            expected,
+                            after
+                    ));
+                }
+                if (!ExecutionStatus.ENDED.label().equals(status)
+                        || !ExecutionOutcome.VOIDED.label().equals(outcome)) {
+                    return Optional.of(new Mismatch(
+                            "void_execution 返回的状态或结局不合规范",
+                            expected,
+                            after
+                    ));
+                }
+
+                int targetIdx = -1;
+                for (int i = 0; i < expectedExecs.size(); i++) {
+                    if (eid.equals(expectedExecs.get(i).path("execution_id").asText())) {
+                        targetIdx = i;
+                        break;
+                    }
+                }
+                if (targetIdx < 0) {
+                    return Optional.of(new Mismatch("void_execution 目标执行在原状态中不存在", expected, after));
+                }
+
+                JsonNode oldEx = expectedExecs.get(targetIdx);
+                String oldStage = oldEx.path("stage").asText();
+                String oldEntryType = oldEx.path("entry_type").asText();
+                if (!oldStage.equals(ex.path("stage").asText())
+                        || !oldEntryType.equals(ex.path("entry_type").asText())) {
+                    return Optional.of(new Mismatch(
+                            "void_execution 返回篡改了原执行记录的 stage 或 entry_type",
+                            expected,
+                            after
+                    ));
+                }
+
+                ObjectNode merged = NF.objectNode();
+                merged.put("execution_id", eid);
+                merged.put("root_instance_id", eid);
+                merged.put("stage", oldStage);
+                merged.put("entry_type", oldEntryType);
+                merged.put("status", ExecutionStatus.ENDED.label());
+                merged.put("outcome", ExecutionOutcome.VOIDED.label());
+                if (ex.has("superseded_by")) {
+                    String sb = textOrNull(ex, "superseded_by");
+                    if (sb == null) {
+                        return Optional.of(new Mismatch("void_execution 返回的 superseded_by 必须是字符串", expected, after));
+                    }
+                    merged.put("superseded_by", sb);
+                }
+                if (oldEx.has("plan")) {
+                    merged.set("plan", oldEx.get("plan").deepCopy());
+                }
+                expectedExecs.set(targetIdx, merged);
+            }
+            default -> {
+                return Optional.of(new Mismatch("后状态核对尚未支持: " + capability, expected, after));
+            }
+        }
+
+        return compare("执行后从数据库读出的完整状态与机械构造的期望后状态不一致", expected, after);
+    }
+
+    private static Optional<Mismatch> compare(String summary, JsonNode expected, JsonNode actual) {
+        if (!JsonResultComparator.equalsStrict(expected, actual)) {
+            List<String> diffs = new ArrayList<>();
+            diff("", expected, actual, diffs);
+            String detail = diffs.isEmpty() ? "" : "（差异位置：" + String.join("；", diffs) + "）";
+            return Optional.of(new Mismatch(summary + detail, expected, actual));
+        }
+        String expectedText = CanonicalJsonPrinter.printJsonNode(expected);
+        String actualText = CanonicalJsonPrinter.printJsonNode(actual);
+        if (!expectedText.equals(actualText)) {
+            return Optional.of(new Mismatch(summary + "（JSON 对象规范键序不一致）", expected, actual));
+        }
+        return Optional.empty();
+    }
+
+    private static boolean equalsValueAndKeyOrder(JsonNode a, JsonNode b) {
+        if (a == null || b == null) {
+            return a == b;
+        }
+        return JsonResultComparator.equalsStrict(a, b)
+                && CanonicalJsonPrinter.printJsonNode(a).equals(CanonicalJsonPrinter.printJsonNode(b));
+    }
+
+    private static String textOrNull(JsonNode obj, String key) {
+        JsonNode child = obj.get(key);
+        return child != null && child.isTextual() ? child.textValue() : null;
+    }
+
+    private static void diff(String path, JsonNode expected, JsonNode actual, List<String> out) {
+        if (out.size() >= MAX_DIFFS || JsonResultComparator.equalsStrict(expected, actual)) {
+            return;
+        }
+        if (expected != null && actual != null && expected.isObject() && actual.isObject()) {
+            TreeSet<String> keys = new TreeSet<>();
+            expected.fieldNames().forEachRemaining(keys::add);
+            actual.fieldNames().forEachRemaining(keys::add);
+            for (String key : keys) {
+                String child = path.isEmpty() ? key : path + "." + key;
+                if (!expected.has(key)) {
+                    add(out, child + "（实际多出）");
+                } else if (!actual.has(key)) {
+                    add(out, child + "（实际缺少）");
+                } else {
+                    diff(child, expected.get(key), actual.get(key), out);
+                }
+            }
+        } else if (expected != null && actual != null && expected.isArray() && actual.isArray()) {
+            int n = Math.max(expected.size(), actual.size());
+            for (int i = 0; i < n; i++) {
+                String child = path + "[" + i + "]";
+                if (i >= expected.size()) {
+                    add(out, child + "（实际多出）");
+                } else if (i >= actual.size()) {
+                    add(out, child + "（实际缺少）");
+                } else {
+                    diff(child, expected.get(i), actual.get(i), out);
+                }
+            }
+        } else {
+            add(out, path.isEmpty() ? "整体" : path);
+        }
+    }
+
+    private static void add(List<String> out, String path) {
+        if (out.size() < MAX_DIFFS) {
+            out.add(path);
+        }
+    }
+}

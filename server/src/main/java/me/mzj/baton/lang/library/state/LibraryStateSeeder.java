@@ -158,15 +158,36 @@ public final class LibraryStateSeeder {
         }
 
         // ---- 设计与草稿 ----
+        expected.set("designs", seedDesignsInTransaction(conn, designsNode, nextVersion, finalizedKeys,
+                languageVersion));
+        return expected;
+    }
+
+    /**
+     * 在已落入全部 {@code state.finalized} 的同一写事务内校验并预置 {@code state.designs}，返回规范化设计数组快照。
+     * 供第 4 层类型库状态预置与第 5 层链接阶段状态预置同源共用。
+     */
+    public static ArrayNode seedDesignsInTransaction(
+            java.sql.Connection conn,
+            JsonNode designsNode,
+            Map<String, Integer> nextVersion,
+            Set<String> finalizedKeys,
+            String languageVersion
+    ) throws SQLException {
+        ArrayNode expectedDesigns = NF.arrayNode();
+        if (designsNode == null) {
+            return expectedDesigns;
+        }
+        if (!designsNode.isArray()) {
+            throw reject("state.designs 必须是数组");
+        }
         Set<String> designNames = new HashSet<>();
         Set<String> draftTypes = new HashSet<>();
-        if (designsNode != null) {
-            for (JsonNode design : designsNode) {
-                expectedDesigns.add(seedDesign(conn, design, designNames, draftTypes, nextVersion, finalizedKeys,
-                        languageVersion));
-            }
+        for (JsonNode design : designsNode) {
+            expectedDesigns.add(seedDesign(conn, design, designNames, draftTypes, nextVersion, finalizedKeys,
+                    languageVersion));
         }
-        return expected;
+        return expectedDesigns;
     }
 
     private static ObjectNode seedDesign(
@@ -351,7 +372,7 @@ public final class LibraryStateSeeder {
     /**
      * 各类型最新已定稿版本之间不能成环：沿用类型依赖提取（参数类型、字段类型、校验表达式里的类型字面量），只看名称。
      */
-    private static void rejectLatestVersionCycle(Map<String, FinalizedEntrySpec> latest) {
+    public static void rejectLatestVersionCycle(Map<String, FinalizedEntrySpec> latest) {
         Map<String, Set<String>> deps = new HashMap<>();
         for (Map.Entry<String, FinalizedEntrySpec> e : latest.entrySet()) {
             Set<String> out = new HashSet<>();

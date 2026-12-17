@@ -12,28 +12,44 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 读取并执行类路径中的 {@code /db/migration/V5__type_library_schema.sql} 建表脚本（供 H2 内存沙盒与测试建表共用）。
+ * 读取并执行类路径中的 {@code /db/migration/V5__type_library_schema.sql} 与
+ * {@code /db/migration/V7__run_ident_and_execution_schema.sql} 建表脚本（供 H2 内存沙盒与测试建表共用）。
  */
 public final class TypeLibrarySchemaRunner {
 
     private static final String V5_RESOURCE = "/db/migration/V5__type_library_schema.sql";
-    private static final List<String> V5_STATEMENTS = loadStatements();
+    private static final String V7_RESOURCE = "/db/migration/V7__run_ident_and_execution_schema.sql";
+    private static final List<String> V5_STATEMENTS = loadStatements(V5_RESOURCE);
+    private static final List<String> V7_STATEMENTS = loadStatements(V7_RESOURCE);
 
     private TypeLibrarySchemaRunner() {
     }
 
     public static void executeV5Schema(Connection conn) throws SQLException {
+        executeStatements(conn, V5_STATEMENTS);
+    }
+
+    public static void executeV7Schema(Connection conn) throws SQLException {
+        executeStatements(conn, V7_STATEMENTS);
+    }
+
+    public static void executeV5AndV7Schema(Connection conn) throws SQLException {
+        executeV5Schema(conn);
+        executeV7Schema(conn);
+    }
+
+    private static void executeStatements(Connection conn, List<String> statements) throws SQLException {
         try (Statement stmt = conn.createStatement()) {
-            for (String sql : V5_STATEMENTS) {
+            for (String sql : statements) {
                 stmt.execute(sql);
             }
         }
     }
 
-    private static List<String> loadStatements() {
-        InputStream in = TypeLibrarySchemaRunner.class.getResourceAsStream(V5_RESOURCE);
+    private static List<String> loadStatements(String resourcePath) {
+        InputStream in = TypeLibrarySchemaRunner.class.getResourceAsStream(resourcePath);
         if (in == null) {
-            throw new IllegalStateException("类路径中找不到建表迁移脚本: " + V5_RESOURCE);
+            throw new IllegalStateException("类路径中找不到建表迁移脚本: " + resourcePath);
         }
         StringBuilder current = new StringBuilder();
         List<String> statements = new ArrayList<>();
@@ -57,10 +73,10 @@ public final class TypeLibrarySchemaRunner {
                 }
             }
         } catch (IOException ex) {
-            throw new IllegalStateException("读取建表迁移脚本失败: " + V5_RESOURCE, ex);
+            throw new IllegalStateException("读取建表迁移脚本失败: " + resourcePath, ex);
         }
         if (statements.isEmpty()) {
-            throw new IllegalStateException("建表迁移脚本中未解析出任何 SQL 语句: " + V5_RESOURCE);
+            throw new IllegalStateException("建表迁移脚本中未解析出任何 SQL 语句: " + resourcePath);
         }
         return List.copyOf(statements);
     }

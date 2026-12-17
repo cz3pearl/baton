@@ -140,9 +140,14 @@ final class CrossTypeRuleChecker {
         int anonSeq = 0;
         for (TargetEntry target : targets) {
             CompositeTypeDef def = target.definition();
-            ResolvedType.TypeKey key = (def.identifier() != null)
-                    ? new ResolvedType.TypeKey("draft", def.identifier().format(), null)
-                    : new ResolvedType.TypeKey("defdata", "<anon-" + (anonSeq++) + ">", null);
+            ResolvedType.TypeKey key;
+            if (target.targetType() instanceof StaticTypeRef st && st.version() != null) {
+                key = new ResolvedType.TypeKey("final", st.name(), st.version());
+            } else if (def.identifier() != null) {
+                key = new ResolvedType.TypeKey("draft", def.identifier().format(), null);
+            } else {
+                key = new ResolvedType.TypeKey("defdata", "<anon-" + (anonSeq++) + ">", null);
+            }
             entries.put(key, def);
         }
         for (CatalogEntry.FinalizedEntry fin : ctx.catalog().listFinalizedEntries()) {
@@ -236,7 +241,7 @@ final class CrossTypeRuleChecker {
                 if (f.type() == null || f.type() instanceof DynamicFieldTypeRef) {
                     continue;
                 }
-                ResolvedType resolvedCallee = ctx.resolveTypeRef(f.type(), true);
+                ResolvedType resolvedCallee = ctx.resolveTypeRef(f.type(), !ctx.isFinalizedMode());
                 if (!(resolvedCallee instanceof ResolvedType.StaticComposite sc)) {
                     continue;
                 }

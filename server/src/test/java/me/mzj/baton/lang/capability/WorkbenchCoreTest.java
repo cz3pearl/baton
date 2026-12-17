@@ -40,7 +40,8 @@ class WorkbenchCoreTest {
                 CapabilityLayer.LEX,
                 CapabilityLayer.SYNTAX,
                 CapabilityLayer.MODEL_AND_CHECK,
-                CapabilityLayer.TYPE_LIBRARY
+                CapabilityLayer.TYPE_LIBRARY,
+                CapabilityLayer.LINK
         );
         assertThat(reg.registeredCaseGroups()).containsExactly(
                 "TC-NAME",
@@ -57,7 +58,8 @@ class WorkbenchCoreTest {
                 "TC-V-DRAFT",
                 "TC-V-FINAL",
                 "TC-V-CASCADE",
-                "TC-V-IO"
+                "TC-V-IO",
+                "TC-LINK-EXEC"
         );
         assertThat(reg.all())
                 .extracting(RegisteredCapability::name)
@@ -89,7 +91,11 @@ class WorkbenchCoreTest {
                         "library.delete_version",
                         "library.export",
                         "library.import_preview",
-                        "library.import"
+                        "library.import",
+                        "link.allocate_id",
+                        "link.create_execution",
+                        "link.get_execution",
+                        "link.void_execution"
                 );
         // 确认产品默认注册表中不含任何测试假能力
         assertThat(reg.all()).noneMatch(c -> c.name().startsWith("fake."));
