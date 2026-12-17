@@ -17,12 +17,15 @@ import me.mzj.baton.lang.cases.DbCapabilities.SandboxSession;
 import me.mzj.baton.lang.db.DbAccessException;
 import me.mzj.baton.lang.lex.LexChars;
 import me.mzj.baton.lang.library.state.StateRejectedException;
+import me.mzj.baton.lang.link.ExecutionPlanBuilder;
 import me.mzj.baton.lang.link.ExecutionRecord;
+import me.mzj.baton.lang.link.ExecutionWithPlan;
 import me.mzj.baton.lang.link.LinkCheckResult;
 import me.mzj.baton.lang.link.LinkErrorCode;
 import me.mzj.baton.lang.link.LinkException;
 import me.mzj.baton.lang.link.LinkProblem;
 import me.mzj.baton.lang.link.LinkRuntimeService;
+import me.mzj.baton.lang.link.PrepareExecutionResult;
 import me.mzj.baton.lang.link.RunIdentAllocator;
 import me.mzj.baton.lang.link.state.LinkStateExpectation;
 import me.mzj.baton.lang.link.state.LinkStateExporter;
@@ -53,6 +56,8 @@ public final class LinkCapabilities {
     public static final String GET_EXECUTION = "link.get_execution";
     public static final String VOID_EXECUTION = "link.void_execution";
     public static final String CHECK = "link.check";
+    public static final String PREPARE_EXECUTION = "link.prepare_execution";
+    public static final String GET_PLAN = "link.get_plan";
 
     /** 附件名：{@code {"before": 状态快照, "after": 状态快照}}。 */
     public static final String STATE_ATTACHMENT = "link.state";
@@ -60,6 +65,7 @@ public final class LinkCapabilities {
     private static final JsonNodeFactory NF = JsonNodeFactory.instance;
     private static final String LINK_EXEC_GROUP = "TC-LINK-EXEC";
     private static final String LINK_CHECK_GROUP = "TC-LINK";
+    private static final String LINK_PLAN_GROUP = "TC-PLAN";
 
     private LinkCapabilities() {
     }
@@ -82,6 +88,10 @@ public final class LinkCapabilities {
                 "见 docs/tests/README.md 三、7（{\"execution\": {..., status: \"已结束\", outcome: \"已作废\", superseded_by?}}，或 FORMAT_* / EXECUTION_ID_INVALID / EXECUTION_NOT_FOUND / EXECUTION_ALREADY_ENDED）");
         register(builder, provider, CHECK, "链接解析与 L1/L2 校验", List.of(LINK_CHECK_GROUP),
                 "见 docs/tests/README.md 三、7（通过：{\"linked\": true, \"entry_type\": ..., \"dependencies\": [...]}；不通过：{\"linked\": false, \"outcome\": \"执行未开始\", \"problems\": [...]}；或 FORMAT_* / TYPE_INVALID / TYPE_BUILTIN / NOT_FINALIZED）");
+        register(builder, provider, PREPARE_EXECUTION, "链接并生成保存执行计划", List.of(LINK_PLAN_GROUP),
+                "见 docs/tests/README.md 三、7（通过：{\"linked\": true, \"execution\": {..., status: \"已就绪\"}, \"plan\": <baton-plan/1>}；不通过：{\"linked\": false, \"outcome\": \"执行未开始\", \"problems\": [...]}；或 FORMAT_* / IDENTIFIER_INVALID / TYPE_* / NOT_FINALIZED / STORAGE_CONFLICT）");
+        register(builder, provider, GET_PLAN, "读取已保存的执行计划快照", List.of(LINK_PLAN_GROUP),
+                "见 docs/tests/README.md 三、7（{\"execution\": {...}, \"plan\": <baton-plan/1>}，或 FORMAT_* / EXECUTION_ID_INVALID / EXECUTION_NOT_FOUND / PLAN_NOT_FOUND）");
     }
 
     private static void register(
@@ -159,6 +169,8 @@ public final class LinkCapabilities {
                 case GET_EXECUTION -> executeGetExecution(body, hasState, service);
                 case VOID_EXECUTION -> executeVoidExecution(body, hasState, service);
                 case CHECK -> executeCheck(body, hasState, service);
+                case PREPARE_EXECUTION -> executePrepareExecution(body, hasState, service);
+                case GET_PLAN -> executeGetPlan(body, hasState, service);
                 default -> throw new IllegalArgumentException("未知的第 5 层链接能力: " + capability);
             };
         } catch (LinkException ex) {
@@ -242,6 +254,46 @@ public final class LinkCapabilities {
         return root;
     }
 
+    private static JsonNode executePrepareExecution(ObjectNode body, boolean hasState, LinkRuntimeService service) {
+        checkBodyLayer1(body, List.of("stage", "entry_type"), Set.of(), false, hasState);
+        JsonNode stageNode = body.get("stage");
+        if (!stageNode.isTextual() || !LexChars.isIdentifier(stageNode.textValue())) {
+            return error(LinkErrorCode.IDENTIFIER_INVALID);
+        }
+        JsonNode entryTypeNode = body.get("entry_type");
+        if (!entryTypeNode.isTextual()) {
+            return error(LinkErrorCode.TYPE_INVALID);
+        }
+        PrepareExecutionResult result = service.prepareExecution(stageNode.textValue(), entryTypeNode.textValue());
+        if (!result.linked()) {
+            ObjectNode root = NF.objectNode();
+            root.set("ok", toLinkCheckOkJson(result.failedLinkResult()));
+            return root;
+        }
+        ObjectNode okPayload = NF.objectNode();
+        okPayload.put("linked", true);
+        okPayload.set("execution", LinkStateExporter.toExecutionJson(result.execution()));
+        okPayload.set("plan", result.plan());
+        ObjectNode root = NF.objectNode();
+        root.set("ok", okPayload);
+        return root;
+    }
+
+    private static JsonNode executeGetPlan(ObjectNode body, boolean hasState, LinkRuntimeService service) {
+        checkBodyLayer1(body, List.of("execution_id"), Set.of(), false, hasState);
+        JsonNode eidNode = body.get("execution_id");
+        if (!eidNode.isTextual() || !LexChars.isInstanceId(eidNode.textValue())) {
+            return error(LinkErrorCode.EXECUTION_ID_INVALID);
+        }
+        ExecutionWithPlan result = service.getPlan(eidNode.textValue());
+        ObjectNode okPayload = NF.objectNode();
+        okPayload.set("execution", LinkStateExporter.toExecutionJson(result.execution()));
+        okPayload.set("plan", result.plan());
+        ObjectNode root = NF.objectNode();
+        root.set("ok", okPayload);
+        return root;
+    }
+
     public static ObjectNode toLinkCheckOkJson(LinkCheckResult result) {
         Objects.requireNonNull(result, "result");
         ObjectNode ok = NF.objectNode();
@@ -266,14 +318,7 @@ public final class LinkCapabilities {
     }
 
     public static ObjectNode toStaticTypeSummaryJson(CatalogEntry.FinalizedEntry entry) {
-        Objects.requireNonNull(entry, "entry");
-        ObjectNode dep = NF.objectNode();
-        dep.put("type", entry.fullName() + "@" + entry.version());
-        dep.put("identifier", entry.fullName());
-        dep.put("version", entry.version());
-        dep.put("name", entry.name());
-        dep.put("deprecated", entry.deprecated());
-        return dep;
+        return ExecutionPlanBuilder.toStaticTypeSummaryJson(entry);
     }
 
     public static ObjectNode toLinkProblemJson(LinkProblem problem) {

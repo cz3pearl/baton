@@ -60,7 +60,8 @@ class WorkbenchCoreTest {
                 "TC-V-CASCADE",
                 "TC-V-IO",
                 "TC-LINK-EXEC",
-                "TC-LINK"
+                "TC-LINK",
+                "TC-PLAN"
         );
         assertThat(reg.all())
                 .extracting(RegisteredCapability::name)
@@ -97,7 +98,9 @@ class WorkbenchCoreTest {
                         "link.create_execution",
                         "link.get_execution",
                         "link.void_execution",
-                        "link.check"
+                        "link.check",
+                        "link.prepare_execution",
+                        "link.get_plan"
                 );
         // 确认产品默认注册表中不含任何测试假能力
         assertThat(reg.all()).noneMatch(c -> c.name().startsWith("fake."));

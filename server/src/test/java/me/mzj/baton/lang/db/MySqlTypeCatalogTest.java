@@ -99,7 +99,7 @@ public class MySqlTypeCatalogTest {
                 }
             }
             dropExistingTypeAndRunTablesIfPresent(conn);
-            TypeLibrarySchemaRunner.executeV5AndV7Schema(conn);
+            TypeLibrarySchemaRunner.executeV5V7AndV8Schema(conn);
         }
         return new CheckMySqlContext(ds, dbName);
     }
@@ -991,6 +991,7 @@ public class MySqlTypeCatalogTest {
 
     public static void dropExistingTypeAndRunTablesIfPresent(Connection conn) throws SQLException {
         List<String> dropOrder = List.of(
+                "run_plan",
                 "run_execution",
                 "run_ident",
                 "type_literal_ref",

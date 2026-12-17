@@ -37,7 +37,8 @@ final class PathTypeResolver {
             DynamicSourceOutcome outcome,
             String sourceOwner,
             Integer sourceOwnerVersion,
-            String sourceField
+            String sourceField,
+            boolean viaReference
     ) {
     }
 
@@ -99,13 +100,24 @@ final class PathTypeResolver {
             int currentFieldRawIndex,
             List<String> pathSegments
     ) {
+        Integer initialVersion = owner.identifier() instanceof StaticTypeRef st ? st.version() : null;
+        return resolveDynamicSourceDetail(ctx, owner, initialVersion, currentFieldRawIndex, pathSegments);
+    }
+
+    static DynamicSourceResolution resolveDynamicSourceDetail(
+            CheckContext ctx,
+            CompositeTypeDef owner,
+            Integer ownerVersion,
+            int currentFieldRawIndex,
+            List<String> pathSegments
+    ) {
         if (pathSegments.isEmpty()) {
-            return new DynamicSourceResolution(DynamicSourceOutcome.INVALID, null, null, null);
+            return new DynamicSourceResolution(DynamicSourceOutcome.INVALID, null, null, null, false);
         }
         MemberIndex ownerIndex = MemberIndex.buildReadOnly(owner);
         MemberIndex.IndexedField head = ownerIndex.findField(pathSegments.get(0));
         if (head == null || head.rawIndex() >= currentFieldRawIndex) {
-            return new DynamicSourceResolution(DynamicSourceOutcome.INVALID, null, null, null);
+            return new DynamicSourceResolution(DynamicSourceOutcome.INVALID, null, null, null, false);
         }
 
         FieldDef cur = head.field();
@@ -113,28 +125,32 @@ final class PathTypeResolver {
         String curOwnerName = owner.identifier() != null
                 ? (owner.identifier() instanceof StaticTypeRef st ? st.name() : owner.identifier().format())
                 : null;
-        Integer curOwnerVersion = null;
+        Integer curOwnerVersion = ownerVersion;
+        boolean viaReference = false;
 
         for (int idx = 1; idx < pathSegments.size(); idx++) {
             if (cur.quantity() != Quantity.REQUIRED) {
-                return new DynamicSourceResolution(DynamicSourceOutcome.INVALID, null, null, null);
+                return new DynamicSourceResolution(DynamicSourceOutcome.INVALID, null, null, null, false);
+            }
+            if (cur.refTarget() != null) {
+                viaReference = true;
             }
             ResolvedType curResolved = resolveFieldValueType(ctx, curOwner, cur, List.of());
             if (curResolved instanceof ResolvedType.DefDataComposite) {
                 // 定义字段指它定义的类型，在 S16 路径中不能继续往下取
-                return new DynamicSourceResolution(DynamicSourceOutcome.INVALID, null, null, null);
+                return new DynamicSourceResolution(DynamicSourceOutcome.INVALID, null, null, null, false);
             }
             StepOutcome step = toStepOutcome(curResolved);
             if (step instanceof StepOutcome.Indeterminate) {
-                return new DynamicSourceResolution(DynamicSourceOutcome.INDETERMINATE, null, null, null);
+                return new DynamicSourceResolution(DynamicSourceOutcome.INDETERMINATE, null, null, null, false);
             }
             if (!(step instanceof StepOutcome.Composite comp)) {
-                return new DynamicSourceResolution(DynamicSourceOutcome.INVALID, null, null, null);
+                return new DynamicSourceResolution(DynamicSourceOutcome.INVALID, null, null, null, false);
             }
             MemberIndex subIndex = MemberIndex.buildReadOnly(comp.definition());
             MemberIndex.IndexedField nxt = subIndex.findField(pathSegments.get(idx));
             if (nxt == null) {
-                return new DynamicSourceResolution(DynamicSourceOutcome.INVALID, null, null, null);
+                return new DynamicSourceResolution(DynamicSourceOutcome.INVALID, null, null, null, false);
             }
             cur = nxt.field();
             curOwner = comp.definition();
@@ -143,7 +159,7 @@ final class PathTypeResolver {
         }
 
         if (cur.quantity() != Quantity.REQUIRED || cur.type() == null) {
-            return new DynamicSourceResolution(DynamicSourceOutcome.INVALID, null, null, null);
+            return new DynamicSourceResolution(DynamicSourceOutcome.INVALID, null, null, null, false);
         }
         if (cur.type() instanceof BuiltinTypeRef b) {
             if ("def/core/value_type_def".equals(b.name())) {
@@ -151,7 +167,8 @@ final class PathTypeResolver {
                         DynamicSourceOutcome.VALUE_DEF,
                         curOwnerName,
                         curOwnerVersion,
-                        cur.identifier().value()
+                        cur.identifier().value(),
+                        viaReference
                 );
             }
             if ("def/core/composite_type_def".equals(b.name())) {
@@ -159,11 +176,12 @@ final class PathTypeResolver {
                         DynamicSourceOutcome.COMPOSITE_DEF,
                         curOwnerName,
                         curOwnerVersion,
-                        cur.identifier().value()
+                        cur.identifier().value(),
+                        viaReference
                 );
             }
         }
-        return new DynamicSourceResolution(DynamicSourceOutcome.INVALID, null, null, null);
+        return new DynamicSourceResolution(DynamicSourceOutcome.INVALID, null, null, null, false);
     }
 
     /**

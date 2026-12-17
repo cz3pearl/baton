@@ -188,7 +188,7 @@ class LinkStateTest {
                 // 2. state 含未知顶层键 "extra"
                 new InvalidStateCase("2-unknown-top-key", LinkCapabilities.ALLOCATE_ID, "{\"extra\": 1}"),
 
-                // 3. 在 3.1 全部 4 个能力下携带 "corrupted_finalized": [] 或非空 corrupted_finalized
+                // 3. 在 3.1 全部 4 个能力及 3.3 的 link.get_plan 下携带 "corrupted_finalized": [] 或非空 corrupted_finalized
                 new InvalidStateCase("3a-corrupted-empty-alloc", LinkCapabilities.ALLOCATE_ID,
                         "{\"corrupted_finalized\": []}"),
                 new InvalidStateCase("3b-corrupted-empty-create", LinkCapabilities.CREATE_EXECUTION,
@@ -197,8 +197,10 @@ class LinkStateTest {
                         "{\"corrupted_finalized\": []}"),
                 new InvalidStateCase("3d-corrupted-nonempty-void", LinkCapabilities.VOID_EXECUTION,
                         "{\"corrupted_finalized\": [" + MINIMAL_ITEM_V1 + "]}"),
+                new InvalidStateCase("3e-corrupted-empty-get-plan", LinkCapabilities.GET_PLAN,
+                        "{\"corrupted_finalized\": []}"),
 
-                // 4. state.executions[*] 携带 "plan"（涵盖 "已创建" 与 "已就绪" 状态，验证 DEC-20261217-02）
+                // 4. state.executions[*] 在 "已创建" 态携带 "plan" 或在 "已就绪" 态携带残缺不合规 "plan"（验证 DEC-20261217-02）
                 new InvalidStateCase("4a-plan-on-created", LinkCapabilities.GET_EXECUTION, """
                         {
                           "finalized": [%s],
@@ -207,7 +209,7 @@ class LinkStateTest {
                           ]
                         }
                         """.formatted(MINIMAL_ITEM_V1)),
-                new InvalidStateCase("4b-plan-on-planned", LinkCapabilities.GET_EXECUTION, """
+                new InvalidStateCase("4b-incomplete-plan-on-planned", LinkCapabilities.GET_EXECUTION, """
                         {
                           "finalized": [%s],
                           "executions": [

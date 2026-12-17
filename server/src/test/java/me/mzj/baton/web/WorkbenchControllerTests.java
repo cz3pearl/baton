@@ -1124,6 +1124,168 @@ class WorkbenchControllerTests {
         }
     }
 
+    @Test
+    void manualTrialExercisesLinkPlanCapabilitiesWithExactKeyOrderAndSeparatesErrorsFromInvalidState()
+            throws Exception {
+        String baseFinalized = """
+                [{
+                  "identifier": "def/a/item",
+                  "version": 1,
+                  "upgrade_reason": "自身修改",
+                  "name": "条目",
+                  "sentence": "{title}",
+                  "fields": [
+                    { "identifier": "title", "name": "标题", "quantity": "必填", "type": "def/core/text", "description": "标题" }
+                  ]
+                }]
+                """;
+
+        // 1. link.prepare_execution 通过态：断言顶层 ok、ok.execution（不含 plan）与 ok.plan 各层精确键序
+        JsonNode prepPass = tryCapability(
+                "link.prepare_execution",
+                "{\"state\": {\"finalized\": " + baseFinalized + "}, \"stage\": \"extract\", \"entry_type\": \"def/a/item@1\"}"
+        );
+        assertThat(prepPass.path("outcome").asText()).isEqualTo("OK");
+        JsonNode prepOk = prepPass.path("output").path("ok");
+        assertThat(fieldOrderOf(prepOk)).containsExactly("linked", "execution", "plan");
+        assertThat(prepOk.path("linked").asBoolean()).isTrue();
+        JsonNode prepEx = prepOk.path("execution");
+        assertThat(fieldOrderOf(prepEx))
+                .containsExactly("execution_id", "root_instance_id", "stage", "entry_type", "status");
+        assertThat(prepEx.path("status").asText()).isEqualTo("已就绪");
+        JsonNode generatedPlan = prepOk.path("plan");
+        assertThat(fieldOrderOf(generatedPlan))
+                .containsExactly("format", "entry_type", "static_types", "dynamic_slots", "type_plans");
+        assertThat(generatedPlan.path("format").asText()).isEqualTo("baton-plan/1");
+        String validPlanJson = objectMapper.writeValueAsString(generatedPlan);
+
+        // 2. link.prepare_execution 不通过态（含 state.corrupted_finalized）：断言顶层 ok 键序
+        JsonNode prepFail = tryCapability("link.prepare_execution", """
+                {
+                  "state": {
+                    "corrupted_finalized": [{
+                      "identifier": "def/a/corrupt_root",
+                      "version": 1,
+                      "name": "损坏入口",
+                      "sentence": "{u}",
+                      "fields": [
+                        { "identifier": "u", "name": "未定稿项", "quantity": "必填", "type": "def/a/unfin", "description": "未定稿" }
+                      ]
+                    }]
+                  },
+                  "stage": "extract",
+                  "entry_type": "def/a/corrupt_root@1"
+                }
+                """);
+        assertThat(prepFail.path("outcome").asText()).isEqualTo("OK");
+        JsonNode prepFailOk = prepFail.path("output").path("ok");
+        assertThat(fieldOrderOf(prepFailOk)).containsExactly("linked", "outcome", "problems");
+        assertThat(prepFailOk.path("linked").asBoolean()).isFalse();
+        assertThat(prepFailOk.path("outcome").asText()).isEqualTo("执行未开始");
+
+        // 3. link.get_plan 正常读取已保存快照：断言顶层 ok 固定键序 ["execution", "plan"]
+        JsonNode getPlanResp = tryCapability("link.get_plan", """
+                {
+                  "state": {
+                    "finalized": %s,
+                    "executions": [
+                      {
+                        "execution_id": "r01",
+                        "stage": "extract",
+                        "entry_type": "def/a/item@1",
+                        "status": "已就绪",
+                        "plan": %s
+                      }
+                    ]
+                  },
+                  "execution_id": "r01"
+                }
+                """.formatted(baseFinalized, validPlanJson));
+        assertThat(getPlanResp.path("outcome").asText()).isEqualTo("OK");
+        JsonNode getPlanOk = getPlanResp.path("output").path("ok");
+        assertThat(fieldOrderOf(getPlanOk)).containsExactly("execution", "plan");
+        assertThat(getPlanOk.path("execution").has("plan")).isFalse();
+        assertThat(getPlanOk.path("plan")).isEqualTo(generatedPlan);
+
+        // 4. 业务错误码（CAPABILITY_ERROR）：顶层非对象、stage 词法非法、entry_type 未定稿、已创建态执行无计划 PLAN_NOT_FOUND
+        for (Map.Entry<String[], String> errCase : List.of(
+                Map.entry(new String[]{"link.prepare_execution", "[\"r01\"]"}, "FORMAT_STRUCTURE_INVALID"),
+                Map.entry(new String[]{"link.prepare_execution", "{\"stage\": \"1bad\", \"entry_type\": \"def/a/item@1\"}"}, "IDENTIFIER_INVALID"),
+                Map.entry(new String[]{"link.prepare_execution", "{\"stage\": \"s1\", \"entry_type\": \"def/a/item\"}"}, "NOT_FINALIZED"),
+                Map.entry(new String[]{"link.get_plan", """
+                        {
+                          "state": {
+                            "finalized": %s,
+                            "executions": [
+                              { "execution_id": "r01", "stage": "s1", "entry_type": "def/a/item@1", "status": "已创建" }
+                            ]
+                          },
+                          "execution_id": "r01"
+                        }
+                        """.formatted(baseFinalized)}, "PLAN_NOT_FOUND")
+        )) {
+            JsonNode errResp = tryCapability(errCase.getKey()[0], errCase.getKey()[1]);
+            assertThat(errResp.path("outcome").asText()).isEqualTo("CAPABILITY_ERROR");
+            assertThat(errResp.path("errorCode").asText()).isEqualTo(errCase.getValue());
+            assertThat(errResp.path("inputError").isNull()).isTrue();
+        }
+
+        // 5. 非法前置 state（INVALID_INPUT）："已创建" 带 plan、"已就绪" 缺 plan、plan 键序错乱、link.get_plan 带 corrupted_finalized
+        String scrambledTopPlanJson = validPlanJson.replaceFirst(
+                "\\{\"format\":\"baton-plan/1\",\"entry_type\":\"def/a/item@1\"",
+                "{\"entry_type\":\"def/a/item@1\",\"format\":\"baton-plan/1\""
+        );
+        assertThat(scrambledTopPlanJson).isNotEqualTo(validPlanJson);
+
+        for (Map.Entry<String, String> badInput : List.of(
+                Map.entry("link.get_plan", """
+                        {
+                          "state": {
+                            "finalized": %s,
+                            "executions": [
+                              { "execution_id": "r01", "stage": "s1", "entry_type": "def/a/item@1", "status": "已创建", "plan": %s }
+                            ]
+                          },
+                          "execution_id": "r01"
+                        }
+                        """.formatted(baseFinalized, validPlanJson)),
+                Map.entry("link.get_plan", """
+                        {
+                          "state": {
+                            "finalized": %s,
+                            "executions": [
+                              { "execution_id": "r01", "stage": "s1", "entry_type": "def/a/item@1", "status": "已就绪" }
+                            ]
+                          },
+                          "execution_id": "r01"
+                        }
+                        """.formatted(baseFinalized)),
+                Map.entry("link.get_plan", """
+                        {
+                          "state": {
+                            "finalized": %s,
+                            "executions": [
+                              { "execution_id": "r01", "stage": "s1", "entry_type": "def/a/item@1", "status": "已就绪", "plan": %s }
+                            ]
+                          },
+                          "execution_id": "r01"
+                        }
+                        """.formatted(baseFinalized, scrambledTopPlanJson)),
+                Map.entry("link.get_plan", """
+                        {
+                          "state": {
+                            "corrupted_finalized": []
+                          },
+                          "execution_id": "r01"
+                        }
+                        """)
+        )) {
+            JsonNode badResp = tryCapability(badInput.getKey(), badInput.getValue());
+            assertThat(badResp.path("outcome").asText()).isEqualTo("INVALID_INPUT");
+            assertThat(badResp.path("output").isNull()).isTrue();
+        }
+    }
+
     private static List<String> fieldOrderOf(JsonNode obj) {
         List<String> names = new ArrayList<>();
         obj.fieldNames().forEachRemaining(names::add);

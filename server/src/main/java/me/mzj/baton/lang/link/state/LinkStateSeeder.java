@@ -23,10 +23,12 @@ import me.mzj.baton.lang.library.state.LibraryStateExporter;
 import me.mzj.baton.lang.library.state.LibraryStateSeeder;
 import me.mzj.baton.lang.library.state.StateRejectedException;
 import me.mzj.baton.lang.link.ExecutionOutcome;
+import me.mzj.baton.lang.link.ExecutionPlanValidator;
 import me.mzj.baton.lang.link.ExecutionRecord;
 import me.mzj.baton.lang.link.ExecutionStatus;
 import me.mzj.baton.lang.link.IdentUsage;
 import me.mzj.baton.lang.link.LinkRuntimeService;
+import me.mzj.baton.lang.link.PlanValidationException;
 import me.mzj.baton.lang.link.RunIdentAllocator;
 import me.mzj.baton.lang.model.ArgumentDef;
 import me.mzj.baton.lang.model.BuiltinTypes;
@@ -97,14 +99,19 @@ public final class LinkStateSeeder {
             "link.check",
             "link.prepare_execution"
     );
-    private static final Set<String> ALLOWED_EXECUTION_KEYS_3_1 = Set.of(
+    private static final Set<String> STEP_3_3_CAPABILITIES = Set.of(
+            "link.prepare_execution",
+            "link.get_plan"
+    );
+    private static final Set<String> ALLOWED_EXECUTION_KEYS = Set.of(
             "execution_id",
             "root_instance_id",
             "stage",
             "entry_type",
             "status",
             "outcome",
-            "superseded_by"
+            "superseded_by",
+            "plan"
     );
 
     private LinkStateSeeder() {
@@ -385,8 +392,13 @@ public final class LinkStateSeeder {
                     INSERT INTO run_execution (ident, stage_ident, entry_version_id, status, outcome, ended_at)
                     VALUES (?, ?, ?, ?, ?, ?)
                     """;
+            String insertPlanSql = """
+                    INSERT INTO run_plan (execution_id, format_version, plan_json)
+                    VALUES (?, ?, ?)
+                    """;
             try (PreparedStatement psIdent = conn.prepareStatement(insertIdentSql);
-                 PreparedStatement psExec = conn.prepareStatement(insertExecSql, Statement.RETURN_GENERATED_KEYS)) {
+                 PreparedStatement psExec = conn.prepareStatement(insertExecSql, Statement.RETURN_GENERATED_KEYS);
+                 PreparedStatement psPlan = conn.prepareStatement(insertPlanSql)) {
                 for (int idx = 0; idx < executionsNode.size(); idx++) {
                     JsonNode rx = executionsNode.get(idx);
                     if (!rx.isObject()) {
@@ -394,10 +406,7 @@ public final class LinkStateSeeder {
                     }
                     for (Iterator<String> it = rx.fieldNames(); it.hasNext(); ) {
                         String key = it.next();
-                        if ("plan".equals(key)) {
-                            throw reject("步骤 3.1/3.2 的 state.executions[" + idx + "] 不允许携带 plan");
-                        }
-                        if (!ALLOWED_EXECUTION_KEYS_3_1.contains(key)) {
+                        if (!ALLOWED_EXECUTION_KEYS.contains(key)) {
                             throw reject("state.executions[" + idx + "] 含未知键: " + key);
                         }
                     }
@@ -493,6 +502,32 @@ public final class LinkStateSeeder {
                         pendingSuperseded.add(new PendingSuperseded(idx, eid, supersededBy));
                     }
 
+                    ObjectNode canonPlan = null;
+                    if (status == ExecutionStatus.CREATED) {
+                        if (rx.has("plan")) {
+                            throw reject("state.executions[" + idx + "]: 状态为 '已创建' 时不能携带 plan");
+                        }
+                    } else if (capability != null
+                            && STEP_3_3_CAPABILITIES.contains(capability)
+                            && (status == ExecutionStatus.PLANNED || status == ExecutionStatus.RUNNING)) {
+                        if (!rx.has("plan")) {
+                            throw reject("state.executions[" + idx + "]: 能力 " + capability
+                                    + " 下状态为 '" + status.label() + "' 时必须提供 plan");
+                        }
+                    }
+                    if (rx.has("plan")) {
+                        try {
+                            canonPlan = ExecutionPlanValidator.validate(rx.get("plan"), true);
+                        } catch (PlanValidationException ex) {
+                            throw reject("state.executions[" + idx + "].plan 校验不通过: " + ex.getMessage());
+                        }
+                        String planEntryType = canonPlan.get("entry_type").textValue();
+                        if (!planEntryType.equals(entryRef.format())) {
+                            throw reject("state.executions[" + idx + "].plan.entry_type ("
+                                    + planEntryType + ") 与 entry_type (" + entryRef.format() + ") 不一致");
+                        }
+                    }
+
                     if (seenAlloc.add(eid)) {
                         nextSeq++;
                         psIdent.setLong(1, nextSeq);
@@ -523,11 +558,20 @@ public final class LinkStateSeeder {
                         psExec.setNull(6, Types.TIMESTAMP);
                     }
                     psExec.executeUpdate();
+                    long executionRowId;
                     try (ResultSet keys = psExec.getGeneratedKeys()) {
                         if (!keys.next()) {
                             throw new IllegalStateException("插入预置 run_execution 未返回主键: " + eid);
                         }
-                        execRowIdByIdent.put(eid, keys.getLong(1));
+                        executionRowId = keys.getLong(1);
+                        execRowIdByIdent.put(eid, executionRowId);
+                    }
+
+                    if (canonPlan != null) {
+                        psPlan.setLong(1, executionRowId);
+                        psPlan.setString(2, ExecutionPlanValidator.FORMAT_VERSION);
+                        psPlan.setString(3, CanonicalJsonPrinter.printJsonNode(canonPlan));
+                        psPlan.executeUpdate();
                     }
 
                     ExecutionRecord record = new ExecutionRecord(
@@ -539,7 +583,7 @@ public final class LinkStateSeeder {
                             outcome,
                             supersededBy
                     );
-                    expectedExecutions.add(LinkStateExporter.toExecutionJson(record));
+                    expectedExecutions.add(LinkStateExporter.toExecutionJsonWithPlan(record, canonPlan));
                 }
             }
 

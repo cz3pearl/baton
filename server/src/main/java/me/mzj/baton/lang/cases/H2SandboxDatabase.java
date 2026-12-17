@@ -39,7 +39,7 @@ public final class H2SandboxDatabase implements DbCapabilities.SandboxSession {
         Connection controlConn = DriverManager.getConnection(url, "sa", "");
         boolean ok = false;
         try {
-            TypeLibrarySchemaRunner.executeV5AndV7Schema(controlConn);
+            TypeLibrarySchemaRunner.executeV5V7AndV8Schema(controlConn);
             H2SandboxDatabase sandbox = new H2SandboxDatabase(url, controlConn);
             if (seedBuiltins) {
                 new JdbcTypeCatalog(sandbox.dataSource()).storeBuiltinPackage(BuiltinTypes.packageDef());

@@ -21,6 +21,9 @@ public final class TypeLibraryTestCleaner {
     public static void clearRunTablesIfPresent(Connection conn) throws SQLException {
         Set<String> tables = queryExistingTableNamesLower(conn);
         try (Statement stmt = conn.createStatement()) {
+            if (tables.contains("run_plan")) {
+                stmt.executeUpdate("DELETE FROM run_plan");
+            }
             if (tables.contains("run_execution")) {
                 stmt.executeUpdate("UPDATE run_execution SET upstream_execution_id = NULL, superseded_by_id = NULL "
                         + "WHERE upstream_execution_id IS NOT NULL OR superseded_by_id IS NOT NULL");

@@ -178,6 +178,51 @@ final class CrossTypeRuleChecker {
             }
         }
 
+        Map<ResolvedType.TypeKey, Set<String>> byRef = computeByRefParams(ctx, entries);
+
+        for (TargetEntry target : targets) {
+            MemberIndex idx = MemberIndex.buildReadOnly(target.definition());
+            for (MemberIndex.IndexedField ifld : idx.firstFields()) {
+                FieldDef f = ifld.field();
+                if (f.type() == null || f.type() instanceof DynamicFieldTypeRef) {
+                    continue;
+                }
+                ResolvedType resolvedCallee = ctx.resolveTypeRef(f.type(), !ctx.isFinalizedMode());
+                if (!(resolvedCallee instanceof ResolvedType.StaticComposite sc)) {
+                    continue;
+                }
+                Set<String> calleeByRef = byRef.get(sc.key());
+                if (calleeByRef == null || calleeByRef.isEmpty()) {
+                    continue;
+                }
+                Map<String, Integer> argCounts = countArgOccurrences(f.arguments());
+                List<ArgumentDef> args = f.arguments();
+                for (int ai = 0; ai < args.size(); ai++) {
+                    ArgumentDef arg = args.get(ai);
+                    String pid = arg.param().value();
+                    if (argCounts.getOrDefault(pid, 0) > 1 || !calleeByRef.contains(pid)) {
+                        continue;
+                    }
+                    if (isSetLiteralArgValue(arg.value())) {
+                        ctx.report(
+                                "S10",
+                                target.targetType(),
+                                new DefMember.Argument(f.identifier().value(), pid),
+                                CheckContext.joinPath(
+                                        target.typePathPrefix(),
+                                        "fields." + ifld.rawIndex() + ".arguments." + ai
+                                )
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    static Map<ResolvedType.TypeKey, Set<String>> computeByRefParams(
+            CheckContext ctx,
+            Map<ResolvedType.TypeKey, CompositeTypeDef> entries
+    ) {
         Map<ResolvedType.TypeKey, Set<String>> byRef = new LinkedHashMap<>();
         for (ResolvedType.TypeKey key : entries.keySet()) {
             byRef.put(key, new HashSet<>());
@@ -233,44 +278,7 @@ final class CrossTypeRuleChecker {
                 }
             }
         }
-
-        for (TargetEntry target : targets) {
-            MemberIndex idx = MemberIndex.buildReadOnly(target.definition());
-            for (MemberIndex.IndexedField ifld : idx.firstFields()) {
-                FieldDef f = ifld.field();
-                if (f.type() == null || f.type() instanceof DynamicFieldTypeRef) {
-                    continue;
-                }
-                ResolvedType resolvedCallee = ctx.resolveTypeRef(f.type(), !ctx.isFinalizedMode());
-                if (!(resolvedCallee instanceof ResolvedType.StaticComposite sc)) {
-                    continue;
-                }
-                Set<String> calleeByRef = byRef.get(sc.key());
-                if (calleeByRef == null || calleeByRef.isEmpty()) {
-                    continue;
-                }
-                Map<String, Integer> argCounts = countArgOccurrences(f.arguments());
-                List<ArgumentDef> args = f.arguments();
-                for (int ai = 0; ai < args.size(); ai++) {
-                    ArgumentDef arg = args.get(ai);
-                    String pid = arg.param().value();
-                    if (argCounts.getOrDefault(pid, 0) > 1 || !calleeByRef.contains(pid)) {
-                        continue;
-                    }
-                    if (isSetLiteralArgValue(arg.value())) {
-                        ctx.report(
-                                "S10",
-                                target.targetType(),
-                                new DefMember.Argument(f.identifier().value(), pid),
-                                CheckContext.joinPath(
-                                        target.typePathPrefix(),
-                                        "fields." + ifld.rawIndex() + ".arguments." + ai
-                                )
-                        );
-                    }
-                }
-            }
-        }
+        return byRef;
     }
 
     private static Map<String, Integer> countArgOccurrences(List<ArgumentDef> args) {

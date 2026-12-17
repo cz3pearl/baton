@@ -3,15 +3,22 @@ package me.mzj.baton.lang.check;
 import me.mzj.baton.lang.lex.DefTargetType;
 import me.mzj.baton.lang.lex.DynamicFieldTypeRef;
 import me.mzj.baton.lang.lex.StaticTypeRef;
+import me.mzj.baton.lang.model.ArgumentDef;
+import me.mzj.baton.lang.model.CatalogEntry;
 import me.mzj.baton.lang.model.CompositeTypeDef;
 import me.mzj.baton.lang.model.FieldDef;
 import me.mzj.baton.lang.model.PackageKind;
+import me.mzj.baton.lang.model.Quantity;
 import me.mzj.baton.lang.model.TypeCatalog;
 import me.mzj.baton.lang.model.TypePackage;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Baton 语言静态检查器入口（仅依赖 {@code lang.lex}、{@code lang.syntax}、{@code lang.model}）。
@@ -38,6 +45,37 @@ public final class StaticChecker {
         public DynamicFieldResolution {
             pathSegments = pathSegments == null ? List.of() : List.copyOf(pathSegments);
             Objects.requireNonNull(kind, "kind");
+        }
+    }
+
+    public record FinalizedDynamicFieldSource(
+            DynamicSourceKind kind,
+            String definedOwnerType,
+            String definedField,
+            String definedAt,
+            List<String> sourcePath,
+            boolean viaReference
+    ) {
+        public FinalizedDynamicFieldSource {
+            Objects.requireNonNull(kind, "kind");
+            Objects.requireNonNull(definedOwnerType, "definedOwnerType");
+            Objects.requireNonNull(definedField, "definedField");
+            Objects.requireNonNull(definedAt, "definedAt");
+            sourcePath = List.copyOf(Objects.requireNonNull(sourcePath, "sourcePath"));
+        }
+    }
+
+    public record ResolvedArgumentValue(
+            String param,
+            String value,
+            String valueType,
+            Quantity valueQuantity
+    ) {
+        public ResolvedArgumentValue {
+            Objects.requireNonNull(param, "param");
+            Objects.requireNonNull(value, "value");
+            Objects.requireNonNull(valueType, "valueType");
+            Objects.requireNonNull(valueQuantity, "valueQuantity");
         }
     }
 
@@ -176,6 +214,146 @@ public final class StaticChecker {
         );
         CrossTypeRuleChecker.checkByRefArguments(ctx, targets);
         return ctx.buildSortedResult();
+    }
+
+    /**
+     * 阶段 3.3 执行计划只读入口：在已定稿依赖树全部静态类型上按 S10 自下而上不动点求值按引用传递参数集合，
+     * 返回 {@code "<fullName>@<version>" -> Set<按引用参数标识符>}。
+     */
+    public static Map<String, Set<String>> computeFinalizedTreeByRefParams(
+            List<CatalogEntry.FinalizedEntry> resolvedEntries,
+            TypeCatalog catalog
+    ) {
+        Objects.requireNonNull(resolvedEntries, "resolvedEntries");
+        Objects.requireNonNull(catalog, "catalog");
+        CheckContext ctx = new CheckContext(catalog, null, List.of(), true);
+        Map<ResolvedType.TypeKey, CompositeTypeDef> entries = new LinkedHashMap<>(resolvedEntries.size());
+        for (CatalogEntry.FinalizedEntry fin : resolvedEntries) {
+            Objects.requireNonNull(fin, "finalizedEntry");
+            entries.put(
+                    new ResolvedType.TypeKey("final", fin.fullName(), fin.version()),
+                    fin.definition()
+            );
+        }
+        Map<ResolvedType.TypeKey, Set<String>> byRef = CrossTypeRuleChecker.computeByRefParams(ctx, entries);
+        Map<String, Set<String>> out = new LinkedHashMap<>(byRef.size());
+        for (Map.Entry<ResolvedType.TypeKey, Set<String>> item : byRef.entrySet()) {
+            ResolvedType.TypeKey key = item.getKey();
+            out.put(key.fullName() + "@" + key.version(), Set.copyOf(item.getValue()));
+        }
+        return Collections.unmodifiableMap(out);
+    }
+
+    /**
+     * 阶段 3.3 执行计划只读入口：沿 S16 路径解析已定稿类型中动态字段 {@code {seg_1...seg_m}} 指向的定义字段槽位及是否经过引用字段。
+     */
+    public static FinalizedDynamicFieldSource resolveFinalizedDynamicField(
+            CatalogEntry.FinalizedEntry ownerEntry,
+            int fieldRawIndex,
+            List<String> pathSegments,
+            TypeCatalog catalog
+    ) {
+        Objects.requireNonNull(ownerEntry, "ownerEntry");
+        Objects.requireNonNull(pathSegments, "pathSegments");
+        Objects.requireNonNull(catalog, "catalog");
+
+        CheckContext ctx = new CheckContext(catalog, null, List.of(), true);
+        PathTypeResolver.DynamicSourceResolution detail = PathTypeResolver.resolveDynamicSourceDetail(
+                ctx,
+                ownerEntry.definition(),
+                ownerEntry.version(),
+                fieldRawIndex,
+                pathSegments
+        );
+        DynamicSourceKind kind = switch (detail.outcome()) {
+            case VALUE_DEF -> DynamicSourceKind.VALUE_DEF;
+            case COMPOSITE_DEF -> DynamicSourceKind.COMPOSITE_DEF;
+            case INVALID -> DynamicSourceKind.INVALID;
+            case INDETERMINATE -> DynamicSourceKind.INDETERMINATE;
+        };
+        if ((kind != DynamicSourceKind.VALUE_DEF && kind != DynamicSourceKind.COMPOSITE_DEF)
+                || detail.sourceOwner() == null
+                || detail.sourceOwnerVersion() == null
+                || detail.sourceField() == null) {
+            throw new IllegalStateException(
+                    "已定稿类型动态字段 S16 来源路径解析失败: "
+                            + ownerEntry.fullName() + "@" + ownerEntry.version()
+                            + " -> " + pathSegments + " (" + kind + ")"
+            );
+        }
+        String definedOwnerType = detail.sourceOwner() + "@" + detail.sourceOwnerVersion();
+        String definedAt = definedOwnerType + "#" + detail.sourceField();
+        return new FinalizedDynamicFieldSource(
+                kind,
+                definedOwnerType,
+                detail.sourceField(),
+                definedAt,
+                pathSegments,
+                detail.viaReference()
+        );
+    }
+
+    /**
+     * 阶段 3.3 执行计划只读入口：静态预解析已定稿类型动态字段使用处传参的值类型与有效数量（供运行时 D2 核对）。
+     */
+    public static ResolvedArgumentValue resolveFinalizedArgumentValue(
+            CatalogEntry.FinalizedEntry ownerEntry,
+            int fieldRawIndex,
+            ArgumentDef argument,
+            TypeCatalog catalog
+    ) {
+        Objects.requireNonNull(ownerEntry, "ownerEntry");
+        Objects.requireNonNull(argument, "argument");
+        Objects.requireNonNull(catalog, "catalog");
+
+        CheckContext ctx = new CheckContext(catalog, null, List.of(), true);
+        MemberIndex ownerIndex = MemberIndex.buildReadOnly(ownerEntry.definition());
+        PathTypeResolver.ArgSource argSource = PathTypeResolver.resolveArgSource(
+                ctx,
+                ownerEntry.definition(),
+                ownerIndex,
+                fieldRawIndex,
+                argument.value()
+        );
+        if (!(argSource instanceof PathTypeResolver.ArgSource.Valid valid)) {
+            throw new IllegalStateException(
+                    "已定稿类型传参值静态解析失败: "
+                            + ownerEntry.fullName() + "@" + ownerEntry.version()
+                            + " arg $" + argument.param().value() + " = " + argument.value()
+            );
+        }
+        String valueType = formatResolvedArgumentType(valid.valueType(), ownerEntry, argument);
+        return new ResolvedArgumentValue(
+                argument.param().value(),
+                argument.value(),
+                valueType,
+                valid.quantity()
+        );
+    }
+
+    private static String formatResolvedArgumentType(
+            ResolvedType resolvedType,
+            CatalogEntry.FinalizedEntry ownerEntry,
+            ArgumentDef argument
+    ) {
+        if (resolvedType instanceof ResolvedType.BuiltinValue bv
+                && CheckContext.BUILTIN_VALUE_TYPES.contains(bv.ref().name())) {
+            return bv.ref().name();
+        }
+        if (resolvedType instanceof ResolvedType.StaticComposite sc) {
+            ResolvedType.TypeKey key = sc.key();
+            if ("builtin".equals(key.kind()) && CheckContext.COMPONENT_TYPES.contains(key.fullName())) {
+                return key.fullName();
+            }
+            if ("final".equals(key.kind()) && key.version() != null) {
+                return key.fullName() + "@" + key.version();
+            }
+        }
+        throw new IllegalStateException(
+                "意外的已定稿传参值类型解析结果: " + resolvedType
+                        + " (" + ownerEntry.fullName() + "@" + ownerEntry.version()
+                        + " $" + argument.param().value() + ")"
+        );
     }
 
     private static void checkSingleType(

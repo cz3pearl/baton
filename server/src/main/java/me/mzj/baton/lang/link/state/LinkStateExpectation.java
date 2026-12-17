@@ -10,8 +10,10 @@ import me.mzj.baton.lang.lex.LexException;
 import me.mzj.baton.lang.lex.StaticTypeRef;
 import me.mzj.baton.lang.lex.TypeRef;
 import me.mzj.baton.lang.link.ExecutionOutcome;
+import me.mzj.baton.lang.link.ExecutionPlanValidator;
 import me.mzj.baton.lang.link.ExecutionStatus;
 import me.mzj.baton.lang.link.LinkProblem;
+import me.mzj.baton.lang.link.PlanValidationException;
 import me.mzj.baton.lang.model.CanonicalJsonPrinter;
 
 import java.util.ArrayList;
@@ -23,12 +25,13 @@ import java.util.Set;
 import java.util.TreeSet;
 
 /**
- * 链接与执行记录操作的后状态及输出固定键序核对器（{@code docs/tests/README.md} 三、7（四）（五））：
+ * 链接、执行记录与执行计划操作的后状态及输出固定键序核对器（{@code docs/tests/README.md} 三、7（四）–（六））：
  * <ul>
  *   <li>核对 {@code after.library} 与 {@code before.library} 严格一致；</li>
- *   <li>只读能力（{@code link.get_execution}、{@code link.check}）与一切返回 {@code {"error": ...}} 的调用核对 {@code after == before}，
- *       并对 {@code link.check} 成功返回的 {@code ok} 载荷严格核对全部 5 组固定 JSON 键序与数组排序去重不变量；</li>
- *   <li>成功写操作核对返回结果自身不变量（G3 不复用历史标识、{@code root_instance_id == execution_id}、V9 原位作废保留），
+ *   <li>只读能力（{@code link.get_execution}、{@code link.check}、{@code link.get_plan}）、一切返回 {@code {"error": ...}} 的调用、
+ *       以及 {@code link.prepare_execution} 返回 {@code linked: false} 的调用核对 {@code after == before}，
+ *       并严格核对 {@code ok} 各层固定 JSON 键序与 {@code baton-plan/1} 全层结构；</li>
+ *   <li>成功写操作核对返回结果自身不变量（G3 不复用历史标识、{@code root_instance_id == execution_id}、V9 原位作废保留执行与计划快照），
  *       并由 {@code before} 与 {@code ok} 机械构造唯一期望后状态，同时做严格值比较与规范键序比较。</li>
  * </ul>
  */
@@ -44,6 +47,12 @@ public final class LinkStateExpectation {
             List.of("rule", "kind", "at", "target", "hand_to", "outcome");
     private static final List<String> LINK_PROBLEM_L2_KEYS =
             List.of("rule", "kind", "at", "conflict_type", "versions", "hand_to", "outcome");
+    private static final List<String> PREPARE_OK_PASS_KEYS = List.of("linked", "execution", "plan");
+    private static final List<String> GET_PLAN_OK_KEYS = List.of("execution", "plan");
+    private static final List<String> SINGLE_EXECUTION_OK_KEYS = List.of("execution");
+    private static final List<String> EXECUTION_SUMMARY_KEYS = List.of(
+            "execution_id", "root_instance_id", "stage", "entry_type", "status", "outcome", "superseded_by"
+    );
 
     public record Mismatch(String summary, JsonNode expectedState, JsonNode actualState) {
     }
@@ -64,13 +73,23 @@ public final class LinkStateExpectation {
         if (!equalsValueAndKeyOrder(before.get("library"), after.get("library"))) {
             return compare("链接阶段能力修改了类型库状态", before, after);
         }
-        if ("link.get_execution".equals(capability) || response == null || response.has("error")) {
+        if (response == null || response.has("error")) {
             return compare("只读或报错后运行状态发生了变化", before, after);
         }
 
         JsonNode ok = response.get("ok");
         if (ok == null || !ok.isObject()) {
             return Optional.of(new Mismatch("成功响应缺少 ok 对象", before, after));
+        }
+        if ("link.get_execution".equals(capability)) {
+            if (!SINGLE_EXECUTION_OK_KEYS.equals(actualFieldNames(ok))) {
+                return Optional.of(new Mismatch("link.get_execution 返回顶层 ok 键序不合规范", before, after));
+            }
+            Optional<String> exErr = verifyExecutionSummaryKeyOrder(ok.get("execution"));
+            if (exErr.isPresent()) {
+                return Optional.of(new Mismatch("link.get_execution 返回 execution 不合规范：" + exErr.get(), before, after));
+            }
+            return compare("只读或报错后运行状态发生了变化", before, after);
         }
         if ("link.check".equals(capability)) {
             Optional<String> okOrderErr = verifyLinkCheckOkPayloadKeyOrder(ok);
@@ -82,6 +101,87 @@ public final class LinkStateExpectation {
                 ));
             }
             return compare("只读或报错后运行状态发生了变化", before, after);
+        }
+        if ("link.get_plan".equals(capability)) {
+            List<String> topKeys = actualFieldNames(ok);
+            if (!GET_PLAN_OK_KEYS.equals(topKeys)) {
+                return Optional.of(new Mismatch(
+                        "link.get_plan 返回顶层 ok 固定键序须为 " + GET_PLAN_OK_KEYS + "，实际为 " + topKeys,
+                        before,
+                        after
+                ));
+            }
+            JsonNode ex = ok.get("execution");
+            Optional<String> exErr = verifyExecutionSummaryKeyOrder(ex);
+            if (exErr.isPresent()) {
+                return Optional.of(new Mismatch(
+                        "link.get_plan 返回 ok.execution 不合规范：" + exErr.get(),
+                        before,
+                        after
+                ));
+            }
+            JsonNode okPlan = ok.get("plan");
+            try {
+                ExecutionPlanValidator.validate(okPlan, true);
+            } catch (PlanValidationException pve) {
+                return Optional.of(new Mismatch(
+                        "link.get_plan 返回 ok.plan 校验或规范键序不通过：" + pve.getMessage(),
+                        before,
+                        after
+                ));
+            }
+            String eid = textOrNull(ex, "execution_id");
+            JsonNode beforeExecs = before.get("executions");
+            JsonNode matchedBeforeExec = null;
+            if (beforeExecs != null && beforeExecs.isArray()) {
+                for (JsonNode item : beforeExecs) {
+                    if (eid != null && eid.equals(textOrNull(item, "execution_id"))) {
+                        matchedBeforeExec = item;
+                        break;
+                    }
+                }
+            }
+            if (matchedBeforeExec == null || !matchedBeforeExec.has("plan")) {
+                return Optional.of(new Mismatch(
+                        "link.get_plan 目标执行在 before.executions 中不存在或无已保存计划",
+                        before,
+                        after
+                ));
+            }
+            ObjectNode expectedExecSummary = ((ObjectNode) matchedBeforeExec).deepCopy();
+            expectedExecSummary.remove("plan");
+            if (!equalsValueAndKeyOrder(expectedExecSummary, ex)) {
+                return Optional.of(new Mismatch(
+                        "link.get_plan 返回的 ok.execution 与原执行记录摘要不一致",
+                        before,
+                        after
+                ));
+            }
+            if (!equalsValueAndKeyOrder(matchedBeforeExec.get("plan"), okPlan)) {
+                return Optional.of(new Mismatch(
+                        "link.get_plan 返回的 ok.plan 与已保存计划快照值或规范键序不一致",
+                        before,
+                        after
+                ));
+            }
+            return compare("只读或报错后运行状态发生了变化", before, after);
+        }
+        if ("link.prepare_execution".equals(capability)) {
+            JsonNode linkedNode = ok.get("linked");
+            if (linkedNode == null || !linkedNode.isBoolean()) {
+                return Optional.of(new Mismatch("link.prepare_execution 返回 ok.linked 必须是布尔值", before, after));
+            }
+            if (!linkedNode.booleanValue()) {
+                Optional<String> okOrderErr = verifyLinkCheckOkPayloadKeyOrder(ok);
+                if (okOrderErr.isPresent()) {
+                    return Optional.of(new Mismatch(
+                            "link.prepare_execution 不通过态 ok 结构或固定键序不合规范：" + okOrderErr.get(),
+                            before,
+                            after
+                    ));
+                }
+                return compare("链接未通过（执行未开始）时运行状态发生了变化", before, after);
+            }
         }
 
         ObjectNode expected = ((ObjectNode) before).deepCopy();
@@ -122,16 +222,20 @@ public final class LinkStateExpectation {
                 }
             }
             case "link.create_execution" -> {
+                if (!SINGLE_EXECUTION_OK_KEYS.equals(actualFieldNames(ok))) {
+                    return Optional.of(new Mismatch("create_execution 返回顶层 ok 键序不合规范", expected, after));
+                }
                 JsonNode ex = ok.get("execution");
-                if (ex == null || !ex.isObject()) {
-                    return Optional.of(new Mismatch("create_execution 返回缺少 execution 对象", expected, after));
+                Optional<String> exErr = verifyExecutionSummaryKeyOrder(ex);
+                if (exErr.isPresent()) {
+                    return Optional.of(new Mismatch("create_execution 返回 execution 不合规范：" + exErr.get(), expected, after));
                 }
                 String eid = textOrNull(ex, "execution_id");
                 String rootId = textOrNull(ex, "root_instance_id");
                 String stage = textOrNull(ex, "stage");
                 String entryType = textOrNull(ex, "entry_type");
                 String status = textOrNull(ex, "status");
-                if (eid == null || rootId == null || !eid.equals(rootId)) {
+                if (eid == null || !eid.equals(rootId)) {
                     return Optional.of(new Mismatch(
                             "create_execution 返回的 root_instance_id 与 execution_id 不一致",
                             expected,
@@ -167,9 +271,13 @@ public final class LinkStateExpectation {
                 expectedExecs.add(canonEx);
             }
             case "link.void_execution" -> {
+                if (!SINGLE_EXECUTION_OK_KEYS.equals(actualFieldNames(ok))) {
+                    return Optional.of(new Mismatch("void_execution 返回顶层 ok 键序不合规范", expected, after));
+                }
                 JsonNode ex = ok.get("execution");
-                if (ex == null || !ex.isObject()) {
-                    return Optional.of(new Mismatch("void_execution 返回缺少 execution 对象", expected, after));
+                Optional<String> exErr = verifyExecutionSummaryKeyOrder(ex);
+                if (exErr.isPresent()) {
+                    return Optional.of(new Mismatch("void_execution 返回 execution 不合规范：" + exErr.get(), expected, after));
                 }
                 String eid = textOrNull(ex, "execution_id");
                 String rootId = textOrNull(ex, "root_instance_id");
@@ -233,12 +341,122 @@ public final class LinkStateExpectation {
                 }
                 expectedExecs.set(targetIdx, merged);
             }
+            case "link.prepare_execution" -> {
+                List<String> topKeys = actualFieldNames(ok);
+                if (!PREPARE_OK_PASS_KEYS.equals(topKeys)) {
+                    return Optional.of(new Mismatch(
+                            "prepare_execution 通过态顶层 ok 固定键序须为 " + PREPARE_OK_PASS_KEYS + "，实际为 " + topKeys,
+                            expected,
+                            after
+                    ));
+                }
+                JsonNode ex = ok.get("execution");
+                Optional<String> exErr = verifyExecutionSummaryKeyOrder(ex);
+                if (exErr.isPresent()) {
+                    return Optional.of(new Mismatch(
+                            "prepare_execution 返回 ok.execution 不合规范：" + exErr.get(),
+                            expected,
+                            after
+                    ));
+                }
+                String eid = textOrNull(ex, "execution_id");
+                String rootId = textOrNull(ex, "root_instance_id");
+                String stage = textOrNull(ex, "stage");
+                String entryType = textOrNull(ex, "entry_type");
+                String status = textOrNull(ex, "status");
+                if (eid == null || !eid.equals(rootId)) {
+                    return Optional.of(new Mismatch(
+                            "prepare_execution 返回的 root_instance_id 与 execution_id 不一致",
+                            expected,
+                            after
+                    ));
+                }
+                if (beforeAllocSet.contains(eid)) {
+                    return Optional.of(new Mismatch(
+                            "prepare_execution 复用了已分配标识（违反 G3）: " + eid,
+                            expected,
+                            after
+                    ));
+                }
+                if (stage == null
+                        || entryType == null
+                        || !ExecutionStatus.PLANNED.label().equals(status)
+                        || ex.has("outcome")
+                        || ex.has("superseded_by")
+                        || ex.has("plan")) {
+                    return Optional.of(new Mismatch(
+                            "prepare_execution 返回的 execution 状态或键不合规范",
+                            expected,
+                            after
+                    ));
+                }
+                JsonNode okPlan = ok.get("plan");
+                try {
+                    ExecutionPlanValidator.validate(okPlan, true);
+                } catch (PlanValidationException pve) {
+                    return Optional.of(new Mismatch(
+                            "prepare_execution 返回的 ok.plan 校验或规范键序不通过：" + pve.getMessage(),
+                            expected,
+                            after
+                    ));
+                }
+                if (!entryType.equals(textOrNull(okPlan, "entry_type"))) {
+                    return Optional.of(new Mismatch(
+                            "prepare_execution 返回的 ok.plan.entry_type 与 ok.execution.entry_type 不一致",
+                            expected,
+                            after
+                    ));
+                }
+
+                ObjectNode canonExWithPlan = NF.objectNode();
+                canonExWithPlan.put("execution_id", eid);
+                canonExWithPlan.put("root_instance_id", eid);
+                canonExWithPlan.put("stage", stage);
+                canonExWithPlan.put("entry_type", entryType);
+                canonExWithPlan.put("status", ExecutionStatus.PLANNED.label());
+                canonExWithPlan.set("plan", okPlan.deepCopy());
+                expectedAlloc.add(eid);
+                expectedExecs.add(canonExWithPlan);
+            }
             default -> {
                 return Optional.of(new Mismatch("后状态核对尚未支持: " + capability, expected, after));
             }
         }
 
         return compare("执行后从数据库读出的完整状态与机械构造的期望后状态不一致", expected, after);
+    }
+
+    private static Optional<String> verifyExecutionSummaryKeyOrder(JsonNode ex) {
+        if (ex == null || !ex.isObject()) {
+            return Optional.of("execution 必须是对象");
+        }
+        if (ex.has("plan")) {
+            return Optional.of("ok.execution 不得包含 'plan' 键");
+        }
+        for (String req : List.of("execution_id", "root_instance_id", "stage", "entry_type", "status")) {
+            if (textOrNull(ex, req) == null) {
+                return Optional.of("execution 缺少必填字符串键: " + req);
+            }
+        }
+        if (!ex.get("execution_id").textValue().equals(ex.get("root_instance_id").textValue())) {
+            return Optional.of("root_instance_id 必须等于 execution_id");
+        }
+        List<String> actualKeys = actualFieldNames(ex);
+        for (String k : actualKeys) {
+            if (!EXECUTION_SUMMARY_KEYS.contains(k)) {
+                return Optional.of("execution 含未知键: " + k);
+            }
+        }
+        List<String> expectedOrder = new ArrayList<>(EXECUTION_SUMMARY_KEYS.size());
+        for (String k : EXECUTION_SUMMARY_KEYS) {
+            if (ex.has(k)) {
+                expectedOrder.add(k);
+            }
+        }
+        if (!actualKeys.equals(expectedOrder)) {
+            return Optional.of("execution 键顺序不合规范，实际 " + actualKeys + "，期望 " + expectedOrder);
+        }
+        return Optional.empty();
     }
 
     private static Optional<String> verifyLinkCheckOkPayloadKeyOrder(JsonNode ok) {

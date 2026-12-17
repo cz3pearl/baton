@@ -12,15 +12,18 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 读取并执行类路径中的 {@code /db/migration/V5__type_library_schema.sql} 与
- * {@code /db/migration/V7__run_ident_and_execution_schema.sql} 建表脚本（供 H2 内存沙盒与测试建表共用）。
+ * 读取并执行类路径中的 {@code /db/migration/V5__type_library_schema.sql}、
+ * {@code /db/migration/V7__run_ident_and_execution_schema.sql} 与
+ * {@code /db/migration/V8__run_plan_schema.sql} 建表脚本（供 H2 内存沙盒与测试建表共用）。
  */
 public final class TypeLibrarySchemaRunner {
 
     private static final String V5_RESOURCE = "/db/migration/V5__type_library_schema.sql";
     private static final String V7_RESOURCE = "/db/migration/V7__run_ident_and_execution_schema.sql";
+    private static final String V8_RESOURCE = "/db/migration/V8__run_plan_schema.sql";
     private static final List<String> V5_STATEMENTS = loadStatements(V5_RESOURCE);
     private static final List<String> V7_STATEMENTS = loadStatements(V7_RESOURCE);
+    private static final List<String> V8_STATEMENTS = loadStatements(V8_RESOURCE);
 
     private TypeLibrarySchemaRunner() {
     }
@@ -33,9 +36,19 @@ public final class TypeLibrarySchemaRunner {
         executeStatements(conn, V7_STATEMENTS);
     }
 
+    public static void executeV8Schema(Connection conn) throws SQLException {
+        executeStatements(conn, V8_STATEMENTS);
+    }
+
     public static void executeV5AndV7Schema(Connection conn) throws SQLException {
         executeV5Schema(conn);
         executeV7Schema(conn);
+    }
+
+    public static void executeV5V7AndV8Schema(Connection conn) throws SQLException {
+        executeV5Schema(conn);
+        executeV7Schema(conn);
+        executeV8Schema(conn);
     }
 
     private static void executeStatements(Connection conn, List<String> statements) throws SQLException {

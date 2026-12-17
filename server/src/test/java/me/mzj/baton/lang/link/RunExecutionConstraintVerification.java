@@ -211,6 +211,63 @@ public final class RunExecutionConstraintVerification {
                         .as(engineLabel + ": 非法状态组合必须被 chk_run_execution_status 拦截 -> " + badSql)
                         .isEqualTo(Optional.of("chk_run_execution_status"));
             }
+
+            // ==================== 3.5 run_plan 唯一键、无级联外键（物理 V9 保护）、CHECK 与非空约束反例 ====================
+            long planRowId = insertReturningId(conn, """
+                    INSERT INTO run_plan (execution_id, format_version, plan_json)
+                    VALUES (%d, 'baton-plan/1', '{"format":"baton-plan/1"}')
+                    """.formatted(exec2RowId));
+            assertThat(planRowId).isPositive();
+
+            // ① uk_run_plan_execution：同一 execution_id 插入第二份计划快照被拒
+            SQLException dupPlanExecEx = expectSqlException(() -> insertReturningId(conn, """
+                    INSERT INTO run_plan (execution_id, format_version, plan_json)
+                    VALUES (%d, 'baton-plan/1', '{"format":"baton-plan/1","dup":true}')
+                    """.formatted(exec2RowId)));
+            assertThat(DbConstraintClassifier.extractConstraintName(dupPlanExecEx))
+                    .as(engineLabel + ": 同一执行重复写入 run_plan 应精确命中 uk_run_plan_execution")
+                    .isEqualTo(Optional.of("uk_run_plan_execution"));
+
+            // ② fk_run_plan_execution：引用不存在的 run_execution.id 被外键拦截
+            SQLException missingPlanExecFkEx = expectSqlException(() -> insertReturningId(conn, """
+                    INSERT INTO run_plan (execution_id, format_version, plan_json)
+                    VALUES (999999999, 'baton-plan/1', '{"format":"baton-plan/1"}')
+                    """));
+            assertThat(DbConstraintClassifier.extractConstraintName(missingPlanExecFkEx)).isEmpty();
+            assertThat(missingPlanExecFkEx.getMessage().toLowerCase(Locale.ROOT))
+                    .contains("fk_run_plan_execution");
+
+            // ③ V9 物理保护：尝试物理删除已存在关联 run_plan 快照的 run_execution 行被 fk_run_plan_execution 硬拦截，两表数据均完好保留
+            SQLException deletePlannedExecFkEx = expectSqlException(() -> executeUpdate(conn,
+                    "DELETE FROM run_execution WHERE id = " + exec2RowId));
+            assertThat(DbConstraintClassifier.extractConstraintName(deletePlannedExecFkEx)).isEmpty();
+            assertThat(deletePlannedExecFkEx.getMessage().toLowerCase(Locale.ROOT))
+                    .contains("fk_run_plan_execution");
+            assertThat(queryCount(conn, "SELECT COUNT(*) FROM run_execution WHERE id = " + exec2RowId))
+                    .as(engineLabel + ": 已关联执行计划的 run_execution 物理删除被拒后必须完好保留（V9）")
+                    .isEqualTo(1L);
+            assertThat(queryCount(conn, "SELECT COUNT(*) FROM run_plan WHERE execution_id = " + exec2RowId))
+                    .as(engineLabel + ": 已保存的 run_plan 快照行必须完好保留（V9）")
+                    .isEqualTo(1L);
+
+            // ④ chk_run_plan_format：format_version 非 'baton-plan/1'（如 'baton-plan/2' 或 ''）被拒
+            for (String badFmt : new String[]{"baton-plan/2", ""}) {
+                SQLException badFmtEx = expectSqlException(() -> insertReturningId(conn, """
+                        INSERT INTO run_plan (execution_id, format_version, plan_json)
+                        VALUES (%d, '%s', '{"format":"baton-plan/1"}')
+                        """.formatted(exec1RowId, badFmt)));
+                assertThat(DbConstraintClassifier.extractConstraintName(badFmtEx))
+                        .as(engineLabel + ": 非法 format_version='" + badFmt + "' 应精确命中 chk_run_plan_format")
+                        .isEqualTo(Optional.of("chk_run_plan_format"));
+            }
+
+            // ⑤ 非空列约束：execution_id、format_version、plan_json 任一写入 NULL 均被拒
+            expectSqlException(() -> insertReturningId(conn,
+                    "INSERT INTO run_plan (execution_id, format_version, plan_json) VALUES (NULL, 'baton-plan/1', '{}')"));
+            expectSqlException(() -> insertReturningId(conn,
+                    "INSERT INTO run_plan (execution_id, format_version, plan_json) VALUES (" + exec1RowId + ", NULL, '{}')"));
+            expectSqlException(() -> insertReturningId(conn,
+                    "INSERT INTO run_plan (execution_id, format_version, plan_json) VALUES (" + exec1RowId + ", 'baton-plan/1', NULL)"));
         }
 
         // ==================== 4. 列宽超限 STORAGE_CONFLICT 整单回滚零标识消耗实测 ====================
@@ -259,12 +316,68 @@ public final class RunExecutionConstraintVerification {
         assertThat(createdAfterRollback.executionId()).isEqualTo("r01");
         assertThat(createdAfterRollback.rootInstanceId()).isEqualTo("r01");
 
+        // ==================== 5. prepareExecution L1 先于列宽检查 + 65 字符 STORAGE_CONFLICT 三表回滚零标识消耗实测 ====================
+        try (Connection conn = dataSource.getConnection()) {
+            TypeLibraryTestCleaner.clearAllTypeTables(conn);
+        }
+        new JdbcTypeCatalog(dataSource).storeBuiltinPackage(BuiltinTypes.packageDef());
+        LinkStateSeeder.seed(dataSource, MAPPER.readTree("""
+                {
+                  "finalized": [
+                    {
+                      "identifier": "def/a/item",
+                      "version": 1,
+                      "upgrade_reason": "自身修改",
+                      "name": "条目",
+                      "sentence": "{title}",
+                      "fields": [
+                        { "identifier": "title", "name": "标题", "quantity": "必填", "type": "def/core/text", "description": "标题" }
+                      ]
+                    }
+                  ]
+                }
+                """), true, "link.prepare_execution");
+
+        // L1 未通过先于 65 字符列宽检查，直接返回 linked=false，不抛 STORAGE_CONFLICT、三表零写入
+        PrepareExecutionResult l1NotStarted = runtimeService.prepareExecution(overlongStage65, "def/a/missing@1");
+        assertThat(l1NotStarted.linked()).isFalse();
+
+        // 链接通过但 stage 为 65 字符触发 STORAGE_CONFLICT，整单回滚，run_ident / run_execution / run_plan 三表零残留
+        assertThatThrownBy(() -> runtimeService.prepareExecution(overlongStage65, "def/a/item@1"))
+                .isInstanceOf(LinkException.class)
+                .extracting(ex -> ((LinkException) ex).code())
+                .isEqualTo(LinkErrorCode.STORAGE_CONFLICT);
+
+        try (Connection conn = dataSource.getConnection()) {
+            assertThat(queryCount(conn, "SELECT COUNT(*) FROM run_ident"))
+                    .as(engineLabel + ": prepareExecution STORAGE_CONFLICT 回滚后 run_ident 必须零残留")
+                    .isZero();
+            assertThat(queryCount(conn, "SELECT COUNT(*) FROM run_execution"))
+                    .as(engineLabel + ": prepareExecution STORAGE_CONFLICT 回滚后 run_execution 必须零残留")
+                    .isZero();
+            assertThat(queryCount(conn, "SELECT COUNT(*) FROM run_plan"))
+                    .as(engineLabel + ": prepareExecution STORAGE_CONFLICT 回滚后 run_plan 必须零残留")
+                    .isZero();
+        }
+
+        // 紧接着以 64 字符合法 stage 调用 prepareExecution 仍分配 r01 并成功写入三表
+        PrepareExecutionResult preparedAfterRollback = runtimeService.prepareExecution(exactStage64, "def/a/item@1");
+        assertThat(preparedAfterRollback.linked()).isTrue();
+        assertThat(preparedAfterRollback.execution().executionId()).isEqualTo("r01");
+        assertThat(preparedAfterRollback.execution().status()).isEqualTo(ExecutionStatus.PLANNED);
+        try (Connection conn = dataSource.getConnection()) {
+            assertThat(queryCount(conn, "SELECT COUNT(*) FROM run_ident")).isEqualTo(1L);
+            assertThat(queryCount(conn, "SELECT COUNT(*) FROM run_execution")).isEqualTo(1L);
+            assertThat(queryCount(conn, "SELECT COUNT(*) FROM run_plan")).isEqualTo(1L);
+        }
+
         try (Connection conn = dataSource.getConnection()) {
             TypeLibraryTestCleaner.clearAllTypeTables(conn);
         }
 
         return engineLabel + " 运行表反向约束与回滚原子性核对全部通过：run_ident 5 项、run_execution 唯一键与 4 条外键（含 V9/G3 物理删除拦截）、"
-                + "chk_run_execution_status 12 项（含 ENDED+NULL 三值逻辑拦截）及 65 字符 STORAGE_CONFLICT 回滚零标识消耗均精确命中";
+                + "chk_run_execution_status 12 项（含 ENDED+NULL 三值逻辑拦截）、run_plan 唯一键/外键（含物理 DELETE 拦截证明 V9）/CHECK/非空约束"
+                + "及 createExecution/prepareExecution 65 字符 STORAGE_CONFLICT 回滚零标识消耗均精确命中";
     }
 
     private static void executeUpdate(Connection conn, String sql) throws SQLException {

@@ -8,6 +8,7 @@ import me.mzj.baton.lang.db.LibrarySnapshotReader;
 import me.mzj.baton.lang.library.state.LibraryStateExporter;
 import me.mzj.baton.lang.link.ExecutionRecord;
 import me.mzj.baton.lang.link.ExecutionStatus;
+import me.mzj.baton.lang.link.ExecutionWithPlan;
 import me.mzj.baton.lang.link.LinkRuntimeService;
 
 import javax.sql.DataSource;
@@ -19,12 +20,13 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * 链接与执行计划阶段的统一规范状态导出器（{@code docs/tests/README.md} 三、7（五））：
+ * 链接与执行计划阶段的统一规范状态导出器（{@code docs/tests/README.md} 三、7（五）、{@code DEC-20261217-02}）：
  * <ul>
  *   <li>顶层固定规范键序 {@code ["library", "allocated_ids", "executions"]}；</li>
  *   <li>{@code allocated_ids} 按 {@code run_ident.seq ASC} 排列；</li>
  *   <li>{@code executions} 按 {@code run_execution.id ASC} 排列，每项按
- *       {@code ["execution_id", "root_instance_id", "stage", "entry_type", "status", "outcome"?, "superseded_by"?]} 固定键序输出。</li>
+ *       {@code ["execution_id", "root_instance_id", "stage", "entry_type", "status", "outcome"?, "superseded_by"?, "plan"?]}
+ *       固定键序输出（仅当 {@code run_plan} 存在对应行时输出 {@code "plan"}）。</li>
  * </ul>
  */
 public final class LinkStateExporter {
@@ -53,9 +55,9 @@ public final class LinkStateExporter {
         ObjectNode library = LibraryStateExporter.export(LibrarySnapshotReader.read(conn));
         ArrayNode allocatedIds = readAllocatedIds(conn);
         ArrayNode executions = NF.arrayNode();
-        List<ExecutionRecord> records = LinkRuntimeService.queryAllExecutionsOrdered(conn);
-        for (ExecutionRecord record : records) {
-            executions.add(toExecutionJson(record));
+        List<ExecutionWithPlan> records = LinkRuntimeService.queryAllExecutionsWithPlanOrdered(conn);
+        for (ExecutionWithPlan item : records) {
+            executions.add(toExecutionJsonWithPlan(item.execution(), item.plan()));
         }
 
         ObjectNode root = NF.objectNode();
@@ -78,6 +80,14 @@ public final class LinkStateExporter {
         }
         if (record.supersededBy() != null) {
             out.put("superseded_by", record.supersededBy());
+        }
+        return out;
+    }
+
+    public static ObjectNode toExecutionJsonWithPlan(ExecutionRecord record, ObjectNode plan) {
+        ObjectNode out = toExecutionJson(record);
+        if (plan != null) {
+            out.set("plan", plan.deepCopy());
         }
         return out;
     }
