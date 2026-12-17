@@ -57,3 +57,27 @@
 - **影响的文件**：
   - `AGENTS.md` 第 5 节指定的规范文件（五、7、五、8 及版本说明）
   - `docs/process/decisions.md`
+
+---
+
+## DEC-20261217-01：`x.0` 未注册用例过渡期验证台与自动推进合入双口径核对决定
+
+- **日期**：`2026-12-17`
+- **事项**：`3.0`（及后续各阶段 `x.0` 用例设计步）仅新增用例文件而不注册 Java 能力，导致全仓 `casecheck` 用例总数大于验证台已注册用例总数（运行目录 `20261217-112424`，`3.0` `GEN_PLAN_PROMPT` 类别 2 上报），拍板产品验证台行为与自动推进框架 `MERGE_STAGE_3`、`--selftest` 的核对口径
+- **用户原话**：
+  > 我看 停机了 “停机原因 : [类别 2 · ESCALATE_TO_USER] GEN_PLAN_PROMPT 上报需用户裁决: x.0未注册用例合入死锁阻断(需拍板并先改永久受保护框架)：3.0仅新增TC-LINK*/TC-PLAN*(N例)不注册Java能力，合入推送origin/main后MERGE_STAGE_3(merger.py:703,728,746)用casecheck全文件数(1410+N)校验验证台已注册数(1410)必崩MERGE_TREE_CASES_MISMATCH(3.1/3.2及selftest:2212同崩)，且合入后停在MERGE_STAGE_3会因520与975行既禁abandon又禁改main后resume。现于实施前停下，修main后可直接--resume latest。” 请告诉我恢复方案
+  >
+  > 请按方案A推进
+- **结论**：
+  1. **产品代码保持不动**：`WorkbenchCaseRepository` 与 `LangCaseTest` 仍严格按 `DefaultCapabilities.registry().registeredCaseGroups()` 加载并运行已实现且已注册的能力用例组，不为尚未实现的 `x.0` 能力引入 `SKIPPED` 状态或虚增界面未实现节点。
+  2. **自动推进框架校准为“全仓 `casecheck` 总数 + Java 已注册总数”双口径推导核对**：在 `MERGE_STAGE_3` 与 `--selftest` 第 `[7/10]` 项中，由脚本同时机械推导两个预期值：
+     - `derived_casecheck_total`：运行 `casecheck` 全量核对完整命令通过并解析出的全仓 `TC-*.json` 用例总数（负责把关含 `x.0` 新增未注册用例在内的全量用例格式、参考实现一致性与覆盖矩阵 `0` 空格）；
+     - `derived_registered_total`：通过 Java 调用 `DefaultCapabilities.registry().registeredCaseGroups()` 取得当前已注册用例组列表，并累加对应 `server/src/test/resources/lang/<group>.json` 中的 `cases` 条数（按白名单校验组名、文件存在性、`group` 字段一致性及跨已注册组用例 `id` 无重复）。
+  3. **双口径不变量断言**：强制要求 `0 < derived_registered_total <= derived_casecheck_total`；`GET /api/workbench/tree` 根节点 `totalCases` 必须精确等于 `derived_registered_total`；`POST /api/workbench/run {"nodeId":"root"}` 必须满足 `failedCases == 0` 且 `passedCases == totalCases == derived_registered_total`（当某阶段能力全部注册完毕后，两项数值自然收敛相等）。
+- **影响的文件**：
+  - `docs/process/decisions.md`
+  - `docs/design/auto-pipeline.md`
+  - `scripts/auto-pipeline.py`
+  - `scripts/auto_pipeline/guards.py`
+  - `scripts/auto_pipeline/merger.py`
+  - `scripts/auto_pipeline/tests/**`
