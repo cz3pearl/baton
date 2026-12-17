@@ -15,7 +15,7 @@
 | 角色 | 载体 / 模型配置 | 职责范围 | 明确禁止 |
 |---|---|---|---|
 | **调度脚本** | `scripts/auto-pipeline.py` 及 `scripts/auto_pipeline/*`（Python 3 标准库，零第三方包） | 维护单实例运行锁；读取步骤队列；在步骤开始时按计划第八节第 1 条自动建单并在合入核对完成后回写 `COMPLETED`；在步骤开始时备份正式库只读快照 SQL；通过 `agy -p` 一次性无头调用各角色（统一设置 `BATON_AUTO_PIPELINE=1`、`PYTHONDONTWRITEBYTECODE=1`）；在每次调用前后执行白名单机械护栏（8080 进程守恒与遗留 Java 监听检查、Git 引用与工作区检查、受保护路径检查、正式库 `COUNT(*) + CHECKSUM TABLE` 整库快照比对、临时库残留核对）；在 `VERIFY_SUITE` 独立工作树亲自跑全套验证；按白名单校验结构化结论并汇总 `NON_BLOCKING` 观察；执行固定合入三段（快进合入推送、`start_new_session=True` 启动 `./bin/restart.sh`、基于脚本推导预期值的正式库与验证台只读核对）；命中停下条件时原子写状态文件并通过 `osascript` 发送本机桌面通知后停止 | **不做任何语义判断或自由文本猜测**；不设任何“认不出时默认放行”分支；不自行越过任何护栏失败或门禁；不自动变基或重建落后于 `main` 的分支；不使用 `rm -rf`；不修改全局 `~/.gemini/antigravity-cli/settings.json` |
-| **审查者** | `Claude Opus 5.5`（High）<br>CLI 参数：`--model claude-opus-5-5-high --effort high` | 编写第一阶段方案提示词与第二阶段实施提示词；审查实施者方案；在 `VERIFY_IMPL` 独立只读工作树中读取 `VERIFY_SUITE` 全套验证日志并开展专项独立核验（逐提交/逐行审查、参考实现与 `/tmp` 独立脚本双算对照、反例有效性核查、对 `x.0` 用例设计步执行双向规范追溯）；按 `--json-schema` 输出带 `BLOCKING` / `NON_BLOCKING` 分级的结构化结论（`PASS` / `REVISE` / `ESCALATE_USER`，以及新增迁移步在临时库实测得到的 `declared_db_delta`） | **不修改任何仓库文件，不提交，不推送，不建单或改单，不启停 8080 服务，不操作正式库写接口，不调用浏览器/MCP 工具操作正式服务，不允许“PASS 但附修改建议”** |
+| **审查者** | 主模型：`Claude Opus 5.5`（High，`--model claude-opus-5-5-high --effort high`）<br>额度耗尽备用模型：`Gemini 4 Carbon`（High，`--model gemini-4-carbon-high --effort high`） | 编写第一阶段方案提示词与第二阶段实施提示词；审查实施者方案；在 `VERIFY_IMPL` 独立只读工作树中读取 `VERIFY_SUITE` 全套验证日志并开展专项独立核验（逐提交/逐行审查、参考实现与 `/tmp` 独立脚本双算对照、反例有效性核查、对 `x.0` 用例设计步执行双向规范追溯）；按 `--json-schema` 输出带 `BLOCKING` / `NON_BLOCKING` 分级的结构化结论（`PASS` / `REVISE` / `ESCALATE_USER`，以及新增迁移步在临时库实测得到的 `declared_db_delta`）。当主模型命中额度耗尽白名单且现场满足安全重试条件时，由调度脚本自动回退至备用模型并在同进程内记忆直连（新进程/`--resume` 时重探主模型） | **不修改任何仓库文件，不提交，不推送，不建单或改单，不启停 8080 服务，不操作正式库写接口，不调用浏览器/MCP 工具操作正式服务，不允许“PASS 但附修改建议”** |
 | **实施者** | `Gemini 4 Carbon`（High）<br>CLI 参数：`--model gemini-4-carbon-high --effort high` | 按提示词只读调研并产出第一阶段方案；在方案通过后于步骤专用工作树 `.worktrees/step-<slug>` 中按原子子目标实现、自测、逐个子目标单独提交并立即推送到步骤分支；在 `FIX_LOOP` 中针对 `VERIFY_SUITE` 失败日志或 `VERIFY_IMPL` 阻塞项追加新提交修复 | **不建单或改单，不启停 8080 服务，不触碰或合入 `main`，不推送 `main`，不改写已推送提交，不触碰受保护路径（除非队列 `allow_paths` 显式放行），不留存自启的临时 Java 监听进程，不触碰正式库写操作** |
 
 ### 1.2 核心运行原则
@@ -30,10 +30,11 @@
 
 ## 2. `agy` 命令行技术底座（基于本机 `v1.5.31` 实测与 P0–P6 补测结论）
 
-1. **可执行文件、模型标识与推理强度锁定**：
+1. **可执行文件、模型标识、推理强度锁定与审查者额度自动回退**：
    - 路径：`/Users/miao/.gemini/bin/agy`（实测版本 `1.5.31`）。
-   - 审查者模型：`claude-opus-5-5-high`；实施者模型：`gemini-4-carbon-high`。
+   - 审查者主模型：`REVIEWER_MODEL = "claude-opus-5-5-high"`，审查者额度耗尽备用模型：`REVIEWER_FALLBACK_MODEL = "gemini-4-carbon-high"`；实施者模型：`IMPLEMENTER_MODEL = "gemini-4-carbon-high"`（`--selftest` 第 `[1/10]` 项同时核对三项常量均在 `agy models` 输出中）。
    - 每次调用固定传入 `--model <*-high> --effort high --disable-slash-commands`，在 CLI 入口层双重锁定 `High` 推理强度并禁用打印模式下的斜杠命令/技能展开。
+   - **退出码 `3` 白名单精确分类与主备自动回退**：实测 `agy` 在 `--print-timeout` 与 HTTP `429` 额度耗尽等错误下均可能返回退出码 `3`。`AgyRunner` 在子进程结束后先安全解析 `out_path` JSON 信封与 `err_path` 中的 `AGY_ERROR: {...}` JSON 行，严格按白名单区分：① **额度耗尽**（`AGY_ERROR` 含 `status == "RESOURCE_EXHAUSTED"` 或 `error_code == 429` 且 `short_error` 不分大小写含 `"third-party quota reached"` 或 `"quota"`；或 `out_path` `status == "ERROR"` 且 `error` 含 `"third-party quota reached"` 或同时含 `"resource_exhausted"` 与 `"quota"`）；② **打印超时**（外层硬超时、`finished_reason == "print_timeout"`、`AGY_ERROR` `reason == "print_timeout"` / `status == "DEADLINE_EXCEEDED"`，或无明确非超时错误时的 `rc == 3`）；③ **其余失败**保留真实 `AGY_ERROR.short_error` / `envelope["error"]` / `stderr` 末行摘要。审查者主模型命中额度耗尽时，先校验 `can_retry_fn()`（不满足则立即抛第 7 类 `DIRTY_STATE_NO_RETRY`），满足则将主模型失败产物不覆盖归档为 `<prefix>.quota-primary[N].{out.json,err.log,meta.json}` 后自动切至 `gemini-4-carbon-high`（备选模型享有完整常规重试预算），并在同进程内记忆直连备选模型、在 `calls.jsonl` 记录真实 `model` 与 `fallback_from`；新进程或新 `--resume` 启动时集合为空，自动重探 `claude-opus-5-5-high`。
 2. **子进程环境变量、输出捕获与 `--json-schema` 双重校验（P1、R7、R9）**：
    - 所有子进程（含 `agy`、`git`、`mvn`、`mysql`、`mysqldump`、`casecheck.py`、`./bin/restart.sh`）统一注入环境变量 `BATON_AUTO_PIPELINE=1` 与 `PYTHONDONTWRITEBYTECODE=1`（P5 实测 `.worktrees/` 由 `.git/info/exclude` 忽略，配合 `PYTHONDONTWRITEBYTECODE=1` 确保工作树不产生 `.pyc` 杂物）。
    - Python `subprocess` 以 `stdin=subprocess.DEVNULL` 启动 `agy -p`，将 `stdout` 与 `stderr` 重定向至运行目录文件，统一开启 `--output-format json`。
@@ -371,14 +372,33 @@ if json_schema_path is not None:
    - 若锁文件存在，读取其中的 `pid` 并执行当次 `ps -p <pid> -o pid=,command=` 核对：
      - 进程仍存活 → 拒绝启动并报错退出（绝不并发双跑）；
      - 进程已不存在 → 判定为上次异常中断留下的残留锁，将接管记录写入 `pipeline.log` 后原子覆写新锁，正常结束或停机时释放锁。
-2. **正式运行方式与 Antigravity 重启应对（R11）**：
-   - 3.0 试运行实测：从命令会话里放到后台启动时，外层 shell 会被挂断信号（`SIGHUP`）终止；Antigravity 升级或重启时也会终止它启动的子进程。因此 `--run`、`--step`、`--resume` 推荐使用 `nohup` 脱离外层会话启动（内层 `caffeinate -i` 防止 macOS 空闲休眠）。以 `--step 2.11` 为例（`--run` 与 `--resume latest` 同理替换命令与日志文件名）：
-     ```bash
-     mkdir -p ~/baton-launch
-     nohup /bin/sh -c 'caffeinate -i python3 scripts/auto-pipeline.py --step 2.11; echo "PIPELINE_EXIT=$?"' \
-       > ~/baton-launch/$(date +%Y%m%d-%H%M%S)-step-2.11.log 2>&1 < /dev/null &
-     echo "LAUNCHED_PID=$!"
-     ```
+2. **正式运行方式、AI 会话独立进程组启动与 Antigravity 重启应对（R11）**：
+   - 3.0 试运行实测：从命令会话里放到后台启动时，外层 shell 会被挂断信号（`SIGHUP`）终止；而在 AI 会话的命令执行工具中，工具调用结束回收时还会清理同一进程组内的后台子进程（单纯 `nohup ... &` 仍留在原进程组可能被一并杀掉）；Antigravity 升级或重启时也会终止它启动的子进程。因此须按启动入口区分：
+     - **在用户独立系统终端启动**：推荐使用 `nohup` 脱离终端会话（内层 `caffeinate -i` 防止 macOS 空闲休眠）：
+       ```bash
+       mkdir -p ~/baton-launch
+       nohup /bin/sh -c 'caffeinate -i python3 scripts/auto-pipeline.py --step 2.11; echo "PIPELINE_EXIT=$?"' \
+         > ~/baton-launch/$(date +%Y%m%d-%H%M%S)-step-2.11.log 2>&1 < /dev/null &
+       echo "LAUNCHED_PID=$!"
+       ```
+     - **从 AI 会话（命令执行工具）启动后台流水线**：**必须使用 Python `subprocess.Popen(..., start_new_session=True, stdin=subprocess.DEVNULL, close_fds=True)`** 调用 `setsid` 建立全新会话与独立进程组（顶层脱离原命令进程组，内层同样包裹 `caffeinate -i`），严禁仅用 shell `&` 后台化：
+       ```bash
+       mkdir -p ~/baton-launch && python3 - <<'EOF'
+       import datetime, pathlib, subprocess
+       log = pathlib.Path.home() / "baton-launch" / f"{datetime.datetime.now():%Y%m%d-%H%M%S}-pipeline.log"
+       f = open(log, "ab")
+       p = subprocess.Popen(
+           ["/bin/sh", "-c", 'caffeinate -i python3 scripts/auto-pipeline.py --resume latest; echo "PIPELINE_EXIT=$?"'],
+           cwd="/Users/miao/Work/me/baton",
+           stdin=subprocess.DEVNULL,
+           stdout=f,
+           stderr=subprocess.STDOUT,
+           start_new_session=True,
+           close_fds=True,
+       )
+       print("LAUNCHED_PID=", p.pid, "LOG=", log)
+       EOF
+       ```
      - **状态判定口径**：控制台输出（含 `~/baton-launch/*.log`）只作参考，运行状态一律以 `python3 scripts/auto-pipeline.py --status` 和 `~/baton-runs/latest/` 下的文件为准。
      - **前台直接运行说明**：在终端前台直接运行（如 `caffeinate -i python3 scripts/auto-pipeline.py --run`）仍然可以，但会被 Antigravity 升级或重启打断。
    - 异常中断应对：即便进程被外部终止（2026-12-15 与 3.0 试运行期间均实测验证），框架仅靠三项既有机制稳妥应对，不另加守护复杂度：
@@ -391,7 +411,7 @@ if json_schema_path is not None:
           ```bash
           python3 scripts/auto-pipeline.py --status
           ```
-          查看中断时刻所处阶段与现场状态，再按推荐的 `nohup` 方式执行 `--resume latest`：
+          查看中断时刻所处阶段与现场状态，再按上述推荐方式（独立终端用 `nohup`，AI 会话内用 `subprocess.Popen(..., start_new_session=True)`）执行 `--resume latest`：
           ```bash
           mkdir -p ~/baton-launch
           nohup /bin/sh -c 'caffeinate -i python3 scripts/auto-pipeline.py --resume latest; echo "PIPELINE_EXIT=$?"' \
@@ -402,7 +422,7 @@ if json_schema_path is not None:
 3. **上报与放弃（上报以后的处理流程）**：
    - **实施之前的阶段因类别 1（需修改规范）或类别 2（需产品/用例裁决）停下时**：
      1. 用户作出决定后，先把答复写进 `docs/process/decisions.md`（或修改规范）并合入 `main`；
-     2. 再按上述推荐的 `nohup` 方式执行 `--resume latest` 续跑：
+     2. 再按上述推荐方式（独立终端用 `nohup`，AI 会话内用 `subprocess.Popen(..., start_new_session=True)`）执行 `--resume latest` 续跑：
         - 若答复尚未合入（`origin/main` 仍等于 `base_main_sha`），脚本以错误码 `RESUME_ESCALATION_UNANSWERED`（退出码 `20`）拒绝续跑，提示先将答复写进 `docs/process/decisions.md`（或修改规范）并合入 `main`；
         - 答复已合入 `main` 后，脚本更新基线并按下表按上报时所处阶段处理（`plan_fix_round` 仍只统计判返工 `REVISE` 的次数，上限不变；不新增 `state.json` 键；任何已有文件都不覆盖；`DRAFT_PLAN` 与 `REVIEW_PLAN` 提示词均要求 `docs/process/decisions.md` 中针对本步的决定必须照办，违反者判为阻塞项）：
 
@@ -432,8 +452,9 @@ if json_schema_path is not None:
 |---|---|---|
 | 单步骤方案修订轮数上限 | 最多修正 **2 轮**（`plan_fix_round` 只统计判返工 `REVISE` 的次数，不受上报续跑影响） | `plan_fix_round >= 2` 后 `REVIEW_PLAN` 仍判 `REVISE` → 立即停下并通知用户 |
 | 单步骤代码修正轮数上限 | 最多修正 **2 轮**（初次实施 + 最多 2 轮 `FIX_LOOP`，`VERIFY_SUITE` 失败与 `VERIFY_IMPL` 返工共享该计数） | `impl_fix_round >= 2` 后 `VERIFY_SUITE` 或 `VERIFY_IMPL` 仍未通过 → 立即停下并通知用户 |
-| 单次 `agy -p` 调用超时 | 生成提示词 `30m`（`1800s`）；出方案/审方案 `50m`（`3000s`）；实施/独立核验 `90m`（`5400s`）。传 `--print-timeout`，外层 Python `subprocess` 另以独立进程组启动（`start_new_session=True`）并加 `+60s` 硬超时按进程组（`os.killpg`）销毁兜底 | 超时记为本次调用失败（`rc=3` 或硬超时），按下方重试规则处理 |
-| 模型调用、认证或推送失败重试 | **仅重试 1 次**（模型调用间隔 `10s`；Git 远端推送/拉取间隔 `5s`） | 只读阶段重置只读工作树后重试 1 次；写工作树阶段**仅当工作树干净、无未推送本地提交且正式库未变时**才重试 1 次；重试 1 次后仍失败 → 立即停下并通知用户 |
+| 单次 `agy -p` 调用超时 | 生成提示词 `30m`（`1800s`）；出方案/审方案 `50m`（`3000s`）；实施/独立核验 `90m`（`5400s`）。传 `--print-timeout`，外层 Python `subprocess` 另以独立进程组启动（`start_new_session=True`）并加 `+60s` 硬超时按进程组（`os.killpg`）销毁兜底 | 按白名单精确判定打印超时（外层硬超时、`finished_reason == "print_timeout"`、`AGY_ERROR` `reason == "print_timeout"` / `status == "DEADLINE_EXCEEDED"`，或无明确非超时错误时的 `rc=3`），不误切备用模型，按下方常规重试规则处理 |
+| 审查者主模型额度耗尽自动回退 | 主模型 `claude-opus-5-5-high` → 备用模型 `gemini-4-carbon-high`（同进程记忆，新进程重探主模型） | 主模型命中额度耗尽白名单（`429` / `RESOURCE_EXHAUSTED` + `quota` / `third-party quota reached`）时：若 `can_retry_fn()` 为 `False` 立即抛第 7 类 `DIRTY_STATE_NO_RETRY` 停机；满足安全条件则将主模型失败文件不覆盖归档为 `<prefix>.quota-primary[N].{out.json,err.log,meta.json}`，切换备用模型执行并享有完整常规重试预算（首次 + 1 次重试），在 `pipeline.log` 与 `calls.jsonl`（`model` + `fallback_from`）记录 |
+| 模型调用、认证或推送失败重试 | **仅重试 1 次**（同一模型重试间隔 `10s`；Git 远端推送/拉取间隔 `5s`） | 只读阶段核对只读快照与正式库未变后重试 1 次；写工作树阶段**仅当工作树干净、无未推送本地提交且正式库未变时**才重试 1 次；重试 1 次后仍失败 → 按第 5 类立即停下并通知用户 |
 
 ### 6.4 断点续跑与放弃核对规则（`--resume` / `--abandon`，R11、R14、R17）
 

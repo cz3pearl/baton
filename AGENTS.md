@@ -106,7 +106,8 @@
 
 ## 7. 自动推进框架使用方法
 
-- 架构设计、状态机、运行方式（推荐 `nohup` 启动及中断后 `--status` / `--resume latest` 恢复，详见设计文档第 6.2 节）及完整命令参数以 `docs/design/auto-pipeline.md` 为唯一真源（入口脚本为 `scripts/auto-pipeline.py`）。
+- 架构设计、状态机、运行方式（用户独立终端推荐 `nohup` 启动；**从 AI 会话启动后台流水线须用 Python `subprocess.Popen(..., start_new_session=True)` 建立独立会话脱离当前进程组**；中断后通过 `--status` / `--resume latest` 恢复，详见设计文档第 6.2 节）及完整命令参数以 `docs/design/auto-pipeline.md` 为唯一真源（入口脚本为 `scripts/auto-pipeline.py`）。
+- 审查者模型主备自动回退：审查者默认使用 `claude-opus-5-5-high`（实施者使用 `gemini-4-carbon-high`）；当审查者主模型命中第三方额度耗尽白名单且现场干净时，框架自动将失败产物归档为 `.quota-primary[N].*` 并回退至 `gemini-4-carbon-high`（同进程后续调用记忆直连备选模型，新进程或新 `--resume` 启动时重探主模型，详见 `docs/design/auto-pipeline.md` 第 1.1、2.1、6.3 节）。
 - 独立审查规程见 `docs/process/review-checklist.md`，推进队列见 `docs/process/pipeline-queue.json`，用户拍板决定见 `docs/process/decisions.md` 与 `docs/milestones/stage-2.md` 第 4 节。
 - 所有运行记录、全套验证日志与断点状态统一存放在仓库外的 `~/baton-runs/` 下（最新运行软链为 `~/baton-runs/latest`，永不自动删除）。
 - 上报与放弃的处理流程（类别 1、2 答复合入后 `--resume`，实施阶段上报时 `--abandon`）见 `docs/design/auto-pipeline.md` 第 6.2 节“上报与放弃”说明。
