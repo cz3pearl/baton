@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import me.mzj.baton.lang.check.CheckError;
 import me.mzj.baton.lang.check.CheckResult;
 import me.mzj.baton.lang.check.StaticChecker;
 import me.mzj.baton.lang.db.DbConstraintClassifier;
@@ -11,6 +12,9 @@ import me.mzj.baton.lang.db.DbStorageException;
 import me.mzj.baton.lang.db.JdbcTransactions;
 import me.mzj.baton.lang.db.JdbcTypeCatalog;
 import me.mzj.baton.lang.db.TypeLibraryRowMapper;
+import me.mzj.baton.lang.db.VersionTableOps;
+import me.mzj.baton.lang.lex.BuiltinTypeRef;
+import me.mzj.baton.lang.lex.DynamicFieldTypeRef;
 import me.mzj.baton.lang.lex.LexChars;
 import me.mzj.baton.lang.lex.LexException;
 import me.mzj.baton.lang.lex.StaticTypeRef;
@@ -25,6 +29,7 @@ import me.mzj.baton.lang.link.IdentUsage;
 import me.mzj.baton.lang.link.LinkRuntimeService;
 import me.mzj.baton.lang.link.RunIdentAllocator;
 import me.mzj.baton.lang.model.ArgumentDef;
+import me.mzj.baton.lang.model.BuiltinTypes;
 import me.mzj.baton.lang.model.CanonicalJsonPrinter;
 import me.mzj.baton.lang.model.CheckDef;
 import me.mzj.baton.lang.model.CheckForm;
@@ -36,6 +41,9 @@ import me.mzj.baton.lang.model.InMemoryTypeCatalog;
 import me.mzj.baton.lang.model.LanguageVersion;
 import me.mzj.baton.lang.model.ModelFormatException;
 import me.mzj.baton.lang.model.ParamDef;
+import me.mzj.baton.lang.model.RefTarget;
+import me.mzj.baton.lang.model.TypePackage;
+import me.mzj.baton.lang.model.ValueTypeEntry;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -52,6 +60,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableSet;
@@ -60,26 +69,33 @@ import java.util.Set;
 import java.util.TreeSet;
 
 /**
- * 阶段 3.1 前置状态 {@code state} 联合校验与数据库预置器（{@code docs/tests/README.md} 三、7（二）及 {@code DEC-20261217-02}）：
+ * 阶段 3.1/3.2 前置状态 {@code state} 联合校验与数据库预置器（{@code docs/tests/README.md} 三、7（二）及 {@code DEC-20261217-02}）：
  * <ul>
- *   <li>拒绝非对象 {@code state}（含 {@code "state": null}）、未知顶层键、步骤 3.1 禁止携带的 {@code corrupted_finalized}
- *       以及步骤 3.1 禁止携带的 {@code state.executions[*].plan}；</li>
- *   <li>核对 {@code state.finalized} 格式、列宽约束、同类型版本升序与 {@code 1..m} 连续性、{@code causes}、版本级外键拓扑无环、
+ *   <li>拒绝非对象 {@code state}（含 {@code "state": null}）、未知顶层键、非白名单能力携带的 {@code corrupted_finalized}
+ *       以及步骤 3.1/3.2 禁止携带的 {@code state.executions[*].plan}；</li>
+ *   <li>对并集 {@code U = finalized ∪ corrupted_finalized} 核对格式、列宽约束、单列表同类型升序、全局无重号、
+ *       {@code 1..m} 连续性、{@code causes}、两类 {@code L1} 损坏计数与外键可存性、版本级外键拓扑无环、
  *       最新定稿版本类型级无环（复用 {@link LibraryStateSeeder#rejectLatestVersionCycle}）及单类型 S 组静态规则
- *       （复用 {@link StaticChecker#checkFinalizedEntry}）；</li>
+ *       （复用 {@link StaticChecker#checkFinalizedEntry}），按版本级拓扑序混合落库；</li>
  *   <li>复用 {@link LibraryStateSeeder#seedDesignsInTransaction} 落库 {@code state.designs}；</li>
- *   <li>按序预置 {@code allocated_ids} 与两遍落库 {@code executions}（支持前向 {@code superseded_by} 引用），
+ *   <li>按序预置 {@code allocated_ids} 与两遍落库 {@code executions}（{@code entry_type} 须严格属于 {@code state.finalized}），
  *       提交后与 {@link LinkStateExporter#read} 做完整往返一致性自检。</li>
  * </ul>
  */
 public final class LinkStateSeeder {
 
     private static final JsonNodeFactory NF = JsonNodeFactory.instance;
-    private static final Set<String> ALLOWED_STATE_KEYS_3_1 = Set.of(
+    private static final int MAX_TYPE_LITERAL_LENGTH = 255;
+    private static final Set<String> BUILTIN_NAMES = loadBuiltinNames();
+    private static final Set<String> BASE_ALLOWED_STATE_KEYS = Set.of(
             "finalized",
             "designs",
             "allocated_ids",
             "executions"
+    );
+    private static final Set<String> CORRUPTED_ALLOWED_CAPABILITIES = Set.of(
+            "link.check",
+            "link.prepare_execution"
     );
     private static final Set<String> ALLOWED_EXECUTION_KEYS_3_1 = Set.of(
             "execution_id",
@@ -144,9 +160,12 @@ public final class LinkStateSeeder {
         for (Iterator<String> it = state.fieldNames(); it.hasNext(); ) {
             String key = it.next();
             if ("corrupted_finalized".equals(key)) {
-                throw reject("能力 " + capability + " 不允许携带 state.corrupted_finalized");
+                if (capability == null || !CORRUPTED_ALLOWED_CAPABILITIES.contains(capability)) {
+                    throw reject("能力 " + capability + " 不允许携带 state.corrupted_finalized");
+                }
+                continue;
             }
-            if (!ALLOWED_STATE_KEYS_3_1.contains(key)) {
+            if (!BASE_ALLOWED_STATE_KEYS.contains(key)) {
                 throw reject("state 含未知键: " + key);
             }
         }
@@ -154,6 +173,10 @@ public final class LinkStateSeeder {
         JsonNode finalizedNode = state.get("finalized");
         if (finalizedNode != null && !finalizedNode.isArray()) {
             throw reject("state.finalized 必须是数组");
+        }
+        JsonNode corruptedNode = state.get("corrupted_finalized");
+        if (corruptedNode != null && !corruptedNode.isArray()) {
+            throw reject("state.corrupted_finalized 必须是数组");
         }
         JsonNode designsNode = state.get("designs");
         if (designsNode != null && !designsNode.isArray()) {
@@ -168,36 +191,33 @@ public final class LinkStateSeeder {
             throw reject("state.executions 必须是数组");
         }
 
-        // ---- 1. state.finalized 解析、连续性、拓扑排序、S 组静态规则检查与落库 ----
+        // ---- 1. 并集 U = finalized ∪ corrupted_finalized 解析、连续性、损坏核对、拓扑无环、S 组静态规则检查与混合落库 ----
         Map<VersionKey, FinalizedEntrySpec> specByKey = new LinkedHashMap<>();
-        Map<String, Integer> lastVerInList = new HashMap<>();
+        Set<VersionKey> finKeys = new LinkedHashSet<>();
+        Set<String> finKeyStrings = new HashSet<>();
+        Set<VersionKey> corruptKeys = new LinkedHashSet<>();
         Map<String, NavigableSet<Integer>> versionsByType = new LinkedHashMap<>();
 
-        if (finalizedNode != null) {
-            for (JsonNode elem : finalizedNode) {
-                if (!elem.isObject()) {
-                    throw reject("state.finalized 的元素必须是对象");
-                }
-                FinalizedEntrySpec spec;
-                try {
-                    spec = FinalizedEntryReader.readEntry(CanonicalJsonPrinter.printJsonNode(elem), false);
-                    FinalizedEntryReader.validateStorageConstraints(spec.entry().definition());
-                } catch (ModelFormatException ex) {
-                    throw reject("state.finalized 条目格式或约束不合法（" + ex.code() + "）: " + ex.getMessage());
-                }
-                String fullName = spec.entry().fullName();
-                int version = spec.entry().version();
-                Integer prevVer = lastVerInList.put(fullName, version);
-                if (prevVer != null && version <= prevVer) {
-                    throw reject("state.finalized 同类型版本须按升序排列且不重复: " + fullName + "@" + version);
-                }
-                VersionKey key = new VersionKey(fullName, version);
-                if (specByKey.put(key, spec) != null) {
-                    throw reject("state.finalized 版本重复: " + key.format());
-                }
-                versionsByType.computeIfAbsent(fullName, k -> new TreeSet<>()).add(version);
-            }
-        }
+        parseFinalizedList(
+                finalizedNode,
+                "state.finalized",
+                false,
+                specByKey,
+                finKeys,
+                finKeyStrings,
+                corruptKeys,
+                versionsByType
+        );
+        parseFinalizedList(
+                corruptedNode,
+                "state.corrupted_finalized",
+                true,
+                specByKey,
+                finKeys,
+                finKeyStrings,
+                corruptKeys,
+                versionsByType
+        );
 
         Map<String, Integer> nextVersion = new HashMap<>();
         Map<String, FinalizedEntrySpec> latestByType = new HashMap<>();
@@ -206,7 +226,7 @@ public final class LinkStateSeeder {
             NavigableSet<Integer> vset = e.getValue();
             int maxVer = vset.last();
             if (vset.first() != 1 || maxVer != vset.size()) {
-                throw reject("state.finalized 中 " + fullName + " 的版本号必须从 1 连续递增，实际为 " + vset);
+                throw reject("state 并集 U 中 " + fullName + " 的版本号必须从 1 连续递增，实际为 " + vset);
             }
             nextVersion.put(fullName, maxVer + 1);
             latestByType.put(fullName, specByKey.get(new VersionKey(fullName, maxVer)));
@@ -227,8 +247,21 @@ public final class LinkStateSeeder {
                     if (!uKeyStrings.contains(cause.format())
                             || cause.name().equals(key.fullName())
                             || !seenCauseTypes.add(cause.name())) {
-                        throw reject("state.finalized 中 " + key.format() + " 的 causes 不合法: " + cause.format());
+                        throw reject("state 中 " + key.format() + " 的 causes 不合法: " + cause.format());
                     }
+                }
+            }
+            if (finKeys.contains(key)) {
+                validateNormalFinalizedEntryRefs(spec.entry().definition(), BUILTIN_NAMES, uKeyStrings, key);
+            } else {
+                int defects = countAndValidateCorruptedL1Defects(
+                        spec.entry().definition(),
+                        BUILTIN_NAMES,
+                        uKeyStrings,
+                        key
+                );
+                if (defects < 1) {
+                    throw reject("state.corrupted_finalized 条目未包含任何 L1 损坏: " + key.format());
                 }
             }
         }
@@ -247,22 +280,52 @@ public final class LinkStateSeeder {
             topoSpecs.add(spec);
             memCatalog.addFinalized(spec.entry());
         }
-        for (FinalizedEntrySpec spec : topoSpecs) {
-            StaticTypeRef versionedTarget = new StaticTypeRef(spec.entry().fullName(), spec.entry().version());
+        for (VersionKey k : topoKeys) {
+            FinalizedEntrySpec spec = specByKey.get(k);
+            StaticTypeRef versionedTarget = new StaticTypeRef(k.fullName(), k.version());
             CheckResult checkResult = StaticChecker.checkFinalizedEntry(
                     spec.entry().definition(),
                     versionedTarget,
                     memCatalog
             );
-            if (!checkResult.isClean()) {
-                throw reject("state.finalized 条目 " + versionedTarget.format()
-                        + " 违反静态语义规则: " + checkResult.errors());
+            if (finKeys.contains(k)) {
+                if (!checkResult.isClean()) {
+                    throw reject("state.finalized 条目 " + versionedTarget.format()
+                            + " 违反静态语义规则: " + checkResult.errors());
+                }
+            } else {
+                int v3Count = 0;
+                for (CheckError err : checkResult.errors()) {
+                    if ("V3".equals(err.rule())) {
+                        v3Count++;
+                    } else {
+                        throw reject("state.corrupted_finalized 条目 " + versionedTarget.format()
+                                + " 违反 S 组静态规则: " + checkResult.errors());
+                    }
+                }
+                if (v3Count < 1) {
+                    throw reject("state.corrupted_finalized 条目 " + versionedTarget.format()
+                            + " 未触发任何 L1/V3 损坏");
+                }
             }
         }
 
         String languageVersion = LanguageVersion.CURRENT.format();
-        if (!topoSpecs.isEmpty()) {
-            catalog.storeFinalizedEntries(conn, topoSpecs, languageVersion);
+        Set<String> insertedFinalKeys = new HashSet<>();
+        for (VersionKey k : topoKeys) {
+            FinalizedEntrySpec spec = specByKey.get(k);
+            if (finKeys.contains(k)) {
+                catalog.storeFinalizedEntries(conn, List.of(spec), languageVersion);
+            } else {
+                VersionTableOps.insertCorruptedFinalizedVersionForSeed(
+                        conn,
+                        spec,
+                        languageVersion,
+                        BUILTIN_NAMES,
+                        insertedFinalKeys
+                );
+            }
+            insertedFinalKeys.add(k.format());
         }
 
         List<FinalizedEntrySpec> sortedSpecs = new ArrayList<>(topoSpecs);
@@ -332,7 +395,7 @@ public final class LinkStateSeeder {
                     for (Iterator<String> it = rx.fieldNames(); it.hasNext(); ) {
                         String key = it.next();
                         if ("plan".equals(key)) {
-                            throw reject("步骤 3.1 的 state.executions[" + idx + "] 不允许携带 plan");
+                            throw reject("步骤 3.1/3.2 的 state.executions[" + idx + "] 不允许携带 plan");
                         }
                         if (!ALLOWED_EXECUTION_KEYS_3_1.contains(key)) {
                             throw reject("state.executions[" + idx + "] 含未知键: " + key);
@@ -377,7 +440,7 @@ public final class LinkStateSeeder {
                         throw reject("state.executions[" + idx + "].entry_type 必须是字符串");
                     }
                     StaticTypeRef entryRef = parseVersionedStaticType(etNode.textValue(), idx);
-                    if (!uKeyStrings.contains(entryRef.format())) {
+                    if (!finKeyStrings.contains(entryRef.format())) {
                         throw reject("state.executions[" + idx + "].entry_type 在 state.finalized 中不存在: "
                                 + entryRef.format());
                     }
@@ -507,6 +570,248 @@ public final class LinkStateSeeder {
         expectedRoot.set("allocated_ids", expectedAllocatedIds);
         expectedRoot.set("executions", expectedExecutions);
         return expectedRoot;
+    }
+
+    private static Set<String> loadBuiltinNames() {
+        TypePackage pkg = BuiltinTypes.packageDef();
+        Set<String> names = new HashSet<>();
+        for (ValueTypeEntry vt : pkg.valueTypes()) {
+            names.add(vt.identifier().name());
+        }
+        for (CompositeTypeDef ct : pkg.types()) {
+            names.add(ct.identifier().format());
+        }
+        return Set.copyOf(names);
+    }
+
+    private static void parseFinalizedList(
+            JsonNode listNode,
+            String label,
+            boolean isCorrupt,
+            Map<VersionKey, FinalizedEntrySpec> specByKey,
+            Set<VersionKey> finKeys,
+            Set<String> finKeyStrings,
+            Set<VersionKey> corruptKeys,
+            Map<String, NavigableSet<Integer>> versionsByType
+    ) {
+        if (listNode == null) {
+            return;
+        }
+        Map<String, Integer> lastVerInList = new HashMap<>();
+        for (JsonNode elem : listNode) {
+            if (!elem.isObject()) {
+                throw reject(label + " 的元素必须是对象");
+            }
+            FinalizedEntrySpec spec;
+            try {
+                spec = FinalizedEntryReader.readEntry(CanonicalJsonPrinter.printJsonNode(elem), false);
+                FinalizedEntryReader.validateStorageConstraints(spec.entry().definition());
+            } catch (ModelFormatException ex) {
+                throw reject(label + " 条目格式或约束不合法（" + ex.code() + "）: " + ex.getMessage());
+            }
+            String fullName = spec.entry().fullName();
+            int version = spec.entry().version();
+            Integer prevVer = lastVerInList.put(fullName, version);
+            if (prevVer != null && version <= prevVer) {
+                throw reject(label + " 同类型版本须按升序排列且不重复: " + fullName + "@" + version);
+            }
+            VersionKey key = new VersionKey(fullName, version);
+            if (specByKey.put(key, spec) != null) {
+                throw reject("state 已定稿版本重号: " + key.format());
+            }
+            versionsByType.computeIfAbsent(fullName, k -> new TreeSet<>()).add(version);
+            if (isCorrupt) {
+                corruptKeys.add(key);
+            } else {
+                finKeys.add(key);
+                finKeyStrings.add(key.format());
+            }
+        }
+    }
+
+    private static void validateNormalFinalizedEntryRefs(
+            CompositeTypeDef def,
+            Set<String> builtinNames,
+            Set<String> uKeyStrings,
+            VersionKey ownerKey
+    ) {
+        Set<String> allParamIds = new HashSet<>(def.params().size());
+        for (ParamDef p : def.params()) {
+            allParamIds.add(p.identifier().value());
+        }
+        Set<String> allFieldIds = new HashSet<>(def.fields().size());
+        for (FieldDef f : def.fields()) {
+            allFieldIds.add(f.identifier().value());
+        }
+
+        for (ParamDef p : def.params()) {
+            checkTypeRefResolvable(p.type(), builtinNames, uKeyStrings, false, ownerKey);
+        }
+        for (FieldDef f : def.fields()) {
+            validateFieldRefTargetIfPresent(f, allParamIds, allFieldIds, ownerKey);
+            if (f.refTarget() == null) {
+                checkTypeRefResolvable(f.type(), builtinNames, uKeyStrings, false, ownerKey);
+            }
+            for (ArgumentDef arg : f.arguments()) {
+                for (TypeRef lit : TypeLibraryRowMapper.extractArgValueTypeLiterals(arg.value())) {
+                    checkTypeLiteralWidths(lit, ownerKey);
+                    checkTypeRefResolvable(lit, builtinNames, uKeyStrings, false, ownerKey);
+                }
+            }
+            for (CheckDef fc : f.fieldChecks()) {
+                if (fc.form() == CheckForm.EXPRESSION) {
+                    for (TypeRef lit : TypeLibraryRowMapper.extractExpressionTypeLiterals(fc.content())) {
+                        checkTypeLiteralWidths(lit, ownerKey);
+                        checkTypeRefResolvable(lit, builtinNames, uKeyStrings, false, ownerKey);
+                    }
+                }
+            }
+        }
+        for (CheckDef tc : def.typeChecks()) {
+            if (tc.form() == CheckForm.EXPRESSION) {
+                for (TypeRef lit : TypeLibraryRowMapper.extractExpressionTypeLiterals(tc.content())) {
+                    checkTypeLiteralWidths(lit, ownerKey);
+                    checkTypeRefResolvable(lit, builtinNames, uKeyStrings, false, ownerKey);
+                }
+            }
+        }
+    }
+
+    private static int countAndValidateCorruptedL1Defects(
+            CompositeTypeDef def,
+            Set<String> builtinNames,
+            Set<String> uKeyStrings,
+            VersionKey ownerKey
+    ) {
+        Set<String> allParamIds = new HashSet<>(def.params().size());
+        for (ParamDef p : def.params()) {
+            allParamIds.add(p.identifier().value());
+        }
+        Set<String> allFieldIds = new HashSet<>(def.fields().size());
+        for (FieldDef f : def.fields()) {
+            allFieldIds.add(f.identifier().value());
+        }
+
+        int defects = 0;
+        for (ParamDef p : def.params()) {
+            checkTypeRefResolvable(p.type(), builtinNames, uKeyStrings, true, ownerKey);
+            if (p.type() instanceof StaticTypeRef s && s.version() == null) {
+                defects++;
+            }
+        }
+
+        for (FieldDef f : def.fields()) {
+            validateFieldRefTargetIfPresent(f, allParamIds, allFieldIds, ownerKey);
+            if (f.refTarget() == null) {
+                checkTypeRefResolvable(f.type(), builtinNames, uKeyStrings, true, ownerKey);
+                if (f.type() instanceof StaticTypeRef s && s.version() == null) {
+                    defects++;
+                }
+            }
+            for (ArgumentDef arg : f.arguments()) {
+                for (TypeRef lit : TypeLibraryRowMapper.extractArgValueTypeLiterals(arg.value())) {
+                    checkTypeLiteralWidths(lit, ownerKey);
+                    checkTypeRefResolvable(lit, builtinNames, uKeyStrings, false, ownerKey);
+                }
+            }
+            for (CheckDef fc : f.fieldChecks()) {
+                if (fc.form() == CheckForm.EXPRESSION) {
+                    for (TypeRef lit : TypeLibraryRowMapper.extractExpressionTypeLiterals(fc.content())) {
+                        checkTypeLiteralWidths(lit, ownerKey);
+                        if (!isResolvableVersionTypeRef(lit, builtinNames, uKeyStrings)) {
+                            defects++;
+                        }
+                    }
+                }
+            }
+        }
+
+        for (CheckDef tc : def.typeChecks()) {
+            if (tc.form() == CheckForm.EXPRESSION) {
+                for (TypeRef lit : TypeLibraryRowMapper.extractExpressionTypeLiterals(tc.content())) {
+                    checkTypeLiteralWidths(lit, ownerKey);
+                    if (!isResolvableVersionTypeRef(lit, builtinNames, uKeyStrings)) {
+                        defects++;
+                    }
+                }
+            }
+        }
+        return defects;
+    }
+
+    private static void validateFieldRefTargetIfPresent(
+            FieldDef field,
+            Set<String> allParamIds,
+            Set<String> allFieldIds,
+            VersionKey ownerKey
+    ) {
+        RefTarget rt = field.refTarget();
+        if (rt == null) {
+            return;
+        }
+        if (rt.param()) {
+            if (!allParamIds.contains(rt.identifier().value())) {
+                throw reject("state 条目 " + ownerKey.format() + " 字段 "
+                        + field.identifier().format() + " 引用不存在的参数: " + rt.format());
+            }
+        } else if (!allFieldIds.contains(rt.identifier().value())) {
+            throw reject("state 条目 " + ownerKey.format() + " 字段 "
+                    + field.identifier().format() + " 引用不存在的目标字段: " + rt.format());
+        }
+    }
+
+    private static void checkTypeRefResolvable(
+            TypeRef ref,
+            Set<String> builtinNames,
+            Set<String> uKeyStrings,
+            boolean allowUnversionedStatic,
+            VersionKey ownerKey
+    ) {
+        switch (ref) {
+            case DynamicFieldTypeRef ignored -> {
+            }
+            case BuiltinTypeRef b -> {
+                if (!builtinNames.contains(b.name())) {
+                    throw reject("state 条目 " + ownerKey.format() + " 引用的内置类型不存在: " + b.format());
+                }
+            }
+            case StaticTypeRef s -> {
+                if (s.version() != null) {
+                    if (!uKeyStrings.contains(s.format())) {
+                        throw reject("state 条目 " + ownerKey.format() + " 引用的已定稿版本不存在: " + s.format());
+                    }
+                } else if (!allowUnversionedStatic) {
+                    throw reject("state 条目 " + ownerKey.format() + " 不允许出现不带版本的静态类型引用: " + s.format());
+                }
+            }
+        }
+    }
+
+    private static boolean isResolvableVersionTypeRef(
+            TypeRef ref,
+            Set<String> builtinNames,
+            Set<String> uKeyStrings
+    ) {
+        return switch (ref) {
+            case BuiltinTypeRef b -> builtinNames.contains(b.name());
+            case StaticTypeRef s -> s.version() != null && uKeyStrings.contains(s.format());
+            default -> false;
+        };
+    }
+
+    private static void checkTypeLiteralWidths(TypeRef lit, VersionKey ownerKey) {
+        String formatted = lit.format();
+        if (formatted.length() > MAX_TYPE_LITERAL_LENGTH) {
+            throw reject("state 条目 " + ownerKey.format() + " 的类型字面量超过 255 字符列宽: " + formatted);
+        }
+        String baseName = switch (lit) {
+            case BuiltinTypeRef b -> b.name();
+            case StaticTypeRef s -> s.name();
+            default -> formatted;
+        };
+        if (baseName.length() > MAX_TYPE_LITERAL_LENGTH) {
+            throw reject("state 条目 " + ownerKey.format() + " 的类型全名超过 255 字符列宽: " + baseName);
+        }
     }
 
     private static StaticTypeRef parseVersionedStaticType(String rawText, int idx) {

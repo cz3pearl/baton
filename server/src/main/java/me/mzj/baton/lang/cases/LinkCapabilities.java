@@ -18,13 +18,16 @@ import me.mzj.baton.lang.db.DbAccessException;
 import me.mzj.baton.lang.lex.LexChars;
 import me.mzj.baton.lang.library.state.StateRejectedException;
 import me.mzj.baton.lang.link.ExecutionRecord;
+import me.mzj.baton.lang.link.LinkCheckResult;
 import me.mzj.baton.lang.link.LinkErrorCode;
 import me.mzj.baton.lang.link.LinkException;
+import me.mzj.baton.lang.link.LinkProblem;
 import me.mzj.baton.lang.link.LinkRuntimeService;
 import me.mzj.baton.lang.link.RunIdentAllocator;
 import me.mzj.baton.lang.link.state.LinkStateExpectation;
 import me.mzj.baton.lang.link.state.LinkStateExporter;
 import me.mzj.baton.lang.link.state.LinkStateSeeder;
+import me.mzj.baton.lang.model.CatalogEntry;
 
 import javax.sql.DataSource;
 import java.sql.SQLException;
@@ -36,11 +39,12 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * 验证台第 5 层（链接）执行记录与全局标识能力的 JSON 适配（计划 3.1，{@code docs/tests/README.md} 三、7）：
- * {@code link.allocate_id}、{@code link.create_execution}、{@code link.get_execution}、{@code link.void_execution}。
+ * 验证台第 5 层（链接）执行记录、全局标识与链接校验能力的 JSON 适配（计划 3.1–3.2，{@code docs/tests/README.md} 三、7）：
+ * {@code link.allocate_id}、{@code link.create_execution}、{@code link.get_execution}、{@code link.void_execution}、
+ * {@code link.check}。
  * <p>
  * 严格按第 0–3 层检查顺序运行，每次调用在独立沙盒库中预置 {@code state}、执行能力、导出后状态并触发
- * {@link LinkStateExpectation} 后状态核对；{@code mvn test}、验证台与 {@code @Tag("mysql")} 真实临时库共用同一路径。
+ * {@link LinkStateExpectation} 后状态与输出键序核对；{@code mvn test}、验证台与 {@code @Tag("mysql")} 真实临时库共用同一路径。
  */
 public final class LinkCapabilities {
 
@@ -48,12 +52,14 @@ public final class LinkCapabilities {
     public static final String CREATE_EXECUTION = "link.create_execution";
     public static final String GET_EXECUTION = "link.get_execution";
     public static final String VOID_EXECUTION = "link.void_execution";
+    public static final String CHECK = "link.check";
 
     /** 附件名：{@code {"before": 状态快照, "after": 状态快照}}。 */
     public static final String STATE_ATTACHMENT = "link.state";
 
     private static final JsonNodeFactory NF = JsonNodeFactory.instance;
     private static final String LINK_EXEC_GROUP = "TC-LINK-EXEC";
+    private static final String LINK_CHECK_GROUP = "TC-LINK";
 
     private LinkCapabilities() {
     }
@@ -74,6 +80,8 @@ public final class LinkCapabilities {
                 "见 docs/tests/README.md 三、7（{\"execution\": {execution_id, root_instance_id, stage, entry_type, status, outcome?, superseded_by?}}，或 FORMAT_* / EXECUTION_ID_INVALID / EXECUTION_NOT_FOUND）");
         register(builder, provider, VOID_EXECUTION, "作废执行记录", List.of(LINK_EXEC_GROUP),
                 "见 docs/tests/README.md 三、7（{\"execution\": {..., status: \"已结束\", outcome: \"已作废\", superseded_by?}}，或 FORMAT_* / EXECUTION_ID_INVALID / EXECUTION_NOT_FOUND / EXECUTION_ALREADY_ENDED）");
+        register(builder, provider, CHECK, "链接解析与 L1/L2 校验", List.of(LINK_CHECK_GROUP),
+                "见 docs/tests/README.md 三、7（通过：{\"linked\": true, \"entry_type\": ..., \"dependencies\": [...]}；不通过：{\"linked\": false, \"outcome\": \"执行未开始\", \"problems\": [...]}；或 FORMAT_* / TYPE_INVALID / TYPE_BUILTIN / NOT_FINALIZED）");
     }
 
     private static void register(
@@ -150,6 +158,7 @@ public final class LinkCapabilities {
                 case CREATE_EXECUTION -> executeCreateExecution(body, hasState, service);
                 case GET_EXECUTION -> executeGetExecution(body, hasState, service);
                 case VOID_EXECUTION -> executeVoidExecution(body, hasState, service);
+                case CHECK -> executeCheck(body, hasState, service);
                 default -> throw new IllegalArgumentException("未知的第 5 层链接能力: " + capability);
             };
         } catch (LinkException ex) {
@@ -219,6 +228,83 @@ public final class LinkCapabilities {
         }
         ExecutionRecord record = service.voidExecution(eidNode.textValue(), supersededBy);
         return ok("execution", LinkStateExporter.toExecutionJson(record));
+    }
+
+    private static JsonNode executeCheck(ObjectNode body, boolean hasState, LinkRuntimeService service) {
+        checkBodyLayer1(body, List.of("entry_type"), Set.of(), false, hasState);
+        JsonNode entryTypeNode = body.get("entry_type");
+        if (!entryTypeNode.isTextual()) {
+            return error(LinkErrorCode.TYPE_INVALID);
+        }
+        LinkCheckResult result = service.checkLink(entryTypeNode.textValue());
+        ObjectNode root = NF.objectNode();
+        root.set("ok", toLinkCheckOkJson(result));
+        return root;
+    }
+
+    public static ObjectNode toLinkCheckOkJson(LinkCheckResult result) {
+        Objects.requireNonNull(result, "result");
+        ObjectNode ok = NF.objectNode();
+        if (result.linked()) {
+            ok.put("linked", true);
+            ok.put("entry_type", result.entryType().format());
+            ArrayNode deps = NF.arrayNode();
+            for (CatalogEntry.FinalizedEntry entry : result.resolvedEntries()) {
+                deps.add(toStaticTypeSummaryJson(entry));
+            }
+            ok.set("dependencies", deps);
+            return ok;
+        }
+        ok.put("linked", false);
+        ok.put("outcome", LinkProblem.OUTCOME_NOT_STARTED);
+        ArrayNode probs = NF.arrayNode();
+        for (LinkProblem problem : result.problems()) {
+            probs.add(toLinkProblemJson(problem));
+        }
+        ok.set("problems", probs);
+        return ok;
+    }
+
+    public static ObjectNode toStaticTypeSummaryJson(CatalogEntry.FinalizedEntry entry) {
+        Objects.requireNonNull(entry, "entry");
+        ObjectNode dep = NF.objectNode();
+        dep.put("type", entry.fullName() + "@" + entry.version());
+        dep.put("identifier", entry.fullName());
+        dep.put("version", entry.version());
+        dep.put("name", entry.name());
+        dep.put("deprecated", entry.deprecated());
+        return dep;
+    }
+
+    public static ObjectNode toLinkProblemJson(LinkProblem problem) {
+        Objects.requireNonNull(problem, "problem");
+        return switch (problem) {
+            case LinkProblem.L1Unavailable l1 -> {
+                ObjectNode p = NF.objectNode();
+                p.put("rule", l1.rule());
+                p.put("kind", l1.kind());
+                p.put("at", l1.at().format());
+                p.put("target", l1.target());
+                p.put("hand_to", l1.handTo());
+                p.put("outcome", l1.outcome());
+                yield p;
+            }
+            case LinkProblem.L2Conflict l2 -> {
+                ObjectNode p = NF.objectNode();
+                p.put("rule", l2.rule());
+                p.put("kind", l2.kind());
+                p.put("at", l2.at().format());
+                p.put("conflict_type", l2.conflictType());
+                ArrayNode vers = NF.arrayNode();
+                for (int v : l2.versions()) {
+                    vers.add(v);
+                }
+                p.set("versions", vers);
+                p.put("hand_to", l2.handTo());
+                p.put("outcome", l2.outcome());
+                yield p;
+            }
+        };
     }
 
     private static void checkBodyLayer1(

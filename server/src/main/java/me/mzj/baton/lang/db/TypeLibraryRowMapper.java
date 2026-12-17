@@ -54,6 +54,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /**
  * “领域定义模型 → 类型库 10 张表行记录”的唯一可复用映射层（只依赖语言内核 {@code lang.lex}、{@code lang.syntax}、{@code lang.model}，不依赖 Spring 或 JDBC）。
@@ -387,6 +388,89 @@ public final class TypeLibraryRowMapper {
     }
 
     /**
+     * 将 {@code state.corrupted_finalized} 中的模拟版本损坏定稿条目映射为 {@code status = 'FINAL'} 版本批次（仅供状态预置器使用）：
+     * <ul>
+     *   <li>本类型及 {@code params[*].type}、{@code fields[*].type} 中尚未登记的不带版本静态类型按出现顺序补齐 {@code STATIC} {@code TypeDefRow}，
+     *       并存为 {@code type_ref_kind = 'DRAFT'}；</li>
+     *   <li>表达式校验中的类型字面量仅在 {@code resolvableVersionLiteralFilter.test(lit)} 为真时生成 {@code ref_kind = 'VERSION'} 的
+     *       {@code LiteralRefRow}，不可解析字面量跳过 {@code type_literal_ref} 行而完整保留校验 {@code content} 原文。</li>
+     * </ul>
+     */
+    public static MappedRowBatch mapCorruptedFinalizedEntry(
+            FinalizedEntrySpec spec,
+            String languageVersion,
+            Set<String> knownTypeDefNames,
+            Predicate<TypeRef> resolvableVersionLiteralFilter
+    ) {
+        Objects.requireNonNull(spec, "spec");
+        Objects.requireNonNull(languageVersion, "languageVersion");
+        Objects.requireNonNull(resolvableVersionLiteralFilter, "resolvableVersionLiteralFilter");
+
+        Set<String> registeredDefs = new HashSet<>(knownTypeDefNames == null ? Set.of() : knownTypeDefNames);
+        Set<String> newStaticDefsOrdered = new LinkedHashSet<>();
+        Consumer<String> ensureStaticTypeDef = fullName -> {
+            if (registeredDefs.add(fullName)) {
+                newStaticDefsOrdered.add(fullName);
+            }
+        };
+
+        CatalogEntry.FinalizedEntry entry = spec.entry();
+        CompositeTypeDef ct = entry.definition();
+        String fullName = entry.fullName();
+        ensureStaticTypeDef.accept(fullName);
+        TypeDefKey defKey = new TypeDefKey(fullName);
+
+        String reasonCode = DbCodes.toUpgradeReasonCode(spec.upgradeReason());
+        TypeVersionRow vRow = new TypeVersionRow(
+                defKey,
+                DbCodes.STATUS_FINAL,
+                entry.version(),
+                null,
+                DbCodes.CATEGORY_COMPOSITE,
+                null,
+                null,
+                ct.name(),
+                ct.description(),
+                ct.sentence(),
+                languageVersion,
+                null,
+                reasonCode,
+                entry.deprecated() ? 1 : 0,
+                true
+        );
+
+        TypeVersionKey vKey = vRow.key();
+        List<VersionCauseRow> causes = new ArrayList<>();
+        if (DbCodes.UPGRADE_CASCADE.equals(reasonCode)) {
+            int cSeq = 0;
+            for (StaticTypeRef causeRef : spec.causes()) {
+                cSeq++;
+                causes.add(new VersionCauseRow(
+                        vKey,
+                        cSeq,
+                        TypeVersionKey.finalized(causeRef.name(), causeRef.version())
+                ));
+            }
+        }
+
+        VersionChildrenRows children = mapCompositeChildren(
+                vKey,
+                defKey,
+                ct,
+                ensureStaticTypeDef,
+                resolvableVersionLiteralFilter
+        );
+
+        return new MappedRowBatch(
+                List.of(),
+                toStaticTypeDefRows(newStaticDefsOrdered),
+                List.of(vRow),
+                causes,
+                List.of(children)
+        );
+    }
+
+    /**
      * 映射单个复合类型版本（内置复合类型、草稿或已定稿版本）的参数、字段（含向前/自引用的两阶段合法占位与回填）、传参、字段校验、类型校验及类型字面量。
      */
     public static VersionChildrenRows mapCompositeChildren(
@@ -395,10 +479,24 @@ public final class TypeLibraryRowMapper {
             CompositeTypeDef ct,
             Consumer<String> unversionedStaticRecorder
     ) {
+        return mapCompositeChildren(versionKey, owningTypeDefKey, ct, unversionedStaticRecorder, lit -> true);
+    }
+
+    /**
+     * 映射单个复合类型版本的下属行，允许按 {@code expressionLiteralFilter} 过滤表达式校验中需写入 {@code type_literal_ref} 的类型字面量。
+     */
+    public static VersionChildrenRows mapCompositeChildren(
+            TypeVersionKey versionKey,
+            TypeDefKey owningTypeDefKey,
+            CompositeTypeDef ct,
+            Consumer<String> unversionedStaticRecorder,
+            Predicate<TypeRef> expressionLiteralFilter
+    ) {
         Objects.requireNonNull(versionKey, "versionKey");
         Objects.requireNonNull(owningTypeDefKey, "owningTypeDefKey");
         Objects.requireNonNull(ct, "ct");
         Objects.requireNonNull(unversionedStaticRecorder, "unversionedStaticRecorder");
+        Objects.requireNonNull(expressionLiteralFilter, "expressionLiteralFilter");
 
         List<ParamRow> params = new ArrayList<>(ct.params().size());
         Set<String> allParamIds = new HashSet<>();
@@ -537,7 +635,13 @@ public final class TypeLibraryRowMapper {
                 ));
                 if (fc.form() == CheckForm.EXPRESSION) {
                     LiteralOwner owner = new LiteralOwner.OfFieldCheck(new FieldCheckKey(fieldKey, j + 1));
-                    collectExpressionTypeLiterals(fc.content(), owner, unversionedStaticRecorder, literalRefs);
+                    collectExpressionTypeLiterals(
+                            fc.content(),
+                            owner,
+                            unversionedStaticRecorder,
+                            expressionLiteralFilter,
+                            literalRefs
+                    );
                 }
             }
         }
@@ -553,7 +657,13 @@ public final class TypeLibraryRowMapper {
             ));
             if (tc.form() == CheckForm.EXPRESSION) {
                 LiteralOwner owner = new LiteralOwner.OfTypeCheck(new TypeCheckKey(versionKey, j + 1));
-                collectExpressionTypeLiterals(tc.content(), owner, unversionedStaticRecorder, literalRefs);
+                collectExpressionTypeLiterals(
+                        tc.content(),
+                        owner,
+                        unversionedStaticRecorder,
+                        expressionLiteralFilter,
+                        literalRefs
+                );
             }
         }
 
@@ -620,10 +730,13 @@ public final class TypeLibraryRowMapper {
             String exprText,
             LiteralOwner owner,
             Consumer<String> unversionedStaticRecorder,
+            Predicate<TypeRef> expressionLiteralFilter,
             List<LiteralRefRow> sink
     ) {
         for (TypeRef ref : extractExpressionTypeLiterals(exprText)) {
-            sink.add(new LiteralRefRow(owner, ref.format(), mapTypeRef(ref, unversionedStaticRecorder)));
+            if (expressionLiteralFilter.test(ref)) {
+                sink.add(new LiteralRefRow(owner, ref.format(), mapTypeRef(ref, unversionedStaticRecorder)));
+            }
         }
     }
 

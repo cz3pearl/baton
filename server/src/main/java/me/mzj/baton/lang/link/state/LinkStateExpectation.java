@@ -5,11 +5,17 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import me.mzj.baton.lang.cases.JsonResultComparator;
+import me.mzj.baton.lang.lex.DefPosition;
+import me.mzj.baton.lang.lex.LexException;
+import me.mzj.baton.lang.lex.StaticTypeRef;
+import me.mzj.baton.lang.lex.TypeRef;
 import me.mzj.baton.lang.link.ExecutionOutcome;
 import me.mzj.baton.lang.link.ExecutionStatus;
+import me.mzj.baton.lang.link.LinkProblem;
 import me.mzj.baton.lang.model.CanonicalJsonPrinter;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
@@ -17,10 +23,11 @@ import java.util.Set;
 import java.util.TreeSet;
 
 /**
- * 链接与执行记录操作的后状态核对器（{@code docs/tests/README.md} 三、7（五））：
+ * 链接与执行记录操作的后状态及输出固定键序核对器（{@code docs/tests/README.md} 三、7（四）（五））：
  * <ul>
  *   <li>核对 {@code after.library} 与 {@code before.library} 严格一致；</li>
- *   <li>只读能力（{@code link.get_execution}）与一切返回 {@code {"error": ...}} 的调用核对 {@code after == before}；</li>
+ *   <li>只读能力（{@code link.get_execution}、{@code link.check}）与一切返回 {@code {"error": ...}} 的调用核对 {@code after == before}，
+ *       并对 {@code link.check} 成功返回的 {@code ok} 载荷严格核对全部 5 组固定 JSON 键序与数组排序去重不变量；</li>
  *   <li>成功写操作核对返回结果自身不变量（G3 不复用历史标识、{@code root_instance_id == execution_id}、V9 原位作废保留），
  *       并由 {@code before} 与 {@code ok} 机械构造唯一期望后状态，同时做严格值比较与规范键序比较。</li>
  * </ul>
@@ -29,6 +36,14 @@ public final class LinkStateExpectation {
 
     private static final JsonNodeFactory NF = JsonNodeFactory.instance;
     private static final int MAX_DIFFS = 5;
+    private static final List<String> LINK_CHECK_OK_PASS_KEYS = List.of("linked", "entry_type", "dependencies");
+    private static final List<String> LINK_CHECK_DEPENDENCY_KEYS =
+            List.of("type", "identifier", "version", "name", "deprecated");
+    private static final List<String> LINK_CHECK_OK_FAIL_KEYS = List.of("linked", "outcome", "problems");
+    private static final List<String> LINK_PROBLEM_L1_KEYS =
+            List.of("rule", "kind", "at", "target", "hand_to", "outcome");
+    private static final List<String> LINK_PROBLEM_L2_KEYS =
+            List.of("rule", "kind", "at", "conflict_type", "versions", "hand_to", "outcome");
 
     public record Mismatch(String summary, JsonNode expectedState, JsonNode actualState) {
     }
@@ -56,6 +71,17 @@ public final class LinkStateExpectation {
         JsonNode ok = response.get("ok");
         if (ok == null || !ok.isObject()) {
             return Optional.of(new Mismatch("成功响应缺少 ok 对象", before, after));
+        }
+        if ("link.check".equals(capability)) {
+            Optional<String> okOrderErr = verifyLinkCheckOkPayloadKeyOrder(ok);
+            if (okOrderErr.isPresent()) {
+                return Optional.of(new Mismatch(
+                        "link.check 返回 ok 结构或固定键序不合规范：" + okOrderErr.get(),
+                        before,
+                        after
+                ));
+            }
+            return compare("只读或报错后运行状态发生了变化", before, after);
         }
 
         ObjectNode expected = ((ObjectNode) before).deepCopy();
@@ -213,6 +239,194 @@ public final class LinkStateExpectation {
         }
 
         return compare("执行后从数据库读出的完整状态与机械构造的期望后状态不一致", expected, after);
+    }
+
+    private static Optional<String> verifyLinkCheckOkPayloadKeyOrder(JsonNode ok) {
+        JsonNode linkedNode = ok.get("linked");
+        if (linkedNode == null || !linkedNode.isBoolean()) {
+            return Optional.of("ok.linked 必须是布尔值");
+        }
+        List<String> topKeys = actualFieldNames(ok);
+        if (linkedNode.booleanValue()) {
+            if (!LINK_CHECK_OK_PASS_KEYS.equals(topKeys)) {
+                return Optional.of("通过态顶层 ok 固定键序须为 " + LINK_CHECK_OK_PASS_KEYS + "，实际为 " + topKeys);
+            }
+            String entryType = textOrNull(ok, "entry_type");
+            if (!isVersionedStaticTypeText(entryType)) {
+                return Optional.of("通过态 ok.entry_type 必须是带版本静态类型名: " + entryType);
+            }
+            JsonNode deps = ok.get("dependencies");
+            if (deps == null || !deps.isArray() || deps.isEmpty()) {
+                return Optional.of("通过态 ok.dependencies 必须是非空数组");
+            }
+            String prevIdent = null;
+            for (int i = 0; i < deps.size(); i++) {
+                JsonNode d = deps.get(i);
+                if (d == null || !d.isObject()) {
+                    return Optional.of("dependencies[" + i + "] 必须是对象");
+                }
+                List<String> depKeys = actualFieldNames(d);
+                if (!LINK_CHECK_DEPENDENCY_KEYS.equals(depKeys)) {
+                    return Optional.of("dependencies[" + i + "] 固定键序须为 "
+                            + LINK_CHECK_DEPENDENCY_KEYS + "，实际为 " + depKeys);
+                }
+                String ident = textOrNull(d, "identifier");
+                if (!isUnversionedStaticTypeText(ident)) {
+                    return Optional.of("dependencies[" + i + "].identifier 必须是不带版本的静态类型名: " + ident);
+                }
+                JsonNode verNode = d.get("version");
+                if (verNode == null || !verNode.isIntegralNumber() || !verNode.canConvertToInt() || verNode.intValue() < 1) {
+                    return Optional.of("dependencies[" + i + "].version 必须是正整数");
+                }
+                int ver = verNode.intValue();
+                if (!(ident + "@" + ver).equals(textOrNull(d, "type"))) {
+                    return Optional.of("dependencies[" + i + "].type 与 identifier@version 不一致");
+                }
+                String name = textOrNull(d, "name");
+                if (name == null || name.isEmpty() || !d.get("deprecated").isBoolean()) {
+                    return Optional.of("dependencies[" + i + "] 的 name 或 deprecated 取值不合法");
+                }
+                if (prevIdent != null && ident.compareTo(prevIdent) <= 0) {
+                    return Optional.of("dependencies 必须按 identifier 严格升序排列且去重");
+                }
+                prevIdent = ident;
+            }
+            return Optional.empty();
+        }
+
+        if (!LINK_CHECK_OK_FAIL_KEYS.equals(topKeys)) {
+            return Optional.of("不通过态顶层 ok 固定键序须为 " + LINK_CHECK_OK_FAIL_KEYS + "，实际为 " + topKeys);
+        }
+        if (!LinkProblem.OUTCOME_NOT_STARTED.equals(textOrNull(ok, "outcome"))) {
+            return Optional.of("不通过态 ok.outcome 必须为 '执行未开始'");
+        }
+        JsonNode probs = ok.get("problems");
+        if (probs == null || !probs.isArray() || probs.isEmpty()) {
+            return Optional.of("不通过态 ok.problems 必须是非空数组");
+        }
+
+        ProblemSortKey prevSortKey = null;
+        for (int i = 0; i < probs.size(); i++) {
+            JsonNode p = probs.get(i);
+            if (p == null || !p.isObject()) {
+                return Optional.of("problems[" + i + "] 必须是对象");
+            }
+            String rule = textOrNull(p, "rule");
+            List<String> pKeys = actualFieldNames(p);
+            ProblemSortKey sortKey;
+            if (LinkProblem.RULE_L1.equals(rule)) {
+                if (!LINK_PROBLEM_L1_KEYS.equals(pKeys)) {
+                    return Optional.of("problems[" + i + "] (L1) 固定键序须为 "
+                            + LINK_PROBLEM_L1_KEYS + "，实际为 " + pKeys);
+                }
+                if (!LinkProblem.KIND_UNAVAILABLE.equals(textOrNull(p, "kind"))
+                        || !LinkProblem.HAND_TO_DESIGN.equals(textOrNull(p, "hand_to"))
+                        || !LinkProblem.OUTCOME_NOT_STARTED.equals(textOrNull(p, "outcome"))) {
+                    return Optional.of("problems[" + i + "] (L1) 固定枚举字段取值不对");
+                }
+                String at = textOrNull(p, "at");
+                if (at == null || parseDefPositionOrNull(at) == null) {
+                    return Optional.of("problems[" + i + "] (L1) 的 at 不是合法定义位置: " + at);
+                }
+                String target = textOrNull(p, "target");
+                if (target == null || target.isEmpty()) {
+                    return Optional.of("problems[" + i + "] (L1) 的 target 不能为空");
+                }
+                sortKey = new ProblemSortKey(LinkProblem.RULE_L1, at, target);
+            } else if (LinkProblem.RULE_L2.equals(rule)) {
+                if (!LINK_PROBLEM_L2_KEYS.equals(pKeys)) {
+                    return Optional.of("problems[" + i + "] (L2) 固定键序须为 "
+                            + LINK_PROBLEM_L2_KEYS + "，实际为 " + pKeys);
+                }
+                if (!LinkProblem.KIND_CONFLICT.equals(textOrNull(p, "kind"))
+                        || !LinkProblem.HAND_TO_DESIGN.equals(textOrNull(p, "hand_to"))
+                        || !LinkProblem.OUTCOME_NOT_STARTED.equals(textOrNull(p, "outcome"))) {
+                    return Optional.of("problems[" + i + "] (L2) 固定枚举字段取值不对");
+                }
+                String at = textOrNull(p, "at");
+                DefPosition dp = at == null ? null : parseDefPositionOrNull(at);
+                if (dp == null || dp.member() != null) {
+                    return Optional.of("problems[" + i + "] (L2) 的 at 须为入口类型本身: " + at);
+                }
+                String conflictType = textOrNull(p, "conflict_type");
+                if (!isUnversionedStaticTypeText(conflictType)) {
+                    return Optional.of("problems[" + i + "] (L2) 的 conflict_type 须为不带版本的静态类型名: " + conflictType);
+                }
+                JsonNode vers = p.get("versions");
+                if (vers == null || !vers.isArray() || vers.size() < 2) {
+                    return Optional.of("problems[" + i + "] (L2) 的 versions 须为至少两项的数组");
+                }
+                int prevVer = 0;
+                for (JsonNode vNode : vers) {
+                    if (vNode == null || !vNode.isIntegralNumber() || !vNode.canConvertToInt() || vNode.intValue() < 1) {
+                        return Optional.of("problems[" + i + "] (L2) 的 versions 元素必须是正整数");
+                    }
+                    int v = vNode.intValue();
+                    if (v <= prevVer) {
+                        return Optional.of("problems[" + i + "] (L2) 的 versions 必须严格升序无重复");
+                    }
+                    prevVer = v;
+                }
+                sortKey = new ProblemSortKey(LinkProblem.RULE_L2, at, conflictType);
+            } else {
+                return Optional.of("problems[" + i + "] 含未知链接问题规则: " + rule);
+            }
+
+            if (prevSortKey != null && sortKey.compareTo(prevSortKey) <= 0) {
+                return Optional.of("problems 必须按 (rule, at, target/conflict_type) 严格升序排列且去重");
+            }
+            prevSortKey = sortKey;
+        }
+        return Optional.empty();
+    }
+
+    private static List<String> actualFieldNames(JsonNode node) {
+        List<String> names = new ArrayList<>();
+        node.fieldNames().forEachRemaining(names::add);
+        return names;
+    }
+
+    private static DefPosition parseDefPositionOrNull(String text) {
+        try {
+            return DefPosition.parse(text);
+        } catch (LexException ex) {
+            return null;
+        }
+    }
+
+    private static boolean isVersionedStaticTypeText(String text) {
+        if (text == null) {
+            return false;
+        }
+        try {
+            return TypeRef.parse(text) instanceof StaticTypeRef s && s.version() != null;
+        } catch (LexException ex) {
+            return false;
+        }
+    }
+
+    private static boolean isUnversionedStaticTypeText(String text) {
+        if (text == null) {
+            return false;
+        }
+        try {
+            return TypeRef.parse(text) instanceof StaticTypeRef s && s.version() == null;
+        } catch (LexException ex) {
+            return false;
+        }
+    }
+
+    private record ProblemSortKey(String rule, String at, String target) implements Comparable<ProblemSortKey> {
+
+        private static final Comparator<ProblemSortKey> COMPARATOR = Comparator
+                .comparing(ProblemSortKey::rule)
+                .thenComparing(ProblemSortKey::at)
+                .thenComparing(ProblemSortKey::target);
+
+        @Override
+        public int compareTo(ProblemSortKey other) {
+            return COMPARATOR.compare(this, other);
+        }
     }
 
     private static Optional<Mismatch> compare(String summary, JsonNode expected, JsonNode actual) {

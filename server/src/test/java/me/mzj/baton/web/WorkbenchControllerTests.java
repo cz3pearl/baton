@@ -32,6 +32,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -992,6 +993,141 @@ class WorkbenchControllerTests {
                     .isEqualTo("INVALID_INPUT");
             assertThat(resp.path("output").isNull()).isTrue();
         }
+    }
+
+    @Test
+    void manualTrialExercisesLinkCheckWithExactJsonKeyOrderAndSeparatesErrorsFromInvalidState()
+            throws Exception {
+        String baseFinalized = """
+                [{
+                  "identifier": "def/a/item",
+                  "version": 1,
+                  "upgrade_reason": "自身修改",
+                  "deprecated": true,
+                  "name": "条目",
+                  "sentence": "{title}",
+                  "fields": [
+                    { "identifier": "title", "name": "标题", "quantity": "必填", "type": "def/core/text", "description": "标题" }
+                  ]
+                }]
+                """;
+
+        // 1. 正例 1（linked: true）：显式断言顶层 ok 与 dependencies[0] 的精确 JSON 字段顺序
+        JsonNode passResp = tryCapability(
+                "link.check",
+                "{\"state\": {\"finalized\": " + baseFinalized + "}, \"entry_type\": \"def/a/item@1\"}"
+        );
+        assertThat(passResp.path("outcome").asText()).isEqualTo("OK");
+        JsonNode passOk = passResp.path("output").path("ok");
+        assertThat(fieldOrderOf(passOk)).containsExactly("linked", "entry_type", "dependencies");
+        assertThat(passOk.path("linked").asBoolean()).isTrue();
+        assertThat(passOk.path("entry_type").asText()).isEqualTo("def/a/item@1");
+        assertThat(passOk.path("dependencies")).hasSize(1);
+        JsonNode dep0 = passOk.path("dependencies").get(0);
+        assertThat(fieldOrderOf(dep0)).containsExactly("type", "identifier", "version", "name", "deprecated");
+        assertThat(dep0.path("deprecated").asBoolean()).isTrue();
+
+        // 2. 正例 2（含 state.corrupted_finalized 的 linked: false）：显式断言顶层 ok 与 L1 问题对象的精确 JSON 字段顺序
+        JsonNode failResp = tryCapability("link.check", """
+                {
+                  "state": {
+                    "finalized": [
+                      {
+                        "identifier": "def/a/root",
+                        "version": 1,
+                        "name": "根",
+                        "sentence": "{child}",
+                        "fields": [
+                          { "identifier": "child", "name": "子", "quantity": "必填", "type": "def/a/corrupt_mid@1" }
+                        ]
+                      }
+                    ],
+                    "corrupted_finalized": [
+                      {
+                        "identifier": "def/a/corrupt_mid",
+                        "version": 1,
+                        "name": "损坏中层",
+                        "sentence": "{unfin}",
+                        "fields": [
+                          { "identifier": "unfin", "name": "未定稿项", "quantity": "必填", "type": "def/a/unfin_leaf", "description": "未定稿" }
+                        ]
+                      }
+                    ]
+                  },
+                  "entry_type": "def/a/root@1"
+                }
+                """);
+        assertThat(failResp.path("outcome").asText()).isEqualTo("OK");
+        JsonNode failOk = failResp.path("output").path("ok");
+        assertThat(fieldOrderOf(failOk)).containsExactly("linked", "outcome", "problems");
+        assertThat(failOk.path("linked").asBoolean()).isFalse();
+        assertThat(failOk.path("outcome").asText()).isEqualTo("执行未开始");
+        assertThat(failOk.path("problems")).hasSize(1);
+        JsonNode prob0 = failOk.path("problems").get(0);
+        assertThat(fieldOrderOf(prob0)).containsExactly("rule", "kind", "at", "target", "hand_to", "outcome");
+        assertThat(prob0.path("at").asText()).isEqualTo("def/a/corrupt_mid@1#unfin");
+        assertThat(prob0.path("target").asText()).isEqualTo("def/a/unfin_leaf");
+
+        // 3. 业务错误码（CAPABILITY_ERROR）：顶层非对象、内置类型、不带版本静态类型名
+        for (Map.Entry<String, String> errCase : List.of(
+                Map.entry("\"def/a/item@1\"", "FORMAT_STRUCTURE_INVALID"),
+                Map.entry("{\"entry_type\": \"def/core/text\"}", "TYPE_BUILTIN"),
+                Map.entry("{\"entry_type\": \"def/a/item\"}", "NOT_FINALIZED")
+        )) {
+            JsonNode errResp = tryCapability("link.check", errCase.getKey());
+            assertThat(errResp.path("outcome").asText()).isEqualTo("CAPABILITY_ERROR");
+            assertThat(errResp.path("errorCode").asText()).isEqualTo(errCase.getValue());
+            assertThat(errResp.path("inputError").isNull()).isTrue();
+        }
+
+        // 4. 非法前置状态（INVALID_INPUT）：无 L1 损坏混入 corrupted_finalized、损坏条目违反 S1、携带 executions[*].plan
+        for (String badRawInput : List.of(
+                """
+                {
+                  "state": {
+                    "corrupted_finalized": %s
+                  },
+                  "entry_type": "def/a/item@1"
+                }
+                """.formatted(baseFinalized),
+                """
+                {
+                  "state": {
+                    "corrupted_finalized": [{
+                      "identifier": "def/a/bad_corrupt_s1",
+                      "version": 1,
+                      "name": "缺槽位损坏条目",
+                      "sentence": "不含槽位。",
+                      "fields": [
+                        { "identifier": "u", "name": "未定稿", "quantity": "必填", "type": "def/a/unfin", "description": "描述" }
+                      ]
+                    }]
+                  },
+                  "entry_type": "def/a/bad_corrupt_s1@1"
+                }
+                """,
+                """
+                {
+                  "state": {
+                    "finalized": %s,
+                    "executions": [
+                      { "execution_id": "r01", "stage": "s1", "entry_type": "def/a/item@1", "status": "已就绪", "plan": { "format": "baton-plan/1" } }
+                    ]
+                  },
+                  "entry_type": "def/a/item@1"
+                }
+                """.formatted(baseFinalized)
+        )) {
+            JsonNode badResp = tryCapability("link.check", badRawInput);
+            assertThat(badResp.path("outcome").asText()).isEqualTo("INVALID_INPUT");
+            assertThat(badResp.path("output").isNull()).isTrue();
+        }
+    }
+
+    private static List<String> fieldOrderOf(JsonNode obj) {
+        List<String> names = new ArrayList<>();
+        obj.fieldNames().forEachRemaining(names::add);
+        return names;
     }
 
     private JsonNode tryCapability(String capability, String rawInput) throws Exception {

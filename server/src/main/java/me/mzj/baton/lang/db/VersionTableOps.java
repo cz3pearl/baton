@@ -1,7 +1,9 @@
 package me.mzj.baton.lang.db;
 
 import me.mzj.baton.lang.db.TypeLibraryRows.MappedRowBatch;
+import me.mzj.baton.lang.lex.BuiltinTypeRef;
 import me.mzj.baton.lang.lex.StaticTypeRef;
+import me.mzj.baton.lang.lex.TypeRef;
 import me.mzj.baton.lang.model.CheckDef;
 import me.mzj.baton.lang.model.CheckForm;
 import me.mzj.baton.lang.model.CompositeTypeDef;
@@ -21,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * 定稿、级联升级与标为不再推荐的表操作原语（计划 2.4、2.5）：与 {@link DraftTableOps} 并列，只在调用方给定的
@@ -133,6 +136,44 @@ public final class VersionTableOps {
         Long versionId = JdbcTypeCatalog.insertWithFreshIndex(conn, batch);
         if (versionId == null) {
             throw new IllegalStateException("级联定稿版本写入未产生版本行");
+        }
+        return versionId;
+    }
+
+    /**
+     * 仅供链接阶段状态预置器（{@code LinkStateSeeder}）写入 {@code state.corrupted_finalized} 中的模拟损坏已定稿版本行：
+     * 复用 {@link TypeLibraryRowMapper#mapCorruptedFinalizedEntry} 与同包 {@link JdbcTypeCatalog#insertWithFreshIndex}，
+     * 不放宽任何正式业务写入方法。
+     */
+    public static long insertCorruptedFinalizedVersionForSeed(
+            Connection conn,
+            FinalizedEntrySpec spec,
+            String languageVersion,
+            Set<String> builtinNames,
+            Set<String> availableFinalKeys
+    ) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        Objects.requireNonNull(spec, "spec");
+        Objects.requireNonNull(languageVersion, "languageVersion");
+        Objects.requireNonNull(builtinNames, "builtinNames");
+        Objects.requireNonNull(availableFinalKeys, "availableFinalKeys");
+
+        Predicate<TypeRef> resolvableVersionLiteralFilter = lit -> switch (lit) {
+            case BuiltinTypeRef b -> builtinNames.contains(b.name());
+            case StaticTypeRef s -> s.version() != null && availableFinalKeys.contains(s.format());
+            default -> false;
+        };
+        MappedRowBatch batch = TypeLibraryRowMapper.mapCorruptedFinalizedEntry(
+                spec,
+                languageVersion,
+                JdbcTypeCatalog.loadTypeDefNames(conn),
+                resolvableVersionLiteralFilter
+        );
+        Long versionId = JdbcTypeCatalog.insertWithFreshIndex(conn, batch);
+        if (versionId == null) {
+            throw new IllegalStateException(
+                    "预置损坏定稿版本写入未产生版本行: " + spec.entry().fullName() + "@" + spec.entry().version()
+            );
         }
         return versionId;
     }

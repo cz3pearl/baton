@@ -3,6 +3,7 @@ package me.mzj.baton.lang.link;
 import me.mzj.baton.lang.db.DbCodes;
 import me.mzj.baton.lang.db.DbConstraintClassifier;
 import me.mzj.baton.lang.db.JdbcTransactions;
+import me.mzj.baton.lang.db.JdbcTypeCatalog;
 import me.mzj.baton.lang.lex.BuiltinTypeRef;
 import me.mzj.baton.lang.lex.DynamicFieldTypeRef;
 import me.mzj.baton.lang.lex.LexChars;
@@ -24,12 +25,13 @@ import java.util.Objects;
 import java.util.Optional;
 
 /**
- * 阶段 3.1 单环节执行记录与全局标识核心服务（纯 JDBC，零 Spring 依赖）：
+ * 阶段 3.1/3.2 单环节执行记录、全局标识与依赖树链接校验核心服务（纯 JDBC，零 Spring 依赖）：
  * <ul>
  *   <li>{@link #allocateIds(int)}：独立分配全局标识；</li>
  *   <li>{@link #createExecution(String, String)}：核对已定稿入口版本，在同一写事务内分配执行标识（直接用作根实例标识）并落表；</li>
  *   <li>{@link #getExecution(String)}：按执行标识读取执行记录；</li>
- *   <li>{@link #voidExecution(String, String)}：原位作废未结束执行并可选记录取代执行标识，永久保留记录与标识（V9、R7、G3）。</li>
+ *   <li>{@link #voidExecution(String, String)}：原位作废未结束执行并可选记录取代执行标识，永久保留记录与标识（V9、R7、G3）；</li>
+ *   <li>{@link #checkLink(String)} 与 {@link #checkLinkOnConnection(Connection, StaticTypeRef)}：解析已定稿入口版本的 V2 依赖树并检查 L1、L2。</li>
  * </ul>
  */
 public final class LinkRuntimeService {
@@ -211,6 +213,20 @@ public final class LinkRuntimeService {
             return queryExecutionByIdent(conn, executionId)
                     .orElseThrow(() -> new IllegalStateException("更新后读取执行记录失败: " + executionId));
         });
+    }
+
+    public LinkCheckResult checkLink(String entryType) {
+        StaticTypeRef targetRef = parseVersionedStaticEntryType(entryType);
+        return JdbcTransactions.read(dataSource, conn -> checkLinkOnConnection(conn, targetRef));
+    }
+
+    public static LinkCheckResult checkLinkOnConnection(Connection conn, StaticTypeRef entryRef) {
+        Objects.requireNonNull(conn, "conn");
+        Objects.requireNonNull(entryRef, "entryRef");
+        return DependencyTreeResolver.resolveAndCheck(
+                JdbcTypeCatalog.onConnection(conn).withoutDrafts(),
+                entryRef
+        );
     }
 
     public static StaticTypeRef parseVersionedStaticEntryType(String entryType) {
