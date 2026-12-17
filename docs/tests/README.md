@@ -15,7 +15,7 @@
 | 本说明、覆盖矩阵 `coverage.md` | `docs/tests/` |
 | 用例文件，每个用例组一个，如 `TC-NAME.json` | `server/src/test/resources/lang/` |
 | 独立审查意见的处理记录，每次审查一份，如 `0.5.1-0.5.2.md` | `docs/tests/reviews/` |
-| 设计阶段的核对工具：`casecheck.py`，参考实现 `reference_lex.py`、`reference_syntax.py`、`reference_model.py`、`reference_check.py`、`reference_db.py`、`reference_library.py` | `docs/tests/tools/`（不是产品代码） |
+| 设计阶段的核对工具：`casecheck.py`，参考实现 `reference_lex.py`、`reference_syntax.py`、`reference_model.py`、`reference_check.py`、`reference_db.py`、`reference_library.py`、`reference_link.py` | `docs/tests/tools/`（不是产品代码） |
 
 `mvn test` 和验证台读的是同一份用例文件（计划五、1 原则 4）。
 
@@ -52,7 +52,7 @@
 
 ## 三、能力与结果结构
 
-能力的名字由“层.能力”组成。层与验证台的层级对应：`lex` 是第 1 层“词法”（计划 1.1），`syntax` 是第 2 层“句法”（计划 1.4、1.9），`model` 和 `check` 属于第 3 层“定义与检查”，分别是定义读写（计划 1.3）和静态检查（计划 1.5–1.8）；`db` 和 `library` 属于第 4 层“类型库”，分别是定义存取（计划 2.2）以及设计、版本与导入导出管理（计划 2.3–2.5、2.7）。后续用例组新增的能力，在本节补充。
+能力的名字由“层.能力”组成。层与验证台的层级对应：`lex` 是第 1 层“词法”（计划 1.1），`syntax` 是第 2 层“句法”（计划 1.4、1.9），`model` 和 `check` 属于第 3 层“定义与检查”，分别是定义读写（计划 1.3）和静态检查（计划 1.5–1.8）；`db` 和 `library` 属于第 4 层“类型库”，分别是定义存取（计划 2.2）以及设计、版本与导入导出管理（计划 2.3–2.5、2.7）；`link` 属于第 5 层“链接”，包含单环节执行记录与全局标识、依赖树解析与链接校验、执行计划生成与快照读取（计划 3.1–3.3）。后续用例组新增的能力，在本节补充。
 
 ### 1. 词法能力（计划 1.1）
 
@@ -282,6 +282,385 @@
 - 测试代码（含 `casecheck.py --reference` 和实现阶段的测试运行器）同时核对执行后从类型库读出的状态：由执行前的状态和返回结果机械构造完整的期望后状态（全部已定稿版本、全部设计及其草稿和 `cascade_causes`），直接与执行后的状态整体比较；导出、导入预览、预演、报错、`"finalized": false` 的用例，执行前后状态完全相同。
 - 比较状态时，两边的 `finalized` 都先按（类型全名，版本号）排序（定稿是把草稿原地改为定稿，新版本在库里的先后与追加到期望状态末尾的先后不同）；`designs` 按设计创建先后，设计内草稿按设计内顺序（保存草稿保持原位置，删除草稿留下的空缺不重排，新建草稿排在最后），`cascade_causes` 的值按原因记下的先后（预置时按下层类型全名字典序）。已放弃、已定稿的设计不应留有任何草稿。
 
+### 7. 链接与执行计划（计划 3.1–3.3）
+
+本小节的用例按实现步骤分为三组，一个用例组只属于一步，全部能力归属验证台第 5 层“链接”（`link`）：
+
+| 计划步骤 | 用例组文件 | `group` 名称 | `title` | 该组包含的全部 `capability` |
+|---|---|---|---|---|
+| `3.1` 执行记录与全局标识生成器 | `server/src/test/resources/lang/TC-LINK-EXEC.json` | `TC-LINK-EXEC` | `执行记录与全局标识` | `link.allocate_id`、`link.create_execution`、`link.get_execution`、`link.void_execution` |
+| `3.2` 链接解析、`L1`、`L2` 与链接问题 | `server/src/test/resources/lang/TC-LINK.json` | `TC-LINK` | `链接解析与校验` | `link.check` |
+| `3.3` 执行计划生成与随执行保存 | `server/src/test/resources/lang/TC-PLAN.json` | `TC-PLAN` | `执行计划与快照保存` | `link.prepare_execution`、`link.get_plan` |
+
+#### （一）阶段 3 运行表列设计与全局标识生成器（对应 `docs/design/db-schema.md` 原则 `R1`、`R5`、`R7`）
+
+沿用 `docs/design/db/type-library.sql` 的统一约定：表名以 `run_` 开头，`BIGINT` 自增主键 `id`，每列写 `COMMENT`，约束以 `uk_`、`fk_`、`chk_` 命名，外键不设 `ON DELETE` / `ON UPDATE` 级联动作，且 `CHECK` 约束不引用 `AUTO_INCREMENT` 主键列。
+
+1. **步骤 `3.1` 建表：`run_ident`（全局标识分配账本）与 `run_execution`（单环节执行记录）**
+
+```sql
+CREATE TABLE run_ident (
+    id BIGINT NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+    seq BIGINT NOT NULL COMMENT '全局单调递增分配序号，从1开始',
+    ident VARCHAR(32) NOT NULL COMMENT '全局唯一标识（小写字母开头、只含小写字母和数字，一、1；G3 永不删除、不复用）',
+    allocated_for VARCHAR(16) NOT NULL COMMENT '分配用途: EXECUTION 执行(根实例) | INSTANCE 下层实例或列表项(4.2) | GENERAL 独立分配',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '分配时间',
+    PRIMARY KEY (id),
+    CONSTRAINT uk_run_ident_seq UNIQUE (seq),
+    CONSTRAINT uk_run_ident_ident UNIQUE (ident),
+    CONSTRAINT chk_run_ident_seq CHECK (seq >= 1),
+    CONSTRAINT chk_run_ident_for CHECK (allocated_for IN ('EXECUTION', 'INSTANCE', 'GENERAL'))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='全局标识分配账本(R1、G3)：只增不删，跨执行与实例全局唯一不复用';
+
+CREATE TABLE run_execution (
+    id BIGINT NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+    ident VARCHAR(32) NOT NULL COMMENT '执行标识，直接用作根实例标识(一、3，五、2，R1)',
+    stage_ident VARCHAR(64) NOT NULL COMMENT '环节标识，符合一、1标识符规则(五、2)',
+    entry_version_id BIGINT NOT NULL COMMENT '入口类型已定稿版本(type_version.id，须为 FINAL；无 ON DELETE 保护 V9)',
+    status VARCHAR(16) NOT NULL COMMENT '运行状态: CREATED 已创建 | PLANNED 已就绪 | RUNNING 执行中 | ENDED 已结束',
+    outcome VARCHAR(16) NULL COMMENT '执行结局(五、16): COMPLETED 完成 | INCOMPLETE 未完成 | VOIDED 已作废；仅 ENDED 非空',
+    upstream_execution_id BIGINT NULL COMMENT '绑定的上游环节执行(run_execution.id)；单环节为空，8.1多环节启用',
+    superseded_by_id BIGINT NULL COMMENT '被哪次新执行取代(run_execution.id)；仅 outcome=VOIDED 时可填',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    ended_at DATETIME NULL COMMENT '结束时间，仅 ENDED 非空',
+    PRIMARY KEY (id),
+    CONSTRAINT uk_run_execution_ident UNIQUE (ident),
+    CONSTRAINT fk_run_execution_ident FOREIGN KEY (ident) REFERENCES run_ident (ident),
+    CONSTRAINT fk_run_execution_entry_version FOREIGN KEY (entry_version_id) REFERENCES type_version (id),
+    CONSTRAINT fk_run_execution_upstream FOREIGN KEY (upstream_execution_id) REFERENCES run_execution (id),
+    CONSTRAINT fk_run_execution_superseded_by FOREIGN KEY (superseded_by_id) REFERENCES run_execution (id),
+    CONSTRAINT chk_run_execution_status CHECK (
+        (status IN ('CREATED', 'PLANNED', 'RUNNING') AND outcome IS NULL AND ended_at IS NULL AND superseded_by_id IS NULL)
+        OR (status = 'ENDED' AND outcome IN ('COMPLETED', 'INCOMPLETE') AND ended_at IS NOT NULL AND superseded_by_id IS NULL)
+        OR (status = 'ENDED' AND outcome = 'VOIDED' AND ended_at IS NOT NULL)
+    )
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='一次单环节执行记录(五、2，五、16，R1，R7)';
+```
+
+- **数据库保证与程序保证分工**：
+  - 数据库保证：`ident` 全局唯一且必先登记于 `run_ident`（`uk_run_ident_ident`、`fk_run_execution_ident`）；被执行引用过的 `type_version` 物理上不可删除（`fk_run_execution_entry_version`，落实 `V9`）；`status`、`outcome`、`ended_at`、`superseded_by_id` 状态组合合法（`chk_run_execution_status`）；`stage_ident` 列宽上限 `64` 字符。
+  - 程序保证：`ident` 词法满足 `^[a-z][a-z0-9]*$`；`stage_ident` 词法满足 `^[a-z][a-z0-9_]*$`；`entry_version_id` 指向的 `type_version.status = 'FINAL'`；`upstream_execution_id <> id` 且 `superseded_by_id <> id`；`run_ident` 与 `run_execution` 只增不删（作废仅更新 `status='ENDED', outcome='VOIDED', ended_at, superseded_by_id`）。
+- **状态与结局取值码和 JSON 中文取值映射**：
+  - `status`：`CREATED` ↔ `"已创建"`（`3.1` 仅建执行记录尚未生成计划）、`PLANNED` ↔ `"已就绪"`（`3.3` 已通过链接并保存执行计划快照）、`RUNNING` ↔ `"执行中"`（阶段 5 填写中）、`ENDED` ↔ `"已结束"`；
+  - `outcome`：`COMPLETED` ↔ `"完成"`、`INCOMPLETE` ↔ `"未完成"`、`VOIDED` ↔ `"已作废"`（非 `ENDED` 时数据库为 `NULL`，JSON 中省略 `outcome` 键）。
+
+2. **步骤 `3.3` 建表：`run_plan`（执行计划快照表）**
+
+```sql
+CREATE TABLE run_plan (
+    id BIGINT NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+    execution_id BIGINT NOT NULL COMMENT '所属执行(run_execution.id)，一对一关联',
+    format_version VARCHAR(32) NOT NULL COMMENT '计划快照格式版本，当前固定为 baton-plan/1',
+    plan_json LONGTEXT NOT NULL COMMENT '执行计划完整JSON快照(五、3，R5，V9；写入后永不修改)',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    PRIMARY KEY (id),
+    CONSTRAINT uk_run_plan_execution UNIQUE (execution_id),
+    CONSTRAINT fk_run_plan_execution FOREIGN KEY (execution_id) REFERENCES run_execution (id),
+    CONSTRAINT chk_run_plan_format CHECK (format_version = 'baton-plan/1')
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='执行计划快照(五、3，R5，V9)：与执行一对一，随执行永久保留';
+```
+
+- 与 `run_execution` 通过 `uk_run_plan_execution` + `fk_run_plan_execution` 严格一对一绑定；无 `updated_at` 列，计划写入后在整次执行及后续类型库升版、标为不再推荐或执行作废后永久原样保留（`R5`、`V9`）。
+
+3. **全局标识生成器的确定性编码规则（`一、1`、`G3`）**
+- **格式规则**：符合规范 `一、1` 实例标识规则——以小写字母开头，只用半角小写字母 `a`–`z` 和数字 `0`–`9`（正则 `^[a-z][a-z0-9]*$`），长度不超过 `32`。
+- **确定性编码**：在同一写事务内取 `next_seq = COALESCE(MAX(seq), 0) + 1`（从 `1` 起递增），格式化候选标识为 `f"r{next_seq:02d}"`（`seq = 1 → "r01"`，…，`9 → "r09"`，`10 → "r10"`，…，`100 → "r100"`；`01`–`09` 为 3 字符带前导 `0`，`>= 10` 首数字非 `0`，双射无碰撞）。前置 `state` 预置了任意合法历史标识时按顺序写入 `run_ident`；新分配时若候选 `f"r{next_seq:02d}"` 已存在于 `run_ident`，则持续递增 `next_seq` 直至找到未占用的 `ident` 并写入 `run_ident`。事务因 `STORAGE_CONFLICT` 回滚或链接未开始时，`run_ident` 不落表、不消耗标识；一旦提交（即使后续执行作废），`run_ident` 行永不删除、绝不复用（`G3`）。
+
+#### （二）前置状态 `state` 结构与联合合规规则
+
+内置类型（`builtin.json`）总是预置在类型库中。`state` 省略时视为空库与空运行态；给出时必须是 JSON 对象，违反下列任一约束均按“用例写法错误”（`CaseStateError` / `StateRejectedException`）拒绝，不作为被测能力错误码：
+
+| 键 | 内容与联合合规约束 |
+|---|---|
+| `finalized` | `[已定稿版本条目…]`，可选数组（允许 `[]`）。条目格式与列宽约束同第 5、6 小节；并且**额外核对单类型静态语义规则 `S1`、`S5`–`S12`（含 `S10`）、`S15`、`S16`、`S19`、`S20`**（按条目自身已锁定的 `@版本` 在 `U = finalized ∪ corrupted_finalized` 并集中解析依赖，**不启用**草稿级 `V3`“必须引用最新版本/同设计草稿不带版本”与整树 `V6`，以保留落后版本和 `L2` 冲突树在 `state.finalized` 中的合法性；存在任何 `S*` 或无法解析类型的报错均判前置状态非法） |
+| `corrupted_finalized` | `[模拟版本损坏的已定稿版本条目…]`，可选数组（允许 `[]`），**仅允许在 `capability in {"link.check", "link.prepare_execution"}` 时出现该键**（其余 5 个能力只要 `state` 出现 `"corrupted_finalized"` 键，无论是否为空数组，一律报前置状态非法）。为在真实数据库（外键与 `CHECK` 全开）中无损存入并原样读回，精确允许且要求**至少包含 1 处**以下两类 `L1` 损坏之一：① `params[*].type` 或 `fields[*].type` 写不带版本号的静态类型名 `def/…`（库表存为 `type_ref_kind='DRAFT'` 指向自动补登的 `type_def`，模拟定稿版本锁定损坏或指向草稿；若写内置类型或带版本静态类型，则须分别存在于 `builtin.json` 或 `U` 并集中以满足外键）；② 表达式校验 `content` 句法树中含不存在的带版本静态类型 `def/…@N`、不带版本的静态类型 `def/…` 或不存在的内置类型 `def/core/…`（预置落库时不可解析字面量跳过 `type_literal_ref` 行，原文保存在 `content` 列中）。**同时除上述 `V3`/`L1` 类型名损坏外，单类型 `S` 组规则（`S1`、`S5`–`S12` 含 `S10`、`S15`、`S16`、`S19`、`S20`）报错数须为 `0`，严禁混入无 `L1` 损坏或违反 `S*` 规则的条目** |
+| **`U = finalized ∪ corrupted_finalized` 并集联合不变量与拓扑落库** | 将 `finalized` 与 `corrupted_finalized` 合并为并集 `U` 联合校验：① `(identifier, version)` 在 `U` 上全局唯一不重号；② 对 `U` 中出现的每个 `identifier`，其版本号集合必须是从 `1` 开始连续递增的 `{1, 2, …, m}`（无跳号；同一列表内同类型版本须升序）；③ `upgrade_reason == "级联"` 时 `causes` 中的每个 `B@w` 须存在于 `U` 且下层类型不重复、不指自身；④ 在版本级外键依赖有向图 `fk_deps[(A, v)]`（汇集 `params`、`fields`、表达式与传参字面量及 `causes` 中指向 `U` 内已定稿版本的全部边）上执行自下而上拓扑排序 `_topo_sort(U_keys, fk_deps)`，有环即拒绝，无环则按此版本级拓扑序依次落入 `type_version`（均存为 `status = 'FINAL'`），完整支持 `leaf@1 [正常] <- corrupt_mid@1 [损坏] <- root@1 [正常]` 等任意跨列表多层夹心引用；⑤ 在 `U` 中各类型最新定稿版本构成的类型级依赖图（只看 `identifier` 不看版本号）上同样核对无环 |
+| `designs` | `[设计…]`，可选数组（允许 `[]`），格式与约束同第 6 小节，在 `U` 落库后对照 `U_keys` 校验外键引用、`cascade_causes` 与列宽约束 |
+| `allocated_ids` | `[实例标识…]`，可选字符串数组（允许 `[]`）；每项须匹配 `^[a-z][a-z0-9]*$`、长度 `<= 32` 且数组内互不重复，按数组顺序依次写入 `run_ident`（`seq = 1..k`，`allocated_for = 'GENERAL'`） |
+| `executions` | `[预置执行记录…]`，可选对象数组（允许 `[]`）。每项允许键：`execution_id`（必填，匹配 `^[a-z][a-z0-9]*$` 且 `<= 32`，跨执行唯一；若未在 `allocated_ids` 中出现则按 `executions` 顺序自动补登进 `run_ident` 且 `allocated_for = 'EXECUTION'`，若已在 `allocated_ids` 中则直接关联该行）、`root_instance_id`（可选，若给出必须是与 `execution_id` 逐字相等的字符串）、`stage`（必填，匹配 `^[a-z][a-z0-9_]*$` 且 `<= 64`）、`entry_type`（必填，带版本静态类型名且必须在 `state.finalized` 中存在）、`status`（可选，默认 `"已创建"`，取值 `"已创建"` \| `"已就绪"` \| `"执行中"` \| `"已结束"`）、`outcome`（`status == "已结束"` 时必填且取 `"完成"` \| `"未完成"` \| `"已作废"`，其余状态禁写）、`superseded_by`（可选，仅 `outcome == "已作废"` 时可写，须指向 `state.executions` 中另一条不同 `execution_id`；落库时先插入全部 `run_execution` 行再回填 `superseded_by_id` 并禁止自指）、`plan`（`status` 为 `"已就绪"` 或 `"执行中"` 时必填，为 `"已创建"` 时禁写，为 `"已结束"` 时可选；给出时须通过 `baton-plan/1` 全层结构校验且 `plan.entry_type == entry_type`，规范化键序后存入 `run_plan.plan_json`） |
+
+#### （三）全部 7 个能力、44 项 `(capability, error_code)` 映射与第 0–3 层检查先后顺序
+
+| 能力 | 所属步骤 / 用例组 | 输入（除可选 `"state"` 外） | `ok` 的结果 | 错误码集合（共 44 项映射、14 种错误码） |
+|---|---|---|---|---|
+| `link.allocate_id`（分配全局标识） | `3.1` / `TC-LINK-EXEC` | `{}` 或 `{"count": 1..100}`（默认 `1`） | `{"ids": ["r01", …]}` | `FORMAT_STRUCTURE_INVALID`、`FORMAT_KEY_UNKNOWN`、`FORMAT_VALUE_INVALID`（3 项） |
+| `link.create_execution`（创建单环节执行） | `3.1` / `TC-LINK-EXEC` | `{"stage": 环节标识, "entry_type": "def/…@版本"}` | `{"execution": {"execution_id": "r01", "root_instance_id": "r01", "stage": …, "entry_type": …, "status": "已创建"}}` | `FORMAT_STRUCTURE_INVALID`、`FORMAT_KEY_UNKNOWN`、`FORMAT_KEY_MISSING`、`IDENTIFIER_INVALID`、`TYPE_INVALID`、`TYPE_BUILTIN`、`NOT_FINALIZED`、`VERSION_NOT_FOUND`、`STORAGE_CONFLICT`（9 项） |
+| `link.get_execution`（读取执行记录） | `3.1` / `TC-LINK-EXEC` | `{"execution_id": 实例标识}` | `{"execution": {"execution_id": …, "root_instance_id": …, "stage": …, "entry_type": …, "status": …, "outcome"?: …, "superseded_by"?: …}}` | `FORMAT_STRUCTURE_INVALID`、`FORMAT_KEY_UNKNOWN`、`FORMAT_KEY_MISSING`、`EXECUTION_ID_INVALID`、`EXECUTION_NOT_FOUND`（5 项） |
+| `link.void_execution`（作废执行记录） | `3.1` / `TC-LINK-EXEC` | `{"execution_id": 实例标识, "superseded_by"?: 实例标识}` | `{"execution": {"execution_id": …, "root_instance_id": …, "stage": …, "entry_type": …, "status": "已结束", "outcome": "已作废", "superseded_by"?: …}}` | `FORMAT_STRUCTURE_INVALID`、`FORMAT_KEY_UNKNOWN`、`FORMAT_KEY_MISSING`、`FORMAT_VALUE_INVALID`、`EXECUTION_ID_INVALID`、`EXECUTION_NOT_FOUND`、`EXECUTION_ALREADY_ENDED`（7 项） |
+| `link.check`（链接解析与 `L1`/`L2` 校验） | `3.2` / `TC-LINK` | `{"entry_type": "def/…@版本"}` | 通过：`{"linked": true, "entry_type": "def/…@版本", "dependencies": [静态类型摘要…]}`；<br>不通过：`{"linked": false, "outcome": "执行未开始", "problems": [链接问题…]}` | `FORMAT_STRUCTURE_INVALID`、`FORMAT_KEY_UNKNOWN`、`FORMAT_KEY_MISSING`、`TYPE_INVALID`、`TYPE_BUILTIN`、`NOT_FINALIZED`（6 项） |
+| `link.prepare_execution`（链接并生成保存执行计划） | `3.3` / `TC-PLAN` | `{"stage": 环节标识, "entry_type": "def/…@版本"}` | 通过：`{"linked": true, "execution": {…, "status": "已就绪"}, "plan": <baton-plan/1 快照>}`；<br>不通过：`{"linked": false, "outcome": "执行未开始", "problems": [链接问题…]}`（不写库） | `FORMAT_STRUCTURE_INVALID`、`FORMAT_KEY_UNKNOWN`、`FORMAT_KEY_MISSING`、`IDENTIFIER_INVALID`、`TYPE_INVALID`、`TYPE_BUILTIN`、`NOT_FINALIZED`、`STORAGE_CONFLICT`（8 项） |
+| `link.get_plan`（读取已保存的执行计划快照） | `3.3` / `TC-PLAN` | `{"execution_id": 实例标识}` | `{"execution": {…}, "plan": <从 run_plan 原样读出的快照>}` | `FORMAT_STRUCTURE_INVALID`、`FORMAT_KEY_UNKNOWN`、`FORMAT_KEY_MISSING`、`EXECUTION_ID_INVALID`、`EXECUTION_NOT_FOUND`、`PLAN_NOT_FOUND`（6 项） |
+
+跨阶段规则归属说明：规范 `五、2–3` 中的多环节执行链定义、入口依据参数绑定上游输出及 `L3`（含 `S14`，“输入不匹配，交给前一环节”）归属计划 `8.1`；初始化登记素材文档（`4.1`）、建立 `run_instance` 行（`4.2`）、`run_problem` 落表（`4.4`）以及动态类型运行时链接检查 `D1`、`D2` 的实际执行与报错（`7.1`、`7.2`）归属对应后续阶段，本阶段 `3.3` 在执行计划快照中静态产出供 `D1`、`D2` 直接核对的 `static_types` 与 `dynamic_slots`。
+
+多种错误并存时，严格按第 0–3 层顺序逐层检查（每层全量通过才进入下一层）：
+
+0. **第 0 层：顶层 `input` 类型与前置 `state` 装入**：
+   - 若顶层 `input` 不是 JSON 对象（如 `null`、`[]`、字符串、数值、布尔），不抛 `CaseStateError`，直接以空前置状态返回 `{"error": "FORMAT_STRUCTURE_INVALID"}`（执行前后状态均为空快照且一致）；
+   - 若顶层 `input` 是 JSON 对象且含 `"state"` 键，先按第（二）部分校验并装入 `state`（不合规抛 `CaseStateError`）；记除去 `"state"` 键后的请求体字典为 `body`。
+1. **第 1 层：顶层空对象与 `body` 外层结构、键检查**：
+   - 有必填键的 6 个能力（除 `link.allocate_id` 外）若顶层 `input` 本身为空对象 `{}`，或任意能力 `body` 中存在值为 `null`、`[]`、`{}` 的键 → `FORMAT_STRUCTURE_INVALID`（`link.allocate_id` 无必填键，`input` 或 `body` 允许为 `{}`；若写 `"count": null` / `[]` / `{}` 仍报 `FORMAT_STRUCTURE_INVALID`；有必填键的能力若顶层 `input` 给出了合法 `"state"` 而未写业务键，即 `input` 非空而 `body` 为 `{}`，则不报结构错误，进入下方缺必填键检查报 `FORMAT_KEY_MISSING`）；
+   - `body` 含该能力未声明的多余键 → `FORMAT_KEY_UNKNOWN`；
+   - `body` 缺少该能力的必填键 → `FORMAT_KEY_MISSING`。
+2. **第 2 层：参数词法与标量取值检查**（按下列固定参数先后逐个检查）：
+   - `link.allocate_id`：`count`（若给出）须为非布尔整数且 `1 <= count <= 100`，否则报 `FORMAT_VALUE_INVALID`；
+   - `link.create_execution` / `link.prepare_execution`：① 先查 `stage`（非字符串或不匹配 `^[a-z][a-z0-9_]*$` 报 `IDENTIFIER_INVALID`）；② 再查 `entry_type`（非字符串、`lex.type` 失败或动态类型 `{…}` 报 `TYPE_INVALID`；内置类型 `def/core/…` 报 `TYPE_BUILTIN`；不带版本的静态类型报 `NOT_FINALIZED`）；
+   - `link.check`：按上述相同顺序查 `entry_type`（`TYPE_INVALID` → `TYPE_BUILTIN` → `NOT_FINALIZED`）；
+   - `link.get_execution` / `link.get_plan`：查 `execution_id`（非字符串或不匹配 `^[a-z][a-z0-9]*$` 报 `EXECUTION_ID_INVALID`）；
+   - `link.void_execution`：① 先查 `execution_id` 词法（`EXECUTION_ID_INVALID`）；② 再查可选 `superseded_by` 词法（`EXECUTION_ID_INVALID`）；③ 再查 `superseded_by == execution_id` 自指取代（报 `FORMAT_VALUE_INVALID`）。
+3. **第 3 层：链接 / 业务状态检查与存储列宽约束检查**：
+   - `link.create_execution`：① 查 `entry_type` 在已定稿版本（`status = 'FINAL'`）中是否存在，不存在报 `VERSION_NOT_FOUND`；② 查 `len(stage) <= 64` 且分配的 `ident` 长度 `<= 32`，超长整单回滚（不消耗 `run_ident`）并报 `STORAGE_CONFLICT`。
+   - `link.get_execution`：按 `execution_id` 查 `run_execution`（须 `len(execution_id) <= 32` 且存在），不存在报 `EXECUTION_NOT_FOUND`。
+   - `link.void_execution`：① 查目标 `execution_id` 存在，不存在报 `EXECUTION_NOT_FOUND`；② 若传了 `superseded_by`，查其存在，不存在报 `EXECUTION_NOT_FOUND`；③ 查目标执行 `status != "已结束"`，已结束（含完成、未完成、已作废）报 `EXECUTION_ALREADY_ENDED`。
+   - `link.check`：运行依赖树解析与 `L1`、`L2` 校验，返回 `ok`（`linked: true` 或 `linked: false`）。
+   - `link.prepare_execution`：① 先运行与 `link.check` 完全一致的依赖树解析与 `L1`、`L2` 校验——不通过时按规范 `五、11`“链接时出现的问题，执行不开始”直接返回 `{"ok": {"linked": false, "outcome": "执行未开始", "problems": […]}}`，不进入写库；② 链接通过后生成执行计划并在同一写事务内写入 `run_ident`、`run_execution`、`run_plan`，若 `len(stage) > 64` 违反 `VARCHAR(64)`，整单回滚（不消耗 `run_ident`）并报 `STORAGE_CONFLICT`。
+   - `link.get_plan`：① 查 `execution_id` 在 `run_execution` 中存在，不存在报 `EXECUTION_NOT_FOUND`；② 查 `run_plan` 中存在该执行的计划快照，不存在（如处于 `"已创建"` 态）报 `PLAN_NOT_FOUND`。
+
+#### （四）`3.2` 依赖树 `V2` 解析范围、`L1` 与 `L2` 判定及问题排序去重规则
+
+1. **依赖树解析（`V2` 锁定范围）**：
+   - 从入口 `def/…@版本` 出发，递归访问所有可达的 `FINAL` 静态类型版本。每个 `FINAL` 版本的类型依赖提取范围严格遵循 `V2`：① `params`（位置 `#$参数标识符`）；② `fields` 中带 `type` 且非动态类型 `{…}` 的字段（位置 `#字段标识符`）；③ `type_checks` 中 `form == "表达式"` 句法树内的全部类型字面量（位置 `#类型校验n`）；④ `fields` 各字段 `field_checks` 中 `form == "表达式"` 句法树内的全部类型字面量（位置 `#字段标识符/字段校验n`）。
+   - **明确排除**：表达式文本字面量引号内的 `"def/…"`、自然语言校验文字、动态类型 `{X}`、引用目标 `ref_target` 以及传参 `arguments[*].value`。
+   - **通过态 `dependencies` 输出**：依赖树中全部已解析 `FINAL` 静态类型（含入口自身）按不带版本的 `identifier` 字典序升序排列，每项键序固定为 `["type", "identifier", "version", "name", "deprecated"]`。
+2. **`L1`（依赖树中的每个类型都存在且已定稿）**：
+   - 入口 `entry_type` 在类型库中不存在对应的 `FINAL` 版本（含从未存在、仅有草稿、或该版本号不存在）：记一条 `L1` 问题，`at` 与 `target` 均为 `"<entry_type>"`。
+   - 已解析 `FINAL` 版本 `P@v` 在上述 `V2` 成员位置 `M` 上引用的类型 `T` 为：① 不带版本号的静态类型 `def/…`（不向草稿内部递归）；② 不存在于 `FINAL` 的带版本静态类型 `def/…@k`；③ 不在 14 个内置类型中的 `def/core/…`——记一条 `L1` 问题，`at` 为 `"P@v#M"`，`target` 为 `T`。
+   - 已标为 `deprecated: true`（`V9`）或版本号低于最新定稿版本（`V3` 落后状态，只要树内无版本冲突）的 `FINAL` 版本均合法通过 `L1` 并按记下的版本号继续向下解析。
+   - `L1` 问题条目固定键序 `["rule", "kind", "at", "target", "hand_to", "outcome"]`：`{"rule": "L1", "kind": "版本不可用", "at": …, "target": …, "hand_to": "设计", "outcome": "执行未开始"}`。
+3. **`L2`（同一个类型在整棵树里只有一个版本，`V6`）**：
+   - 汇总依赖树遍历到的全部已解析 `FINAL` 静态类型节点 `(identifier, version)`（含入口自身；内置类型与触发 `L1` 的未解析目标不计入）。同一 `identifier` 出现 `>= 2` 个不同版本号时，每个冲突 `identifier` 记一条 `L2` 问题，`at` 固定为入口类型本身 `"<entry_type>"`，`versions` 按版本号升序排列；同一类型的同一版本在多条路径重复出现合法通过 `L2`。
+   - `L2` 问题条目固定键序 `["rule", "kind", "at", "conflict_type", "versions", "hand_to", "outcome"]`：`{"rule": "L2", "kind": "版本冲突", "at": "<entry_type>", "conflict_type": "def/…", "versions": [1, 2], "hand_to": "设计", "outcome": "执行未开始"}`。
+4. **多错并存收集、去重与排序**：
+   - 遍历不在首处 `L1` 中止：所有可达 `FINAL` 分支完整遍历完毕，同时收集全部 `L1` 与已达节点上的全部 `L2`。
+   - `L1` 按 `(at, target)` 去重，`L2` 按 `(at, conflict_type)` 唯一；最终 `problems` 按 `(rule, at, target 或 conflict_type)` 严格升序排列（`"L1"` 排在 `"L2"` 之前）。`problems` 非空时 `linked` 为 `false`、顶层 `outcome` 为 `"执行未开始"`。
+
+#### （五）统一状态导出快照 `export_state()` 与执行后状态机械比对规则
+
+1. **统一状态导出快照（`export_state()`）**：
+   顶层固定键序 `["library", "allocated_ids", "executions"]`（**无独立的 `corrupted_finalized` 导出键**）：
+   - `library`：`{"finalized": […], "designs": […]}`，其中 `finalized` 为库中全部 `status = 'FINAL'` 版本（即预置的 `state.finalized ∪ state.corrupted_finalized`）统一按 `(identifier, version)` 升序排列，`designs` 按创建先后排列；
+   - `allocated_ids`：按 `run_ident.seq ASC` 读出的全部已分配标识列表（空时为 `[]`）；
+   - `executions`：按 `run_execution.id ASC` 读出的全部执行记录列表（空时为 `[]`），每项固定规范键序为 `["execution_id", "root_instance_id", "stage", "entry_type", "status", "outcome"?, "superseded_by"?, "plan"?]`（`root_instance_id` 恒输出且等于 `execution_id`；`outcome` 仅 `"已结束"` 时输出；`superseded_by` 仅非空时输出；`plan` 仅 `run_plan` 存在对应行时输出）。
+2. **执行后状态（Post-State）机械比对**：
+   - 任何 `link.*` 能力执行前后，`after["library"] == before["library"]` 恒成立；
+   - 只读能力（`link.get_execution`、`link.check`、`link.get_plan`）、报错返回 `{"error": …}` 的调用（含顶层非对象 `FORMAT_STRUCTURE_INVALID` 与 `STORAGE_CONFLICT` 回滚）、以及 `link.prepare_execution` 返回 `linked: false` 的调用，必须满足 `after == before`；
+   - 写操作成功时，由 `before` 与 `res["ok"]` 机械构造唯一期望后状态并与 `after` 严格相等比较：
+     - `link.allocate_id`：`ok["ids"]` 非空、互不重复且均不在 `before["allocated_ids"]` 中，`allocated_ids` 末尾追加 `ok["ids"]`，`executions` 不变；
+     - `link.create_execution`：`execution_id` 不在 `before["allocated_ids"]` 中，`allocated_ids` 末尾追加该标识，`executions` 末尾追加 `ok["execution"]`（`status == "已创建"`，无 `plan`）；
+     - `link.void_execution`：`allocated_ids` 不变（`G3`），`executions` 中匹配项原地更新为 `status: "已结束", outcome: "已作废"`（带可选 `superseded_by`），若原记录已有 `plan` 则在末尾原样保留 `plan`；
+     - `link.prepare_execution`（`linked: true`）：`execution_id` 不在 `before["allocated_ids"]` 中，`allocated_ids` 末尾追加该标识，`executions` 末尾追加在 `ok["execution"]`（`status == "已就绪"`）末尾附上 `"plan": ok["plan"]` 的记录。
+
+#### （六）`baton-plan/1` 执行计划快照规范与规范 `五、3` 全部 7 项推导规则（计划 3.3）
+
+1. **空数组保留与 10 个条件标量子键省略规则**：
+   - **空数组一律保留 `[]`**：`baton-plan/1` 内全部数组键（`static_types`、`dynamic_slots`、`usages`、`source_path`、`arguments`、`type_plans`、`params`、`field_order`、`fields`、`checks`、表达式校验的 `used_fields`、`recursion_points`、`dependencies`、`from_path`）只要该键存在，元素为空时一律输出 `[]`，绝不省略。
+   - **条件子键无值时省略，绝不写 `null`**：全格式仅以下 `10` 类条件键按条件出现，不满足条件时直接省略：
+     1. `fields[*].dynamic_source`：仅当 `value_kind in {"动态值类型", "动态复合类型"}` 时写出；
+     2. `fields[*].fill_mode`：仅当 `category == "值或引用"` 时写出（`category in {"定义", "复合"}` 时不写）；
+     3. `checks[*].field`：仅当 `kind == "字段校验"` 时写出（`kind == "类型校验"` 时不写；`scope` 在类型校验中不省略，恒写 `"本身"`）；
+     4. `checks[*].used_fields`：仅当 `form == "表达式"` 时写出（未用到本类型字段时写 `[]`；`form == "自然语言"` 时不写）；
+     5. `checks[*].when.after_field`：`kind == "字段校验"` 时恒写所属字段名；`kind == "类型校验"` 且 `form == "表达式"` 且 `used_fields` 非空时写 `used_fields[-1]`；其余情况不写；
+     6. `checks[*].when.condition`：仅当 `form == "表达式"` 时写出（`form == "自然语言"` 时不写）；
+     7. `recursion_points[*].target_type`：仅当 `kind == "静态类型重入"` 时写出（`kind == "动态复合类型"` 时不写）；
+     8. `dependencies[*].from_field` / `from_param`：二选一（`from_kind == "字段"` 写 `from_field`，`from_kind == "参数"` 写 `from_param`）；
+     9. `dependencies[*].to_param`：仅当 `kind == "传参"` 时写出；
+     10. `dependencies[*].defined_at`：仅当 `kind == "动态类型"` 时写出。
+
+2. **全部 12 类对象的精确键序与排序表**：
+
+| 对象路径 | 固定规范键序（带 `?` 为上述条件键，出现时严格处在该位置） | 元素排序规则 |
+|---|---|---|
+| 顶层 `plan` | `["format", "entry_type", "static_types", "dynamic_slots", "type_plans"]` | — |
+| `static_types[*]` | `["type", "identifier", "version", "name", "deprecated"]` | 按 `identifier` 字典序升序 |
+| `dynamic_slots[*]` | `["defined_at", "owner_type", "field", "definition_kind", "usages"]` | 按 `(owner_identifier, 定义字段 S4 序号)` 升序 |
+| `dynamic_slots[*].usages[*]` | `["used_at", "owner_type", "field", "quantity", "source_path", "via_reference", "arguments"]` | 按 `(使用处 owner_identifier, 使用字段 S4 序号)` 升序 |
+| `usages[*].arguments[*]` | `["param", "value", "value_type", "value_quantity"]` | 按使用处字段 `arguments` 定义顺序 |
+| `type_plans[*]` | `["type", "identifier", "version", "name", "params", "field_order", "fields", "checks", "recursion_points", "dependencies"]` | 按 `identifier` 字典序升序（与 `static_types` 一一对应） |
+| `type_plans[*].params[*]` | `["identifier", "quantity", "type", "passing_mode"]` | 按该类型 `params` 定义顺序 |
+| `type_plans[*].fields[*]` | `["identifier", "quantity", "category", "value_kind", "target", "dynamic_source"?, "fill_mode"?]` | 按该类型 `fields` 的 `S4` 定义顺序 |
+| `type_plans[*].checks[*]` | `["at", "kind", "field"?, "scope", "form", "judge", "used_fields"?, "when"]` | 先按 `S4` 字段序排列各字段的 `field_checks`（字段内按序号 `1..m`），再排列 `type_checks`（按序号 `1..k`） |
+| `checks[*].when` | `["trigger", "after_field"?, "condition"?]` | — |
+| `type_plans[*].recursion_points[*]` | `["at", "field", "kind", "target_type"?, "compare_with"]` | 按所在字段 `field` 的 `S4` 定义顺序 |
+| `type_plans[*].dependencies[*]` | `["kind", "from_kind", "from_field"?, "from_param"?, "from_path", "to_field", "to_param"?, "defined_at"?]` | 先按 `to_field` 的 `S4` 字段顺序；**同一 `to_field` 存在多条边时，严格按 `"动态类型"` → `"引用"` → `"传参"`（按该字段 `arguments` 定义序）排列** |
+
+3. **`baton-plan/1` JSON 结构示例**（展示动态值类型键序、类型校验 `scope`、两类 `recursion_points` 及依赖边结构；实际快照中各数组均写出完整元素）：
+
+```json
+{
+  "format": "baton-plan/1",
+  "entry_type": "def/goal/goal@1",
+  "static_types": [
+    {
+      "type": "def/goal/effect@1",
+      "identifier": "def/goal/effect",
+      "version": 1,
+      "name": "作用",
+      "deprecated": false
+    }
+  ],
+  "dynamic_slots": [
+    {
+      "defined_at": "def/goal/indicator@1#value_form",
+      "owner_type": "def/goal/indicator@1",
+      "field": "value_form",
+      "definition_kind": "值类型定义",
+      "usages": [
+        {
+          "used_at": "def/goal/effect@1#current",
+          "owner_type": "def/goal/effect@1",
+          "field": "current",
+          "quantity": "必填",
+          "source_path": ["indicator", "value_form"],
+          "via_reference": false,
+          "arguments": []
+        }
+      ]
+    }
+  ],
+  "type_plans": [
+    {
+      "type": "def/goal/effect@1",
+      "identifier": "def/goal/effect",
+      "version": 1,
+      "name": "作用",
+      "params": [
+        {
+          "identifier": "beneficiaries",
+          "quantity": "列表",
+          "type": "def/core/text",
+          "passing_mode": "按引用"
+        },
+        {
+          "identifier": "observables",
+          "quantity": "列表",
+          "type": "def/core/text",
+          "passing_mode": "按引用"
+        }
+      ],
+      "field_order": ["affected", "indicator", "current", "expected", "observe_at", "suggestions"],
+      "fields": [
+        {
+          "identifier": "current",
+          "quantity": "必填",
+          "category": "值或引用",
+          "value_kind": "动态值类型",
+          "target": "{indicator.value_form}",
+          "dynamic_source": "def/goal/indicator@1#value_form",
+          "fill_mode": "运行时确定"
+        }
+      ],
+      "checks": [
+        {
+          "at": "def/goal/effect@1#类型校验1",
+          "kind": "类型校验",
+          "scope": "本身",
+          "form": "表达式",
+          "judge": "系统",
+          "used_fields": ["current", "expected"],
+          "when": {
+            "trigger": "字段就绪后立即判定",
+            "after_field": "expected",
+            "condition": "用到的字段均已处理完毕且无待引导、受阻、暂缺"
+          }
+        }
+      ],
+      "recursion_points": [],
+      "dependencies": [
+        {
+          "kind": "动态类型",
+          "from_kind": "字段",
+          "from_field": "indicator",
+          "from_path": ["indicator", "value_form"],
+          "to_field": "current",
+          "defined_at": "def/goal/indicator@1#value_form"
+        }
+      ]
+    },
+    {
+      "type": "def/goal/goal@1",
+      "identifier": "def/goal/goal",
+      "version": 1,
+      "name": "目标",
+      "params": [],
+      "field_order": ["beneficiaries", "scenario_effects", "restrictions", "resources"],
+      "fields": [],
+      "checks": [],
+      "recursion_points": [
+        {
+          "at": "def/goal/goal@1#scenario_effects",
+          "field": "scenario_effects",
+          "kind": "静态类型重入",
+          "target_type": "def/goal/scenario_effect@1",
+          "compare_with": "该静态类型上一次出现的实例"
+        }
+      ],
+      "dependencies": []
+    },
+    {
+      "type": "def/goal/scenario_effect@1",
+      "identifier": "def/goal/scenario_effect",
+      "version": 1,
+      "name": "场景作用",
+      "params": [],
+      "field_order": ["scene_structure", "scene", "observables", "effects"],
+      "fields": [],
+      "checks": [],
+      "recursion_points": [
+        {
+          "at": "def/goal/scenario_effect@1#scene",
+          "field": "scene",
+          "kind": "动态复合类型",
+          "compare_with": "路径上最近的动态复合类型实例"
+        }
+      ],
+      "dependencies": []
+    }
+  ]
+}
+```
+
+4. **规范 `五、3`“准备”全部 7 项内容的精确推导算法**：
+   - **① 参数的传递方式（`S10`）**：在依赖树全部已定稿静态类型上做自下而上不动点求值：列表参数 `p` 被本类型某字段直接用作 `ref_target == "$p"`（含入口类型自身带列表参数并用作引用目标，如 `def/sample/chain/appraisal@1#$projects`），或在静态复合字段传参中以**整张列表参数 `"{$p}"`**（正则 `^\{\$([a-z][a-z0-9_]*)\}$`）转交给下层已判为 `"按引用"` 的参数时，判 `"按引用"`；其余参数一律判 `"按值"`。注意传参为参数子字段路径（如 `"{$team.members}"`）时，传入的是复合参数内部列表字段而非转交列表参数本身，上层复合参数 `$team` 仍判 `"按值"`。
+   - **② 字段的处理顺序（`S4`）**：`field_order` 直接取该类型定义中 `fields` 数组的字段 `identifier` 顺序。
+   - **③ 字段的类别划分与填写方式（`五、4`、`五、8`、`DEC-20261216-02`）**：
+     - 写有 `ref_target` → `category: "值或引用"`, `value_kind: "引用"`, `target: ref_target`, `fill_mode: "选择"`；
+     - `type` 为 `{path}` 且沿 `S16` 解析到 `def/core/value_type_def` → `category: "值或引用"`, `value_kind: "动态值类型"`, `target: "{path}"`, `dynamic_source: "def/…@版本#定义字段"`, **`fill_mode` 无条件为 `"运行时确定"`**（即使自身带有 `{本字段} 属于 {集合}` 校验也不在静态期判 `"选择"` 或 `"抽取"`）；
+     - `type` 为 6 种内置值类型（`text`、`number`、`time_point`、`time_span`、`relative_time`、`boolean`）→ `category: "值或引用"`, `value_kind: "内置值类型"`, `target: type`；当 `type == "def/core/boolean"`，或存在至少一条 `form == "表达式"` 且 `scope in {"本身", "每项"}` 的字段校验在剥去最外层任意多层 `{"group": …}` 括号结点后根结点恰好为 `op == "属于"`、`left == {"name": [本字段标识符]}`、`right` 为集合字面量 `{"literal": "set", …}` 时，`fill_mode` 为 `"选择"`，否则（含与 `且`/`或`/`非` 组合、`不属于`、`等于`、右边是列表参数/列表字段/时间段/类型字面量、左边非本字段、或自然语言校验）为 `"抽取"`；
+     - `type` 为 `def/core/value_type_def` 或 `def/core/composite_type_def` → `category: "定义"`, `value_kind: "值类型定义"` 或 `"复合类型定义"`, `target: type`（不写 `fill_mode`）；
+     - `type` 为静态复合类型 `def/…@版本` → `category: "复合"`, `value_kind: "静态复合类型"`, `target: "def/…@版本"`（不写 `fill_mode`）；
+     - `type` 为 `{path}` 且沿 `S16` 解析到 `def/core/composite_type_def` → `category: "复合"`, `value_kind: "动态复合类型"`, `target: "{path}"`, `dynamic_source: "def/…@版本#定义字段"`（不写 `fill_mode`）。
+   - **④ 每条校验由谁判、何时判（原则 5、`五、4`、`五、7`、`DEC-20261216-02`）**：
+     - `judge`：`form == "表达式"` → `"系统"`；`form == "自然语言"` → `"AI"`。
+     - `used_fields`（仅 `form == "表达式"` 输出，无本类型字段时写 `[]`）：从表达式句法树的全部 `{"name": segs}` 结点中过滤掉以 `"$"` 开头的依据参数（文本字面量引号内的 `"{…}"` 自然不含在内），取首段本类型字段名 `segs[0]` 按本类型 `S4` 字段定义顺序去重排列。
+     - `when` 全部 13 个分支：
+
+| 校验类别 | 细分条件 | `when.trigger` | `when.after_field` | `when.condition` |
+|---|---|---|---|---|
+| 表达式类型校验 | `used_fields` 非空（末项 `L = used_fields[-1]`） | `"字段就绪后立即判定"` | `L` | `"用到的字段均已处理完毕且无待引导、受阻、暂缺"` |
+| 表达式类型校验 | `used_fields == []`（仅引用 `$参数` 或字面量） | `"实例开始时立即判定"` | 不写 | `"用到的字段均已处理完毕且无待引导、受阻、暂缺"` |
+| 表达式字段校验（字段 `f`） | `f.category == "定义"`（`scope == "本身"`） | `"本字段生成定义数据后立即判定"` | `f` | `"本字段及用到的字段均已处理完毕且无待引导、受阻、暂缺"` |
+| 表达式字段校验（字段 `f`） | `f` 为列表且 `scope == "每项"` | `"本字段每项处理完毕后立即判定"` | `f` | `"当前项及用到的字段均已处理完毕且无待引导、受阻、暂缺"` |
+| 表达式字段校验（字段 `f`） | 其余（非列表 `scope == "本身"`，或列表 `scope == "整体"`） | `"本字段处理完毕后立即判定"` | `f` | `"本字段及用到的字段均已处理完毕且无待引导、受阻、暂缺"` |
+| 自然语言字段校验（字段 `f`） | `f.category == "值或引用"` 且 `scope == "本身"` | `"内容通过类型检查之后"` | `f` | 不写 |
+| 自然语言字段校验（字段 `f`） | `f.category == "值或引用"` 且 `scope == "每项"` | `"每项内容通过类型检查之后"` | `f` | 不写 |
+| 自然语言字段校验（字段 `f`） | `f.category == "值或引用"` 且 `scope == "整体"` | `"全部项通过类型检查之后"` | `f` | 不写 |
+| 自然语言字段校验（字段 `f`） | `f.category == "复合"` 且非列表（`scope == "本身"`） | `"定位出处之后、进入下层实例之前"` | `f` | 不写 |
+| 自然语言字段校验（字段 `f`） | `f.category == "复合"` 且列表 `scope == "整体"` | `"列项通过列全核验之后、进入下层实例之前"` | `f` | 不写 |
+| 自然语言字段校验（字段 `f`） | `f.category == "复合"` 且列表 `scope == "每项"` | `"列项通过列全核验之后、该项进入下层实例之前"` | `f` | 不写 |
+| 自然语言字段校验（字段 `f`） | `f.category == "定义"` | `"生成定义数据之后、静态语义检查之前"` | `f` | 不写 |
+| 自然语言类型校验 | 全部情况 | `"全部字段处理完后、还原检查之前"` | 不写 | 不写 |
+
+   - **⑤ 动态类型的槽位（`S16`、`D1`、`D2`）**：
+     - 顶层 `static_types` 按 `identifier` 升序固化整棵依赖树的全部已定稿静态类型及锁定版本（供 `D1` 核对）。
+     - 扫描依赖树中全部定义字段（`value_type_def` → `"值类型定义"`，`composite_type_def` → `"复合类型定义"`）建立槽位 `defined_at = "<owner_type>#<def_field>"`（无字段使用时照常保留且 `usages: []`）；对每个 `type` 为 `"{seg_1...seg_m}"` 的字段，沿 `S16` 路径逐段解析至定义字段槽位——中间段 `seg_1 .. seg_{m-1}` 中只要至少有一段是带 `ref_target` 的引用字段（含链式引用或引用列表参数 `$p`），`via_reference` 为 `true`，否则为 `false`；同时静态预解析使用处每条 `arguments` 的 `value_type` 与 `value_quantity`（无传参时 `arguments: []`，供 `D2` 核对）。
+   - **⑥ 可能的递归点（`五、3`、`五、10`）**：
+     - 在依赖树上构造**静态复合子实例包含有向图** $G_{\text{comp}}$：仅当 `U@v` 存在类型为静态复合类型 `W@z` 的字段时连边 `U@v → W@z`（`params` 参数类型、校验表达式类型字面量、`ref_target` 引用字段、内置值类型、定义类型、动态值类型均不进入 $G_{\text{comp}}$）。记 $\text{HasDynComp}(T)$ 表示 $T$ 含至少一个动态复合类型字段，$\text{CanReachDynComp}(T)$ 表示在 $G_{\text{comp}}$ 中从 $T$ 经 `0` 条或多条边可到达满足 $\text{HasDynComp}(W)$ 的类型 $W$。
+     - 若 $\neg \text{CanReachDynComp}(\text{entry\_type})$，全树所有类型的 `recursion_points` 均为 `[]`（如 `portfolio@1`、`review@1`）；若 $\text{CanReachDynComp}(\text{entry\_type})$ 为真，则对树中每个类型 $A$ 按 `S4` 扫描其复合字段 `A#f`：若 `value_kind == "动态复合类型"`，记 `kind: "动态复合类型", compare_with: "路径上最近的动态复合类型实例"`（如 `outline@1#sections`；`event@1` 的 `#detail` 与 `#related` 共 2 处，且 `#witnesses -> person@1` 因 $\neg\text{CanReachDynComp}$ 排除）；若 `value_kind == "静态复合类型"`（目标 $B$）且 $\text{CanReachDynComp}(B)$ 为真，记 `kind: "静态类型重入", target_type: B, compare_with: "该静态类型上一次出现的实例"`（如 `goal@1#scenario_effects -> scenario_effect@1` 与 `scenario_effect@1#scene`，其余 4 处静态复合分支排除）。
+   - **⑦ 依赖关系（`五、15`、`G2`）**：
+     - 按 `to_field` 的 `S4` 顺序、同一 `to_field` 内严格按 **`"动态类型"` → `"引用"` → `"传参"`（按 `arguments` 定义序）** 记录三类重新生成依赖边（不含校验表达式对前序字段的引用）：① `"动态类型"`（`type` 为 `"{seg_1...seg_m}"`，`from_kind: "字段"`, `from_field: seg_1`, `from_path: [seg_1, …, seg_m]`, `defined_at`）；② `"引用"`（`ref_target` 指向前序列表字段 `g` 或列表参数 `$p`）；③ `"传参"`（`arguments[*].value` 句法树为 `{"name": segs}` 时记录首段字段或 `$参数` 及 `from_path: segs`, `to_param`；字面量与集合传参不建边）。
+   - **⑧ 随执行保存快照不变（`V9`、`R5`）**：`link.prepare_execution` 在链接通过时将 `baton-plan/1` 快照持久化写入 `run_plan.plan_json`；`link.get_plan` 直接从 `run_plan.plan_json` 原样反序列化返回，不随事后类型库升版、标为 `deprecated` 或执行作废而重算改变。
+
 ## 四、覆盖矩阵
 
 计划五、5 要求用覆盖矩阵找缺口：
@@ -322,7 +701,7 @@
 python3 docs/tests/tools/casecheck.py server/src/test/resources/lang --coverage docs/tests/coverage.md --reference --samples docs/design/types
 ```
 
-最后一行应输出“全部通过”。加 `--reference` 时还会核对：交换格式样例中的每一个表达式、定义句、传参的值都能解析，并且往返不变；`TC-V-DRAFT`、`TC-V-FINAL`、`TC-V-CASCADE`、`TC-V-IO` 每个用例的前置状态本身合乎约定，执行后的类型库状态与返回结果一致（只读导出、导入预览、预演和未通过的用例状态不变）。改了用例之后，加 `--write` 重新生成 `coverage.md`。
+最后一行应输出“全部通过”。加 `--reference` 时还会核对：交换格式样例中的每一个表达式、定义句、传参的值都能解析，并且往返不变；`TC-V-DRAFT`、`TC-V-FINAL`、`TC-V-CASCADE`、`TC-V-IO` 每个用例的前置状态本身合乎约定，执行后的类型库状态与返回结果一致（只读导出、导入预览、预演和未通过的用例状态不变）；阶段 3 链接与执行计划用例组（`TC-LINK-EXEC`、`TC-LINK`、`TC-PLAN`）每个用例的前置状态本身合乎约定（含 `finalized` 与 `corrupted_finalized` 的并集拓扑与单类型 `S` 组规则核对），执行后的统一状态快照（`library`、`allocated_ids`、`executions`）与返回结果一致（只读、报错与 `"linked": false` 的用例状态不变）；并且将 `samples.json`（12 个类型）与 `goal.json`（6 个类型）依次导入定稿后，对全部 18 个 `@1` 已定稿类型逐一运行 `link.check`、`link.prepare_execution`（含 `baton-plan/1` 全层结构与键序核对、后状态核对）及 `link.get_plan` 读回比对，输出 `样例链接与执行计划：18 个已定稿类型全部核对`。改了用例之后，加 `--write` 重新生成 `coverage.md`。
 
 类型库操作的随机回放（Java 逐条回放参考实现随机推演里全部九种类型库操作的成功调用，结果与操作后的库状态都要一致；回放文件固定种子，条数以文件为准）。生成与核对：
 

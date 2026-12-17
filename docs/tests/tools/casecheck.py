@@ -63,6 +63,22 @@ CAPABILITIES = {
                                                "REFERENCE_UNRESOLVED", "STORAGE_CONFLICT"},
     "library.import": FORMAT_ERRORS | {"DESIGN_NAME_RESERVED", "DESIGN_NOT_OPEN", "DRAFT_ALREADY_EXISTS",
                                        "REFERENCE_UNRESOLVED", "STORAGE_CONFLICT", "IMPORT_PREVIEW_STALE"},
+    "link.allocate_id": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_VALUE_INVALID"},
+    "link.create_execution": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                              "IDENTIFIER_INVALID", "TYPE_INVALID", "TYPE_BUILTIN", "NOT_FINALIZED",
+                              "VERSION_NOT_FOUND", "STORAGE_CONFLICT"},
+    "link.get_execution": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                           "EXECUTION_ID_INVALID", "EXECUTION_NOT_FOUND"},
+    "link.void_execution": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                            "FORMAT_VALUE_INVALID", "EXECUTION_ID_INVALID", "EXECUTION_NOT_FOUND",
+                            "EXECUTION_ALREADY_ENDED"},
+    "link.check": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                   "TYPE_INVALID", "TYPE_BUILTIN", "NOT_FINALIZED"},
+    "link.prepare_execution": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                               "IDENTIFIER_INVALID", "TYPE_INVALID", "TYPE_BUILTIN", "NOT_FINALIZED",
+                               "STORAGE_CONFLICT"},
+    "link.get_plan": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                      "EXECUTION_ID_INVALID", "EXECUTION_NOT_FOUND", "PLAN_NOT_FOUND"},
 }
 RULES = {"S1", "S3", "S5", "S6", "S7", "S8", "S9", "S10", "S11", "S12", "S15", "S16", "S19", "S20", "V3", "V6"}
 TOP_KEYS = ["format", "group", "title", "spec_version", "matrix", "cases"]
@@ -98,6 +114,69 @@ def _check_error_list(cid, errs):
             report(cid, f"报错位置不是合法的定义位置：{e['at']}")
     if errs != sorted(errs, key=lambda e: (e["rule"], e["at"])):
         report(cid, "报错清单要按（规则，位置）排序")
+
+
+def _check_link_execution_summary(cid, ex):
+    full_order = [
+        "execution_id", "root_instance_id", "stage", "entry_type",
+        "status", "outcome", "superseded_by",
+    ]
+    if not isinstance(ex, dict):
+        report(cid, f"execution 必须是对象：{ex}")
+        return
+    expected_keys = [k for k in full_order if k in ex]
+    if list(ex.keys()) != expected_keys or not {"execution_id", "root_instance_id", "stage", "entry_type", "status"} <= set(ex.keys()):
+        report(cid, f"execution 的键或顺序不对：{list(ex.keys())}")
+
+
+def _check_link_problems(cid, probs):
+    lex = __import__("reference_lex")
+    if not isinstance(probs, list) or not probs:
+        report(cid, f"链接未通过时 problems 必须是非空数组：{probs}")
+        return
+    sort_keys = []
+    for p in probs:
+        if not isinstance(p, dict):
+            report(cid, f"链接问题必须是对象：{p}")
+            return
+        rule = p.get("rule")
+        if rule == "L1":
+            if (list(p.keys()) != ["rule", "kind", "at", "target", "hand_to", "outcome"]
+                    or p["kind"] != "版本不可用" or p["hand_to"] != "设计" or p["outcome"] != "执行未开始"):
+                report(cid, f"L1 链接问题键或固定值不对：{p}")
+                return
+            if not isinstance(p["at"], str) or "error" in lex.def_position(p["at"]):
+                report(cid, f"L1 问题位置不是合法的定义位置：{p['at']}")
+                return
+            if not isinstance(p["target"], str) or not p["target"]:
+                report(cid, f"L1 问题 target 不合法：{p['target']}")
+                return
+            sort_keys.append(("L1", p["at"], p["target"]))
+        elif rule == "L2":
+            if (list(p.keys()) != ["rule", "kind", "at", "conflict_type", "versions", "hand_to", "outcome"]
+                    or p["kind"] != "版本冲突" or p["hand_to"] != "设计" or p["outcome"] != "执行未开始"):
+                report(cid, f"L2 链接问题键或固定值不对：{p}")
+                return
+            dp = lex.def_position(p["at"]) if isinstance(p["at"], str) else {"error": 1}
+            if "error" in dp or "member" in dp["ok"]:
+                report(cid, f"L2 问题位置须为入口类型本身：{p['at']}")
+                return
+            ct = lex.type_ref(p["conflict_type"]) if isinstance(p["conflict_type"], str) else {"error": 1}
+            if "error" in ct or ct["ok"]["kind"] != "static" or "version" in ct["ok"]:
+                report(cid, f"L2 问题 conflict_type 须为不带版本的静态类型名：{p['conflict_type']}")
+                return
+            vers = p["versions"]
+            if (not isinstance(vers, list) or len(vers) < 2
+                    or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 1 for v in vers)
+                    or vers != sorted(set(vers))):
+                report(cid, f"L2 问题 versions 须为至少两项的严格升序版本号数组：{vers}")
+                return
+            sort_keys.append(("L2", p["at"], p["conflict_type"]))
+        else:
+            report(cid, f"未知的链接问题规则：{p}")
+            return
+    if sort_keys != sorted(sort_keys) or len(sort_keys) != len(set(sort_keys)):
+        report(cid, "链接问题清单须按 (rule, at, target/conflict_type) 严格升序排列且去重")
 
 
 def check_group(g):
@@ -153,6 +232,76 @@ def check_group(g):
         elif cap == "library.import" and "ok" in exp:
             if exp["ok"].get("valid") is not True:
                 report(cid, f"library.import 的 ok 结果 valid 必须为 true：{exp['ok']}")
+        elif isinstance(cap, str) and cap.startswith("link.") and "ok" in exp:
+            rlink = __import__("reference_link")
+            okv = exp["ok"]
+            if not isinstance(okv, dict):
+                report(cid, f"{cap} 的 ok 结果必须是对象：{okv}")
+            elif cap == "link.allocate_id":
+                if list(okv.keys()) != ["ids"] or not isinstance(okv["ids"], list) or not okv["ids"]:
+                    report(cid, f"link.allocate_id 的 ok 须为非空 ids 数组：{okv}")
+            elif cap in ("link.create_execution", "link.get_execution", "link.void_execution"):
+                if list(okv.keys()) != ["execution"]:
+                    report(cid, f"{cap} 的 ok 键须为 ['execution']：{list(okv.keys())}")
+                else:
+                    _check_link_execution_summary(cid, okv["execution"])
+            elif cap == "link.check":
+                if okv.get("linked") is False:
+                    if list(okv.keys()) != ["linked", "outcome", "problems"] or okv.get("outcome") != "执行未开始":
+                        report(cid, f"link.check 未通过时 ok 键序或 outcome 不对：{okv}")
+                    else:
+                        _check_link_problems(cid, okv["problems"])
+                elif okv.get("linked") is True:
+                    if list(okv.keys()) != ["linked", "entry_type", "dependencies"] or not isinstance(okv["dependencies"], list):
+                        report(cid, f"link.check 通过时 ok 键序不对：{okv}")
+                    else:
+                        dep_ids = []
+                        for d in okv["dependencies"]:
+                            if not isinstance(d, dict) or list(d.keys()) != ["type", "identifier", "version", "name", "deprecated"]:
+                                report(cid, f"link.check 的 dependencies 元素键序不对：{d}")
+                                break
+                            dep_ids.append(d["identifier"])
+                        else:
+                            if not dep_ids or dep_ids != sorted(dep_ids) or len(dep_ids) != len(set(dep_ids)):
+                                report(cid, f"link.check 的 dependencies 须非空并按 identifier 严格升序去重：{dep_ids}")
+                else:
+                    report(cid, f"link.check 的 linked 必须是布尔值：{okv}")
+            elif cap == "link.prepare_execution":
+                if okv.get("linked") is False:
+                    if list(okv.keys()) != ["linked", "outcome", "problems"] or okv.get("outcome") != "执行未开始":
+                        report(cid, f"link.prepare_execution 未通过时 ok 键序或 outcome 不对：{okv}")
+                    else:
+                        _check_link_problems(cid, okv["problems"])
+                elif okv.get("linked") is True:
+                    if list(okv.keys()) != ["linked", "execution", "plan"]:
+                        report(cid, f"link.prepare_execution 通过时 ok 键序须为 ['linked', 'execution', 'plan']：{list(okv.keys())}")
+                    else:
+                        _check_link_execution_summary(cid, okv["execution"])
+                        try:
+                            rlink.validate_plan_snapshot(okv["plan"], strict_key_order=True)
+                        except rlink.CaseStateError as err:
+                            report(cid, f"expect.ok.plan 结构或键序不合规范：{err}")
+                else:
+                    report(cid, f"link.prepare_execution 的 linked 必须是布尔值：{okv}")
+            elif cap == "link.get_plan":
+                if list(okv.keys()) != ["execution", "plan"]:
+                    report(cid, f"link.get_plan 的 ok 键序须为 ['execution', 'plan']：{list(okv.keys())}")
+                else:
+                    _check_link_execution_summary(cid, okv["execution"])
+                    try:
+                        rlink.validate_plan_snapshot(okv["plan"], strict_key_order=True)
+                    except rlink.CaseStateError as err:
+                        report(cid, f"expect.ok.plan 结构或键序不合规范：{err}")
+        if isinstance(cap, str) and cap.startswith("link.") and isinstance(case.get("input"), dict):
+            st = case["input"].get("state")
+            if isinstance(st, dict) and isinstance(st.get("executions"), list):
+                rlink = __import__("reference_link")
+                for eidx, ex in enumerate(st["executions"]):
+                    if isinstance(ex, dict) and "plan" in ex:
+                        try:
+                            rlink.validate_plan_snapshot(ex["plan"], strict_key_order=True)
+                        except rlink.CaseStateError as err:
+                            report(cid, f"state.executions[{eidx}].plan 结构或键序不合规范：{err}")
         if not case.get("covers"):
             report(cid, "没有写覆盖哪个格子")
         for cov in case.get("covers", []):
@@ -196,6 +345,7 @@ def run_reference(groups, samples_dir):
     import reference_check
     import reference_db
     import reference_library
+    import reference_link
     reference_model.SAMPLES_DIR = samples_dir
     impls = {
         "lex": reference_lex,
@@ -204,6 +354,7 @@ def run_reference(groups, samples_dir):
         "check": reference_check,
         "db": reference_db,
         "library": reference_library,
+        "link": reference_link,
     }
     by_id = {c["id"]: c for g in groups for c in g["cases"]}
     failed = 0
@@ -216,6 +367,13 @@ def run_reference(groups, samples_dir):
                 try:
                     got, before, after = reference_library.execute_with_state(cap, case["input"])
                 except reference_library.CaseStateError as err:
+                    report(case["id"], f"用例写法错误：{err}")
+                    failed += 1
+                    continue
+            elif layer == "link":
+                try:
+                    got, before, after = reference_link.execute_with_state(cap, case["input"])
+                except reference_link.CaseStateError as err:
                     report(case["id"], f"用例写法错误：{err}")
                     failed += 1
                     continue
@@ -238,6 +396,12 @@ def run_reference(groups, samples_dir):
                 msg = reference_library.verify_post_state(cap, case["input"], got, before, after)
                 if msg is not None:
                     report(case["id"], f"执行后类型库状态与返回结果不一致：{msg}")
+                    failed += 1
+                    continue
+            if same and layer == "link":
+                msg = reference_link.verify_post_state(cap, case["input"], got, before, after)
+                if msg is not None:
+                    report(case["id"], f"执行后运行状态与返回结果不一致：{msg}")
                     failed += 1
                     continue
             if not same:
@@ -271,6 +435,92 @@ def check_samples(samples_dir):
     return n
 
 
+def check_sample_plans(samples_dir):
+    """将 samples.json（12 个类型）与 goal.json（6 个类型）依次导入定稿后，对全部 18 个 @1 类型核对链接与执行计划。"""
+    import copy
+    import reference_library as LIB
+    import reference_link as RL
+    import reference_model as M
+    M.SAMPLES_DIR = samples_dir
+    lib = LIB.Library()
+    for name in ("samples.json", "goal.json"):
+        with open(os.path.join(samples_dir, name), encoding="utf-8") as fh:
+            pkg = json.load(fh, object_pairs_hook=OrderedDict)
+        prev = lib.import_preview({"package": pkg})
+        if "ok" not in prev or prev["ok"].get("valid") is not True:
+            report(name, f"样例包导入预览失败：{prev}")
+            return 0
+        imp = lib.import_confirm({"package": pkg, "preview": prev["ok"]})
+        if "ok" not in imp or imp["ok"].get("valid") is not True:
+            report(name, f"样例包导入确认失败：{imp}")
+            return 0
+        fin = lib.finalize({"design": pkg["design"]["name"]})
+        if "ok" not in fin or fin["ok"].get("finalized") is not True:
+            report(name, f"样例包定稿失败：{fin}")
+            return 0
+
+    lib_snap = lib.export_state()
+    base_state = {
+        "finalized": copy.deepcopy(lib_snap["finalized"]),
+        "designs": copy.deepcopy(lib_snap["designs"]),
+    }
+    checked = 0
+    for entry in sorted(lib_snap["finalized"], key=lambda e: (e["identifier"], e["version"])):
+        entry_type = f"{entry['identifier']}@{entry['version']}"
+        chk_inp = {"state": copy.deepcopy(base_state), "entry_type": entry_type}
+        chk_res, chk_before, chk_after = RL.execute_with_state("link.check", chk_inp)
+        if "ok" not in chk_res or chk_res["ok"].get("linked") is not True:
+            report(entry_type, f"样例 link.check 未通过：{chk_res}")
+            continue
+        chk_msg = RL.verify_post_state("link.check", chk_inp, chk_res, chk_before, chk_after)
+        if chk_msg is not None:
+            report(entry_type, f"样例 link.check 后状态不一致：{chk_msg}")
+            continue
+
+        prep_inp = {"state": copy.deepcopy(base_state), "stage": "sample_stage", "entry_type": entry_type}
+        prep_res, prep_before, prep_after = RL.execute_with_state("link.prepare_execution", prep_inp)
+        if "ok" not in prep_res or prep_res["ok"].get("linked") is not True:
+            report(entry_type, f"样例 link.prepare_execution 未通过：{prep_res}")
+            continue
+        try:
+            canon_plan = RL.validate_plan_snapshot(prep_res["ok"]["plan"], strict_key_order=True)
+        except RL.CaseStateError as err:
+            report(entry_type, f"样例 baton-plan/1 结构或键序校验失败：{err}")
+            continue
+        if canon_plan != prep_res["ok"]["plan"]:
+            report(entry_type, "样例 baton-plan/1 规范化前后不一致")
+            continue
+        if prep_res["ok"]["plan"]["static_types"] != chk_res["ok"]["dependencies"]:
+            report(entry_type, "样例 plan.static_types 与 link.check.dependencies 不一致")
+            continue
+        prep_msg = RL.verify_post_state("link.prepare_execution", prep_inp, prep_res, prep_before, prep_after)
+        if prep_msg is not None:
+            report(entry_type, f"样例 link.prepare_execution 后状态不一致：{prep_msg}")
+            continue
+
+        saved_state = {
+            "finalized": prep_after["library"]["finalized"],
+            "designs": prep_after["library"]["designs"],
+            "allocated_ids": prep_after["allocated_ids"],
+            "executions": prep_after["executions"],
+        }
+        get_inp = {"state": saved_state, "execution_id": prep_res["ok"]["execution"]["execution_id"]}
+        get_res, get_before, get_after = RL.execute_with_state("link.get_plan", get_inp)
+        if ("ok" not in get_res
+                or get_res["ok"]["execution"] != prep_res["ok"]["execution"]
+                or get_res["ok"]["plan"] != prep_res["ok"]["plan"]):
+            report(entry_type, f"样例 link.get_plan 读回与写入快照不一致：{get_res}")
+            continue
+        get_msg = RL.verify_post_state("link.get_plan", get_inp, get_res, get_before, get_after)
+        if get_msg is not None:
+            report(entry_type, f"样例 link.get_plan 后状态不一致：{get_msg}")
+            continue
+        checked += 1
+    if checked != 18:
+        report("samples", f"已定稿样例类型数量应为 18，实际通过 {checked}")
+    return checked
+
+
 def main():
     args = sys.argv[1:]
     case_dir = args[0]
@@ -291,6 +541,7 @@ def main():
         failed = run_reference(groups, samples_dir)
         print(f"参考实现：{n_cases - failed} 个与期望一致，{failed} 个不一致")
         print(f"交换格式样例：{check_samples(samples_dir)} 处表达式、定义句、传参的值全部核对")
+        print(f"样例链接与执行计划：{check_sample_plans(samples_dir)} 个已定稿类型全部核对")
     if problems:
         print("\n".join(problems))
         sys.exit(1)
