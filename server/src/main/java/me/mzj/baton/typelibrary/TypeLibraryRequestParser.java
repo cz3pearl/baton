@@ -44,7 +44,7 @@ import java.util.Set;
  *       {@code POST /designs/abandon} 的 {@code expected_drafts}），以及计划 2.9b 的定稿依据（{@code expected}）与按概念预演开关（{@code include_concepts}），不修改 {@code lang.*}。</li>
  * </ul>
  */
-final class TypeLibraryRequestParser {
+public final class TypeLibraryRequestParser {
 
     static final String VERIFY_MODE_CREATE = "create";
     static final String VERIFY_MODE_SAVE = "save";
@@ -87,7 +87,7 @@ final class TypeLibraryRequestParser {
     private TypeLibraryRequestParser() {
     }
 
-    static String decodeStrictUtf8(byte[] rawBody) {
+    public static String decodeStrictUtf8(byte[] rawBody) {
         if (rawBody == null || rawBody.length == 0) {
             throw new ModelFormatException(ModelErrorCode.FORMAT_STRUCTURE_INVALID, "请求体不能为空");
         }

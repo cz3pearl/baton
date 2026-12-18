@@ -5,6 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import me.mzj.baton.ai.AiException;
+import me.mzj.baton.execution.ExecutionPlanApiException;
 import me.mzj.baton.typelibrary.TypeLibraryApiException;
 import me.mzj.baton.workbench.CaseRepositoryException;
 import org.slf4j.Logger;
@@ -150,6 +151,18 @@ public class GlobalApiExceptionHandler {
             TypeLibraryApiException ex,
             HttpServletRequest request) {
         log.warn("Type library business error on {} {}: status={} code={} message={}",
+                request.getMethod(), request.getRequestURI(), ex.status().value(), ex.errorCode(), ex.getMessage());
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", ex.errorCode());
+        body.put("message", ex.getMessage());
+        return ResponseEntity.status(ex.status()).body(body);
+    }
+
+    @ExceptionHandler(ExecutionPlanApiException.class)
+    public ResponseEntity<Map<String, Object>> handleExecutionPlanApiError(
+            ExecutionPlanApiException ex,
+            HttpServletRequest request) {
+        log.warn("Execution plan business error on {} {}: status={} code={} message={}",
                 request.getMethod(), request.getRequestURI(), ex.status().value(), ex.errorCode(), ex.getMessage());
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("error", ex.errorCode());

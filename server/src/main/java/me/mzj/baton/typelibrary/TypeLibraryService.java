@@ -53,6 +53,7 @@ import me.mzj.baton.typelibrary.TypeLibraryRequestParser.FinalizeDesignRequest;
 import me.mzj.baton.typelibrary.TypeLibraryRequestParser.PreviewDesignRequest;
 import me.mzj.baton.typelibrary.TypeLibraryRequestParser.SaveDraftRequest;
 import me.mzj.baton.typelibrary.TypeLibraryRequestParser.VerifyDraftRequest;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import javax.sql.DataSource;
@@ -67,7 +68,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 
 /**
@@ -86,14 +86,24 @@ public class TypeLibraryService {
     }
 
     private final DataSource dataSource;
+    private final TypeLibraryLock sharedLock;
     private final DesignLibrary designLibrary;
     private final JdbcTypeCatalog typeCatalog;
-    private final ReentrantLock libraryLock = new ReentrantLock(true);
 
-    public TypeLibraryService(DataSource dataSource) {
+    @Autowired
+    public TypeLibraryService(DataSource dataSource, TypeLibraryLock sharedLock) {
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
+        this.sharedLock = Objects.requireNonNull(sharedLock, "sharedLock");
         this.designLibrary = new DesignLibrary(dataSource);
         this.typeCatalog = new JdbcTypeCatalog(dataSource);
+    }
+
+    public TypeLibraryService(DataSource dataSource) {
+        this(dataSource, new TypeLibraryLock());
+    }
+
+    public TypeLibraryLock sharedLock() {
+        return sharedLock;
     }
 
     // ==================== 只读查询（与写操作共用 libraryLock） ====================
@@ -623,14 +633,7 @@ public class TypeLibraryService {
     // ==================== 内部辅助 ====================
 
     private <T> T withLibraryLockAndTranslate(Supplier<T> action) {
-        return translateBusinessErrors(() -> {
-            libraryLock.lock();
-            try {
-                return action.get();
-            } finally {
-                libraryLock.unlock();
-            }
-        });
+        return translateBusinessErrors(() -> sharedLock.withLock(action));
     }
 
     private static <T> T translateBusinessErrors(Supplier<T> action) {
