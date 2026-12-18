@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Baton · 需求管理与模型调用控制台</title>
   <link rel="icon" href="data:," />
-  <link rel="stylesheet" href="./styles.css?v=20261216-211" />
+  <link rel="stylesheet" href="./styles.css?v=20261218-304" />
 </head>
 <body>
   <header class="topbar">
@@ -17,6 +17,7 @@
       <nav class="tab-nav">
         <button type="button" class="tab-btn active" data-tab="requirements">需求管理</button>
         <button type="button" class="tab-btn" data-tab="concepts">概念定义</button>
+        <button type="button" class="tab-btn" data-tab="executions">执行</button>
         <button type="button" class="tab-btn" data-tab="ai-models">AI模型</button>
         <button type="button" class="tab-btn" data-tab="workbench">验证台</button>
         <button type="button" class="tab-btn" data-tab="legacy-concepts">旧概念（只读）</button>
@@ -125,6 +126,7 @@
           <div class="panel-controls">
             <label for="tl-detail-target-select" id="tl-detail-target-label" class="inline-field-label">查看目标</label>
             <select id="tl-detail-target-select" class="filter-select"></select>
+            <button type="button" id="btn-tl-jump-exec-preview" class="btn btn-sm btn-primary hidden">预览执行计划</button>
             <button type="button" id="btn-tl-deprecate-version" class="btn btn-sm btn-danger hidden" data-danger="true">标为不再推荐</button>
           </div>
         </div>
@@ -421,6 +423,146 @@
           </div>
         </section>
       </div>
+    </div>
+
+    <!-- 页签三：执行（链接校验、执行计划预览保存与快照查看，计划 3.4，后续 5.9/6.2/8.1 同页演进） -->
+    <div id="tab-executions" class="tab-pane hidden">
+      <datalist id="exec-other-ids-datalist"></datalist>
+
+      <!-- 主视图：上方 B1–B2 链接预览与准备执行 + 下方 B3 执行记录列表 -->
+      <div id="exec-main-view" class="exec-main-view">
+        <!-- B1 & B2 链接校验与执行计划预览及准备执行 -->
+        <section class="panel" id="exec-preview-panel">
+          <div class="panel-header">
+            <div>
+              <h2>链接校验与执行计划预览</h2>
+              <p class="panel-desc">选定已定稿静态类型版本（<code>def/…@版本</code>），只读执行 <code>L1</code> / <code>L2</code> 校验并预览 <code>baton-plan/1</code> 七项执行计划；链接通过后可携带确认依据生成并保存执行计划快照。</p>
+            </div>
+            <div class="panel-controls">
+              <label for="exec-entry-select" class="inline-field-label">候选版本</label>
+              <select id="exec-entry-select" class="filter-select exec-entry-select" aria-label="选择已定稿静态类型版本" disabled>
+                <option value="">（当前无已定稿静态类型）</option>
+              </select>
+              <input type="text" id="exec-entry-input" class="filter-input mono exec-entry-input" aria-label="入口类型版本" placeholder="输入或选择 def/…@版本" />
+              <button type="button" id="btn-exec-preview" class="btn btn-primary" disabled>预览执行计划</button>
+              <button type="button" id="btn-exec-clear-preview" class="btn hidden">清空预览</button>
+            </div>
+          </div>
+
+          <div id="exec-preview-api-error" class="alert hidden"></div>
+
+          <!-- B2 链接校验结果与准备执行确认栏 -->
+          <div id="exec-preview-result-box" class="exec-preview-result-box hidden">
+            <div id="exec-link-banner" class="exec-link-banner"></div>
+
+            <div id="exec-link-problems-wrap" class="exec-link-problems-wrap hidden">
+              <div class="table-wrap">
+                <table class="exec-problems-table">
+                  <thead>
+                    <tr>
+                      <th>规则</th>
+                      <th>问题种类</th>
+                      <th>定义位置</th>
+                      <th>问题详情</th>
+                      <th>交出方向</th>
+                      <th>结局</th>
+                    </tr>
+                  </thead>
+                  <tbody id="exec-link-problems-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div id="exec-prepare-bar" class="exec-prepare-bar hidden">
+              <div class="exec-prepare-controls">
+                <label for="exec-stage-input" class="inline-field-label">环节标识（stage）</label>
+                <input type="text" id="exec-stage-input" class="filter-input mono exec-stage-input" placeholder="如 goal（小写字母开头，含小写字母/数字/下划线）" />
+                <button type="button" id="btn-exec-prepare" class="btn btn-primary" disabled>生成并保存执行计划</button>
+              </div>
+              <div id="exec-preview-stale-hint" class="tl-warn-banner hidden">入口类型已改动，请重新点击“预览执行计划”后再保存</div>
+              <div id="exec-prepare-error" class="alert hidden"></div>
+            </div>
+
+            <!-- B5 预览通过态执行计划七项结构化视图 -->
+            <div id="exec-preview-plan-box" class="exec-plan-view-box hidden"></div>
+
+            <!-- B6 预览通过态原始规范 JSON -->
+            <details id="exec-preview-raw-json-details" class="exec-raw-plan-details hidden">
+              <summary data-clickable="true">查看原始规范 JSON（baton-plan/1）</summary>
+              <pre id="exec-preview-raw-json-pre" class="mono tl-canonical-pre"></pre>
+            </details>
+          </div>
+        </section>
+
+        <!-- B3 执行记录列表与筛选栏 -->
+        <section class="panel" id="exec-list-panel">
+          <div class="panel-header">
+            <div>
+              <h2>执行记录列表</h2>
+              <p class="panel-desc">按创建时间倒序展示库中执行记录；点击记录从 <code>run_plan.plan_json</code> 原样读取当时固化的执行计划快照（严格落实 <code>V9</code>）。</p>
+            </div>
+            <div class="panel-controls">
+              <span id="exec-list-count" class="muted-note"></span>
+              <select id="exec-filter-status" class="filter-select" aria-label="执行状态筛选">
+                <option value="">全部状态</option>
+                <option value="已就绪">已就绪</option>
+                <option value="执行中">执行中</option>
+                <option value="已结束">已结束</option>
+                <option value="已创建">已创建</option>
+              </select>
+              <input type="text" id="exec-filter-keyword" class="filter-input" placeholder="筛选执行标识 / 环节 / 入口类型..." />
+              <button type="button" id="btn-exec-filter-reset" class="btn btn-sm" disabled>重置筛选</button>
+              <button type="button" id="btn-exec-refresh-list" class="btn btn-sm">刷新列表</button>
+            </div>
+          </div>
+          <div id="exec-main-toast" class="tl-toast-ok hidden"></div>
+          <div class="table-wrap">
+            <table id="exec-list-table">
+              <thead>
+                <tr>
+                  <th>执行标识</th>
+                  <th>环节标识</th>
+                  <th>入口类型版本</th>
+                  <th>运行状态</th>
+                  <th>执行结局</th>
+                  <th>计划快照</th>
+                  <th>创建时间</th>
+                  <th>结束时间</th>
+                  <th class="col-actions">操作</th>
+                </tr>
+              </thead>
+              <tbody id="exec-list-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <!-- B4–B6 单条执行详情与原样计划快照视图 -->
+      <section class="panel hidden" id="exec-detail-panel">
+        <div class="panel-header concept-detail-header" id="exec-detail-header">
+          <div class="concept-detail-title-group">
+            <button type="button" id="btn-exec-back" class="btn">← 返回执行列表</button>
+            <div>
+              <div class="req-title-row">
+                <h2 id="exec-detail-title">-</h2>
+                <div id="exec-detail-badges" class="exec-detail-badges"></div>
+              </div>
+            </div>
+          </div>
+          <div class="panel-controls">
+            <button type="button" id="btn-exec-repreview-entry" class="btn btn-sm">以此入口重新预览</button>
+            <button type="button" id="btn-exec-detail-void" class="btn btn-sm btn-danger hidden" data-danger="true">作废执行</button>
+          </div>
+        </div>
+        <div id="exec-detail-toast" class="tl-toast-ok hidden"></div>
+        <div id="exec-detail-meta-grid" class="exec-meta-grid"></div>
+        <div id="exec-detail-no-plan-note" class="concept-section concept-card-box muted-note hidden"></div>
+        <div id="exec-detail-plan-box" class="exec-plan-view-box hidden"></div>
+        <details id="exec-detail-raw-json-details" class="exec-raw-plan-details hidden">
+          <summary data-clickable="true">查看原始规范 JSON（baton-plan/1）</summary>
+          <pre id="exec-detail-raw-json-pre" class="mono tl-canonical-pre"></pre>
+        </details>
+      </section>
     </div>
 
 
@@ -1223,11 +1365,32 @@
     </div>
   </div>
 
+  <!-- B7 作废执行确认弹窗 -->
+  <div id="exec-void-modal" class="modal-backdrop hidden">
+    <div class="modal modal-wide tl-modal-sticky-shell">
+      <h3>确认作废执行</h3>
+      <div id="exec-void-modal-body" class="tl-modal-scroll-body">
+        <p class="muted-note">作废后状态变为“已结束（已作废）”，全局标识不复用（G3），已保存的执行计划快照仍原样保留（V9）。</p>
+        <div id="exec-void-error" class="alert hidden"></div>
+        <div id="exec-void-current-card" class="tl-verify-card exec-void-current-card"></div>
+        <div class="form-row">
+          <label for="exec-void-superseded-by">被哪次新执行取代（superseded_by，可选，留空不记录取代关系）</label>
+          <input type="text" id="exec-void-superseded-by" class="mono" list="exec-other-ids-datalist" placeholder="可选，如 r02（须为库中已存在的其他执行标识）" />
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-close="exec-void-modal">取消</button>
+        <button type="button" id="btn-exec-confirm-void" class="btn btn-danger" data-danger="true">确认作废执行</button>
+      </div>
+    </div>
+  </div>
+
   <script src="./type-library-form-model.js?v=20261215-210"></script>
-  <script src="./type-library.js?v=20261216-211"></script>
+  <script src="./type-library.js?v=20261218-304"></script>
   <script src="./type-library-designs.js?v=20261216-211"></script>
+  <script src="./executions.js?v=20261218-304"></script>
   <script src="./concepts.js?v=20261215-210"></script>
   <script src="./workbench.js?v=20261215-210"></script>
-  <script src="./app.js?v=20261215-210"></script>
+  <script src="./app.js?v=20261218-304"></script>
 </body>
 </html>

@@ -2128,3 +2128,323 @@ details.wb-json-node-highlight > summary.wb-json-tree-summary {
   background: var(--surface);
 }
 
+/* ---------- 执行页签：链接校验与执行计划查看 (Plan 3.4) ---------- */
+
+.exec-main-view {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.exec-entry-select {
+  max-width: 300px;
+}
+
+.exec-entry-input {
+  width: 240px;
+}
+
+.exec-stage-input {
+  width: 280px;
+}
+
+.exec-preview-result-box {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 6px;
+}
+
+.exec-link-banner {
+  padding: 11px 15px;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+}
+
+.exec-link-banner-ok {
+  background: var(--ok-bg);
+  border-color: #bbf7d0;
+  color: var(--ok-text);
+}
+
+.exec-link-banner-fail {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #991b1b;
+}
+
+.exec-link-problems-wrap {
+  border: 1px solid #fecaca;
+  border-radius: 8px;
+  background: #fffafa;
+  padding: 10px 12px;
+}
+
+.exec-prepare-bar {
+  border: 1px solid #bfdbfe;
+  background: #f8fbff;
+  border-radius: 8px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.exec-prepare-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.exec-detail-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.exec-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 14px;
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 14px 16px;
+  margin-top: 4px;
+}
+
+@media (max-width: 960px) {
+  .exec-meta-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.exec-meta-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.exec-meta-item-wide {
+  grid-column: 1 / -1;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+
+.exec-meta-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.exec-meta-val {
+  font-size: 13.5px;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.exec-plan-view-box {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-top: 8px;
+}
+
+.exec-plan-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: #f1f5f9;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 14px;
+}
+
+.exec-plan-summary-left,
+.exec-plan-summary-stats {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.exec-plan-section {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 14px 16px;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.exec-plan-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.exec-slot-list,
+.exec-plan-type-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.exec-slot-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #f8fafc;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.exec-slot-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.exec-slot-head-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.exec-type-plan-card {
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.exec-type-plan-summary {
+  cursor: pointer;
+  padding: 11px 14px;
+  background: #f8fafc;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-weight: 600;
+  user-select: none;
+}
+
+.exec-type-plan-card[open] > .exec-type-plan-summary {
+  border-bottom: 1px solid var(--border);
+}
+
+.exec-type-plan-summary-left,
+.exec-type-plan-summary-counts {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.exec-type-plan-body {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.exec-type-subblock {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.exec-type-subblock + .exec-type-subblock {
+  padding-top: 12px;
+  border-top: 1px dashed var(--border);
+}
+
+.exec-field-order-chain {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 12px;
+  font-size: 13px;
+}
+
+.exec-order-chip {
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: var(--info-text);
+  border-radius: 4px;
+  padding: 1px 7px;
+  font-weight: 600;
+}
+
+.exec-order-arrow {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.exec-when-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.exec-when-trigger {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.exec-when-sub {
+  font-size: 12px;
+  color: var(--body);
+}
+
+.exec-arg-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.exec-raw-plan-details {
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 14px;
+  background: #f8fafc;
+}
+
+.exec-raw-plan-details > summary {
+  cursor: pointer;
+  color: var(--primary);
+  font-weight: 600;
+  font-size: 13px;
+  user-select: none;
+}
+
+.exec-raw-plan-details[open] > summary {
+  margin-bottom: 10px;
+}
+
+.exec-void-current-card {
+  margin: 10px 0 12px;
+}
+

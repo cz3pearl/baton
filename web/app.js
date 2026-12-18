@@ -145,6 +145,8 @@
       activeTab = "ai-models";
     } else if (tabName === "concepts" || tabName === "type-library") {
       activeTab = "concepts";
+    } else if (tabName === "executions") {
+      activeTab = "executions";
     } else if (tabName === "legacy-concepts") {
       activeTab = "legacy-concepts";
     } else if (tabName === "workbench") {
@@ -160,6 +162,10 @@
     const conceptsTabEl = document.getElementById("tab-concepts");
     if (conceptsTabEl) {
       conceptsTabEl.classList.toggle("hidden", activeTab !== "concepts");
+    }
+    const executionsTabEl = document.getElementById("tab-executions");
+    if (executionsTabEl) {
+      executionsTabEl.classList.toggle("hidden", activeTab !== "executions");
     }
     const legacyConceptsTabEl = document.getElementById("tab-legacy-concepts");
     if (legacyConceptsTabEl) {
@@ -186,6 +192,13 @@
       if (window.BatonTypeLibrary && typeof window.BatonTypeLibrary.activate === "function") {
         window.BatonTypeLibrary.activate(tlSub);
       }
+    } else if (activeTab === "executions") {
+      if (updateHash) {
+        window.location.hash = "executions";
+      }
+      if (window.BatonExecutions && typeof window.BatonExecutions.activate === "function") {
+        window.BatonExecutions.activate();
+      }
     } else if (activeTab === "legacy-concepts") {
       if (window.BatonConcepts && typeof window.BatonConcepts.activate === "function") {
         window.BatonConcepts.activate(subtabName, updateHash);
@@ -200,6 +213,26 @@
     } else if (updateHash) {
       window.location.hash = "requirements";
     }
+  }
+
+  function requestSwitchTab(targetTab, subtabName, afterSwitch) {
+    const proceed = () => {
+      switchTab(targetTab, subtabName, true);
+      if (typeof afterSwitch === "function") {
+        return afterSwitch();
+      }
+    };
+    if (
+      activeTab === "concepts" &&
+      targetTab !== "concepts" &&
+      targetTab !== "type-library" &&
+      window.BatonTypeLibrary &&
+      typeof window.BatonTypeLibrary.confirmBeforeLeave === "function"
+    ) {
+      window.BatonTypeLibrary.confirmBeforeLeave(proceed);
+      return;
+    }
+    return proceed();
   }
 
   async function loadRequirements(resetPage = false) {
@@ -267,6 +300,9 @@
       const tasks = [loadRequirements(false), loadModels()];
       if (activeTab === "concepts" && window.BatonTypeLibrary && typeof window.BatonTypeLibrary.refresh === "function") {
         tasks.push(window.BatonTypeLibrary.refresh());
+      }
+      if (activeTab === "executions" && window.BatonExecutions && typeof window.BatonExecutions.refresh === "function") {
+        tasks.push(window.BatonExecutions.refresh());
       }
       if (activeTab === "legacy-concepts" && window.BatonConcepts && typeof window.BatonConcepts.refresh === "function") {
         tasks.push(window.BatonConcepts.refresh());
@@ -666,17 +702,7 @@
 
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const targetTab = btn.getAttribute("data-tab");
-      if (
-        activeTab === "concepts" &&
-        targetTab !== "concepts" &&
-        window.BatonTypeLibrary &&
-        typeof window.BatonTypeLibrary.confirmBeforeLeave === "function"
-      ) {
-        window.BatonTypeLibrary.confirmBeforeLeave(() => switchTab(targetTab));
-        return;
-      }
-      switchTab(targetTab);
+      requestSwitchTab(btn.getAttribute("data-tab"));
     });
   });
 
@@ -992,6 +1018,8 @@
   } else if (initialHash.startsWith("type-library/")) {
     const sub = initialHash.slice("type-library/".length);
     switchTab("concepts", sub === "designs" ? "designs" : "types", false);
+  } else if (initialHash === "executions" || initialHash.startsWith("executions/")) {
+    switchTab("executions", undefined, false);
   } else if (initialHash === "legacy-concepts") {
     switchTab("legacy-concepts", "list", false);
   } else if (initialHash.startsWith("legacy-concepts/")) {
@@ -1005,4 +1033,9 @@
     switchTab("requirements");
   }
   loadAll();
+
+  window.BatonApp = {
+    switchTab,
+    requestSwitchTab
+  };
 })();

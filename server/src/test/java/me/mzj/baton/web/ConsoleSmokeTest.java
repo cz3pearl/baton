@@ -48,6 +48,10 @@ import me.mzj.baton.lang.cases.CaseGroupFile;
 import me.mzj.baton.lang.cases.DefaultCapabilities;
 import me.mzj.baton.lang.db.JdbcTypeCatalog;
 import me.mzj.baton.lang.db.TypeLibraryTestCleaner;
+import me.mzj.baton.lang.link.ExecutionPlanBuilder;
+import me.mzj.baton.lang.link.LinkCheckResult;
+import me.mzj.baton.lang.link.LinkRuntimeService;
+import me.mzj.baton.lang.link.state.LinkStateSeeder;
 import me.mzj.baton.lang.model.BuiltinTypes;
 import me.mzj.baton.lang.model.CanonicalJsonPrinter;
 import me.mzj.baton.lang.model.LibraryInputReader;
@@ -165,12 +169,12 @@ class ConsoleSmokeTest {
                 tracker.waitForSettled();
                 tracker.assertHealthy();
 
-                // 1. B21 顶栏页签顺序与独立“类型库”页签移除核对
+                // 1. B21 顶栏 6 页签顺序与独立“类型库”页签移除核对
                 List<TabMeta> topTabs = discoverTopTabs(page);
                 assertThat(topTabs).extracting(TabMeta::key)
-                        .containsExactly("requirements", "concepts", "ai-models", "workbench", "legacy-concepts");
+                        .containsExactly("requirements", "concepts", "executions", "ai-models", "workbench", "legacy-concepts");
                 assertThat(topTabs).extracting(TabMeta::label)
-                        .containsExactly("需求管理", "概念定义", "AI模型", "验证台", "旧概念（只读）");
+                        .containsExactly("需求管理", "概念定义", "执行", "AI模型", "验证台", "旧概念（只读）");
                 assertThat(page.locator("header .tab-nav button[data-tab='type-library']").count()).isZero();
                 assertThat(page.locator("#tab-type-library").count()).isZero();
                 assertThat(page.locator("header .tab-nav").innerText()).doesNotContain("类型库");
@@ -430,6 +434,9 @@ class ConsoleSmokeTest {
             for (String hash : List.of("#concepts/designs", "#type-library/designs")) {
                 assertInitialHashOpensNewTypeLibrarySubtab(context, baseUrl, hash, "designs");
             }
+            for (String hash : List.of("#executions", "#executions/detail")) {
+                assertInitialHashOpensExecutionsTab(context, baseUrl, hash);
+            }
             for (String hash : List.of("#legacy-concepts", "#legacy-concepts/list")) {
                 assertInitialHashOpensLegacyConceptsSubtab(context, baseUrl, hash, "list");
             }
@@ -444,6 +451,7 @@ class ConsoleSmokeTest {
                     tracker.waitForSettled();
                     tracker.assertHealthy();
                     assertThat(page.locator("#tab-concepts").isVisible()).isTrue();
+                    assertThat(page.locator("#tab-executions").isVisible()).isFalse();
                     assertThat(page.locator("#tab-legacy-concepts").isVisible()).isFalse();
 
                     page.evaluate("() => { window.location.hash = '#legacy-concepts/tree'; }");
@@ -453,6 +461,14 @@ class ConsoleSmokeTest {
                             .as("页面已加载后直接改 hash 不应触发跨页签跳转（不监听 hashchange）")
                             .isTrue();
                     assertThat(page.locator("#tab-legacy-concepts").isVisible()).isFalse();
+
+                    page.evaluate("() => { window.location.hash = '#executions'; }");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
+                    assertThat(page.locator("#tab-concepts").isVisible())
+                            .as("页面已加载后将 hash 改为 #executions 不应触发跨页签跳转（不监听 hashchange）")
+                            .isTrue();
+                    assertThat(page.locator("#tab-executions").isVisible()).isFalse();
                 } catch (Throwable t) {
                     throw failWithScreenshot(page, tracker, "initial-hash-only", t);
                 }
@@ -527,6 +543,32 @@ class ConsoleSmokeTest {
                 }
             } catch (Throwable t) {
                 throw failWithScreenshot(page, tracker, "initial-route-tl", t);
+            }
+        }
+    }
+
+    private static void assertInitialHashOpensExecutionsTab(
+            BrowserContext context,
+            String baseUrl,
+            String hash) {
+        try (Page page = context.newPage()) {
+            SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+            try {
+                tracker.setContext("初次加载路由 " + hash, "document");
+                page.navigate(baseUrl + "/index.html" + hash);
+                tracker.waitForSettled();
+                tracker.assertHealthy();
+
+                assertThat(isElementActive(page, "header .tab-nav button[data-tab='executions']"))
+                        .as("初次加载 " + hash + " 应激活顶栏「执行」").isTrue();
+                assertThat(page.locator("#tab-executions").isVisible())
+                        .as("初次加载 " + hash + " 应打开执行面板 #tab-executions").isTrue();
+                assertThat(page.locator("#exec-main-view").isVisible())
+                        .as("初次加载 " + hash + " 默认应展示执行主视图 #exec-main-view").isTrue();
+                assertThat(page.locator("#tab-concepts").isVisible()).isFalse();
+                assertThat(page.locator("#tab-requirements").isVisible()).isFalse();
+            } catch (Throwable t) {
+                throw failWithScreenshot(page, tracker, "initial-route-executions", t);
             }
         }
     }
@@ -3292,6 +3334,780 @@ class ConsoleSmokeTest {
         }
     }
 
+    @Test
+    @Order(21)
+    @SuppressWarnings("unchecked")
+    void step34ExecutionPlanPageCoversAllGoalsBlocksBidirectionalJumpsFocusTrapAndV9() throws Exception {
+        resetTypeTablesToBuiltinsOnly();
+        try {
+            String baseUrl = "http://127.0.0.1:" + port;
+            HttpClient http = HttpClient.newHttpClient();
+            Path repoRoot = findRepoRoot();
+
+            // ==================== 第一部分：L1 / L2 未通过、无计划空态（has_plan:false）、400 错误及经引用/空 used_fields 分支 ====================
+            String l1L2SeedJson = """
+                    {
+                      "finalized": [
+                        {
+                          "identifier": "def/lchk/leaf",
+                          "version": 1,
+                          "upgrade_reason": "自身修改",
+                          "name": "叶子",
+                          "sentence": "{v}。",
+                          "fields": [
+                            { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "初版" }
+                          ]
+                        },
+                        {
+                          "identifier": "def/lchk/leaf",
+                          "version": 2,
+                          "upgrade_reason": "自身修改",
+                          "name": "叶子",
+                          "sentence": "{v}。",
+                          "fields": [
+                            { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "二版" }
+                          ]
+                        },
+                        {
+                          "identifier": "def/lchk/left",
+                          "version": 1,
+                          "upgrade_reason": "自身修改",
+                          "name": "左支",
+                          "sentence": "{a}。",
+                          "fields": [
+                            { "identifier": "a", "name": "左叶", "quantity": "必填", "type": "def/lchk/leaf@1" }
+                          ]
+                        },
+                        {
+                          "identifier": "def/lchk/right",
+                          "version": 1,
+                          "upgrade_reason": "自身修改",
+                          "name": "右支",
+                          "sentence": "{b}。",
+                          "fields": [
+                            { "identifier": "b", "name": "右叶", "quantity": "必填", "type": "def/lchk/leaf@2" }
+                          ]
+                        },
+                        {
+                          "identifier": "def/lchk/diamond",
+                          "version": 1,
+                          "upgrade_reason": "自身修改",
+                          "name": "菱形冲突入口",
+                          "sentence": "{l}，{r}。",
+                          "fields": [
+                            { "identifier": "l", "name": "左", "quantity": "必填", "type": "def/lchk/left@1" },
+                            { "identifier": "r", "name": "右", "quantity": "必填", "type": "def/lchk/right@1" }
+                          ]
+                        },
+                        {
+                          "identifier": "def/lchk/defholder",
+                          "version": 1,
+                          "upgrade_reason": "自身修改",
+                          "name": "定义容器",
+                          "sentence": "{vdef}。",
+                          "fields": [
+                            { "identifier": "vdef", "name": "口径定义", "quantity": "必填", "type": "def/core/value_type_def", "description": "定义值口径" }
+                          ]
+                        },
+                        {
+                          "identifier": "def/lchk/viaref",
+                          "version": 1,
+                          "upgrade_reason": "自身修改",
+                          "name": "经引用与无字段校验样例",
+                          "params": [
+                            { "identifier": "flag", "name": "开关", "quantity": "必填", "type": "def/core/boolean" }
+                          ],
+                          "sentence": "{defs}，{picked}，{val}。",
+                          "fields": [
+                            { "identifier": "defs", "name": "容器列表", "quantity": "列表", "list_spec": { "min_items": 1 }, "type": "def/lchk/defholder@1" },
+                            { "identifier": "picked", "name": "所选容器", "quantity": "必填", "ref_target": "defs", "description": "选一项" },
+                            { "identifier": "val", "name": "动态值", "quantity": "必填", "type": "{picked.vdef}", "description": "按所选口径取值" }
+                          ],
+                          "type_checks": [
+                            { "scope": "本身", "form": "表达式", "content": "{$flag} 等于 是" }
+                          ]
+                        }
+                      ],
+                      "corrupted_finalized": [
+                        {
+                          "identifier": "def/lchk/broken",
+                          "version": 1,
+                          "upgrade_reason": "自身修改",
+                          "name": "锁定损坏入口",
+                          "sentence": "{d}。",
+                          "fields": [
+                            { "identifier": "d", "name": "未锁定字段", "quantity": "必填", "type": "def/lchk/unfinalized_draft" }
+                          ]
+                        }
+                      ],
+                      "executions": [
+                        {
+                          "execution_id": "r99",
+                          "stage": "init_only",
+                          "entry_type": "def/lchk/leaf@1",
+                          "status": "已创建"
+                        }
+                      ]
+                    }
+                    """;
+            LinkStateSeeder.seed(dataSource, JSON.readTree(l1L2SeedJson), true, "link.check");
+
+            try (BrowserContext context = browser.newContext(
+                    new Browser.NewContextOptions().setViewportSize(1440, 900));
+                 Page page = context.newPage()) {
+                SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+                SoftAssertions soft = new SoftAssertions();
+                AtomicReference<JsonNode> lastPrepareReq = new AtomicReference<>();
+                AtomicReference<JsonNode> lastVoidReq = new AtomicReference<>();
+
+                page.onRequest(req -> {
+                    if (!"POST".equalsIgnoreCase(req.method())) {
+                        return;
+                    }
+                    String url = req.url();
+                    String postData = req.postData();
+                    if (postData == null || postData.isBlank()) {
+                        return;
+                    }
+                    try {
+                        if (url.endsWith("/api/executions/prepare")) {
+                            lastPrepareReq.set(JSON.readTree(postData));
+                        } else if (url.endsWith("/api/executions/void")) {
+                            lastVoidReq.set(JSON.readTree(postData));
+                        }
+                    } catch (Exception ignored) {
+                        // 请求体解析异常由具体断言捕获
+                    }
+                });
+
+                try {
+                    page.navigate(baseUrl + "/index.html#executions");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
+
+                    // 1) B1 多版本候选加载 + B3/B4 无计划（has_plan: false）空态核对
+                    String selectOptionsText = page.locator("#exec-entry-select").innerText();
+                    assertThat(selectOptionsText)
+                            .contains("def/lchk/leaf@2 · 叶子（最新）")
+                            .contains("def/lchk/leaf@1 · 叶子");
+
+                    Locator r99Row = page.locator("#exec-list-tbody tr[data-exec-id='r99']");
+                    assertThat(r99Row.isVisible()).isTrue();
+                    assertThat(r99Row.innerText()).contains("已创建").contains("无计划").contains("查看记录");
+
+                    clickAndSettle(tracker, r99Row.locator("button[data-action='open-exec-btn']"));
+                    assertThat(page.locator("#exec-detail-panel").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-detail-no-plan-note").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-detail-no-plan-note").innerText().trim())
+                            .isEqualTo("该执行处于“已创建”状态，未保存执行计划快照。");
+                    assertThat(page.locator("#exec-detail-plan-box").isVisible()).isFalse();
+                    assertThat(page.locator("#exec-detail-raw-json-details").isVisible()).isFalse();
+                    clickAndSettle(tracker, page.locator("#btn-exec-back"));
+                    assertThat(page.locator("#exec-main-view").isVisible()).isTrue();
+
+                    // 2) B1 400 错误展示与清空预览
+                    page.locator("#exec-entry-input").fill("def/core/text");
+                    assertThat(page.locator("#btn-exec-preview").isDisabled()).isFalse();
+                    tracker.setSuppressNon2xxRecording(true);
+                    try {
+                        page.locator("#btn-exec-preview").click();
+                        tracker.waitForSettled();
+                    } finally {
+                        tracker.setSuppressNon2xxRecording(false);
+                    }
+                    assertThat(page.locator("#exec-preview-api-error").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-preview-api-error").innerText()).contains("TYPE_BUILTIN");
+                    assertThat(page.locator("#exec-preview-result-box").isVisible()).isFalse();
+                    assertThat(page.locator("#btn-exec-clear-preview").isVisible()).isTrue();
+
+                    clickAndSettle(tracker, page.locator("#btn-exec-clear-preview"));
+                    assertThat(page.locator("#exec-preview-api-error").isVisible()).isFalse();
+                    assertThat(page.locator("#btn-exec-clear-preview").isVisible()).isFalse();
+
+                    // 3) G1 / B2 L1（不存在版本 & 引用未锁定草稿）与 L2（菱形多版本冲突）问题表及准备按钮禁用
+                    page.locator("#exec-entry-input").fill("def/lchk/leaf@99");
+                    clickAndSettle(tracker, page.locator("#btn-exec-preview"));
+                    assertThat(page.locator("#exec-link-banner").innerText().trim())
+                            .isEqualTo("链接校验未通过（结局：执行未开始，共 1 处问题）");
+                    assertThat(page.locator("#exec-link-problems-wrap").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-link-problems-tbody").innerText())
+                            .contains("L1")
+                            .contains("版本不可用")
+                            .contains("def/lchk/leaf@99")
+                            .contains("设计")
+                            .contains("执行未开始");
+                    assertThat(page.locator("#exec-prepare-bar").isVisible()).isFalse();
+                    assertThat(page.locator("#exec-preview-plan-box").isVisible()).isFalse();
+                    assertThat(page.locator("#btn-exec-prepare").isDisabled()).isTrue();
+
+                    page.locator("#exec-entry-input").fill("def/lchk/broken@1");
+                    clickAndSettle(tracker, page.locator("#btn-exec-preview"));
+                    assertThat(page.locator("#exec-link-problems-tbody").innerText())
+                            .contains("L1")
+                            .contains("def/lchk/broken@1")
+                            .contains("#d")
+                            .contains("不可用目标：def/lchk/unfinalized_draft");
+                    assertThat(page.locator("#btn-exec-prepare").isDisabled()).isTrue();
+
+                    page.locator("#exec-entry-select").selectOption("def/lchk/diamond@1");
+                    assertThat(page.locator("#exec-entry-input").inputValue()).isEqualTo("def/lchk/diamond@1");
+                    clickAndSettle(tracker, page.locator("#btn-exec-preview"));
+                    assertThat(page.locator("#exec-link-banner").innerText().trim())
+                            .isEqualTo("链接校验未通过（结局：执行未开始，共 1 处问题）");
+                    assertThat(page.locator("#exec-link-problems-tbody").innerText())
+                            .contains("L2")
+                            .contains("版本冲突")
+                            .contains("def/lchk/diamond@1")
+                            .contains("冲突类型：def/lchk/leaf")
+                            .contains("[1, 2]")
+                            .contains("设计")
+                            .contains("执行未开始");
+                    assertThat(page.locator("#exec-link-problems-tbody button[data-exec-jump-type='def/lchk/leaf@1']").count())
+                            .isEqualTo(1);
+                    assertThat(page.locator("#exec-link-problems-tbody button[data-exec-jump-type='def/lchk/leaf@2']").count())
+                            .isEqualTo(1);
+                    assertThat(page.locator("#btn-exec-prepare").isDisabled()).isTrue();
+
+                    // 4) B5 经由引用（via_reference: true）与空 used_fields: [] / 无 after_field 判定时机分支核对
+                    page.locator("#exec-entry-select").selectOption("def/lchk/viaref@1");
+                    clickAndSettle(tracker, page.locator("#btn-exec-preview"));
+                    String viarefPlanText = page.locator("#exec-preview-plan-box").innerText();
+                    assertThat(viarefPlanText)
+                            .contains("经由引用")
+                            .contains("{picked.vdef}")
+                            .contains("无本类型字段（[]）")
+                            .contains("实例开始时立即判定")
+                            .doesNotContain("锚定字段：");
+
+                    // ==================== 第二部分：导入定稿样例集，验证未保存保护、双向互跳、3 入口全构件、确认依据、焦点陷阱与 V9 ====================
+                    resetTypeTablesToBuiltinsOnly();
+                    importAndFinalizeDesignFileViaHttp(http, baseUrl, repoRoot.resolve("docs/design/types/samples.json"));
+                    importAndFinalizeDesignFileViaHttp(http, baseUrl, repoRoot.resolve("docs/design/types/goal.json"));
+                    httpPostJson200(http, baseUrl, "/api/type-library/designs", "{\"name\":\"执行页离开保护测试设计\"}");
+                    httpPostJson200(http, baseUrl, "/api/type-library/drafts", """
+                            {
+                              "design": "执行页离开保护测试设计",
+                              "entry": {
+                                "identifier": "def/exec_guard/draft_only",
+                                "name": "仅草稿类型",
+                                "sentence": "{v}。",
+                                "fields": [
+                                  { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "草稿字段" }
+                                ]
+                              }
+                            }
+                            """);
+
+                    LinkRuntimeService kernelLinkService = new LinkRuntimeService(dataSource);
+                    LinkCheckResult goalCheck = kernelLinkService.checkLink("def/goal/goal@1");
+                    String expectedGoalPlanJson = CanonicalJsonPrinter.printJsonNode(ExecutionPlanBuilder.build(goalCheck));
+                    LinkCheckResult eventCheck = kernelLinkService.checkLink("def/sample/dyn/event@1");
+                    String expectedEventPlanJson = CanonicalJsonPrinter.printJsonNode(ExecutionPlanBuilder.build(eventCheck));
+                    LinkCheckResult appraisalCheck = kernelLinkService.checkLink("def/sample/chain/appraisal@1");
+                    String expectedAppraisalPlanJson = CanonicalJsonPrinter.printJsonNode(ExecutionPlanBuilder.build(appraisalCheck));
+
+                    // 1) 未保存草稿点击顶栏「执行」页签触发 #tl-unsaved-confirm-modal 保护
+                    clickAndSettle(tracker, page.locator("header .tab-nav button[data-tab='concepts']"));
+                    clickAndSettle(tracker, page.locator("#tab-concepts .subtab-nav button[data-tl-subtab='designs']"));
+
+                    clickAndSettle(tracker,
+                            page.locator("#tl-designs-tbody button[data-action='open-design-row'][data-design='执行页离开保护测试设计']"));
+                    page.locator("#tl-form-name").fill("仅草稿类型_未保存修改");
+
+                    clickAndSettle(tracker, page.locator("header .tab-nav button[data-tab='executions']"));
+                    assertThat(page.locator("#tl-unsaved-confirm-modal").isVisible())
+                            .as("草稿有未保存修改时点击顶栏「执行」应弹出离开确认弹窗")
+                            .isTrue();
+                    assertThat(page.locator("#tab-concepts").isVisible()).isTrue();
+                    assertThat(page.locator("#tab-executions").isVisible()).isFalse();
+
+                    clickAndSettle(tracker, page.locator("#btn-tl-unsaved-stay"));
+                    assertThat(page.locator("#tl-unsaved-confirm-modal").isVisible()).isFalse();
+                    assertThat(page.locator("#tl-form-name").inputValue()).isEqualTo("仅草稿类型_未保存修改");
+
+                    clickAndSettle(tracker, page.locator("header .tab-nav button[data-tab='executions']"));
+                    assertThat(page.locator("#tl-unsaved-confirm-modal").isVisible()).isTrue();
+                    clickAndSettle(tracker, page.locator("#btn-tl-unsaved-discard"));
+                    assertThat(page.locator("#tab-executions").isVisible()).isTrue();
+                    assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#executions");
+
+                    // 2) B2 #btn-tl-jump-exec-preview 显隐边界（内置隐藏、草稿隐藏、已定稿静态可见）与正向跳转预览
+                    clickAndSettle(tracker, page.locator("header .tab-nav button[data-tab='concepts']"));
+                    clickAndSettle(tracker, page.locator("#tab-concepts .subtab-nav button[data-tl-subtab='types']"));
+
+                    clickAndSettle(tracker, page.locator("#tl-types-tbody tr[data-key='def/core/text']"));
+                    assertThat(page.locator("#tl-detail-panel").isVisible()).isTrue();
+                    assertThat(page.locator("#btn-tl-jump-exec-preview").isVisible())
+                            .as("内置类型详情顶栏不应显示 #btn-tl-jump-exec-preview")
+                            .isFalse();
+                    clickAndSettle(tracker, page.locator("#btn-tl-back"));
+
+                    clickAndSettle(tracker, page.locator("#tl-types-tbody tr[data-key='def/exec_guard/draft_only']"));
+                    assertThat(page.locator("#tl-detail-panel").isVisible()).isTrue();
+                    assertThat(page.locator("#btn-tl-jump-exec-preview").isVisible())
+                            .as("草稿详情顶栏不应显示 #btn-tl-jump-exec-preview")
+                            .isFalse();
+                    clickAndSettle(tracker, page.locator("#btn-tl-back"));
+
+                    clickAndSettle(tracker, page.locator("#tl-types-tbody tr[data-key='def/goal/goal']"));
+                    assertThat(page.locator("#tl-detail-panel").isVisible()).isTrue();
+                    Locator jumpPreviewBtn = page.locator("#btn-tl-jump-exec-preview");
+                    assertThat(jumpPreviewBtn.isVisible())
+                            .as("已定稿静态类型详情顶栏应显示 #btn-tl-jump-exec-preview")
+                            .isTrue();
+                    assertThat(jumpPreviewBtn.innerText().trim()).isEqualTo("预览执行计划");
+
+                    clickAndSettle(tracker, jumpPreviewBtn);
+                    assertThat(page.locator("#tab-executions").isVisible()).isTrue();
+                    assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#executions");
+                    assertThat(page.locator("#exec-entry-input").inputValue()).isEqualTo("def/goal/goal@1");
+                    assertThat(page.locator("#exec-entry-select").inputValue()).isEqualTo("def/goal/goal@1");
+
+                    // 3) G2 / B5 & B6 对 def/goal/goal@1、def/sample/dyn/event@1、def/sample/chain/appraisal@1 全覆盖核对
+                    // 3a. def/goal/goal@1
+                    assertThat(page.locator("#exec-link-banner").innerText().trim())
+                            .isEqualTo("链接校验通过（入口 def/goal/goal@1，依赖树共 6 个已定稿静态类型）");
+                    assertThat(page.locator("#exec-preview-raw-json-pre").textContent())
+                            .isEqualTo(expectedGoalPlanJson);
+                    clickAndSettle(tracker, page.locator("#exec-preview-raw-json-details > summary"));
+                    assertThat(page.locator("#exec-preview-raw-json-pre").isVisible()).isTrue();
+
+                    Locator goalPreviewPlan = page.locator("#exec-preview-plan-box");
+                    assertThat(goalPreviewPlan.locator(".exec-plan-static-types tbody tr").count()).isEqualTo(6);
+                    assertThat(goalPreviewPlan.locator(".exec-plan-static-types tr[data-static-type='def/goal/goal@1']").innerText())
+                            .contains("入口类型")
+                            .contains("正常");
+                    assertThat(goalPreviewPlan.locator(".exec-slot-card").count()).isEqualTo(3);
+                    assertThat(goalPreviewPlan.locator(".exec-slot-card[data-defined-at='def/goal/effect@1#expected']").innerText())
+                            .contains("值类型定义")
+                            .contains("无静态字段直接使用该动态类型槽位（usages: []）");
+                    assertThat(goalPreviewPlan.locator(".exec-slot-card[data-defined-at='def/goal/indicator@1#value_form']").innerText())
+                            .contains("def/goal/effect@1#current")
+                            .contains("{indicator.value_form}")
+                            .contains("直接路径")
+                            .contains("无传参（[]）");
+                    assertThat(goalPreviewPlan.locator(".exec-slot-card[data-defined-at='def/goal/scenario_effect@1#scene_structure']").innerText())
+                            .contains("复合类型定义")
+                            .contains("def/goal/scenario_effect@1#scene");
+
+                    Locator goalCard = goalPreviewPlan.locator(".exec-type-plan-card[data-type-plan='def/goal/goal@1']");
+                    assertThat(goalCard.innerText())
+                            .contains("无依据参数（params: []）")
+                            .contains("1. beneficiaries")
+                            .contains("2. scenario_effects")
+                            .contains("3. restrictions")
+                            .contains("4. resources")
+                            .contains("无字段校验与类型校验（checks: []）")
+                            .contains("静态类型重入")
+                            .contains("def/goal/scenario_effect@1")
+                            .contains("该静态类型上一次出现的实例");
+
+                    Locator effectCard = goalPreviewPlan.locator(".exec-type-plan-card[data-type-plan='def/goal/effect@1']");
+                    assertThat(effectCard.innerText())
+                            .contains("$beneficiaries")
+                            .contains("按引用")
+                            .contains("动态值类型")
+                            .contains("运行时确定")
+                            .contains("def/goal/indicator@1#value_form")
+                            .contains("值类型定义")
+                            .contains("选择")
+                            .contains("抽取")
+                            .contains("系统")
+                            .contains("锚定字段：expected")
+                            .contains("前置条件：")
+                            .contains("无可能递归点（recursion_points: []）");
+                    assertThat(effectCard.locator(".exec-subblock-dependencies").innerText())
+                            .contains("引用")
+                            .contains("传参")
+                            .contains("动态类型");
+
+                    Locator restrictionCard = goalPreviewPlan.locator(".exec-type-plan-card[data-type-plan='def/goal/restriction@1']");
+                    assertThat(restrictionCard.innerText())
+                            .contains("自然语言")
+                            .contains("AI")
+                            .contains("内容通过类型检查之后")
+                            .contains("无同实例重新生成依赖边（dependencies: []）");
+
+                    Locator sceneCard = goalPreviewPlan.locator(".exec-type-plan-card[data-type-plan='def/goal/scenario_effect@1']");
+                    assertThat(sceneCard.innerText())
+                            .contains("动态复合类型")
+                            .contains("路径上最近的动态复合类型实例");
+
+                    // 3b. def/sample/dyn/event@1（D2 预解析传参非空 + 自然语言类型校验）
+                    page.locator("#exec-entry-select").selectOption("def/sample/dyn/event@1");
+                    clickAndSettle(tracker, page.locator("#btn-exec-preview"));
+                    assertThat(page.locator("#exec-preview-raw-json-pre").textContent())
+                            .isEqualTo(expectedEventPlanJson);
+                    Locator eventSlot = page.locator("#exec-preview-plan-box .exec-slot-card[data-defined-at='def/sample/dyn/event@1#detail_structure']");
+                    assertThat(eventSlot.innerText())
+                            .contains("复合类型定义")
+                            .contains("共 2 处使用")
+                            .contains("people = {witnesses}")
+                            .contains("def/sample/basic/person@1")
+                            .contains("列表");
+                    assertThat(page.locator("#exec-preview-plan-box .exec-type-plan-card[data-type-plan='def/sample/basic/person@1']").innerText())
+                            .contains("全部字段处理完后、还原检查之前")
+                            .contains("AI");
+
+                    // 3c. def/sample/chain/appraisal@1（空 dynamic_slots: [] + 按值/按引用并存 + 复合字段自然语言校验）
+                    page.locator("#exec-entry-select").selectOption("def/sample/chain/appraisal@1");
+                    clickAndSettle(tracker, page.locator("#btn-exec-preview"));
+                    assertThat(page.locator("#exec-preview-raw-json-pre").textContent())
+                            .isEqualTo(expectedAppraisalPlanJson);
+                    assertThat(page.locator("#exec-preview-plan-box .exec-empty-dynamic-slots").innerText().trim())
+                            .isEqualTo("本依赖树无动态类型定义槽位（dynamic_slots: []）");
+                    assertThat(page.locator("#exec-preview-plan-box .exec-type-plan-card[data-type-plan='def/sample/param/milestone@1'] .exec-subblock-params").innerText())
+                            .contains("$people")
+                            .contains("按引用")
+                            .contains("$deadline")
+                            .contains("按值")
+                            .contains("$budget_cap");
+                    assertThat(page.locator("#exec-preview-plan-box .exec-type-plan-card[data-type-plan='def/sample/list/team@1']").innerText())
+                            .contains("列项通过列全核验之后、进入下层实例之前")
+                            .contains("AI");
+
+                    // 4) G3 / B2 准备执行：改动入口禁用按钮、拦截核对 expected_preview（确认依据三件套第 ③ 项）、视野内提示条及 409 PLAN_PREVIEW_STALE
+                    page.locator("#exec-entry-select").selectOption("def/goal/goal@1");
+                    clickAndSettle(tracker, page.locator("#btn-exec-preview"));
+                    assertThat(page.locator("#btn-exec-prepare").isDisabled())
+                            .as("未填 stage 时准备执行按钮应禁用")
+                            .isTrue();
+
+                    page.locator("#exec-stage-input").fill("goal");
+                    assertThat(page.locator("#btn-exec-prepare").isDisabled()).isFalse();
+
+                    page.locator("#exec-entry-input").fill("def/goal/effect@1");
+                    assertThat(page.locator("#btn-exec-prepare").isDisabled())
+                            .as("预览后修改入口类型但未重新预览时，准备执行按钮必须立即禁用")
+                            .isTrue();
+                    assertThat(page.locator("#exec-preview-stale-hint").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-preview-stale-hint").innerText().trim())
+                            .isEqualTo("入口类型已改动，请重新点击“预览执行计划”后再保存");
+
+                    page.locator("#exec-entry-input").fill("def/goal/goal@1");
+                    assertThat(page.locator("#exec-preview-stale-hint").isVisible()).isFalse();
+                    assertThat(page.locator("#btn-exec-prepare").isDisabled()).isFalse();
+
+                    lastPrepareReq.set(null);
+                    clickAndSettle(tracker, page.locator("#btn-exec-prepare"));
+
+                    JsonNode capturedPrepare = lastPrepareReq.get();
+                    assertThat(capturedPrepare).as("POST /api/executions/prepare 请求必须被拦截到").isNotNull();
+                    assertThat(capturedPrepare.path("stage").asText()).isEqualTo("goal");
+                    assertThat(capturedPrepare.path("entry_type").asText()).isEqualTo("def/goal/goal@1");
+                    assertThat(capturedPrepare.has("expected_preview")).isTrue();
+                    assertThat(capturedPrepare.path("expected_preview").path("entry_type").asText())
+                            .isEqualTo("def/goal/goal@1");
+                    assertThat(capturedPrepare.path("expected_preview").path("plan_json").asText())
+                            .isNotBlank()
+                            .isEqualTo(expectedGoalPlanJson);
+
+                    assertThat(page.locator("#exec-detail-panel").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-detail-title").innerText().trim()).isEqualTo("执行 r01");
+                    softAssertSingleVisibleExecToastInViewport(
+                            page,
+                            soft,
+                            "准备执行 r01",
+                            "已生成并保存执行 r01（环节 goal，入口 def/goal/goal@1）的执行计划。"
+                    );
+                    assertThat(page.locator("#exec-detail-meta-grid").innerText())
+                            .contains("inst/goal[r01]")
+                            .contains("快照来源：原样读取自 run_plan.plan_json（V9 固化保留，不随当前类型库重算）");
+                    assertThat(page.locator("#exec-detail-raw-json-pre").textContent())
+                            .isEqualTo(expectedGoalPlanJson);
+
+                    // 返回主视图，验证 409 PLAN_PREVIEW_STALE 提示与重新预览生成 r02
+                    clickAndSettle(tracker, page.locator("#btn-exec-back"));
+                    page.locator("#exec-entry-select").selectOption("def/sample/dyn/event@1");
+                    clickAndSettle(tracker, page.locator("#btn-exec-preview"));
+                    page.locator("#exec-stage-input").fill("event_stage");
+                    assertThat(page.locator("#btn-exec-prepare").isDisabled()).isFalse();
+
+                    // 后台将 event@1 标为不再推荐，使当前预览过期
+                    httpPostJson200(http, baseUrl, "/api/type-library/versions/deprecate",
+                            "{\"name\":\"def/sample/dyn/event@1\"}");
+                    tracker.setSuppressNon2xxRecording(true);
+                    try {
+                        page.locator("#btn-exec-prepare").click();
+                        tracker.waitForSettled();
+                    } finally {
+                        tracker.setSuppressNon2xxRecording(false);
+                    }
+                    assertThat(page.locator("#exec-prepare-error").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-prepare-error").innerText())
+                            .contains("预览结果已过期，请重新点击“预览执行计划”刷新后再保存")
+                            .contains("PLAN_PREVIEW_STALE");
+                    assertThat(page.locator("#btn-exec-prepare").isDisabled()).isTrue();
+
+                    // 重新点击预览后保存生成 r02
+                    clickAndSettle(tracker, page.locator("#btn-exec-preview"));
+                    assertThat(page.locator("#btn-exec-prepare").isDisabled()).isFalse();
+                    clickAndSettle(tracker, page.locator("#btn-exec-prepare"));
+                    assertThat(page.locator("#exec-detail-title").innerText().trim()).isEqualTo("执行 r02");
+                    softAssertSingleVisibleExecToastInViewport(
+                            page,
+                            soft,
+                            "准备执行 r02",
+                            "已生成并保存执行 r02（环节 event_stage，入口 def/sample/dyn/event@1）的执行计划。"
+                    );
+
+                    // 5) G4 / B3 执行列表倒序（r02 在前、r01 在后）、筛选与重置联动
+                    clickAndSettle(tracker, page.locator("#btn-exec-back"));
+                    List<String> rowIdsDesc = (List<String>) page.evaluate("""
+                            () => Array.from(document.querySelectorAll('#exec-list-tbody tr[data-exec-id]'))
+                              .map(tr => tr.getAttribute('data-exec-id'))
+                            """);
+                    assertThat(rowIdsDesc).containsExactly("r02", "r01");
+                    assertThat(page.locator("#btn-exec-filter-reset").isDisabled()).isTrue();
+
+                    page.locator("#exec-filter-keyword").fill("event_stage");
+                    assertThat(page.locator("#btn-exec-filter-reset").isDisabled()).isFalse();
+                    assertThat(page.locator("#exec-list-tbody tr[data-exec-id]").count()).isEqualTo(1);
+                    assertThat(page.locator("#exec-list-tbody tr[data-exec-id]").first().getAttribute("data-exec-id"))
+                            .isEqualTo("r02");
+
+                    page.locator("#exec-filter-status").selectOption("已结束");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
+                    assertThat(page.locator("#exec-list-tbody").innerText())
+                            .contains("当前没有匹配的执行记录；可在上方选择已定稿静态类型预览并生成执行计划。");
+
+                    clickAndSettle(tracker, page.locator("#btn-exec-filter-reset"));
+                    assertThat(page.locator("#btn-exec-filter-reset").isDisabled()).isTrue();
+                    assertThat(page.locator("#exec-list-tbody tr[data-exec-id]").count()).isEqualTo(2);
+
+                    // 6) 从 r01 的 B5 计划快照反向跳回概念定义 def/goal/effect@1 详情，并将其标为不再推荐
+                    clickAndSettle(tracker,
+                            page.locator("#exec-list-tbody tr[data-exec-id='r01'] button[data-action='open-exec-btn']"));
+                    assertThat(page.locator("#exec-detail-title").innerText().trim()).isEqualTo("执行 r01");
+                    assertThat(page.locator("#exec-detail-plan-box .exec-plan-static-types tr[data-static-type='def/goal/effect@1']").innerText())
+                            .contains("正常")
+                            .doesNotContain("不再推荐");
+
+                    clickAndSettle(tracker,
+                            page.locator("#exec-detail-plan-box .exec-plan-static-types button[data-exec-jump-type='def/goal/effect@1']"));
+                    assertThat(page.locator("#tab-concepts").isVisible()).isTrue();
+                    assertThat(page.locator("#tl-detail-panel").isVisible()).isTrue();
+                    assertThat(page.locator("#tl-detail-id").innerText().trim()).isEqualTo("def/goal/effect");
+                    assertThat(page.locator("#tl-detail-meta").innerText()).contains("当前查看 @1");
+
+                    clickAndSettle(tracker, page.locator("#btn-tl-deprecate-version"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-confirm-deprecate"));
+                    assertThat(page.locator("#tl-detail-meta").innerText()).contains("不再推荐");
+                    assertThat(page.locator("#btn-tl-jump-exec-preview").isVisible())
+                            .as("标为不再推荐的已定稿版本仍应显示 #btn-tl-jump-exec-preview")
+                            .isTrue();
+
+                    // 7) G5 / B7 #exec-void-modal 固定底栏、滚动复位、焦点循环陷阱（含标题/遮罩点击）、expected_current 拦截与 V9 页面闭环
+                    clickAndSettle(tracker, page.locator("header .tab-nav button[data-tab='executions']"));
+                    if (!page.locator("#exec-detail-panel").isVisible()) {
+                        clickAndSettle(tracker,
+                                page.locator("#exec-list-tbody tr[data-exec-id='r01'] button[data-action='open-exec-btn']"));
+                    }
+                    assertThat(page.locator("#exec-detail-title").innerText().trim()).isEqualTo("执行 r01");
+
+                    Locator detailVoidBtn = page.locator("#btn-exec-detail-void");
+                    assertThat(detailVoidBtn.isVisible()).isTrue();
+                    assertThat(detailVoidBtn.getAttribute("data-danger")).isEqualTo("true");
+
+                    clickAndSettle(tracker, detailVoidBtn);
+                    assertThat(page.locator("#exec-void-modal").isVisible()).isTrue();
+                    assertThat(page.locator("#btn-exec-confirm-void").getAttribute("data-danger")).isEqualTo("true");
+
+                    // 7a. 1440×900 首屏固定底栏可见 + 自动聚焦 + Tab/Shift+Tab 循环陷阱 + 点击标题与遮罩拉回
+                    softAssertStickyModalLayoutAndScroll(
+                            page, soft, "exec-void-modal", "exec-void-modal-body",
+                            "#exec-void-modal .modal-actions", false, 0);
+                    softVerifyModalAutoFocusAndTabCycle(page, soft, "exec-void-modal");
+
+                    page.locator("#exec-void-modal h3").click();
+                    page.keyboard().press("Shift+Tab");
+                    Map<String, Object> voidH3ShiftTab = inspectConceptModalFocus(page, "exec-void-modal");
+                    soft.assertThat(voidH3ShiftTab.get("insideDialog"))
+                            .as("点击作废弹窗 h3 标题后按 Shift+Tab 焦点必须留在弹窗内")
+                            .isEqualTo(true);
+                    soft.assertThat(voidH3ShiftTab.get("matchesLast")).isEqualTo(true);
+
+                    page.locator("#exec-void-modal h3").click();
+                    page.keyboard().press("Tab");
+                    Map<String, Object> voidH3Tab = inspectConceptModalFocus(page, "exec-void-modal");
+                    soft.assertThat(voidH3Tab.get("insideDialog"))
+                            .as("点击作废弹窗 h3 标题后按 Tab 焦点必须留在弹窗内")
+                            .isEqualTo(true);
+                    soft.assertThat(voidH3Tab.get("matchesFirst")).isEqualTo(true);
+
+                    page.mouse().click(10, 10);
+                    assertThat(page.locator("#exec-void-modal").isVisible()).isTrue();
+                    page.keyboard().press("Shift+Tab");
+                    Map<String, Object> voidBackdropShiftTab = inspectConceptModalFocus(page, "exec-void-modal");
+                    soft.assertThat(voidBackdropShiftTab.get("insideDialog"))
+                            .as("点击遮罩 (10,10) 后按 Shift+Tab 焦点不得逃出作废弹窗")
+                            .isEqualTo(true);
+                    soft.assertThat(voidBackdropShiftTab.get("matchesLast")).isEqualTo(true);
+
+                    page.mouse().click(10, 10);
+                    page.keyboard().press("Tab");
+                    Map<String, Object> voidBackdropTab = inspectConceptModalFocus(page, "exec-void-modal");
+                    soft.assertThat(voidBackdropTab.get("insideDialog"))
+                            .as("点击遮罩 (10,10) 后按 Tab 焦点不得逃出作废弹窗")
+                            .isEqualTo(true);
+                    soft.assertThat(voidBackdropTab.get("matchesFirst")).isEqualTo(true);
+
+                    // 7b. 独立滚动溢出与关闭重开 scrollTop === 0 复位核对
+                    page.setViewportSize(1440, 350);
+                    softAssertStickyModalLayoutAndScroll(
+                            page, soft, "exec-void-modal", "exec-void-modal-body",
+                            "#exec-void-modal .modal-actions", true, 80);
+                    clickAndSettle(tracker, page.locator("#exec-void-modal [data-close='exec-void-modal']"));
+                    assertThat(page.locator("#exec-void-modal").isVisible()).isFalse();
+
+                    clickAndSettle(tracker, detailVoidBtn);
+                    assertThat(page.locator("#exec-void-modal").isVisible()).isTrue();
+                    Number reopenedScrollTop = (Number) page.evaluate(
+                            "() => document.getElementById('exec-void-modal-body').scrollTop");
+                    assertThat(reopenedScrollTop.doubleValue())
+                            .as("再次打开 #exec-void-modal 时 #exec-void-modal-body.scrollTop 必须复位为 0")
+                            .isZero();
+                    page.setViewportSize(1440, 900);
+
+                    // 7c. 拦截核对 POST /api/executions/void 携带 expected_current（确认依据三件套第 ③ 项）与可选 superseded_by
+                    assertThat(page.locator("#exec-void-current-card").innerText())
+                            .contains("r01")
+                            .contains("goal")
+                            .contains("def/goal/goal@1")
+                            .contains("已就绪");
+                    page.locator("#exec-void-superseded-by").fill("r02");
+                    lastVoidReq.set(null);
+                    clickAndSettle(tracker, page.locator("#btn-exec-confirm-void"));
+
+                    JsonNode capturedVoid = lastVoidReq.get();
+                    assertThat(capturedVoid).as("POST /api/executions/void 请求必须被拦截到").isNotNull();
+                    assertThat(capturedVoid.path("execution_id").asText()).isEqualTo("r01");
+                    assertThat(capturedVoid.path("superseded_by").asText()).isEqualTo("r02");
+                    assertThat(capturedVoid.has("expected_current")).isTrue();
+                    assertThat(capturedVoid.path("expected_current").path("stage").asText()).isEqualTo("goal");
+                    assertThat(capturedVoid.path("expected_current").path("entry_type").asText())
+                            .isEqualTo("def/goal/goal@1");
+                    assertThat(capturedVoid.path("expected_current").path("status").asText()).isEqualTo("已就绪");
+
+                    assertThat(page.locator("#exec-void-modal").isVisible()).isFalse();
+                    assertThat(page.locator("#btn-exec-detail-void").isVisible()).isFalse();
+                    assertThat(page.locator("#exec-detail-badges").innerText())
+                            .contains("已结束")
+                            .contains("已作废");
+                    softAssertSingleVisibleExecToastInViewport(
+                            page,
+                            soft,
+                            "详情作废执行 r01",
+                            "已将执行 r01 作废（由 r02 取代）。"
+                    );
+
+                    // 7d. 页面级 V9 闭环验证：effect@1 已标不再推荐且 r01 已作废，但 r01 已存计划快照与原始规范 JSON 原样不变
+                    assertThat(page.locator("#exec-detail-plan-box .exec-plan-static-types tr[data-static-type='def/goal/effect@1']").innerText())
+                            .as("V9：r01 保存时尚未标不再推荐，事后标为不再推荐且作废 r01 后，已存计划快照仍保持“正常”")
+                            .contains("正常")
+                            .doesNotContain("不再推荐");
+                    assertThat(page.locator("#exec-detail-raw-json-pre").textContent())
+                            .as("V9：r01 的原始规范 JSON 必须与保存那一刻逐字节完全一致")
+                            .isEqualTo(expectedGoalPlanJson);
+
+                    // 点击被取代执行 r02 跳转按钮进入 r02，再切回 r01 点击“以此入口重新预览”对比当前类型库实时预览
+                    clickAndSettle(tracker,
+                            page.locator("#exec-detail-meta-grid button[data-action='open-superseded-exec'][data-exec-id='r02']"));
+                    assertThat(page.locator("#exec-detail-title").innerText().trim()).isEqualTo("执行 r02");
+
+                    clickAndSettle(tracker, page.locator("#btn-exec-back"));
+                    clickAndSettle(tracker,
+                            page.locator("#exec-list-tbody tr[data-exec-id='r01'] button[data-action='open-exec-btn']"));
+                    assertThat(page.locator("#exec-detail-title").innerText().trim()).isEqualTo("执行 r01");
+
+                    clickAndSettle(tracker, page.locator("#btn-exec-repreview-entry"));
+                    assertThat(page.locator("#exec-main-view").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-preview-plan-box .exec-plan-static-types tr[data-static-type='def/goal/effect@1']").innerText())
+                            .as("以此入口重新预览读取当前最新类型库状态，effect@1 应显示“不再推荐”（与 r01 固化快照形成对照）")
+                            .contains("不再推荐");
+
+                    // 7e. B3 列表行内“作废执行”（无取代标识）与 #exec-main-toast 视野内完成提示条
+                    Locator r02RowVoidBtn = page.locator(
+                            "#exec-list-tbody tr[data-exec-id='r02'] button[data-action='void-exec-row']");
+                    assertThat(r02RowVoidBtn.isVisible()).isTrue();
+                    assertThat(r02RowVoidBtn.getAttribute("data-danger")).isEqualTo("true");
+                    clickAndSettle(tracker, r02RowVoidBtn);
+                    assertThat(page.locator("#exec-void-modal").isVisible()).isTrue();
+                    lastVoidReq.set(null);
+                    clickAndSettle(tracker, page.locator("#btn-exec-confirm-void"));
+                    assertThat(lastVoidReq.get()).isNotNull();
+                    assertThat(lastVoidReq.get().has("superseded_by")).isFalse();
+                    assertThat(lastVoidReq.get().path("expected_current").path("stage").asText())
+                            .isEqualTo("event_stage");
+                    assertThat(lastVoidReq.get().path("expected_current").path("status").asText())
+                            .isEqualTo("已就绪");
+                    softAssertSingleVisibleExecToastInViewport(
+                            page,
+                            soft,
+                            "主列表作废执行 r02",
+                            "已将执行 r02 作废。"
+                    );
+
+                    tracker.assertHealthy();
+                    soft.assertAll();
+                } catch (Throwable t) {
+                    throw failWithScreenshot(page, tracker, "step34-execution-plan-page-flow", t);
+                }
+            }
+        } finally {
+            resetTypeTablesToBuiltinsOnly();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void softAssertSingleVisibleExecToastInViewport(
+            Page page,
+            SoftAssertions soft,
+            String opLabel,
+            String expectedText) {
+        Map<String, Object> info = (Map<String, Object>) page.evaluate("""
+                () => {
+                  const list = document.querySelectorAll('#tab-executions .tl-toast-ok');
+                  const visible = [];
+                  for (const el of list) {
+                    if (el.closest('.hidden')) continue;
+                    const st = window.getComputedStyle(el);
+                    if (st.display === 'none' || st.visibility === 'hidden') continue;
+                    const r = el.getBoundingClientRect();
+                    if (r.width > 0 && r.height > 0) {
+                      visible.push({
+                        id: el.id || '',
+                        text: (el.innerText || el.textContent || '').trim(),
+                        top: r.top,
+                        bottom: r.bottom,
+                        left: r.left,
+                        right: r.right,
+                        inViewport: r.top >= 0 && r.bottom <= window.innerHeight && r.left >= 0 && r.right <= window.innerWidth
+                      });
+                    }
+                  }
+                  return {
+                    count: visible.length,
+                    first: visible.length > 0 ? visible[0] : null
+                  };
+                }
+                """);
+        int count = ((Number) info.get("count")).intValue();
+        soft.assertThat(count)
+                .as("[" + opLabel + "] 完成后 #tab-executions 内可见 .tl-toast-ok 应恰有 1 个")
+                .isEqualTo(1);
+        if (count == 1) {
+            Map<String, Object> first = (Map<String, Object>) info.get("first");
+            soft.assertThat(first.get("text"))
+                    .as("[" + opLabel + "] 完成提示文案应精确匹配")
+                    .isEqualTo(expectedText);
+            soft.assertThat(first.get("inViewport"))
+                    .as("[" + opLabel + "] 完成提示条应整块落在 1440×900 视口内: " + first)
+                    .isEqualTo(true);
+        }
+    }
+
     private static void importDesignFileWithoutFinalizeViaHttp(HttpClient http, String baseUrl, Path jsonFile)
             throws Exception {
         String rawText = Files.readString(jsonFile, StandardCharsets.UTF_8);
@@ -4029,6 +4845,7 @@ class ConsoleSmokeTest {
                       'data-tab', 'data-subtab', 'data-concept-subtab',
                       'data-req-action', 'data-action', 'data-id', 'data-key',
                       'data-concept-key', 'data-jump-concept', 'data-jump-version',
+                      'data-exec-jump-type', 'data-exec-id',
                       'data-clickable', 'href', 'name'
                     ];
                     const attrs = [];
@@ -4248,7 +5065,9 @@ class ConsoleSmokeTest {
                     '.tab-pane, .subtab-pane, #concept-subtab-list, #concept-subtab-tree, ' +
                     '#concept-list-panel, #concept-detail-panel, #tl-list-panel, #tl-detail-panel, ' +
                     '#tl-designs-list-panel, #tl-design-workspace-panel, #tl-draft-verify-panel, ' +
-                    '#tl-section-check, #global-alert, #call-result-box'
+                    '#tl-section-check, #exec-main-view, #exec-detail-panel, #exec-preview-result-box, ' +
+                    '#exec-link-problems-wrap, #exec-prepare-bar, #exec-preview-plan-box, #exec-detail-plan-box, ' +
+                    '#exec-main-toast, #exec-detail-toast, #global-alert, #call-result-box'
                   ).forEach(el => {
                     parts.push('vis:' + (el.id || el.className) + '=' + !el.classList.contains('hidden'));
                   });

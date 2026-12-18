@@ -690,7 +690,12 @@
 
     const labelEl = document.getElementById("tl-detail-target-label");
     const selectEl = document.getElementById("tl-detail-target-select");
+    const jumpExecBtn = document.getElementById("btn-tl-jump-exec-preview");
     const deprecateBtn = document.getElementById("btn-tl-deprecate-version");
+    if (jumpExecBtn) {
+      const canJumpExec = detail.category !== "内置" && sel.kind === "已定稿" && Boolean(sel.version);
+      jumpExecBtn.classList.toggle("hidden", !canJumpExec);
+    }
     if (deprecateBtn) {
       const canDeprecate = sel.kind === "已定稿" && sel.version && !sel.deprecated;
       deprecateBtn.classList.toggle("hidden", !canDeprecate);
@@ -1231,6 +1236,29 @@
         openTypeDetail({ name: targetName, view: targetView }).catch((err) =>
           showGlobalError("跳转类型详情失败：" + err.message)
         );
+      });
+    }
+    const jumpExecBtn = document.getElementById("btn-tl-jump-exec-preview");
+    if (jumpExecBtn) {
+      jumpExecBtn.addEventListener("click", () => {
+        if (!currentDetail || currentDetail.category === "内置" || !currentDetail.selected) {
+          return;
+        }
+        const sel = currentDetail.selected;
+        if (sel.kind !== "已定稿" || !sel.version) {
+          return;
+        }
+        const versionedType = `${currentDetail.identifier}@${sel.version}`;
+        const openPreview = () => {
+          if (window.BatonExecutions && typeof window.BatonExecutions.openPreviewForType === "function") {
+            window.BatonExecutions.openPreviewForType(versionedType).catch((err) =>
+              showGlobalError("跳转执行计划预览失败：" + err.message)
+            );
+          }
+        };
+        if (window.BatonApp && typeof window.BatonApp.requestSwitchTab === "function") {
+          window.BatonApp.requestSwitchTab("executions", undefined, openPreview);
+        }
       });
     }
     const deprecateBtn = document.getElementById("btn-tl-deprecate-version");
