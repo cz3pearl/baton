@@ -3208,7 +3208,7 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
         }
         save_validated_state(run_dir / "state.json", halted_state)
 
-        self._set_fake_steps([
+        self._write_fake_calls([
             {
                 "mode": "ok",
                 "envelope": {
@@ -3220,6 +3220,7 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
                         "needs_spec_change": False,
                         "needs_product_decision": False,
                         "plan_prompt_markdown": "请设计阶段 4 用例。",
+                        "escalation_reason": "",
                     },
                 },
             },
@@ -3254,7 +3255,10 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
                     "response": "ok",
                     "structured_output": {
                         "verdict": "READY",
-                        "subgoals": [{"index": 1, "title": "补充 4.0 测试说明", "prompt_markdown": "更新 docs/tests/README.md"}],
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "escalation_reason": "",
+                        "subgoals": [{"id": "sg1", "title": "补充 4.0 测试说明", "prompt_markdown": "更新 docs/tests/README.md"}],
                     },
                 },
             },
