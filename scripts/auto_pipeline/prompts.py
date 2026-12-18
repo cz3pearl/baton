@@ -31,13 +31,17 @@ def _common_must_read_block(
     step_info: PlanStepInfo,
     include_checklist: bool,
 ) -> str:
+    milestone_files = sorted((repo_root / "docs" / "milestones").glob("stage-*.md"))
+    if not milestone_files:
+        milestone_files = [repo_root / "docs" / "milestones" / "stage-2.md"]
+    milestone_refs = "、".join(f"`{p}`（第 4 节 C 部分结论）" for p in milestone_files)
     lines = [
         "## 必读文件清单（严禁读取 `docs/draft/` 作为依据）",
         f"- `{repo_root}/AGENTS.md`（全文）",
         f"- 当前实施计划 `{repo_root}/{plan_rel}`（总览、步骤 `{step_info.step_id}` 所在阶段、第五节、第六节、第八节）",
         f"  - 本步计划行原文：`{step_info.raw_row}`",
         f"- `AGENTS.md` 第 5 节指定的规范文件 `{repo_root}/{spec_rel}`（版本说明，以及本步涉及章节：`{step_info.spec_section}`）",
-        f"- `{repo_root}/docs/milestones/stage-2.md`（第 4 节 C 部分结论）与 `{repo_root}/docs/process/decisions.md`",
+        f"- {milestone_refs}与 `{repo_root}/docs/process/decisions.md`",
         f"- `{repo_root}/docs/tests/README.md`（含 casecheck 全量核对完整命令：`{FULL_CASECHECK_STR}`）",
     ]
     if include_checklist:

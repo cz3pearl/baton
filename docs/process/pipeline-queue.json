@@ -47,6 +47,56 @@
       "id": "milestone-3",
       "kind": "MILESTONE_GATE",
       "title": "阶段 3 里程碑验证与复盘",
+      "status": "RESOLVED",
+      "note": "阶段 3 里程碑验证与复盘已完成并记录于 docs/milestones/stage-3.md（2026-12-18）。"
+    },
+    {
+      "id": "4.0",
+      "kind": "PLAN_STEP",
+      "title": "阶段 4（运行底座）测试用例设计与评审（含假 AI 脚本格式）",
+      "allow_paths": [
+        "docs/tests/**",
+        "server/src/test/resources/lang/TC-SRC*.json",
+        "server/src/test/resources/lang/TC-INST*.json",
+        "server/src/test/resources/lang/TC-EVAL*.json",
+        "server/src/test/resources/lang/TC-PROB*.json",
+        "server/src/test/resources/lang/TC-AI*.json"
+      ]
+    },
+    {
+      "id": "4.1",
+      "kind": "PLAN_STEP",
+      "title": "素材：原始数据登记为文档 src/dN 与字符位置计算"
+    },
+    {
+      "id": "4.2",
+      "kind": "PLAN_STEP",
+      "title": "实例与值：全局唯一标识、出处与状态、G4 与 G3"
+    },
+    {
+      "id": "4.3",
+      "kind": "PLAN_STEP",
+      "title": "表达式求值：六种运算、为空、且或非、时间与值类型定义比较"
+    },
+    {
+      "id": "4.4",
+      "kind": "PLAN_STEP",
+      "title": "问题记录：问题表配置、记录格式与字段状态"
+    },
+    {
+      "id": "4.5",
+      "kind": "PLAN_STEP",
+      "title": "AI 调用框架：固定 JSON 约定、格式校验、留痕、缓存、重试与假 AI"
+    },
+    {
+      "id": "4.6",
+      "kind": "PLAN_STEP",
+      "title": "出处定位：原文引文机械查找与素材位置生成"
+    },
+    {
+      "id": "milestone-4",
+      "kind": "MILESTONE_GATE",
+      "title": "阶段 4 里程碑验证与复盘",
       "status": "OPEN"
     }
   ]

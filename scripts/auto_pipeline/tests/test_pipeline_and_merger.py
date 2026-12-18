@@ -25,6 +25,8 @@ from auto_pipeline.config import (
     EXIT_CODE_OK,
     PipelineConfig,
     PipelineHaltError,
+    discover_spec_and_plan,
+    extract_plan_step_row,
     load_pipeline_queue,
 )
 from auto_pipeline.merger import (
@@ -69,10 +71,36 @@ class TestRealRepoSchemasSettingsAndQueue(unittest.TestCase):
         items = load_pipeline_queue(cfg.queue_path)
         self.assertEqual(
             [it.item_id for it in items],
-            ["gate-stage-2-retro", "2.11", "3.0", "3.1", "3.2", "3.3", "3.4", "milestone-3"],
+            [
+                "gate-stage-2-retro",
+                "2.11",
+                "3.0",
+                "3.1",
+                "3.2",
+                "3.3",
+                "3.4",
+                "milestone-3",
+                "4.0",
+                "4.1",
+                "4.2",
+                "4.3",
+                "4.4",
+                "4.5",
+                "4.6",
+                "milestone-4",
+            ],
         )
+        q_by_id = {it.item_id: it for it in items}
         self.assertIn(items[0].status, ("OPEN", "RESOLVED"))
+        self.assertEqual(q_by_id["milestone-3"].status, "RESOLVED")
         self.assertEqual(items[-1].status, "OPEN")
+
+        _, plan_rel = discover_spec_and_plan(REAL_WORKTREE_ROOT)
+        plan_path = REAL_WORKTREE_ROOT / plan_rel
+        for it in items:
+            if it.kind == "PLAN_STEP":
+                info = extract_plan_step_row(plan_path, it.item_id)
+                self.assertEqual(info.step_id, it.item_id)
 
         settings = json.loads(cfg.settings_template_path.read_text(encoding="utf-8"))
         self.assertNotIn("$schema", settings)
@@ -3108,6 +3136,175 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
         finally:
             httpd.shutdown()
             httpd.server_close()
+
+    def test_resume_from_halted_milestone_3_gate_advances_into_stage_4_and_injects_stage3_retro(self):
+        """模拟 20261217-112424 停在 milestone-3 (QUEUE_GATE_OPEN, base_main_sha=None) 后：
+        main 快进合入 stage-3.md 并标记 milestone-3=RESOLVED + 续排 4.0 -> milestone-4(OPEN)，
+        执行 --resume latest 自动跳过已完成步骤、放行 milestone-3、注入 stage-3.md 必读项推进 4.0 并停在 milestone-4。"""
+        _, plan_rel = discover_spec_and_plan(self.repo)
+        plan_p = self.repo / plan_rel
+        plan_p.write_text(
+            plan_p.read_text(encoding="utf-8")
+            + "| 4.0 | 本阶段测试用例设计与评审，包括假 AI 脚本的格式 | 覆盖矩阵没有空格 | 五、六 |\n",
+            encoding="utf-8",
+        )
+        (self.repo / "docs/milestones/stage-3.md").write_text("## 4. C 部分：阶段 3 复盘结论\n", encoding="utf-8")
+        q_stage4 = {
+            "schema_version": 1,
+            "items": [
+                {"id": "gate-stage-2-retro", "kind": "USER_DECISION_GATE", "title": "前置门禁", "status": "RESOLVED"},
+                {"id": "3.0", "kind": "PLAN_STEP", "title": "阶段 3 用例设计", "allow_paths": ["docs/tests/**"]},
+                {"id": "3.1", "kind": "PLAN_STEP", "title": "执行记录"},
+                {"id": "milestone-3", "kind": "MILESTONE_GATE", "title": "阶段 3 里程碑验证与复盘", "status": "RESOLVED"},
+                {
+                    "id": "4.0",
+                    "kind": "PLAN_STEP",
+                    "title": "阶段 4 用例设计",
+                    "allow_paths": ["docs/tests/**"],
+                },
+                {"id": "milestone-4", "kind": "MILESTONE_GATE", "title": "阶段 4 里程碑验证与复盘", "status": "OPEN"},
+            ],
+        }
+        (self.repo / "docs/process/pipeline-queue.json").write_text(
+            json.dumps(q_stage4, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        self._git(self.repo, ["add", "-A"])
+        self._git(self.repo, ["commit", "-m", "ops-auto: 完成 milestone-3 并续排阶段 4"])
+        self._git(self.repo, ["push", "origin", "main"])
+        pre_s4_main = self._git_out(self.repo, ["rev-parse", "main"])
+
+        run_id = "20261217-112424-sim"
+        run_dir = self.runs_root / run_id
+        run_dir.mkdir(parents=True, exist_ok=True)
+        latest_link = self.runs_root / "latest"
+        if latest_link.is_symlink() or latest_link.exists():
+            latest_link.unlink()
+        latest_link.symlink_to(run_dir)
+
+        halted_state = {
+            "schema_version": 1,
+            "run_id": run_id,
+            "mode": "run",
+            "status": "HALTED_FOR_USER",
+            "step_id": "milestone-3",
+            "phase": "PREFLIGHT",
+            "plan_fix_round": 0,
+            "impl_fix_round": 0,
+            "subgoal_index": 0,
+            "subgoal_total": 0,
+            "req_code": None,
+            "base_main_sha": None,
+            "prev_branch_anchor_sha": None,
+            "suite_sha": None,
+            "verified_sha": None,
+            "pre_restart_pid": None,
+            "declared_db_delta": None,
+            "completed_steps": ["gate-stage-2-retro", "3.0", "3.1"],
+            "halt_category": 6,
+            "halt_code": "QUEUE_GATE_OPEN",
+            "halt_reason": "到达队列门禁 milestone-3 (MILESTONE_GATE: 阶段 3 里程碑验证与复盘)，状态为 OPEN，停下等待用户把关",
+            "updated_at": "2026-12-18T12:15:44",
+        }
+        save_validated_state(run_dir / "state.json", halted_state)
+
+        self._set_fake_steps([
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "gp40",
+                    "status": "SUCCESS",
+                    "response": "ok",
+                    "structured_output": {
+                        "verdict": "READY",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "plan_prompt_markdown": "请设计阶段 4 用例。",
+                    },
+                },
+            },
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "dp40",
+                    "status": "SUCCESS",
+                    "response": "# 4.0 方案\n\n## 与提示不一致之处\n无\n",
+                },
+            },
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "rp40",
+                    "status": "SUCCESS",
+                    "response": "ok",
+                    "structured_output": {
+                        "verdict": "PASS",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "findings": [],
+                        "review_markdown": "# 4.0 方案通过\n\n## 与提示不一致之处\n无\n",
+                    },
+                },
+            },
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "gi40",
+                    "status": "SUCCESS",
+                    "response": "ok",
+                    "structured_output": {
+                        "verdict": "READY",
+                        "subgoals": [{"index": 1, "title": "补充 4.0 测试说明", "prompt_markdown": "更新 docs/tests/README.md"}],
+                    },
+                },
+            },
+            {
+                "mode": "ok",
+                "git_actions": {
+                    "write_files": {"docs/tests/README.md": "# tests + stage 4\n"},
+                    "commits": ["test(stage4): 补充阶段 4 测试说明 (step 4.0)"],
+                    "push": True,
+                    "branch": "step-4.0",
+                },
+                "envelope": {
+                    "conversation_id": "im40",
+                    "status": "SUCCESS",
+                    "response": "已完成 4.0。\n\n## 与方案不一致之处\n无\n",
+                },
+            },
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "vi40",
+                    "status": "SUCCESS",
+                    "response": "ok",
+                    "structured_output": {
+                        "verdict": "PASS",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "findings": [],
+                        "fix_subgoals": [],
+                        "declared_db_delta": None,
+                        "review_markdown": "# 4.0 核验通过\n\n## 与提示不一致之处\n无\n",
+                    },
+                },
+            },
+        ])
+
+        engine = PipelineEngine(self.cfg, self._make_deps())
+        rc = engine.resume("latest")
+        self.assertEqual(rc, EXIT_CODE_GATE)
+
+        st_after = load_validated_state(run_dir / "state.json")
+        self.assertIn("milestone-3", st_after["completed_steps"])
+        self.assertIn("4.0", st_after["completed_steps"])
+        self.assertEqual(st_after["step_id"], "milestone-4")
+        self.assertEqual(st_after["halt_code"], "QUEUE_GATE_OPEN")
+        self.assertNotEqual(self._git_out(self.repo, ["rev-parse", "main"]), pre_s4_main)
+
+        gp_in = (run_dir / "steps" / "4.0" / "01-gen-plan-prompt.in.md").read_text(encoding="utf-8")
+        self.assertIn("docs/milestones/stage-2.md", gp_in)
+        self.assertIn("docs/milestones/stage-3.md", gp_in)
 
 
 if __name__ == "__main__":

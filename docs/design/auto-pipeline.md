@@ -92,16 +92,16 @@
 
 ### 3.1 步骤队列与门禁类型（`docs/process/pipeline-queue.json`，R13、R17）
 
-队列仅允许以下三种白名单 `kind`（出现未知 `kind` 或未知 `status` 立即按第 7.2 节第 7 类停下），且每次只排到当前阶段的 `MILESTONE_GATE` 为止（阶段 2 收尾与阶段 3 排程为：`gate-stage-2-retro` → `2.11` → `3.0` → `3.1` → `3.2` → `3.3` → `3.4` → `milestone-3`；里程碑复盘结束后再以单独提交续排下一阶段）：
+队列仅允许以下三种白名单 `kind`（出现未知 `kind` 或未知 `status` 立即按第 7.2 节第 7 类停下），且每次只排到当前阶段的 `MILESTONE_GATE` 为止（阶段 2 收尾与阶段 3 已完成至 `milestone-3`［`RESOLVED`］，当前已续排阶段 4：`4.0` → `4.1` → `4.2` → `4.3` → `4.4` → `4.5` → `4.6` → `milestone-4`［`OPEN`］；里程碑复盘结束后再以单独提交续排下一阶段）：
 
 1. **`USER_DECISION_GATE`（用户决定门禁）**：
    - `status` 只允许 `"OPEN"` 或 `"RESOLVED"`。
    - 队列第 1 项固定为 `gate-stage-2-retro`（初始 `"OPEN"`）。尽管阶段 2 复盘结论已写入并合入 `main`，但在本自动推进框架本身经外部审查合入 `main` 后，才由用户或交互会话将其标为 `"RESOLVED"`，防止框架未经审查通过即正式开跑。未标为 `"RESOLVED"` 时，`--run` 启动即停下并通知用户。
 2. **`PLAN_STEP`（计划步骤）**：
-   - 如 `2.11`、`3.0`、`3.1`～`3.4`，可选配字符串数组 `allow_paths`（仅可放行第 5.3 节规定的用例与核对脚本路径，绝不可放行规范、计划、`AGENTS.md` 或框架自身）。
+   - 如 `2.11`、`3.0`～`3.4`、`4.0`～`4.6`，可选配字符串数组 `allow_paths`（仅可放行第 5.3 节规定的用例与核对脚本路径，绝不可放行规范、计划、`AGENTS.md` 或框架自身）。
    - 所有 `PLAN_STEP`（含 `x.0` 用例设计步）均走完整状态机并在核验通过后直接合入，不等用户逐步确认（R8）。
 3. **`MILESTONE_GATE`（阶段里程碑门禁）**：
-   - `status` 只允许 `"OPEN"` 或 `"RESOLVED"`。当前队列末尾为 `milestone-3`（`"OPEN"`）；推进到此处时脚本自动停下并通知用户开展阶段 3 里程碑验证与复盘。
+   - `status` 只允许 `"OPEN"` 或 `"RESOLVED"`。已完成的阶段里程碑（如 `milestone-3`，见 `docs/milestones/stage-3.md`）置为 `"RESOLVED"`；当前队列末尾为 `milestone-4`（`"OPEN"`），推进到此处时脚本自动停下并通知用户开展阶段 4 里程碑验证与复盘。
 
 ### 3.2 单步骤状态流转图
 
@@ -188,7 +188,7 @@ stateDiagram-v2
    - `AGENTS.md`（全文，含工作原则、需求闭环、规范依据与自动推进硬性规矩）
    - 当前实施计划（由脚本机械定位的唯一 `docs/implementation-plan-v*.md`：总览、当前阶段与当前步骤所在节、第五节测试设计、第六节验证台设计、第八节每一步的统一做法）
    - `AGENTS.md` 第 5 节指定的规范文件（由脚本机械定位的唯一 `docs/meta-logic-v*.md`：版本说明，以及当前步骤“规范”列指向的章节及关联规则）
-   - `docs/milestones/stage-2.md` 第 4 节（阶段 2 复盘 C 部分结论的唯一真源）与 `docs/process/decisions.md`（历次用户拍板决定全文）
+   - `docs/milestones/stage-*.md` 第 4 节（已完成各阶段里程碑复盘 C 部分结论的唯一真源，如 `stage-2.md`、`stage-3.md`）与 `docs/process/decisions.md`（历次用户拍板决定全文）
    - `docs/tests/README.md`（用例文件格式、各层能力输入/结果/错误码约定、casecheck 全量核对完整命令与临时库验证命令）
 2. **按步骤领域附加必读**：
    - 交换格式与导入导出相关：`docs/design/exchange-format.md`、`docs/design/import-export.md`、`docs/design/types/builtin.json`、`docs/design/types/samples.json`、`docs/design/types/goal.json`
@@ -550,7 +550,7 @@ docs/
     auto-pipeline.md                  # 本方案文档
   process/
     review-checklist.md               # 独立审查规程全文（含 x.0 用例设计步专章、判定口径、受保护路径、里程碑页面走查做法）
-    pipeline-queue.json               # 有序步骤与门禁队列（排至 milestone-3）
+    pipeline-queue.json               # 有序步骤与门禁队列（当前续排至 milestone-4）
     decisions.md                      # 用户拍板决定记录（阶段 2 C 部分指向 stage-2.md 第 4 节单一真源）
 ```
 
