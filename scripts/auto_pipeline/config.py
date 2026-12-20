@@ -44,6 +44,12 @@ CASECHECK_CMD = [
     "docs/design/types",
 ]
 
+# 交付说明：每个计划步骤随本步一起提交 docs/delivery/<步骤>.json（格式见 docs/design/build-progress.md）。
+# 调度脚本只在 VERIFY_SUITE 机械核对文件存在、format 与 step 两项；完整核对由该格式自带的 mvn test 负责。
+DELIVERY_NOTE_DIR = "docs/delivery"
+DELIVERY_NOTE_FORMAT = "baton-delivery/1"
+DELIVERY_NOTE_MAX_BYTES = 262144
+
 # R17 全链路白名单枚举集合
 VALID_HALT_CATEGORIES = frozenset({1, 2, 3, 4, 5, 6, 7})
 VALID_QUEUE_KINDS = frozenset({"USER_DECISION_GATE", "PLAN_STEP", "MILESTONE_GATE"})
@@ -201,6 +207,11 @@ def step_underscore(step_id: str) -> str:
     if not s:
         raise PipelineHaltError(7, "INVALID_STEP_ID", f"非法的步骤编号: {step_id!r}")
     return s
+
+
+def delivery_note_rel(step_id: str) -> str:
+    """本步交付说明在仓库中的相对路径（POSIX 分隔符）。"""
+    return f"{DELIVERY_NOTE_DIR}/{step_slug(step_id)}.json"
 
 
 def match_path_pattern(rel_posix_path: str, pattern: str) -> bool:

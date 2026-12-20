@@ -7,7 +7,7 @@ import json
 import pathlib
 from typing import Dict, List, Optional, Sequence
 
-from .config import CASECHECK_CMD, PlanStepInfo
+from .config import CASECHECK_CMD, DELIVERY_NOTE_FORMAT, PlanStepInfo, delivery_note_rel
 
 FULL_CASECHECK_STR = " ".join(CASECHECK_CMD)
 
@@ -43,6 +43,7 @@ def _common_must_read_block(
         f"- `AGENTS.md` 第 5 节指定的规范文件 `{repo_root}/{spec_rel}`（版本说明，以及本步涉及章节：`{step_info.spec_section}`）",
         f"- {milestone_refs}与 `{repo_root}/docs/process/decisions.md`",
         f"- `{repo_root}/docs/tests/README.md`（含 casecheck 全量核对完整命令：`{FULL_CASECHECK_STR}`）",
+        f"- `{repo_root}/docs/design/build-progress.md`（交付说明格式；本步必须写 `{delivery_note_rel(step_info.step_id)}`）",
     ]
     if include_checklist:
         lines.append(f"- `{repo_root}/docs/process/review-checklist.md`（全文逐章对照）")
@@ -205,6 +206,7 @@ def build_gen_impl_prompt(
         f"   - 该子目标只做什么、改哪些文件、提交说明必须包含步骤号 `{step_info.step_id}`，完成后立即 `git push -u origin step-{step_slug_val}`；\n"
         "   - 硬性红线由实施模板统一注入，子目标提示词只写本子目标要做的事，不必重复禁止事项；\n"
         f"   - 提交前在步骤工作树执行必要测试及 `{FULL_CASECHECK_STR}`，回报末尾包含 `## 与方案不一致之处` 一节。\n"
+        f"3. 最后一个子目标必须写入本步交付说明 `{delivery_note_rel(step_info.step_id)}`（`format` 为 `{DELIVERY_NOTE_FORMAT}`，`step` 为 `{step_info.step_id}`，其余写法见 `docs/design/build-progress.md`）；本步若改变了已有功能的试法，同一子目标一并更新受影响步骤的交付说明。`VERIFY_SUITE` 会机械核对该文件，缺失或 `format`、`step` 不符即判失败。\n"
     )
 
 
@@ -287,7 +289,8 @@ def build_verify_impl_prompt(
         f"1. 用 `lsof -nP -iTCP:{port_8080} -sTCP:LISTEN` 只读确认 `{port_8080}` 在线。\n"
         f"2. 运行 `git log --stat {base_main_sha}..HEAD`、`git diff --name-status -M {base_main_sha}..HEAD` 与 `git diff {base_main_sha}..HEAD`，逐提交、逐行审查全部改动。\n"
         "3. 读取 `VERIFY_SUITE` 的三份日志确认 `./bin/check.sh`、临时库 `@Tag(\"mysql\")` 测试与 casecheck 全量核对真实结果；在此基础上按 `docs/process/review-checklist.md` 全文做深度专项核对（参考实现与 `/tmp` 下独立脚本双算对照、反例测试真能抓错、`lang.*` 纯净性；若本步为 `x.0` 用例设计步，必须逐项执行 `review-checklist.md` 第二章全部 6 条并贴出 `/tmp` 双向规范规则差集脚本与输出）。你可按需自行重跑任何命令。\n"
-        "4. 逐项核对实施者回报中的文件名、哈希、计数与实测一致，且包含“与方案不一致之处”一节。\n\n"
+        "4. 逐项核对实施者回报中的文件名、哈希、计数与实测一致，且包含“与方案不一致之处”一节。\n"
+        f"5. 核对本步交付说明 `{delivery_note_rel(step_info.step_id)}`：功能清单覆盖本步新增的全部能力、页面与接口；每条试验的“看什么”与所指用例的期望或页面实际行为一致；“这一步不做的事”与计划行一致。任何不符一律判 `BLOCKING`。\n\n"
         "## 结构化输出要求（R9、R12）\n"
         + mig_note
         + "- 凡有任何需要修改之处，一律列为 `BLOCKING` 并输出 `verdict=\"REVISE\"`，同时在 `fix_subgoals` 给出下一轮追加新提交的原子修正子目标（硬性红线由实施模板统一注入，子目标提示词只写本子目标要做的事，不必重复禁止事项）；严禁“判 `PASS` 但附修改建议”。\n"

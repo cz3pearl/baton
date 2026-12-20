@@ -31,6 +31,7 @@ from auto_pipeline.config import (
 )
 from auto_pipeline.merger import (
     SuiteCommands,
+    check_delivery_note,
     run_merge_stage_1,
     run_merge_stage_3,
     verify_merge_stage1_cleanup,
@@ -120,6 +121,89 @@ class TestRealRepoSchemasSettingsAndQueue(unittest.TestCase):
             self.assertIs(sc.get("additionalProperties"), False, f"{name} 必须设置 additionalProperties=false")
 
 
+class TestDeliveryNoteCheck(unittest.TestCase):
+    """VERIFY_SUITE 第 4 项：本步交付说明 docs/delivery/<步骤>.json 的白名单机械核对。"""
+
+    def setUp(self):
+        self.tmp_root = pathlib.Path(f"/tmp/baton-pipeline-test-dn-{os.getpid()}")
+        safe_remove_tmp_baton_dir(self.tmp_root)
+        self.wt = self.tmp_root / "wt"
+        (self.wt / "docs" / "delivery").mkdir(parents=True)
+        self.outside = self.tmp_root / "outside"
+        self.outside.mkdir(parents=True)
+
+    def tearDown(self):
+        safe_remove_tmp_baton_dir(self.tmp_root)
+
+    def _note(self, step_id: str) -> pathlib.Path:
+        return self.wt / "docs" / "delivery" / f"{step_id}.json"
+
+    def _write_obj(self, step_id: str, obj) -> None:
+        self._note(step_id).write_text(json.dumps(obj, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    def test_valid_notes_pass_including_extra_fields_and_letter_step_ids(self):
+        self._write_obj("3.1", {"format": "baton-delivery/1", "step": "3.1"})
+        self.assertIsNone(check_delivery_note(self.wt, "3.1"))
+        self._write_obj("P.1", {"format": "baton-delivery/1", "step": "P.1", "summary": "交付说明", "features": []})
+        self.assertIsNone(check_delivery_note(self.wt, "P.1"))
+        self._write_obj("2.9a", {"format": "baton-delivery/1", "step": "2.9a"})
+        self.assertIsNone(check_delivery_note(self.wt, "2.9a"))
+
+    def test_missing_note_or_directory_in_place_of_file_fails(self):
+        msg = check_delivery_note(self.wt, "4.1")
+        self.assertIsNotNone(msg)
+        self.assertIn("缺少本步交付说明", msg)
+        self.assertIn("docs/delivery/4.1.json", msg)
+        self._note("4.2").mkdir()
+        msg2 = check_delivery_note(self.wt, "4.2")
+        self.assertIsNotNone(msg2)
+        self.assertIn("缺少本步交付说明", msg2)
+
+    def test_symlinked_note_or_symlinked_parent_directory_fails(self):
+        target = self.outside / "3.1.json"
+        target.write_text(json.dumps({"format": "baton-delivery/1", "step": "3.1"}) + "\n", encoding="utf-8")
+        self._note("3.1").symlink_to(target)
+        msg = check_delivery_note(self.wt, "3.1")
+        self.assertIsNotNone(msg)
+        self.assertIn("符号链接", msg)
+
+        wt2 = self.tmp_root / "wt2"
+        (wt2 / "docs").mkdir(parents=True)
+        (wt2 / "docs" / "delivery").symlink_to(self.outside, target_is_directory=True)
+        msg2 = check_delivery_note(wt2, "3.1")
+        self.assertIsNotNone(msg2)
+        self.assertIn("工作树之外", msg2)
+
+    def test_non_utf8_invalid_json_duplicate_keys_and_non_object_fail(self):
+        self._note("3.1").write_bytes(b"\xff\xfe{}")
+        self.assertIn("不是 UTF-8", check_delivery_note(self.wt, "3.1") or "")
+        self._note("3.1").write_text("{not json", encoding="utf-8")
+        self.assertIn("不是合法 JSON", check_delivery_note(self.wt, "3.1") or "")
+        self._note("3.1").write_text(
+            '{"format": "baton-delivery/1", "step": "3.1", "step": "3.1"}\n', encoding="utf-8"
+        )
+        self.assertIn("重复键", check_delivery_note(self.wt, "3.1") or "")
+        self._write_obj("3.1", [{"format": "baton-delivery/1", "step": "3.1"}])
+        self.assertIn("顶层必须是 JSON 对象", check_delivery_note(self.wt, "3.1") or "")
+
+    def test_wrong_format_or_step_and_oversized_note_fail(self):
+        for bad_fmt in (None, "baton-delivery/2", "BATON-DELIVERY/1", " baton-delivery/1"):
+            obj = {"step": "3.1"}
+            if bad_fmt is not None:
+                obj["format"] = bad_fmt
+            self._write_obj("3.1", obj)
+            self.assertIn("format 必须为", check_delivery_note(self.wt, "3.1") or "", bad_fmt)
+        for bad_step in (None, "3.10", "3.1 ", 3.1, "P.1"):
+            obj = {"format": "baton-delivery/1"}
+            if bad_step is not None:
+                obj["step"] = bad_step
+            self._write_obj("3.1", obj)
+            self.assertIn("step 必须为", check_delivery_note(self.wt, "3.1") or "", bad_step)
+        big = {"format": "baton-delivery/1", "step": "3.1", "summary": "x" * 300000}
+        self._write_obj("3.1", big)
+        self.assertIn("超过上限", check_delivery_note(self.wt, "3.1") or "")
+
+
 class TestStateMachineMergerAndResume(unittest.TestCase):
     """使用 /tmp/baton-pipeline-test-* 自建裸仓库与 fake_agy.py 端到端测试状态机与反例。"""
 
@@ -171,6 +255,14 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
         (self.repo / "docs/process/review-checklist.md").write_text("# checklist\n", encoding="utf-8")
         (self.repo / "docs/tests/README.md").write_text("# tests\n", encoding="utf-8")
         (self.repo / "server/src/main/resources/db/migration/V6__seed.sql").write_text("-- v6\n", encoding="utf-8")
+        # 交付说明：为各测试中会走到 VERIFY_SUITE 的步骤（3.0、3.1、4.0）预置最小交付说明；
+        # 交付说明核对的专项测试会先删掉对应文件，再验证缺失时进入修正轮。
+        (self.repo / "docs" / "delivery").mkdir(parents=True)
+        for sid in ("3.0", "3.1", "4.0"):
+            (self.repo / "docs" / "delivery" / f"{sid}.json").write_text(
+                json.dumps({"format": "baton-delivery/1", "step": sid}, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
         self._write_queue(gate_status="OPEN")
 
         self._git(self.repo, ["add", "-A"])
@@ -293,6 +385,147 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
 
     def _write_fake_calls(self, calls: list) -> None:
         self.fake_state_path.write_text(json.dumps({"cursor": 0, "calls": calls}, ensure_ascii=False), encoding="utf-8")
+
+    def test_missing_delivery_note_fails_suite_then_fix_loop_adds_it_and_merges(self):
+        # 去掉预置的 3.1 交付说明，并直接跑 3.1 -> milestone-3(OPEN)
+        q = {
+            "schema_version": 1,
+            "items": [
+                {"id": "gate-stage-2-retro", "kind": "USER_DECISION_GATE", "title": "门禁", "status": "RESOLVED"},
+                {"id": "3.1", "kind": "PLAN_STEP", "title": "执行记录"},
+                {"id": "milestone-3", "kind": "MILESTONE_GATE", "title": "阶段 3 里程碑", "status": "OPEN"},
+            ],
+        }
+        (self.repo / "docs/process/pipeline-queue.json").write_text(json.dumps(q, ensure_ascii=False) + "\n", encoding="utf-8")
+        self._git(self.repo, ["rm", "-q", "docs/delivery/3.1.json"])
+        self._git(self.repo, ["commit", "-am", "drop seeded 3.1 delivery note for test"])
+        self._git(self.repo, ["push", "origin", "main"])
+        base_sha = self._git_out(self.repo, ["rev-parse", "HEAD"])
+
+        note_31 = json.dumps({"format": "baton-delivery/1", "step": "3.1", "summary": "执行记录"}, ensure_ascii=False) + "\n"
+        self.fail_first_suite = False
+        self._write_fake_calls([
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "g1",
+                    "status": "SUCCESS",
+                    "response": "ok",
+                    "structured_output": {
+                        "verdict": "READY",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "plan_prompt_markdown": "请输出 3.1 方案。",
+                        "escalation_reason": "",
+                    },
+                },
+            },
+            {
+                "mode": "ok",
+                "envelope": {"conversation_id": "d1", "status": "SUCCESS", "response": "# 3.1 方案\n\n## 与提示不一致之处\n无\n"},
+            },
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "rv1",
+                    "status": "SUCCESS",
+                    "response": "pass",
+                    "structured_output": {
+                        "verdict": "PASS",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "findings": [],
+                        "review_markdown": "# 方案通过\n\n## 与提示不一致之处\n无\n",
+                    },
+                },
+            },
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "gi1",
+                    "status": "SUCCESS",
+                    "response": "ok",
+                    "structured_output": {
+                        "verdict": "READY",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "escalation_reason": "",
+                        "subgoals": [{"id": "sg1", "title": "实现执行记录", "prompt_markdown": "在分支实现 3.1 并推送。"}],
+                    },
+                },
+            },
+            # IMPLEMENT s1：只提交实现，漏写交付说明
+            {
+                "mode": "ok",
+                "git_actions": {
+                    "write_files": {"server/src/main/java/ExecRecord.java": "class ExecRecord {}\n"},
+                    "commits": ["feat(link): 实现单环节执行记录 (step 3.1)"],
+                    "push": True,
+                    "branch": "step-3.1",
+                },
+                "envelope": {"conversation_id": "im1", "status": "SUCCESS", "response": "已提交。\n\n## 与方案不一致之处\n无\n"},
+            },
+            # VERIFY_SUITE r0 因缺交付说明失败 -> FIX_LOOP r1：补交付说明
+            {
+                "mode": "ok",
+                "git_actions": {
+                    "write_files": {"docs/delivery/3.1.json": note_31},
+                    "commits": ["docs(delivery): 补写交付说明 (step 3.1)"],
+                    "push": True,
+                    "branch": "step-3.1",
+                },
+                "envelope": {"conversation_id": "fx1", "status": "SUCCESS", "response": "已补交付说明。\n\n## 与方案不一致之处\n无\n"},
+            },
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "vi1",
+                    "status": "SUCCESS",
+                    "response": "pass",
+                    "structured_output": {
+                        "verdict": "PASS",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "findings": [],
+                        "fix_subgoals": [],
+                        "declared_db_delta": None,
+                        "review_markdown": "# 核验通过\n\n## 与提示不一致之处\n无\n",
+                    },
+                },
+            },
+        ])
+
+        engine = PipelineEngine(self.cfg, self._make_deps())
+        rc = engine.start_new(mode="run")
+        self.assertEqual(rc, EXIT_CODE_GATE)
+        self.assertEqual(self.merge3_calls, ["3.1"])
+
+        run_dir = (self.runs_root / "latest").resolve()
+        step_dir = run_dir / "steps" / "3.1"
+        r0 = json.loads((step_dir / "05b-suite-r0.json").read_text(encoding="utf-8"))
+        self.assertFalse(r0["passed"])
+        self.assertEqual(r0["delivery_note"], "docs/delivery/3.1.json")
+        self.assertEqual(len(r0["failures"]), 1)
+        self.assertIn("4. 交付说明核对未通过", r0["failures"][0])
+        self.assertIn("缺少本步交付说明 `docs/delivery/3.1.json`", r0["failures"][0])
+        fix_sgs = json.loads((step_dir / "07-fix-r1-subgoals.json").read_text(encoding="utf-8"))["subgoals"]
+        self.assertIn("交付说明核对未通过", fix_sgs[0]["prompt_markdown"])
+        r1 = json.loads((step_dir / "05b-suite-r1.json").read_text(encoding="utf-8"))
+        self.assertTrue(r1["passed"])
+        self.assertEqual(r1["failures"], [])
+
+        gi_in = sorted(step_dir.glob("04-gen-impl-prompt*.in.md"))
+        self.assertTrue(gi_in)
+        self.assertIn("最后一个子目标必须写入本步交付说明 `docs/delivery/3.1.json`", gi_in[0].read_text(encoding="utf-8"))
+        vi_in = sorted(step_dir.glob("06-verify-r*.in.md"))
+        self.assertTrue(vi_in)
+        self.assertIn("核对本步交付说明 `docs/delivery/3.1.json`", vi_in[0].read_text(encoding="utf-8"))
+
+        new_main = self._git_out(self.repo, ["rev-parse", "origin/main"])
+        self.assertEqual(int(self._git_out(self.repo, ["rev-list", "--count", f"{base_sha}..{new_main}"])), 2)
+        merged_note = json.loads(self._git_out(self.repo, ["show", f"{new_main}:docs/delivery/3.1.json"]))
+        self.assertEqual(merged_note["step"], "3.1")
+        self.assertEqual(merged_note["format"], "baton-delivery/1")
 
     def test_open_user_decision_gate_halts_with_exit_10(self):
         engine = PipelineEngine(self.cfg, self._make_deps())

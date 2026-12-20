@@ -13,11 +13,14 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .config import (
     CASECHECK_CMD,
+    DELIVERY_NOTE_FORMAT,
+    DELIVERY_NOTE_MAX_BYTES,
     PipelineConfig,
     PipelineHaltError,
     PlanStepInfo,
     build_requirement_raw_text,
     build_subprocess_env,
+    delivery_note_rel,
     step_slug,
     step_underscore,
 )
@@ -220,6 +223,55 @@ def complete_step_requirement_ticket(
         return {"raw": res.stdout.strip()}
 
 
+def _reject_duplicate_json_keys(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+    obj: Dict[str, Any] = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"JSON 对象中出现重复键 {key!r}")
+        obj[key] = value
+    return obj
+
+
+def check_delivery_note(worktree: pathlib.Path, step_id: str) -> Optional[str]:
+    """本步交付说明机械核对（白名单）：通过返回 None，否则返回失败原因。
+
+    只认：工作树内的普通文件（本身及上级目录都不是指向工作树外的链接）、不超过上限的 UTF-8 文本、
+    无重复键的 JSON 对象、`format` 与 `step` 两项精确相等。其余内容由格式自带的 mvn test 完整核对。
+    """
+    rel = delivery_note_rel(step_id)
+    path = worktree / rel
+    if path.is_symlink():
+        return f"`{rel}` 是符号链接，交付说明必须是普通文件"
+    if not path.is_file():
+        return f"缺少本步交付说明 `{rel}`（格式见 `docs/design/build-progress.md`）"
+    try:
+        inside = path.resolve().is_relative_to(worktree.resolve())
+    except OSError as err:
+        return f"无法解析 `{rel}` 的真实路径：{err}"
+    if not inside:
+        return f"`{rel}` 解析到工作树之外，交付说明必须是工作树内的普通文件"
+    size = path.stat().st_size
+    if size > DELIVERY_NOTE_MAX_BYTES:
+        return f"`{rel}` 大小 {size} 字节，超过上限 {DELIVERY_NOTE_MAX_BYTES} 字节"
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except UnicodeDecodeError as err:
+        return f"`{rel}` 不是 UTF-8 文本：{err}"
+    try:
+        obj = json.loads(text, object_pairs_hook=_reject_duplicate_json_keys)
+    except ValueError as err:
+        return f"`{rel}` 不是合法 JSON：{err}"
+    if not isinstance(obj, dict):
+        return f"`{rel}` 顶层必须是 JSON 对象"
+    fmt = obj.get("format")
+    if fmt != DELIVERY_NOTE_FORMAT:
+        return f"`{rel}` 的 format 必须为 {DELIVERY_NOTE_FORMAT!r}，实际为 {fmt!r}"
+    st = obj.get("step")
+    if st != step_id:
+        return f"`{rel}` 的 step 必须为 {step_id!r}，实际为 {st!r}"
+    return None
+
+
 def run_verify_suite(
     cfg: PipelineConfig,
     *,
@@ -367,7 +419,12 @@ def run_verify_suite(
         except ValueError as err:
             failures.append(f"3. casecheck 全量核对输出校验未通过：{err}（日志：`{cc_log_path}`）")
 
-    # 4. 环境与工作区护栏（任何污染直接停机）
+    # 4. 本步交付说明（docs/delivery/<步骤>.json）：缺失或 format/step 不符计为失败项，交给修正轮补齐
+    note_err = check_delivery_note(suite_wt, step_id)
+    if note_err is not None:
+        failures.append(f"4. 交付说明核对未通过：{note_err}")
+
+    # 5. 环境与工作区护栏（任何污染直接停机）
     st_res = subprocess.run(
         ["git", "-C", str(suite_wt), "status", "--porcelain"],
         env=build_subprocess_env(),
@@ -400,6 +457,7 @@ def run_verify_suite(
         "check_surefire_blocks": check_blocks,
         "mysql_surefire_blocks": mysql_blocks,
         "casecheck_total_cases": cc_total,
+        "delivery_note": delivery_note_rel(step_id),
         "logs": {
             "check_sh": str(check_log_path),
             "mysql_tag": str(mysql_log_path),
