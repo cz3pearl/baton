@@ -11,10 +11,10 @@
 
 用法：
   写入：
-    python3 docs/design/types/tools/ai_instructions.py docs/meta-logic-v9.17.md docs/design/exchange-format.md \
+    python3 docs/design/types/tools/ai_instructions.py docs/meta-logic-v9.18.md docs/design/exchange-format.md \
       --write docs/design/types/ai-instructions.txt
   核对：
-    python3 docs/design/types/tools/ai_instructions.py docs/meta-logic-v9.17.md docs/design/exchange-format.md \
+    python3 docs/design/types/tools/ai_instructions.py docs/meta-logic-v9.18.md docs/design/exchange-format.md \
       --check docs/design/types/ai-instructions.txt
 """
 import os
