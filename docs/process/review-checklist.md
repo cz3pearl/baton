@@ -1,6 +1,6 @@
 # Baton 自动推进独立审查规程（`review-checklist.md`）
 
-> 依据：`AGENTS.md`、当前实施计划（`docs/implementation-plan-v*.md`）、`AGENTS.md` 第 5 节指定的规范文件（`docs/meta-logic-v*.md`）、`docs/design/auto-pipeline.md`、`docs/milestones/stage-2.md`、`docs/process/decisions.md`
+> 依据：`AGENTS.md`、当前实施计划（`docs/implementation-plan-v*.md`）、`AGENTS.md` 第 5 节指定的规范文件（`docs/meta-logic-v*.md`）、`docs/design/auto-pipeline.md`、`docs/design/build-progress.md`、`docs/milestones/stage-2.md`、`docs/process/decisions.md`
 > 适用角色：自动推进框架中的独立审查者（`claude-opus-5-5-high`），以及人工/外部复核
 
 ---
@@ -177,3 +177,18 @@
    - 实施者回报中的所有文件名、提交哈希、进程号、测试总数、覆盖格数、表行数必须与审查者实测输出逐字吻合（发现凭记忆编造文件名或数字，直接列为 `BLOCKING` 判 `REVISE`）；
    - 进程存活判断必须依据当次 `ps` 或 `lsof` 输出，不得读取 `.pid` 文件；
    - 回报末尾必须包含“与方案不一致之处”（第一阶段方案为“与提示不一致之处”）专节；若实际代码与获批方案存在任何差异却隐瞒写“无”，直接列为 `BLOCKING` 判 `REVISE`。
+
+---
+
+## 第十三章：交付说明核查（`docs/delivery/<步骤>.json`）
+
+1. **存在与机械核对**：
+   - 本步交付说明已提交；`VERIFY_SUITE` 第 4 项（文件存在且 `format`、`step` 相符）通过；P.1 合入之后，`mvn test` 中的 R1–R8 与 T1–T5（见 `docs/design/build-progress.md` 第三节）全部通过。
+2. **文字与实际一致**：
+   - 逐条核对 `summary`、每个功能的 `description` 与每条试验的 `look_for`：能力类对照所指用例的输入与期望；页面类按操作步骤对照页面实现与冒烟测试断言；接口类对照接口实现与所指测试。凡有不符、夸大，或写了本步没有实现的内容，一律列为 `BLOCKING`。
+3. **覆盖完整**：
+   - 本步新增的每个能力、页面区块和接口，都出现在交付说明的功能中；本步实现的用例组都写在 `case_groups` 中；能力类试验尽量各有一条典型通过、典型报错与边界情况。
+4. **不做的事与计划行一致**：
+   - `not_included` 与计划行对应：没有把本步实际做了的写成不做，也没有遗漏容易被误以为属于本步的事。
+5. **受影响的旧说明已同步**：
+   - 本步若改变了已有功能的试法（能力、用例或测试方法改名，页面位置变动），受影响步骤的交付说明已在本步一并更新。

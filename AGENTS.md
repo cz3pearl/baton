@@ -46,9 +46,10 @@
 
 - 概念定义语言（元逻辑）的实现，以 `docs/meta-logic-v9.17.md` 为唯一依据；规范升级时，同步更新该文件以及本节中的文件名。
 - 代码中的规则编号沿用规范（S1–S20、L1–L3、D1–D2、E1–E3、G1–G4、V1–V10 等）。现有概念模块中的旧编号 V1–V6 与规范的版本规则同名，新代码不再沿用旧编号。
-- 实现按 `docs/implementation-plan-v12.md` 的步骤逐步推进，每一步只做该步写明的内容；本步没写的，一律不做。
+- 实现按 `docs/implementation-plan-v13.md` 的步骤逐步推进，每一步只做该步写明的内容；本步没写的，一律不做。
 - 阶段 0 的设计产物放在 `docs/design/` 下：语言样例集 `docs/design/language-samples-v3.md`；交换格式 `docs/design/exchange-format.md`，样例文件在 `docs/design/types/`；库表设计 `docs/design/db-schema.md`，类型库的 DDL 在 `docs/design/db/type-library.sql`。
 - 测试用例：格式、能力与结果结构、覆盖矩阵的做法见 `docs/tests/README.md`；用例文件在 `server/src/test/resources/lang/`。实现以用例为验收标准，发现用例有错，先改用例并重新评审，不能为了通过而改期望。
+- 交付说明：每个计划步骤随本步提交 `docs/delivery/<步骤>.json`，写明本步交付的功能与试法；格式与核对规则见 `docs/design/build-progress.md`。本步改变了已有功能的试法的，同一步更新受影响步骤的交付说明。
 - `docs/design/types/tools/`、`docs/design/db/tools/`、`docs/tests/tools/` 是设计阶段的核对脚本，不是产品代码。
 - `docs/draft/` 里是历史草稿和各步的交付包，只作记录，不作为实现依据；依据以本节列出的文件为准。
 
@@ -92,7 +93,7 @@
 11. **审查者独立核验与判定口径**：
     - 审查者在单独的只读工作树中检出远端真实推送分支开展核验，凡能用参考实现或独立脚本交叉对照的均须独立双算核对，不以实施者的回报为准；审查发现中凡需要修改的一律判返工（`REVISE`），不允许“通过但附修改建议”。
 12. **合入前完整验证**：
-    - 合入前必须完整跑通：`mvn test`、`./bin/check.sh`（含页面冒烟测试）、`baton_check_` 临时 MySQL 库上的 `@Tag("mysql")` 测试、`python3 docs/tests/tools/casecheck.py server/src/test/resources/lang --coverage docs/tests/coverage.md --reference --samples docs/design/types`，以及该步骤要求的其他专项核对。
+    - 合入前必须完整跑通：`mvn test`、`./bin/check.sh`（含页面冒烟测试）、`baton_check_` 临时 MySQL 库上的 `@Tag("mysql")` 测试、`python3 docs/tests/tools/casecheck.py server/src/test/resources/lang --coverage docs/tests/coverage.md --reference --samples docs/design/types`、本步交付说明 `docs/delivery/<步骤>.json` 的核对，以及该步骤要求的其他专项核对。
 13. **受保护路径**：
     - 步骤分支中严禁新增、修改、删除或重命名规范（`docs/meta-logic-*.md`）、当前实施计划（`docs/implementation-plan-*.md`）、`AGENTS.md` 及自动推进框架自身（`scripts/auto-pipeline.py`、`scripts/auto_pipeline/**`、`docs/process/**`、`docs/design/auto-pipeline.md`、`.agents/**`）（永久不可放行）；用例、回放与核对工具（`server/src/test/resources/lang/TC-*.json`、`*.jsonl`、`*.tsv`、`docs/tests/tools/**`）默认受保护，例外只由队列条目的 `allow_paths` 显式声明，发现既有用例有误只能升级给用户决定，不得为通过测试而改期望。
 14. **分支落后 `main` 时的处理规则**：
