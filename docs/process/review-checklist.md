@@ -183,7 +183,7 @@
 ## 第十三章：交付说明核查（`docs/delivery/<步骤>.json`）
 
 1. **存在与机械核对**：
-   - 本步交付说明已提交；`VERIFY_SUITE` 第 4 项（文件存在且 `format`、`step` 相符）通过；P.1 合入之后，`mvn test` 中的 R1–R8 与 T1–T5（见 `docs/design/build-progress.md` 第三节）全部通过。
+   - 本步交付说明已提交；`VERIFY_SUITE` 第 4 项（文件存在且 `format`、`step` 相符）通过；P.1a 合入之后，`mvn test` 中 T5 的反例测试全部通过；P.1b 合入之后，`mvn test` 中的 T1–T5（见 `docs/design/build-progress.md` 第三节，T1 即对真实仓库跑 R1–R8）全部通过。
 2. **文字与实际一致**：
    - 逐条核对 `summary`、每个功能的 `description` 与每条试验的 `look_for`：能力类对照所指用例的输入与期望；页面类按操作步骤对照页面实现与冒烟测试断言；接口类对照接口实现与所指测试。凡有不符、夸大，或写了本步没有实现的内容，一律列为 `BLOCKING`。
 3. **覆盖完整**：
