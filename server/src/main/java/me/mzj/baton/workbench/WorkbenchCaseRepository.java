@@ -29,6 +29,7 @@ public class WorkbenchCaseRepository {
     public static final String ROOT_NODE_ID = "root";
     public static final String LAYER_PREFIX = "layer:";
     public static final String CAP_PREFIX = "cap:";
+    public static final String GROUP_PREFIX = "group:";
 
     private final BatonWorkbenchProperties properties;
     private final CapabilityRegistry registry;
@@ -44,6 +45,8 @@ public class WorkbenchCaseRepository {
         Map<String, LocatedCase> byId = new LinkedHashMap<>();
         Map<String, String> groupByCaseId = new LinkedHashMap<>();
         Map<String, Map<String, CaseGroupFile.CaseItem>> casesByGroup = new LinkedHashMap<>();
+        Map<String, List<LocatedCase>> locatedCasesByGroup = new LinkedHashMap<>();
+        Map<String, String> groupTitlesByGroup = new LinkedHashMap<>();
 
         for (String groupName : registry.registeredCaseGroups()) {
             Path file = dir.resolve(groupName + ".json");
@@ -62,6 +65,7 @@ public class WorkbenchCaseRepository {
                 );
             }
             Map<String, CaseGroupFile.CaseItem> singleGroupMap = new LinkedHashMap<>();
+            List<LocatedCase> singleGroupCases = new ArrayList<>();
             for (CaseGroupFile.CaseItem item : groupFile.cases()) {
                 String prevGroup = groupByCaseId.put(item.id(), groupName);
                 if (prevGroup != null) {
@@ -73,10 +77,22 @@ public class WorkbenchCaseRepository {
                 allCases.add(located);
                 byId.put(item.id(), located);
                 singleGroupMap.put(item.id(), item);
+                singleGroupCases.add(located);
             }
             casesByGroup.put(groupName, Collections.unmodifiableMap(singleGroupMap));
+            locatedCasesByGroup.put(groupName, List.copyOf(singleGroupCases));
+            String rawTitle = groupFile.title();
+            groupTitlesByGroup.put(groupName, (rawTitle == null || rawTitle.isBlank()) ? "" : rawTitle);
         }
-        return new LoadedCaseSnapshot(dir, allCases, byId, casesByGroup, registry);
+        return new LoadedCaseSnapshot(
+                dir,
+                allCases,
+                byId,
+                casesByGroup,
+                locatedCasesByGroup,
+                groupTitlesByGroup,
+                registry
+        );
     }
 
     public Path resolveCasesDirectory() {
@@ -109,6 +125,8 @@ public class WorkbenchCaseRepository {
         private final List<LocatedCase> allCases;
         private final Map<String, LocatedCase> byId;
         private final Map<String, Map<String, CaseGroupFile.CaseItem>> casesByGroup;
+        private final Map<String, List<LocatedCase>> locatedCasesByGroup;
+        private final Map<String, String> groupTitlesByGroup;
         private final CapabilityRegistry registry;
 
         private LoadedCaseSnapshot(
@@ -116,12 +134,16 @@ public class WorkbenchCaseRepository {
                 List<LocatedCase> allCases,
                 Map<String, LocatedCase> byId,
                 Map<String, Map<String, CaseGroupFile.CaseItem>> casesByGroup,
+                Map<String, List<LocatedCase>> locatedCasesByGroup,
+                Map<String, String> groupTitlesByGroup,
                 CapabilityRegistry registry
         ) {
             this.directory = directory;
             this.allCases = List.copyOf(allCases);
             this.byId = Collections.unmodifiableMap(new LinkedHashMap<>(byId));
             this.casesByGroup = Collections.unmodifiableMap(new LinkedHashMap<>(casesByGroup));
+            this.locatedCasesByGroup = Collections.unmodifiableMap(new LinkedHashMap<>(locatedCasesByGroup));
+            this.groupTitlesByGroup = Collections.unmodifiableMap(new LinkedHashMap<>(groupTitlesByGroup));
             this.registry = registry;
         }
 
@@ -185,6 +207,14 @@ public class WorkbenchCaseRepository {
                 RegisteredCapability cap = registry.getRequired(capName);
                 return casesForCapability(cap);
             }
+            if (nodeId != null && nodeId.startsWith(GROUP_PREFIX)) {
+                String groupName = nodeId.substring(GROUP_PREFIX.length());
+                List<LocatedCase> groupCases = locatedCasesByGroup.get(groupName);
+                if (groupCases == null) {
+                    throw new NoSuchElementException("不存在的用例组节点: " + nodeId);
+                }
+                return groupCases;
+            }
             throw new NoSuchElementException("不存在的能力树节点: " + nodeId);
         }
 
@@ -203,6 +233,14 @@ public class WorkbenchCaseRepository {
                 String capName = nodeId.substring(CAP_PREFIX.length());
                 RegisteredCapability cap = registry.getRequired(capName);
                 return cap.title() + " (" + cap.name() + ")";
+            }
+            if (nodeId != null && nodeId.startsWith(GROUP_PREFIX)) {
+                String groupName = nodeId.substring(GROUP_PREFIX.length());
+                if (!locatedCasesByGroup.containsKey(groupName)) {
+                    throw new NoSuchElementException("不存在的用例组节点: " + nodeId);
+                }
+                String rawTitle = groupTitlesByGroup.getOrDefault(groupName, "");
+                return rawTitle.isBlank() ? groupName : (rawTitle + " (" + groupName + ")");
             }
             throw new NoSuchElementException("不存在的能力树节点: " + nodeId);
         }

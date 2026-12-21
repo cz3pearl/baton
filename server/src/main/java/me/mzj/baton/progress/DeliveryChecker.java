@@ -57,6 +57,62 @@ public final class DeliveryChecker {
         }
     }
 
+    public record VerifiedCaseRef(String group, CaseGroupFile.CaseItem item) {
+        public VerifiedCaseRef {
+            Objects.requireNonNull(group, "group");
+            Objects.requireNonNull(item, "item");
+        }
+    }
+
+    public record DetailedCheckReport(
+            ImplementationPlan plan,
+            Map<String, DeliveryNote> validNotesByStep,
+            Map<String, CaseGroupFile> validCaseGroupsByName,
+            Map<String, VerifiedCaseRef> unambiguousCasesById,
+            List<ProgressIssue> issues
+    ) {
+        public DetailedCheckReport {
+            Objects.requireNonNull(validNotesByStep, "validNotesByStep");
+            Objects.requireNonNull(validCaseGroupsByName, "validCaseGroupsByName");
+            Objects.requireNonNull(unambiguousCasesById, "unambiguousCasesById");
+            Objects.requireNonNull(issues, "issues");
+
+            LinkedHashMap<String, DeliveryNote> copiedNotes = new LinkedHashMap<>();
+            for (Map.Entry<String, DeliveryNote> entry : validNotesByStep.entrySet()) {
+                Objects.requireNonNull(entry.getKey(), "step");
+                Objects.requireNonNull(entry.getValue(), "note");
+                copiedNotes.put(entry.getKey(), entry.getValue());
+            }
+            validNotesByStep = Collections.unmodifiableMap(copiedNotes);
+
+            LinkedHashMap<String, CaseGroupFile> copiedGroups = new LinkedHashMap<>();
+            for (Map.Entry<String, CaseGroupFile> entry : validCaseGroupsByName.entrySet()) {
+                Objects.requireNonNull(entry.getKey(), "group");
+                Objects.requireNonNull(entry.getValue(), "groupFile");
+                copiedGroups.put(entry.getKey(), entry.getValue());
+            }
+            validCaseGroupsByName = Collections.unmodifiableMap(copiedGroups);
+
+            LinkedHashMap<String, VerifiedCaseRef> copiedCases = new LinkedHashMap<>();
+            for (Map.Entry<String, VerifiedCaseRef> entry : unambiguousCasesById.entrySet()) {
+                Objects.requireNonNull(entry.getKey(), "caseId");
+                Objects.requireNonNull(entry.getValue(), "caseRef");
+                copiedCases.put(entry.getKey(), entry.getValue());
+            }
+            unambiguousCasesById = Collections.unmodifiableMap(copiedCases);
+
+            issues = List.copyOf(issues);
+        }
+
+        public boolean isValid() {
+            return issues.isEmpty();
+        }
+
+        public CheckReport toCheckReport() {
+            return new CheckReport(plan, validNotesByStep, issues);
+        }
+    }
+
     public static Set<String> capabilityNamesOf(CapabilityRegistry registry) {
         Objects.requireNonNull(registry, "registry");
         Set<String> names = new LinkedHashSet<>();
@@ -67,6 +123,10 @@ public final class DeliveryChecker {
     }
 
     public static CheckReport check(Path repoRoot, Set<String> registeredCapabilities) {
+        return checkDetailed(repoRoot, registeredCapabilities).toCheckReport();
+    }
+
+    public static DetailedCheckReport checkDetailed(Path repoRoot, Set<String> registeredCapabilities) {
         Objects.requireNonNull(repoRoot, "repoRoot");
         Objects.requireNonNull(registeredCapabilities, "registeredCapabilities");
 
@@ -75,8 +135,10 @@ public final class DeliveryChecker {
         if (!Files.exists(deliveryDir, LinkOption.NOFOLLOW_LINKS)
                 || Files.isSymbolicLink(deliveryDir)
                 || !Files.isDirectory(deliveryDir, LinkOption.NOFOLLOW_LINKS)) {
-            return new CheckReport(
+            return new DetailedCheckReport(
                     null,
+                    Map.of(),
+                    Map.of(),
                     Map.of(),
                     List.of(new ProgressIssue(
                             DELIVERY_DIR_REL,
@@ -90,8 +152,10 @@ public final class DeliveryChecker {
         try (Stream<Path> stream = Files.list(deliveryDir)) {
             stream.forEach(deliveryEntries::add);
         } catch (IOException ex) {
-            return new CheckReport(
+            return new DetailedCheckReport(
                     null,
+                    Map.of(),
+                    Map.of(),
                     Map.of(),
                     List.of(new ProgressIssue(
                             DELIVERY_DIR_REL,
@@ -359,7 +423,13 @@ public final class DeliveryChecker {
         }
 
         issues.sort(ProgressIssue.COMPARATOR);
-        return new CheckReport(plan, validNotesByStep, issues);
+        return new DetailedCheckReport(
+                plan,
+                validNotesByStep,
+                caseScan.validCaseGroupsByName(),
+                caseScan.verifiedCasesById(),
+                issues
+        );
     }
 
     private static CaseScanState scanCaseDirectory(Path repoRoot, List<ProgressIssue> issues) {
@@ -400,8 +470,10 @@ public final class DeliveryChecker {
         caseFiles.sort(Comparator.comparing(p -> p.getFileName().toString()));
 
         Set<String> validCaseGroups = new LinkedHashSet<>();
+        Map<String, CaseGroupFile> validCaseGroupsByName = new LinkedHashMap<>();
         Set<String> brokenCaseGroups = new LinkedHashSet<>();
         Map<String, LoadedCaseInfo> unambiguousCasesById = new LinkedHashMap<>();
+        Map<String, VerifiedCaseRef> verifiedCasesById = new LinkedHashMap<>();
         Map<String, String> firstSeenFileByCaseId = new LinkedHashMap<>();
         Set<String> duplicateCaseIds = new LinkedHashSet<>();
 
@@ -444,12 +516,14 @@ public final class DeliveryChecker {
             }
 
             validCaseGroups.add(stem);
+            validCaseGroupsByName.put(stem, groupFile);
             for (CaseGroupFile.CaseItem item : groupFile.cases()) {
                 String caseId = item.id();
                 String prevFile = firstSeenFileByCaseId.putIfAbsent(caseId, relCaseFile);
                 if (prevFile != null) {
                     duplicateCaseIds.add(caseId);
                     unambiguousCasesById.remove(caseId);
+                    verifiedCasesById.remove(caseId);
                     issues.add(new ProgressIssue(
                             relCaseFile,
                             "R4",
@@ -460,6 +534,10 @@ public final class DeliveryChecker {
                             caseId,
                             new LoadedCaseInfo(caseId, stem, item.capability(), relCaseFile)
                     );
+                    verifiedCasesById.put(
+                            caseId,
+                            new VerifiedCaseRef(stem, item)
+                    );
                 }
             }
         }
@@ -467,8 +545,10 @@ public final class DeliveryChecker {
         return new CaseScanState(
                 false,
                 validCaseGroups,
+                validCaseGroupsByName,
                 brokenCaseGroups,
                 unambiguousCasesById,
+                verifiedCasesById,
                 duplicateCaseIds
         );
     }
@@ -555,12 +635,14 @@ public final class DeliveryChecker {
     private record CaseScanState(
             boolean caseDirMissingOrNotDir,
             Set<String> validCaseGroups,
+            Map<String, CaseGroupFile> validCaseGroupsByName,
             Set<String> brokenCaseGroups,
             Map<String, LoadedCaseInfo> unambiguousCasesById,
+            Map<String, VerifiedCaseRef> verifiedCasesById,
             Set<String> duplicateCaseIds
     ) {
         static CaseScanState missingDir() {
-            return new CaseScanState(true, Set.of(), Set.of(), Map.of(), Set.of());
+            return new CaseScanState(true, Set.of(), Map.of(), Set.of(), Map.of(), Map.of(), Set.of());
         }
     }
 }

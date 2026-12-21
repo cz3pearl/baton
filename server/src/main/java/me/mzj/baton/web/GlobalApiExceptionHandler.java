@@ -6,6 +6,8 @@ import java.util.Map;
 import java.util.NoSuchElementException;
 import me.mzj.baton.ai.AiException;
 import me.mzj.baton.execution.ExecutionPlanApiException;
+import me.mzj.baton.progress.ProgressSourceInvalidException;
+import me.mzj.baton.progress.ProgressStepNotFoundException;
 import me.mzj.baton.typelibrary.TypeLibraryApiException;
 import me.mzj.baton.workbench.CaseRepositoryException;
 import org.slf4j.Logger;
@@ -168,6 +170,31 @@ public class GlobalApiExceptionHandler {
         body.put("error", ex.errorCode());
         body.put("message", ex.getMessage());
         return ResponseEntity.status(ex.status()).body(body);
+    }
+
+    @ExceptionHandler(ProgressSourceInvalidException.class)
+    public ResponseEntity<Map<String, Object>> handleProgressSourceInvalid(
+            ProgressSourceInvalidException ex,
+            HttpServletRequest request) {
+        log.warn("Progress source verification failed on {} {}: issueCount={} message={}",
+                request.getMethod(), request.getRequestURI(), ex.issues().size(), ex.getMessage());
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", ProgressSourceInvalidException.ERROR_CODE);
+        body.put("message", ex.getMessage());
+        body.put("issues", ex.issues());
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(body);
+    }
+
+    @ExceptionHandler(ProgressStepNotFoundException.class)
+    public ResponseEntity<Map<String, Object>> handleProgressStepNotFound(
+            ProgressStepNotFoundException ex,
+            HttpServletRequest request) {
+        log.warn("Progress step not found on {} {}: step={}",
+                request.getMethod(), request.getRequestURI(), ex.stepId());
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", ProgressStepNotFoundException.ERROR_CODE);
+        body.put("message", ex.getMessage());
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(body);
     }
 
     @ExceptionHandler(CaseRepositoryException.class)

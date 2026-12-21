@@ -1286,6 +1286,173 @@ class WorkbenchControllerTests {
         }
     }
 
+    @Test
+    void groupNodeRunExecutesRegisteredCaseGroupAndUpdatesTreeCounts() throws Exception {
+        CaseGroupFile tcLinkFile;
+        try (InputStream in = WorkbenchControllerTests.class.getResourceAsStream("/lang/TC-LINK.json")) {
+            assertThat(in).as("测试资源应存在: /lang/TC-LINK.json").isNotNull();
+            tcLinkFile = CaseFileReader.read(in);
+        }
+        List<String> expectedTcLinkIds = tcLinkFile.cases().stream()
+                .map(CaseGroupFile.CaseItem::id)
+                .toList();
+        assertThat(tcLinkFile.title()).isEqualTo("链接解析与校验");
+        assertThat(expectedTcLinkIds).hasSize(38);
+
+        // 1. 初始校验根节点与第 5 层（layer:link）均未执行
+        String treeBeforeJson = mockMvc.perform(get("/api/workbench/tree"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+        JsonNode treeBefore = objectMapper.readTree(treeBeforeJson);
+        assertThat(treeBefore.path("root").path("executedCases").asInt()).isZero();
+        JsonNode linkLayerBefore = findLayerNode(treeBefore.path("root"), "layer:link");
+        assertThat(linkLayerBefore.path("totalCases").asInt()).isEqualTo(158);
+        assertThat(linkLayerBefore.path("executedCases").asInt()).isZero();
+
+        // 2. 运行带首尾空白的 group:TC-LINK
+        String runRespJson = mockMvc.perform(post("/api/workbench/run")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"nodeId\": \" group:TC-LINK \"}"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+        JsonNode runResp = objectMapper.readTree(runRespJson);
+        assertThat(runResp.path("nodeId").asText()).isEqualTo("group:TC-LINK");
+        assertThat(runResp.path("title").asText()).isEqualTo("链接解析与校验 (TC-LINK)");
+        assertThat(runResp.path("totalCases").asInt()).isEqualTo(38);
+        assertThat(runResp.path("passedCases").asInt()).isEqualTo(38);
+        assertThat(runResp.path("failedCases").asInt()).isZero();
+        assertThat(runResp.path("failures")).isEmpty();
+        assertThat(runResp.path("caseIds"))
+                .extracting(JsonNode::asText)
+                .containsExactlyElementsOf(expectedTcLinkIds);
+
+        // 3. 验证返回体 tree 与随后 GET /api/workbench/tree 的局部同步
+        String treeAfterJson = mockMvc.perform(get("/api/workbench/tree"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+        JsonNode treeAfter = objectMapper.readTree(treeAfterJson);
+
+        for (JsonNode rootNode : List.of(runResp.path("tree"), treeAfter.path("root"))) {
+            assertThat(rootNode.path("executedCases").asInt()).isEqualTo(38);
+            assertThat(rootNode.path("passedCases").asInt()).isEqualTo(38);
+            assertThat(rootNode.path("failedCases").asInt()).isZero();
+
+            JsonNode linkLayer = findLayerNode(rootNode, "layer:link");
+            assertThat(linkLayer.path("totalCases").asInt()).isEqualTo(158);
+            assertThat(linkLayer.path("executedCases").asInt()).isEqualTo(38);
+            assertThat(linkLayer.path("passedCases").asInt()).isEqualTo(38);
+            assertThat(linkLayer.path("failedCases").asInt()).isZero();
+
+            JsonNode linkCheckCap = findCapabilityNode(linkLayer, "cap:link.check");
+            assertThat(linkCheckCap.path("totalCases").asInt()).isEqualTo(38);
+            assertThat(linkCheckCap.path("executedCases").asInt()).isEqualTo(38);
+            assertThat(linkCheckCap.path("passedCases").asInt()).isEqualTo(38);
+            assertThat(linkCheckCap.path("failedCases").asInt()).isZero();
+
+            for (String untouchedLayerId : List.of(
+                    "layer:lex", "layer:syntax", "layer:model-check", "layer:type-library"
+            )) {
+                assertThat(findLayerNode(rootNode, untouchedLayerId).path("executedCases").asInt())
+                        .as("未运行的层 %s executedCases 应保持 0", untouchedLayerId)
+                        .isZero();
+            }
+        }
+    }
+
+    @Test
+    void groupNodeRunRejectsEmptyUnknownAndUnregisteredCaseGroupsWith404(@TempDir Path tempCasesDir)
+            throws Exception {
+        // 1. 缺失或空白 nodeId -> HTTP 400
+        for (String badPayload : List.of("{}", "{\"nodeId\": \"\"}", "{\"nodeId\": \"   \"}")) {
+            mockMvc.perform(post("/api/workbench/run")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(badPayload))
+                    .andExpect(status().isBadRequest());
+        }
+
+        // 2. 空组名、不存在组名及其他未知节点 -> HTTP 404
+        for (String missingNodeId : List.of(
+                "group:",
+                "group:TC-NOT-EXIST",
+                "cap:not.exist",
+                "layer:not-exist",
+                "unknown"
+        )) {
+            mockMvc.perform(post("/api/workbench/run")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of("nodeId", missingNodeId))))
+                    .andExpect(status().isNotFound());
+        }
+
+        // 3. x.0 未在 CapabilityRegistry 注册的过渡用例组文件（DEC-20261217-01）-> 树不计入总数，group:<未注册组> 返回 HTTP 404
+        int expectedRegisteredTotal = loadExpectedCaseIdsFromRegisteredFiles().size();
+        for (String group : DefaultCapabilities.registry().registeredCaseGroups()) {
+            String resPath = "/lang/" + group + ".json";
+            try (InputStream in = WorkbenchControllerTests.class.getResourceAsStream(resPath)) {
+                assertThat(in).as("测试资源应存在: " + resPath).isNotNull();
+                Files.copy(in, tempCasesDir.resolve(group + ".json"));
+            }
+        }
+        Files.writeString(tempCasesDir.resolve("TC-FUTURE-UNREG.json"), """
+                {
+                  "format": "baton-cases/1",
+                  "group": "TC-FUTURE-UNREG",
+                  "title": "未注册过渡期用例组",
+                  "spec_version": "9.18",
+                  "matrix": [],
+                  "cases": [
+                    {
+                      "id": "TC-FUTURE-UNREG-001",
+                      "capability": "lex.identifier",
+                      "covers": ["R/1"],
+                      "title": "过渡期未注册用例",
+                      "input": "alpha_1",
+                      "expect": {"ok": {"identifier": "alpha_1"}}
+                    }
+                  ]
+                }
+                """);
+
+        workbenchProperties.setCasesDir(tempCasesDir.toString());
+
+        String treeJson = mockMvc.perform(get("/api/workbench/tree"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+        assertThat(objectMapper.readTree(treeJson).path("root").path("totalCases").asInt())
+                .isEqualTo(expectedRegisteredTotal);
+
+        mockMvc.perform(post("/api/workbench/run")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"nodeId\": \"group:TC-FUTURE-UNREG\"}"))
+                .andExpect(status().isNotFound());
+    }
+
+    private static JsonNode findLayerNode(JsonNode rootNode, String layerNodeId) {
+        for (JsonNode layerNode : rootNode.path("layers")) {
+            if (layerNodeId.equals(layerNode.path("nodeId").asText())) {
+                return layerNode;
+            }
+        }
+        throw new AssertionError("未找到层节点: " + layerNodeId);
+    }
+
+    private static JsonNode findCapabilityNode(JsonNode layerNode, String capNodeId) {
+        for (JsonNode capNode : layerNode.path("capabilities")) {
+            if (capNodeId.equals(capNode.path("nodeId").asText())) {
+                return capNode;
+            }
+        }
+        throw new AssertionError("未找到能力节点: " + capNodeId);
+    }
+
     private static List<String> fieldOrderOf(JsonNode obj) {
         List<String> names = new ArrayList<>();
         obj.fieldNames().forEachRemaining(names::add);
