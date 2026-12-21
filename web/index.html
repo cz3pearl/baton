@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Baton · 需求管理与模型调用控制台</title>
   <link rel="icon" href="data:," />
-  <link rel="stylesheet" href="./styles.css?v=20261218-304" />
+  <link rel="stylesheet" href="./styles.css?v=20261221-p3" />
 </head>
 <body>
   <header class="topbar">
@@ -19,6 +19,7 @@
         <button type="button" class="tab-btn" data-tab="concepts">概念定义</button>
         <button type="button" class="tab-btn" data-tab="executions">执行</button>
         <button type="button" class="tab-btn" data-tab="ai-models">AI模型</button>
+        <button type="button" class="tab-btn" data-tab="progress">构建进度</button>
         <button type="button" class="tab-btn" data-tab="workbench">验证台</button>
         <button type="button" class="tab-btn" data-tab="legacy-concepts">旧概念（只读）</button>
       </nav>
@@ -694,7 +695,181 @@
       </section>
     </div>
 
-    <!-- 页签四：验证台（分层能力树、手动试验、用例运行与调用链展开） -->
+    <!-- 页签五：构建进度（区块 B1–B5、步骤不存在提示与读取核对错误态，计划 P.3） -->
+    <div id="tab-progress" class="tab-pane hidden">
+      <!-- 1. 总览视图（B1 + B2 + B3） -->
+      <div id="prog-overview-view" class="prog-overview-view">
+        <!-- B1 总览 -->
+        <section class="panel" id="prog-b1-panel">
+          <div class="panel-header">
+            <div>
+              <h2>构建进度总览</h2>
+              <p class="panel-desc">只读汇总实施计划第四节各阶段与交付说明核对结果（计划文件：<code id="prog-plan-file" class="mono"></code>）。</p>
+            </div>
+            <div class="panel-controls">
+              <span id="prog-overall-steps" class="badge badge-info prog-overall-badge"></span>
+            </div>
+          </div>
+
+          <div id="prog-next-step-card" class="prog-next-step-card"></div>
+
+          <div class="table-wrap">
+            <table id="prog-stages-table">
+              <thead>
+                <tr>
+                  <th>阶段</th>
+                  <th>状态</th>
+                  <th>完成步数</th>
+                  <th>里程碑</th>
+                  <th class="col-actions">操作</th>
+                </tr>
+              </thead>
+              <tbody id="prog-stages-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- B2 各层能力汇总 -->
+        <section class="panel" id="prog-b2-panel">
+          <div class="panel-header">
+            <div>
+              <h2>各层能力汇总</h2>
+              <p class="panel-desc">固定按验证台第 1–9 层展示已注册能力数、同源用例运行统计与来源计划步骤；有能力的层可点击直接进入验证台对应层节点。</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table id="prog-layers-table">
+              <thead>
+                <tr>
+                  <th>层级</th>
+                  <th>已注册能力</th>
+                  <th>用例通过 / 总数</th>
+                  <th>来自哪些步骤</th>
+                </tr>
+              </thead>
+              <tbody id="prog-layers-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- B3 各阶段步骤列表 -->
+        <section class="panel" id="prog-b3-panel">
+          <div class="panel-header">
+            <div>
+              <h2>各阶段步骤列表</h2>
+              <p class="panel-desc">按阶段展开查看每一步的一句话交付摘要、三态进度、所属层与用例通过情况；点击任一步骤查看完整交付功能与试法。</p>
+            </div>
+            <div class="panel-controls">
+              <button type="button" id="btn-prog-expand-all-stages" class="btn btn-sm">全部展开</button>
+              <button type="button" id="btn-prog-collapse-all-stages" class="btn btn-sm">全部收起</button>
+            </div>
+          </div>
+          <div id="prog-b3-stages-container" class="prog-stages-container"></div>
+        </section>
+      </div>
+
+      <!-- 2. 单步骤详情视图（B4 + B5） -->
+      <div id="prog-detail-view" class="prog-detail-view hidden">
+        <section class="panel" id="prog-b4-panel">
+          <div class="panel-header concept-detail-header">
+            <div class="concept-detail-title-group">
+              <button type="button" id="btn-prog-back" class="btn">← 返回总览</button>
+              <div>
+                <div class="req-title-row">
+                  <h2 id="prog-detail-title">-</h2>
+                </div>
+                <div id="prog-detail-badges" class="prog-detail-badges"></div>
+              </div>
+            </div>
+            <div class="panel-controls">
+              <div id="prog-detail-case-summary" class="prog-detail-case-summary"></div>
+              <button type="button" id="btn-prog-run-step-cases" class="btn btn-primary" disabled>运行这一步的全部用例</button>
+            </div>
+          </div>
+
+          <div id="prog-run-banner" class="wb-batch-banner hidden"></div>
+
+          <div class="concept-section">
+            <h3 class="concept-section-title">一句话交付摘要</h3>
+            <div id="prog-detail-summary-box" class="prog-summary-box"></div>
+          </div>
+
+          <div class="concept-section">
+            <h3 class="concept-section-title">计划定义原文</h3>
+            <div id="prog-detail-plan-box" class="prog-plan-grid">
+              <div class="prog-plan-item">
+                <div class="prog-plan-label">做什么</div>
+                <div id="prog-plan-what" class="prog-plan-val"></div>
+              </div>
+              <div class="prog-plan-item">
+                <div class="prog-plan-label">验收</div>
+                <div id="prog-plan-acceptance" class="prog-plan-val"></div>
+              </div>
+              <div class="prog-plan-item">
+                <div class="prog-plan-label">规范</div>
+                <div id="prog-plan-spec" class="prog-plan-val mono"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="concept-section">
+            <h3 class="concept-section-title">各用例组通过情况</h3>
+            <div id="prog-detail-case-groups-box"></div>
+          </div>
+
+          <div class="concept-section">
+            <h3 class="concept-section-title">交付功能与试验（B5）</h3>
+            <div id="prog-b5-features-list" class="prog-features-list"></div>
+          </div>
+
+          <div class="concept-section">
+            <h3 class="concept-section-title">这一步不做的事</h3>
+            <div id="prog-detail-not-included-box"></div>
+          </div>
+        </section>
+      </div>
+
+      <!-- 3. 步骤不存在（HTTP 404 STEP_NOT_FOUND）提示面板 -->
+      <section class="panel hidden" id="prog-step-not-found-panel">
+        <div class="panel-header concept-detail-header">
+          <div class="concept-detail-title-group">
+            <button type="button" id="btn-prog-not-found-back" class="btn">← 返回总览</button>
+            <div>
+              <h2>未找到计划步骤</h2>
+              <p class="panel-desc">当前实施计划第四节步骤表中不存在所请求的步骤编号。</p>
+            </div>
+          </div>
+        </div>
+        <div id="prog-step-not-found-msg" class="prog-not-found-msg"></div>
+      </section>
+
+      <!-- 4. 读取核对不通过（HTTP 500 PROGRESS_SOURCE_INVALID）错误态面板 -->
+      <section class="panel prog-source-error-panel hidden" id="prog-source-error-panel">
+        <div class="panel-header">
+          <div>
+            <h2>构建进度与交付说明核对未通过</h2>
+            <div id="prog-error-headline" class="prog-error-headline"></div>
+          </div>
+          <div class="panel-controls">
+            <button type="button" id="btn-prog-error-retry" class="btn btn-primary">重新核对</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table id="prog-issues-table">
+            <thead>
+              <tr>
+                <th>文件</th>
+                <th>规则编号</th>
+                <th>说明</th>
+              </tr>
+            </thead>
+            <tbody id="prog-issues-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <!-- 页签六：验证台（分层能力树、手动试验、用例运行与调用链展开） -->
     <div id="tab-workbench" class="tab-pane hidden">
       <div id="wb-repo-error" class="alert hidden"></div>
 
@@ -731,6 +906,7 @@
                 <button type="button" id="btn-wb-run-selected" class="btn btn-primary">运行本节点全部用例</button>
               </div>
             </div>
+            <div id="wb-cap-origins" class="wb-cap-origins hidden"></div>
             <div id="wb-batch-banner" class="wb-batch-banner hidden"></div>
           </section>
 
@@ -1390,7 +1566,8 @@
   <script src="./type-library-designs.js?v=20261216-211"></script>
   <script src="./executions.js?v=20261218-304"></script>
   <script src="./concepts.js?v=20261215-210"></script>
-  <script src="./workbench.js?v=20261215-210"></script>
-  <script src="./app.js?v=20261218-304"></script>
+  <script src="./progress.js?v=20261221-p3"></script>
+  <script src="./workbench.js?v=20261221-p3"></script>
+  <script src="./app.js?v=20261221-p3"></script>
 </body>
 </html>

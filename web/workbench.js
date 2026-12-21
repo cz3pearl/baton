@@ -21,6 +21,13 @@
   const expandedPassedCases = new Set();
   // Most recent batch regression summary
   let lastBatchSummary = null;
+  // Monotonically increasing navigation sequence to discard stale async responses
+  let workbenchNavSeq = 0;
+  // B6 capability origins from GET /api/progress/capabilities (fault-isolated)
+  let capOriginsByCap = new Map();
+  let capOriginsLoadError = false;
+  // Highlighted target case ID in #wb-cases-tbody (from B5 "去试" or "带入试验")
+  let highlightedCaseId = null;
 
   function esc(val) {
     return String(val ?? "")
@@ -75,6 +82,31 @@
       throw err;
     }
     return data;
+  }
+
+  async function fetchCapabilityOrigins() {
+    try {
+      const resp = await fetch(API_BASE + "/api/progress/capabilities", {
+        headers: { "Content-Type": "application/json" }
+      });
+      if (!resp.ok) {
+        return { ok: false, map: new Map() };
+      }
+      const text = await resp.text();
+      const data = text ? JSON.parse(text) : null;
+      if (!data || !Array.isArray(data.capabilities)) {
+        return { ok: false, map: new Map() };
+      }
+      const map = new Map();
+      for (const item of data.capabilities) {
+        if (item && item.name) {
+          map.set(item.name, Array.isArray(item.origins) ? item.origins : []);
+        }
+      }
+      return { ok: true, map };
+    } catch (_) {
+      return { ok: false, map: new Map() };
+    }
   }
 
   function findNodeMeta(nodeId) {
@@ -216,6 +248,43 @@
       `共 ${node.totalCases} 个用例 · ${node.passedCases} 个通过 · ${node.failedCases} 个失败` +
       (unrun > 0 ? ` · ${unrun} 个未运行` : "") +
       `</span>`;
+
+    const originsEl = document.getElementById("wb-cap-origins");
+    if (originsEl) {
+      if (meta.kind !== "CAPABILITY") {
+        originsEl.classList.add("hidden");
+        originsEl.innerHTML = "";
+      } else {
+        originsEl.classList.remove("hidden");
+        if (capOriginsLoadError) {
+          originsEl.innerHTML =
+            `<span class="wb-cap-origins-label">构建进度归属：</span>` +
+            `<span id="wb-cap-origins-error" class="badge badge-danger">构建进度数据有误</span>`;
+        } else {
+          const origins = capOriginsByCap.get(node.name) || [];
+          if (origins.length === 0) {
+            originsEl.innerHTML =
+              `<span class="wb-cap-origins-label">构建进度归属：</span>` +
+              `<span class="muted-note">暂无归属记录</span>`;
+          } else {
+            const btnsHtml = origins
+              .map(
+                (orig) =>
+                  `<button type="button" class="btn btn-sm wb-origin-btn" ` +
+                  `data-action="jump-progress-step" ` +
+                  `data-key="${esc(orig.step)}:${esc(orig.feature_id)}" ` +
+                  `data-step="${esc(orig.step)}">` +
+                  `来自 ${esc(orig.step)} · ${esc(orig.feature_id)} ${esc(orig.feature_title)}` +
+                  `</button>`
+              )
+              .join("");
+            originsEl.innerHTML =
+              `<span class="wb-cap-origins-label">构建进度归属：</span>` +
+              `<div class="wb-cap-origins-list">${btnsHtml}</div>`;
+          }
+        }
+      }
+    }
 
     if (lastBatchSummary && lastBatchSummary.nodeId === selectedNodeId) {
       const ok = lastBatchSummary.failedCases === 0;
@@ -728,9 +797,12 @@
         const capSubHtml = showCapSub
           ? `<div class="item-sub mono">${esc(item.capability)}</div>`
           : "";
+        const isHighlighted = Boolean(highlightedCaseId && item.id === highlightedCaseId);
+        const rowClsAttr = isHighlighted ? ` class="wb-case-row-highlight"` : "";
+        const hlAttr = isHighlighted ? ` data-highlighted="true"` : "";
 
         rows.push(`
-          <tr>
+          <tr data-case-id="${esc(item.id)}"${rowClsAttr}${hlAttr}>
             <td>
               <div class="mono item-title">${esc(item.id)}</div>
               ${capSubHtml}
@@ -833,7 +905,7 @@
     nextBtn.disabled = currentCasesPage.offset + items.length >= total;
   }
 
-  async function loadCasesPage(resetPage = false) {
+  async function loadCasesPage(resetPage = false, expectedSeq = workbenchNavSeq) {
     if (resetPage) {
       caseOffset = 0;
     }
@@ -843,24 +915,33 @@
       offset: String(caseOffset),
       limit: String(PAGE_SIZE)
     });
-    currentCasesPage = await apiRequest(`/api/workbench/cases?${params.toString()}`);
+    const pageData = await apiRequest(`/api/workbench/cases?${params.toString()}`);
+    if (expectedSeq !== workbenchNavSeq) return;
+    currentCasesPage = pageData;
     if (
       currentCasesPage.cases.length === 0 &&
       caseOffset > 0 &&
       currentCasesPage.filteredCases > 0
     ) {
       caseOffset = Math.max(0, Math.floor((currentCasesPage.filteredCases - 1) / PAGE_SIZE) * PAGE_SIZE);
-      return loadCasesPage(false);
+      return loadCasesPage(false, expectedSeq);
     }
     renderCasesTable();
   }
 
   async function refreshAll(preserveSelection = true) {
+    const seq = ++workbenchNavSeq;
     try {
-      const treeData = await apiRequest("/api/workbench/tree");
+      const [treeData, originsRes] = await Promise.all([
+        apiRequest("/api/workbench/tree"),
+        fetchCapabilityOrigins()
+      ]);
+      if (seq !== workbenchNavSeq) return;
       showRepoError("");
       casesDirectory = treeData.casesDirectory || "";
       treeRoot = treeData.root;
+      capOriginsLoadError = !originsRes.ok;
+      capOriginsByCap = originsRes.map;
 
       if (!preserveSelection || !selectedNodeId || !findNodeMeta(selectedNodeId)) {
         selectedNodeId = firstCapabilityNodeId();
@@ -869,26 +950,198 @@
       renderTree();
       renderNodeSummary();
       renderTrialPanel();
-      await loadCasesPage(false);
+      await loadCasesPage(false, seq);
     } catch (err) {
+      if (seq !== workbenchNavSeq) return;
       showRepoError(err.message);
     }
   }
 
-  async function selectNode(nodeId) {
+  async function selectNode(nodeId, keepHighlightedCaseId = null) {
+    const seq = ++workbenchNavSeq;
     selectedNodeId = nodeId;
+    highlightedCaseId = keepHighlightedCaseId;
     renderTree();
     renderNodeSummary();
     renderTrialPanel();
     try {
-      await loadCasesPage(true);
+      await loadCasesPage(true, seq);
     } catch (err) {
+      if (seq !== workbenchNavSeq) return;
+      showRepoError(err.message);
+    }
+  }
+
+  async function openLayer(layerKeyOrNodeId) {
+    bindEventsOnce();
+    const seq = ++workbenchNavSeq;
+    const raw = String(layerKeyOrNodeId || "");
+    const targetNodeId = raw.startsWith("layer:") ? raw : `layer:${raw}`;
+    try {
+      const [treeData, originsRes] = await Promise.all([
+        apiRequest("/api/workbench/tree"),
+        fetchCapabilityOrigins()
+      ]);
+      if (seq !== workbenchNavSeq) return;
+      showRepoError("");
+      casesDirectory = treeData.casesDirectory || "";
+      treeRoot = treeData.root;
+      capOriginsLoadError = !originsRes.ok;
+      capOriginsByCap = originsRes.map;
+
+      selectedNodeId = findNodeMeta(targetNodeId) ? targetNodeId : firstCapabilityNodeId();
+      lastBatchSummary = null;
+      highlightedCaseId = null;
+      caseOffset = 0;
+
+      renderTree();
+      renderNodeSummary();
+      renderTrialPanel();
+      await loadCasesPage(true, seq);
+    } catch (err) {
+      if (seq !== workbenchNavSeq) return;
+      showRepoError(err.message);
+    }
+  }
+
+  async function openCapability(capabilityName) {
+    bindEventsOnce();
+    const seq = ++workbenchNavSeq;
+    try {
+      const [treeData, originsRes] = await Promise.all([
+        apiRequest("/api/workbench/tree"),
+        fetchCapabilityOrigins()
+      ]);
+      if (seq !== workbenchNavSeq) return;
+      showRepoError("");
+      casesDirectory = treeData.casesDirectory || "";
+      treeRoot = treeData.root;
+      capOriginsLoadError = !originsRes.ok;
+      capOriginsByCap = originsRes.map;
+
+      const cap = findCapabilityByName(capabilityName);
+      selectedNodeId = cap ? cap.nodeId : firstCapabilityNodeId();
+      lastBatchSummary = null;
+      highlightedCaseId = null;
+      caseOffset = 0;
+
+      renderTree();
+      renderNodeSummary();
+      renderTrialPanel();
+      await loadCasesPage(true, seq);
+    } catch (err) {
+      if (seq !== workbenchNavSeq) return;
+      showRepoError(err.message);
+    }
+  }
+
+  async function openCapabilityCase(capabilityName, caseId) {
+    bindEventsOnce();
+    const seq = ++workbenchNavSeq;
+    try {
+      const [treeData, originsRes] = await Promise.all([
+        apiRequest("/api/workbench/tree"),
+        fetchCapabilityOrigins()
+      ]);
+      if (seq !== workbenchNavSeq) return;
+      showRepoError("");
+      casesDirectory = treeData.casesDirectory || "";
+      treeRoot = treeData.root;
+      capOriginsLoadError = !originsRes.ok;
+      capOriginsByCap = originsRes.map;
+
+      const cap = findCapabilityByName(capabilityName);
+      if (!cap) {
+        selectedNodeId = firstCapabilityNodeId();
+        highlightedCaseId = null;
+        renderTree();
+        renderNodeSummary();
+        renderTrialPanel();
+        await loadCasesPage(true, seq);
+        return;
+      }
+
+      selectedNodeId = cap.nodeId;
+      lastBatchSummary = null;
+
+      caseStatusFilter = "ALL";
+      const filterEl = document.getElementById("wb-case-filter");
+      if (filterEl) {
+        filterEl.value = "ALL";
+      }
+
+      let scanOffset = 0;
+      let targetItem = null;
+      let targetIndex = -1;
+      while (true) {
+        const scanParams = new URLSearchParams({
+          nodeId: cap.nodeId,
+          status: "ALL",
+          offset: String(scanOffset),
+          limit: "1000"
+        });
+        const scanPage = await apiRequest(`/api/workbench/cases?${scanParams.toString()}`);
+        if (seq !== workbenchNavSeq) return;
+        const batch = scanPage.cases || [];
+        for (let i = 0; i < batch.length; i++) {
+          if (batch[i].id === caseId) {
+            targetItem = batch[i];
+            targetIndex = scanOffset + i;
+            break;
+          }
+        }
+        if (targetItem || batch.length === 0 || scanOffset + batch.length >= scanPage.totalCases) {
+          break;
+        }
+        scanOffset += batch.length;
+      }
+
+      caseOffset = targetIndex >= 0 ? Math.floor(targetIndex / PAGE_SIZE) * PAGE_SIZE : 0;
+
+      if (targetItem) {
+        const formatted = cap.inputFormat === "JSON"
+          ? JSON.stringify(targetItem.input, null, 2)
+          : (typeof targetItem.input === "string" ? targetItem.input : targetItem.inputDisplay);
+        trialInputsByCap.set(cap.name, {
+          value: formatted,
+          note: `已带入用例 ${targetItem.id} 的输入`
+        });
+        trialResultByCap.delete(cap.name);
+        highlightedCaseId = targetItem.id;
+      } else {
+        highlightedCaseId = null;
+      }
+
+      renderTree();
+      renderNodeSummary();
+      renderTrialPanel();
+      await loadCasesPage(false, seq);
+      if (seq !== workbenchNavSeq) return;
+
+      if (highlightedCaseId) {
+        const tbody = document.getElementById("wb-cases-tbody");
+        if (tbody) {
+          const rows = tbody.querySelectorAll("tr[data-case-id]");
+          for (const r of rows) {
+            if (r.getAttribute("data-case-id") === highlightedCaseId) {
+              r.scrollIntoView({ behavior: "instant", block: "nearest" });
+              break;
+            }
+          }
+        }
+      }
+    } catch (err) {
+      if (seq !== workbenchNavSeq) return;
       showRepoError(err.message);
     }
   }
 
   async function executeNodeRegression(targetNodeId) {
     showGlobalAlert("");
+    const seq = ++workbenchNavSeq;
+    if (targetNodeId !== selectedNodeId) {
+      highlightedCaseId = null;
+    }
     const runRootBtn = document.getElementById("btn-wb-run-root");
     const runSelBtn = document.getElementById("btn-wb-run-selected");
     if (runRootBtn) runRootBtn.disabled = true;
@@ -898,6 +1151,7 @@
         method: "POST",
         body: JSON.stringify({ nodeId: targetNodeId })
       });
+      if (seq !== workbenchNavSeq) return;
       showRepoError("");
       treeRoot = res.tree;
       selectedNodeId = targetNodeId;
@@ -911,8 +1165,9 @@
       renderTree();
       renderNodeSummary();
       renderTrialPanel();
-      await loadCasesPage(true);
+      await loadCasesPage(true, seq);
     } catch (err) {
+      if (seq !== workbenchNavSeq) return;
       showRepoError(err.message);
     } finally {
       if (runRootBtn) runRootBtn.disabled = false;
@@ -922,17 +1177,20 @@
 
   async function executeSingleCase(caseId) {
     showGlobalAlert("");
+    const seq = ++workbenchNavSeq;
     try {
       const res = await apiRequest(`/api/workbench/cases/${encodeURIComponent(caseId)}/run`, {
         method: "POST"
       });
+      if (seq !== workbenchNavSeq) return;
       showRepoError("");
       treeRoot = res.tree;
       lastBatchSummary = null;
       renderTree();
       renderNodeSummary();
-      await loadCasesPage(false);
+      await loadCasesPage(false, seq);
     } catch (err) {
+      if (seq !== workbenchNavSeq) return;
       showRepoError(err.message);
     }
   }
@@ -951,11 +1209,13 @@
       value: formatted,
       note: `已带入用例 ${item.id} 的输入`
     });
+    highlightedCaseId = item.id;
 
     if (selectedNodeId !== cap.nodeId) {
-      await selectNode(cap.nodeId);
+      await selectNode(cap.nodeId, item.id);
     } else {
       renderTrialPanel();
+      renderCasesTable();
     }
     const targetInput = cap.inputFormat === "JSON"
       ? document.getElementById("wb-trial-json-input")
@@ -1021,6 +1281,18 @@
         selectNode(key);
       }
     });
+
+    const originsBox = document.getElementById("wb-cap-origins");
+    if (originsBox) {
+      originsBox.addEventListener("click", (e) => {
+        const btn = e.target.closest("button[data-action='jump-progress-step']");
+        if (!btn) return;
+        const step = btn.getAttribute("data-step");
+        if (step && window.BatonApp && typeof window.BatonApp.requestSwitchTab === "function") {
+          window.BatonApp.requestSwitchTab("progress", step);
+        }
+      });
+    }
 
     document.getElementById("btn-wb-run-root").addEventListener("click", () => {
       executeNodeRegression("root");
@@ -1100,7 +1372,11 @@
 
     document.getElementById("wb-case-filter").addEventListener("change", (e) => {
       caseStatusFilter = e.target.value || "ALL";
-      loadCasesPage(true).catch((err) => showRepoError(err.message));
+      highlightedCaseId = null;
+      const seq = ++workbenchNavSeq;
+      loadCasesPage(true, seq).catch((err) => {
+        if (seq === workbenchNavSeq) showRepoError(err.message);
+      });
     });
 
     document.getElementById("wb-cases-tbody").addEventListener("click", (e) => {
@@ -1125,23 +1401,35 @@
 
     document.getElementById("btn-wb-prev").addEventListener("click", () => {
       caseOffset = Math.max(0, caseOffset - PAGE_SIZE);
-      loadCasesPage(false).catch((err) => showRepoError(err.message));
+      const seq = ++workbenchNavSeq;
+      loadCasesPage(false, seq).catch((err) => {
+        if (seq === workbenchNavSeq) showRepoError(err.message);
+      });
     });
 
     document.getElementById("btn-wb-next").addEventListener("click", () => {
       caseOffset += PAGE_SIZE;
-      loadCasesPage(false).catch((err) => showRepoError(err.message));
+      const seq = ++workbenchNavSeq;
+      loadCasesPage(false, seq).catch((err) => {
+        if (seq === workbenchNavSeq) showRepoError(err.message);
+      });
     });
   }
 
   window.BatonWorkbench = {
-    activate() {
+    activate(mode) {
       bindEventsOnce();
-      refreshAll(true);
+      if (mode === "defer") {
+        return;
+      }
+      return refreshAll(true);
     },
     refresh() {
       bindEventsOnce();
       return refreshAll(true);
-    }
+    },
+    openLayer,
+    openCapability,
+    openCapabilityCase
   };
 })();

@@ -147,6 +147,8 @@
       activeTab = "concepts";
     } else if (tabName === "executions") {
       activeTab = "executions";
+    } else if (tabName === "progress") {
+      activeTab = "progress";
     } else if (tabName === "legacy-concepts") {
       activeTab = "legacy-concepts";
     } else if (tabName === "workbench") {
@@ -166,6 +168,10 @@
     const executionsTabEl = document.getElementById("tab-executions");
     if (executionsTabEl) {
       executionsTabEl.classList.toggle("hidden", activeTab !== "executions");
+    }
+    const progressTabEl = document.getElementById("tab-progress");
+    if (progressTabEl) {
+      progressTabEl.classList.toggle("hidden", activeTab !== "progress");
     }
     const legacyConceptsTabEl = document.getElementById("tab-legacy-concepts");
     if (legacyConceptsTabEl) {
@@ -199,6 +205,15 @@
       if (window.BatonExecutions && typeof window.BatonExecutions.activate === "function") {
         window.BatonExecutions.activate();
       }
+    } else if (activeTab === "progress") {
+      const stepTarget =
+        subtabName && subtabName !== "overview" ? String(subtabName) : undefined;
+      if (updateHash) {
+        window.location.hash = stepTarget ? `progress/${stepTarget}` : "progress";
+      }
+      if (window.BatonProgress && typeof window.BatonProgress.activate === "function") {
+        window.BatonProgress.activate(stepTarget || "overview");
+      }
     } else if (activeTab === "legacy-concepts") {
       if (window.BatonConcepts && typeof window.BatonConcepts.activate === "function") {
         window.BatonConcepts.activate(subtabName, updateHash);
@@ -208,7 +223,7 @@
         window.location.hash = "workbench";
       }
       if (window.BatonWorkbench && typeof window.BatonWorkbench.activate === "function") {
-        window.BatonWorkbench.activate();
+        window.BatonWorkbench.activate(subtabName);
       }
     } else if (updateHash) {
       window.location.hash = "requirements";
@@ -303,6 +318,9 @@
       }
       if (activeTab === "executions" && window.BatonExecutions && typeof window.BatonExecutions.refresh === "function") {
         tasks.push(window.BatonExecutions.refresh());
+      }
+      if (activeTab === "progress" && window.BatonProgress && typeof window.BatonProgress.refresh === "function") {
+        tasks.push(window.BatonProgress.refresh());
       }
       if (activeTab === "legacy-concepts" && window.BatonConcepts && typeof window.BatonConcepts.refresh === "function") {
         tasks.push(window.BatonConcepts.refresh());
@@ -1020,6 +1038,17 @@
     switchTab("concepts", sub === "designs" ? "designs" : "types", false);
   } else if (initialHash === "executions" || initialHash.startsWith("executions/")) {
     switchTab("executions", undefined, false);
+  } else if (initialHash === "progress" || initialHash === "progress/") {
+    switchTab("progress", "overview", false);
+  } else if (initialHash.startsWith("progress/")) {
+    const rawStep = initialHash.slice("progress/".length);
+    let decodedStep = rawStep;
+    try {
+      decodedStep = decodeURIComponent(rawStep);
+    } catch (_) {
+      decodedStep = rawStep;
+    }
+    switchTab("progress", decodedStep || "overview", false);
   } else if (initialHash === "legacy-concepts") {
     switchTab("legacy-concepts", "list", false);
   } else if (initialHash.startsWith("legacy-concepts/")) {
