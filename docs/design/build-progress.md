@@ -184,18 +184,226 @@
 
 ## 四、接口（P.2）
 
-只读，不访问数据库。
+只读，不访问数据库。三个进度接口的响应字段统一采用与第二节 `baton-delivery/1` 一致的 `snake_case`；每个声明的对象类型键集合固定，可空标量或可空对象在无值时恒输出 `null`，只有 `features[*]` 按 `kind` 区分四类固定结构，与第二节第 3 小节类别专属字段规则一致。
 
-| 接口 | 用途 |
-|---|---|
-| `GET /api/progress` | 总览：计划文件、下一步；各阶段的状态、里程碑记录，及其步骤列表（编号、简称、状态、一句话、所属层、功能数、用例数）；9 层汇总（能力数、用例数、来自哪些步骤） |
-| `GET /api/progress/steps/{stepId}` | 步骤详情：计划行原文（做什么、验收、规范）、状态、一句话、功能清单（能力名带中文名与所属层；试验中的用例带标题与最近运行结果）、不做的事、各用例组的用例数 |
-| `GET /api/progress/capabilities` | 能力索引：每个已注册能力出现在哪些步骤的哪些功能中（验证台反向标注用） |
+### 1. 接口总览与通用约定
 
-- 读取时核对不通过：三个接口都按服务端现有的错误响应约定返回 HTTP 500，错误码为 `PROGRESS_SOURCE_INVALID`，并附全部问题（文件、规则编号、说明），不返回部分结果。
-- 步骤不存在：`GET /api/progress/steps/{stepId}` 返回 404。
-- 验证台扩展：`POST /api/workbench/run` 增加接受 `nodeId` 为 `group:<用例组>`，表示运行该用例组的全部用例。不存在的用例组，与不存在的节点同样报错。
-- P.2 在本节补上三个接口的响应字段的精确定义。
+1. **只读与零数据库依赖**：三个进度接口均为纯只读 `GET` 接口（`Content-Type: application/json`），不注入数据源、不访问数据库；每次请求实时从仓库磁盘读取计划文件、交付说明与用例组文件并执行第三节第 1 小节 R1–R8 全量核对（不做跨请求文件缓存），用例已运行/通过/失败统计与试验最近一次运行结果实时读取自验证台 `WorkbenchService` 的内存运行结果快照。
+2. **统一鉴权与请求日志**：三个接口挂载在 `/api/progress` 下，自动纳入 `ApiTokenAuthFilter` 的 `/api/*` 令牌鉴权（配置 `baton.security.api-token` 时须携带 `X-Baton-Token` 或 `Authorization: Bearer <token>`，未通过返回 `HTTP 401`）与 `ApiRequestLoggingFilter` 请求追踪日志。
+3. **读取时核对优先原则**：三个接口（含 `GET /api/progress/steps/{stepId}`，不论请求的 `stepId` 是否在计划中）在构造任何业务响应前均先执行 R1–R8 全量核对；一旦存在任何问题，立即整体返回 `HTTP 500` 与错误码 `PROGRESS_SOURCE_INVALID`，绝不返回任何部分进度字段。
+
+| 接口 | 用途 | 成功状态码 | 错误状态码 |
+|---|---|---:|---|
+| `GET /api/progress` | 构建进度总览（支撑区块 `B1`、`B2`、`B3`） | `200` | `500 PROGRESS_SOURCE_INVALID`（R1–R8 任一失败）；`401`（鉴权未通过） |
+| `GET /api/progress/steps/{stepId}` | 单个计划步骤详情（支撑区块 `B4`、`B5` 及 `#progress/<步骤编号>` 直达） | `200` | `500 PROGRESS_SOURCE_INVALID`（R1–R8 任一失败，优先于 `404`）；`404 STEP_NOT_FOUND`（R1–R8 通过且 `stepId` 不在计划第四节步骤表中）；`401` |
+| `GET /api/progress/capabilities` | 已注册能力反向归属索引（支撑区块 `B6` 验证台反向标注） | `200` | `500 PROGRESS_SOURCE_INVALID`（R1–R8 任一失败）；`401` |
+| `POST /api/workbench/run`（验证台扩展） | 新增支持 `nodeId` 为 `group:<用例组>`，运行该已注册用例组的全部用例（支撑区块 `B4`“运行这一步的全部用例”） | `200` | `400`（缺失或空白 `nodeId`）；`404`（空组名、不存在或未注册的用例组）；`500`（验证台用例目录/文件异常）；`401` |
+
+### 2. 共用子结构定义
+
+#### 1. 层信息对象 `LayerRef`
+
+| 字段名 | JSON 类型 | 可空 / 出现规则 | 推导来源与说明 |
+|---|---|---|---|
+| `number` | `integer` | 必填，非空（`1`–`9`） | `CapabilityLayer.number()` |
+| `key` | `string` | 必填，非空 | `CapabilityLayer.key()`（如 `"lex"`、`"link"`，对应验证台层节点 `"layer:" + key`） |
+| `title` | `string` | 必填，非空 | `CapabilityLayer.title()`（层中文名，如 `"词法"`、`"链接"`） |
+| `display_label` | `string` | 必填，非空 | `CapabilityLayer.displayLabel()`（层显示名，如 `"1 词法"`、`"5 链接"`） |
+
+#### 2. 用例运行统计对象 `CaseCounts`
+
+| 字段名 | JSON 类型 | 可空 / 出现规则 | 推导来源与说明 |
+|---|---|---|---|
+| `total` | `integer` | 必填，非空（`>= 0`） | 统计范围内的总用例数；无用例组、未开始、已并入或尚无注册能力的层为 `0` |
+| `executed` | `integer` | 必填，非空（`>= 0`） | 统计范围内在验证台内存 `latestResults` 中已有运行记录的用例数，恒等于 `passed + failed` 且 `<= total`；服务重启或清空后为 `0` |
+| `passed` | `integer` | 必填，非空（`>= 0`） | 最近一次运行 `passed == true` 的用例数 |
+| `failed` | `integer` | 必填，非空（`>= 0`） | 最近一次运行 `passed == false` 的用例数 |
+
+### 3. `GET /api/progress`（进度总览）响应字段定义
+
+#### 1. 顶层对象
+
+| 字段名 | JSON 类型 | 可空 / 出现规则 | 排序与推导来源 |
+|---|---|---|---|
+| `plan_file` | `string` | 必填，非空 | 当前计划文件的仓库相对路径，取自 `ImplementationPlan.planFile()`（即 `docs/` 下唯一匹配的 `implementation-plan-v*.md`） |
+| `total_steps` | `integer` | 必填，非空（`>= 1`） | 计划第四节全部阶段的总步骤数（`ImplementationPlan.stepsInOrder().size()`） |
+| `completed_steps` | `integer` | 必填，非空（`>= 0`） | 计划第四节全部阶段中已有交付说明的步骤总数（含状态为 `"已完成"` 与带 `merged_into` 的 `"已并入"` 步骤，按第三节第 4 小节计入完成） |
+| `next_step` | `object \| null` | 恒出现；全部计划步骤均完成时为 `null` | 按 `ImplementationPlan.stepsInOrder()` 计划顺序找到的第一个状态为 `"未开始"`（无交付说明）的步骤，结构见下表 `NextStepSummary` |
+| `stages` | `array<object>` | 必填，非空 | 按计划第四节阶段出现顺序排列的全部阶段列表，元素结构见 `StageOverview` |
+| `layers` | `array<object>` | 必填，固定 `9` 项 | 固定按 `CapabilityLayer.values()` 第 `1`–`9` 层升序输出全部 `9` 层（含尚无注册能力的层），元素结构见 `LayerSummary` |
+
+#### 2. `next_step` 对象（`NextStepSummary`）
+
+| 字段名 | JSON 类型 | 可空 / 出现规则 | 推导来源与说明 |
+|---|---|---|---|
+| `step` | `string` | 必填，非空 | 步骤编号（如 `"P.2"`） |
+| `stage_key` | `string` | 必填，非空 | 所属阶段键（`"0"`–`"9"` 或 `"P"`） |
+| `stage_name` | `string` | 必填，非空 | 所属阶段名称（如 `"构建进度"`） |
+| `short_title` | `string` | 必填，非空 | 按第三节第 3 小节规则计算的步骤简称（`PlanReader.computeShortTitle`） |
+| `what_to_do` | `string` | 必填，非空 | 计划第四节表格该步“做什么”列原文 |
+
+#### 3. `stages[*]` 阶段对象（`StageOverview`，按计划第四节阶段顺序排列）
+
+| 字段名 | JSON 类型 | 可空 / 出现规则 | 排序与推导来源 |
+|---|---|---|---|
+| `key` | `string` | 必填，非空 | 阶段键（`"0"`–`"9"` 或 `"P"`） |
+| `name` | `string` | 必填，非空 | 阶段名称：取 `### 阶段 <键>：<标题>` 中第一个 `（` 之前的部分（如 `"链接与执行计划"`） |
+| `status` | `string` | 必填，非空 | 枚举 `"未开始"` \| `"进行中"` \| `"已完成"`：`completed_steps == 0` 为 `"未开始"`；`0 < completed_steps < total_steps` 为 `"进行中"`；`completed_steps == total_steps` 为 `"已完成"`（带 `merged_into` 的“已并入”步骤计入 `completed_steps`） |
+| `completed_steps` | `integer` | 必填，非空（`>= 0`） | 本阶段已有交付说明的步骤数（供 `B1` 展示“完成步数/总步数”） |
+| `total_steps` | `integer` | 必填，非空（`>= 1`） | 本阶段计划步骤总数 |
+| `milestone_passed` | `boolean` | 必填，非空 | 检查父目录链 `docs/`、`docs/milestones/` 为非符号链接的真实目录，且 `docs/milestones/stage-<key>.md` 存在并为非符号链接的普通文件时为 `true`，否则为 `false` |
+| `milestone_file` | `string \| null` | 恒出现；`milestone_passed == false` 时为 `null` | `milestone_passed == true` 时固定为仓库相对路径 `"docs/milestones/stage-<key>.md"` |
+| `steps` | `array<object>` | 必填，非空 | 按该阶段内计划表格出现顺序排列的步骤摘要列表，元素结构见 `StepSummary` |
+
+#### 4. `stages[*].steps[*]` 步骤摘要对象（`StepSummary`，按阶段内计划顺序排列）
+
+| 字段名 | JSON 类型 | 可空 / 出现规则 | 排序与推导来源 |
+|---|---|---|---|
+| `step` | `string` | 必填，非空 | 步骤编号（如 `"1.1"`、`"1.9"`、`"0.5.1"`、`"2.9a"`、`"P.1a"`） |
+| `short_title` | `string` | 必填，非空 | 按第三节第 3 小节规则计算的步骤简称 |
+| `status` | `string` | 必填，非空 | 三态枚举：`"已完成"`（有交付说明且无 `merged_into`）、`"已并入"`（有交付说明且带 `merged_into`）、`"未开始"`（无交付说明） |
+| `merged_into` | `string \| null` | 恒出现；非 `"已并入"` 时为 `null` | 当 `status == "已并入"` 时为并入的目标步骤编号（如 `"1.4"`，供 `B3` 展示“已并入 1.4”） |
+| `summary` | `string \| null` | 恒出现；`"未开始"` 时为 `null` | 有交付说明（`"已完成"` 或 `"已并入"`）时为交付说明顶层 `summary` |
+| `layers` | `array<LayerRef>` | 必填，非空（可为 `[]`） | 由该步交付说明中 `kind == "capability"` 功能引用的全部已注册能力推出所属 `CapabilityLayer`，按 `number` 升序去重排列；无能力类功能、`"已并入"` 或 `"未开始"` 时为 `[]` |
+| `feature_count` | `integer` | 必填，非空（`>= 0`） | 该步交付说明 `features` 的条数；`"已并入"` 或 `"未开始"` 时为 `0` |
+| `case_counts` | `CaseCounts` | 必填，非空 | 汇总该步交付说明 `case_groups` 中全部用例组的用例总数与验证台内存最近运行结果；无 `case_groups`、`"已并入"` 或 `"未开始"` 时全为 `0` |
+
+#### 5. `layers[*]` 9 层汇总对象（`LayerSummary`，固定按第 1–9 层升序排列）
+
+| 字段名 | JSON 类型 | 可空 / 出现规则 | 排序与推导来源 |
+|---|---|---|---|
+| `number` | `integer` | 必填，非空（`1`–`9`） | `CapabilityLayer.number()` |
+| `key` | `string` | 必填，非空 | `CapabilityLayer.key()` |
+| `title` | `string` | 必填，非空 | `CapabilityLayer.title()`（层中文名） |
+| `display_label` | `string` | 必填，非空 | `CapabilityLayer.displayLabel()`（层显示名，如 `"1 词法"`） |
+| `capability_count` | `integer` | 必填，非空（`>= 0`） | 该层在 `CapabilityRegistry` 中已注册的能力数（`registry.byLayer(layer).size()`；尚无能力的层为 `0`，供 `B2` 判断展示“尚无能力”） |
+| `case_counts` | `CaseCounts` | 必填，非空 | 该层全部已注册能力的用例统计：遍历 `registry.registeredCaseGroups()` 各用例组中 `caseItem.capability()` 属于该层已注册能力的全部用例，口径与 `GET /api/workbench/tree` 层节点严格一致；`capability_count == 0` 的层四个数字全为 `0` |
+| `steps` | `array<string>` | 必填，非空（可为 `[]`） | 能力类功能引用了该层已注册能力的步骤编号列表，按计划第四节步骤顺序去重排列；尚无能力的层为 `[]` |
+
+### 4. `GET /api/progress/steps/{stepId}`（步骤详情）响应字段定义
+
+#### 1. 存在性与三态边界
+
+- 每次请求先执行 R1–R8 全量核对（未通过一律返回 `HTTP 500` + `PROGRESS_SOURCE_INVALID`）；
+- R1–R8 通过后，凡 `stepId` 在当前计划第四节表格中存在——无论其状态为 `"已完成"`、`"已并入"`（如 `1.9`）还是尚无交付说明的 `"未开始"`（如 `4.0`）——均返回 `HTTP 200`；
+- 仅当 R1–R8 通过且 `stepId` 不在当前计划第四节步骤表中时，返回 `HTTP 404` + `STEP_NOT_FOUND`。
+
+#### 2. 顶层对象（`StepDetailResponse`）
+
+| 字段名 | JSON 类型 | 可空 / 出现规则 | 排序与推导来源 |
+|---|---|---|---|
+| `step` | `string` | 必填，非空 | 步骤编号（与 `PlanStep.step()` 完全一致） |
+| `stage_key` | `string` | 必填，非空 | 所属阶段键（`"0"`–`"9"` 或 `"P"`） |
+| `stage_name` | `string` | 必填，非空 | 所属阶段名称 |
+| `short_title` | `string` | 必填，非空 | 按第三节第 3 小节规则计算的步骤简称 |
+| `what_to_do` | `string` | 必填，非空 | 计划第四节表格第一数据列“做什么”原文 |
+| `acceptance` | `string` | 必填，非空 | 计划第四节表格第二数据列“验收”原文 |
+| `spec` | `string` | 必填，非空 | 计划第四节表格第三数据列“规范”原文（如 `"五、3"` 或 `"—"`） |
+| `status` | `string` | 必填，非空 | 三态枚举：`"已完成"` \| `"已并入"` \| `"未开始"` |
+| `merged_into` | `string \| null` | 恒出现；非 `"已并入"` 时为 `null` | `"已并入"` 时为目标步骤编号（如 `"1.4"`） |
+| `summary` | `string \| null` | 恒出现；`"未开始"` 时为 `null` | 有交付说明时为 `DeliveryNote.summary()` |
+| `layers` | `array<LayerRef>` | 必填，非空（可为 `[]`） | 与总览中该步的 `layers` 完全一致，按层号 `number` 升序去重排列 |
+| `features` | `array<object>` | 必填，非空（可为 `[]`） | 按交付说明 `features` 原顺序排列的功能详情列表；`"未开始"` 或 `"已并入"` 时为 `[]`，四类元素结构见下文 |
+| `not_included` | `array<string>` | 必填，非空（可为 `[]`） | 有交付说明时按 `DeliveryNote.notIncluded()` 原顺序输出；`"未开始"` 时为 `[]` |
+| `case_counts` | `CaseCounts` | 必填，非空 | 本步 `case_groups` 全部用例的汇总统计；无 `case_groups`、`"已并入"` 或 `"未开始"` 时全为 `0` |
+| `case_groups` | `array<object>` | 必填，非空（可为 `[]`） | 按交付说明 `case_groups` 原顺序排列的各用例组明细列表；无 `case_groups`、`"已并入"` 或 `"未开始"` 时为 `[]`，元素结构见 `StepCaseGroupDetail` |
+
+#### 3. `case_groups[*]` 用例组明细对象（`StepCaseGroupDetail`，按交付说明 `case_groups` 顺序排列）
+
+| 字段名 | JSON 类型 | 可空 / 出现规则 | 推导来源与说明 |
+|---|---|---|---|
+| `group` | `string` | 必填，非空 | 用例组名（如 `"TC-LINK"`） |
+| `title` | `string` | 必填，非空 | 用例组名称，取自 `CaseGroupFile.title()`（如 `"链接解析与校验"`；若文件 `title` 为空或空白则回退为 `group`） |
+| `node_id` | `string` | 必填，非空 | 验证台按用例组运行的节点标识，固定为 `"group:" + group`（如 `"group:TC-LINK"`，供 `B4`“运行这一步的全部用例”直接调用 `POST /api/workbench/run`） |
+| `case_counts` | `CaseCounts` | 必填，非空 | 该用例组内全部用例的总数及验证台内存最近运行统计 |
+
+#### 4. `features[*]` 四类功能对象定义
+
+四类功能均包含 `id`（`"F1"`、`"F2"`……）、`kind`（`"capability"` \| `"page"` \| `"api"` \| `"document"`）、`title`、`description` 四个公共字段，并按 `kind` 携带各自的专属字段（其他类别专属字段不出现）：
+
+1. **`kind == "capability"`（能力类功能）**：
+   - `capabilities`（`array<object>`，非空，按交付说明 `feature.capabilities` 原顺序排列）：
+     - `name`（`string`，非空）：验证台能力名（如 `"link.check"`）；
+     - `title`（`string`，非空）：已注册能力中文名 `RegisteredCapability.title()`（如 `"链接解析与 L1/L2 校验"`）；
+     - `layer`（`LayerRef`，非空）：该能力所属层信息（`number`、`key`、`title`、`display_label`）。
+   - `tryouts`（`array<object>`，非空，`1`–`5` 项，按交付说明 `feature.tryouts` 原顺序排列）：
+     - `case`（`string`，非空）：用例编号（如 `"TC-LINK-002"`）；
+     - `title`（`string`，非空）：用例一句话标题 `CaseGroupFile.CaseItem.title()`；
+     - `capability`（`string`，非空）：该用例所属的能力名 `CaseGroupFile.CaseItem.capability()`（当同一功能包含多个能力如 `1.1` 的 `F1`/`F2`、`2.3` 的 `F2`、`3.1` 的 `F2` 时，供 `P.3` 的 `B5`“去试”精确选中对应能力节点并带入该用例）；
+     - `look_for`（`string`，非空）：交付说明中的“看什么”原文；
+     - `last_run`（`object`，非空）：来自验证台内存 `latestResults` 的最近一次运行结果：
+       - `status`（`string`，非空）：三态枚举 `"未运行"`（内存中无该用例运行记录）\| `"通过"`（`passed == true`）\| `"失败"`（`passed == false`）；
+       - `failure_reason`（`string | null`，恒出现）：`status == "失败"` 时为非空失败原因字符串 `CaseRunResult.failureReason()`；`"未运行"` 或 `"通过"` 时为 `null`。
+2. **`kind == "page"`（页面类功能）**：
+   - `page`（`object`，非空）：`{"tab": string, "location": string}`（原样保留交付说明中的顶栏 `data-tab` 值与页签内位置说明，供 `B5`“去试”切换到对应页签）；
+   - `tryouts`（`array<object>`，非空，`1`–`5` 项，按原顺序排列）：每项含 `steps`（`array<string>`，操作步骤列表）、`look_for`（`string`）、`test`（`string`，冒烟测试 `全限定类名#方法名`）。
+3. **`kind == "api"`（接口类功能）**：
+   - `endpoints`（`array<string>`，非空，按原顺序排列）：每项为 `"<METHOD> <PATH>"`；
+   - `tryouts`（`array<object>`，非空，`1`–`5` 项，按原顺序排列）：每项含 `test`（`string`，接口测试 `全限定类名#方法名`）、`look_for`（`string`）。
+4. **`kind == "document"`（文档类功能）**：
+   - `files`（`array<string>`，非空，按原顺序排列）：交付的仓库相对路径列表（目录以 `/` 结尾）；**不含 `tryouts` 字段**。
+
+### 5. `GET /api/progress/capabilities`（能力索引）响应字段定义
+
+| 字段路径 | JSON 类型 | 可空 / 出现规则 | 排序与推导来源 |
+|---|---|---|---|
+| `capabilities` | `array<object>` | 必填，非空 | 按 `CapabilityRegistry.all()` 注册顺序排列的全部已注册能力列表 |
+| `capabilities[*].name` | `string` | 必填，非空 | 能力名 `RegisteredCapability.name()`（如 `"check.design"`） |
+| `capabilities[*].title` | `string` | 必填，非空 | 能力中文名 `RegisteredCapability.title()`（如 `"设计包静态检查"`） |
+| `capabilities[*].layer` | `LayerRef` | 必填，非空 | 所属层信息（`number`、`key`、`title`、`display_label`） |
+| `capabilities[*].origins` | `array<object>` | 必填，非空（由 R6 保证核对通过时至少 `1` 项） | 该能力在全部有效交付说明 `kind == "capability"` 功能中的出现记录；严格按**计划第四节步骤顺序**，同一步内按交付说明 **`features` 顺序**排列（支撑 `B6` 展示“来自 x.y · Fn 功能名”并跳回 `B4`） |
+| `capabilities[*].origins[*].step` | `string` | 必填，非空 | 步骤编号（如 `"1.5"`） |
+| `capabilities[*].origins[*].short_title` | `string` | 必填，非空 | 步骤简称（如 `"结构规则"`） |
+| `capabilities[*].origins[*].feature_id` | `string` | 必填，非空 | 功能编号（如 `"F1"`） |
+| `capabilities[*].origins[*].feature_title` | `string` | 必填，非空 | 功能名称（如 `"单类型结构规则与 V3 类型解析检查"`） |
+
+### 6. 错误响应精确定义
+
+#### 1. 读取时核对不通过（`HTTP 500`，错误码 `PROGRESS_SOURCE_INVALID`）
+
+当 R1–R8 任一规则不通过时，三个进度接口一律返回 `HTTP 500`，响应 JSON 对象固定仅含 `error`、`message`、`issues` 三个键，**不包含任何部分进度或步骤业务字段**：
+
+```json
+{
+  "error": "PROGRESS_SOURCE_INVALID",
+  "message": "构建进度与交付说明核对未通过（共 1 处问题）",
+  "issues": [
+    {
+      "file": "docs/delivery/",
+      "rule": "R6",
+      "message": "已注册能力 \"link.check\" 未出现在任何交付说明的能力类功能中"
+    }
+  ]
+}
+```
+
+| 字段路径 | JSON 类型 | 约束与排序规则 |
+|---|---|---|
+| `error` | `string` | 固定为 `"PROGRESS_SOURCE_INVALID"` |
+| `message` | `string` | 非空中文汇总说明：`"构建进度与交付说明核对未通过（共 N 处问题）"` |
+| `issues` | `array<object>` | 非空数组，按 `ProgressIssue.COMPARATOR`（先 `file` 字典序、再规则编号 `R1`–`R8` 序号、最后 `message` 字典序）排序的全部问题列表 |
+| `issues[*].file` | `string` | 问题归属的仓库相对路径（目录以 `/` 结尾，如 `"docs/delivery/"`、`"docs/"`、`"server/src/test/resources/lang/"`；文件不带尾斜杠，如 `"docs/delivery/3.2.json"`） |
+| `issues[*].rule` | `string` | 违反的核对规则编号（`"R1"`–`"R8"`） |
+| `issues[*].message` | `string` | 具体中文问题说明 |
+
+#### 2. 步骤不存在（`HTTP 404`，错误码 `STEP_NOT_FOUND`）
+
+当且仅当 R1–R8 全量核对通过，且 `GET /api/progress/steps/{stepId}` 请求的 `stepId` 不在当前计划第四节步骤表中时，返回 `HTTP 404`，响应 JSON 对象固定仅含 `error`、`message` 两键，不含任何部分业务字段：
+
+```json
+{
+  "error": "STEP_NOT_FOUND",
+  "message": "计划步骤不存在：99.9"
+}
+```
+
+### 7. 验证台 `POST /api/workbench/run` 按用例组运行扩展定义
+
+- 请求体：`{"nodeId": "group:<用例组>"}`（`WorkbenchService.runNode` 对 `nodeId` 先执行 `trim()`；缺失或空白 `nodeId` 仍返回 `HTTP 400`）。
+- 节点解析规则：
+  - 当 `trimmedNodeId` 以 `"group:"` 开头时，截取其后组名 `<用例组>`，仅在 `CapabilityRegistry.registeredCaseGroups()` 已注册的用例组快照中精确查找（遵循 `DEC-20261217-01`，不在注册表中的未实现 `x.0` 用例组文件不作为可运行节点暴露）；
+  - 若 `<用例组>` 为空（`"group:"`）、文件不存在或未在 `CapabilityRegistry.registeredCaseGroups()` 中注册，与不存在的能力树节点（`cap:not.exist`、`layer:not-exist`）采用完全一致的 `NoSuchElementException` → `GlobalApiExceptionHandler.handleNotFound` → `HTTP 404` 报错处理。
+- 成功响应（`HTTP 200`）：运行该已注册用例组文件内的全部用例，将每条用例的最新 `CaseRunResult` 写入验证台内存 `latestResults`，并返回既有的 `WorkbenchDtos.RunNodeResponse`（字段保持验证台既有 `camelCase` 不变：`nodeId` 为 `"group:<用例组>"`，`title` 在用例组 `title` 非空白时为 `"<用例组标题> (<用例组>)"`、否则为 `"<用例组>"`，以及 `totalCases`、`passedCases`、`failedCases`、`caseIds`、`failures`、更新后的能力树 `tree`）。
 
 ---
 
