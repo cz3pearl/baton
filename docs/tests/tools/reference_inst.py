@@ -318,17 +318,27 @@ class InstRuntime(SRC.SrcRuntime):
             return dt
         return None
 
-    def _chase_ref_to_ultimate_row(self, item_row, seen=None):
-        """沿链式引用追到最终非引用列表项的 (run_instance 行, 其在父字段 items 中的条目或 None)。"""
+    def _chase_ref_to_ultimate_row(self, item_row, seen=None, require_active=True):
+        """沿链式引用追到最终非引用列表项的 (run_instance 行, 其在父字段 items 中的条目或 None)。
+
+        当 require_active=True 时，引用链上的每一跳节点（含直接目标、中间 LIST_ITEM_LEAF 引用节点及最终目标）
+        及其宿主父实例均必须满足 not row["voided"]；任一跳已作废、引用链断裂、跨执行或成环均返回 (None, None)。
+        """
+        if item_row is None:
+            return None, None
         if seen is None:
             seen = set()
         if item_row["ident"] in seen:
             return None, None
         seen.add(item_row["ident"])
+        if require_active and item_row["voided"]:
+            return None, None
         if item_row["parent_instance_id"] is None or item_row["item_seq"] is None:
             return None, None
         parent = self._find_composite_instance(item_row["parent_instance_id"])
-        if parent is None:
+        if parent is None or parent["execution_id"] != item_row["execution_id"]:
+            return None, None
+        if require_active and parent["voided"]:
             return None, None
         p_field_rec = parent["fields"].get(item_row["parent_field"])
         if p_field_rec is None or "items" not in p_field_rec:
@@ -338,14 +348,14 @@ class InstRuntime(SRC.SrcRuntime):
             return None, None
         if landed["value_kind"] == "引用":
             nxt_row = self._find_any_instance(landed["ref_target_id"])
-            if nxt_row is None:
+            if nxt_row is None or nxt_row["execution_id"] != item_row["execution_id"]:
                 return None, None
-            return self._chase_ref_to_ultimate_row(nxt_row, seen)
+            return self._chase_ref_to_ultimate_row(nxt_row, seen=seen, require_active=require_active)
         return item_row, landed
 
     def _ultimate_list_item_element_type(self, target_row, require_active=True):
         """求已落地列表项节点（追到底层非引用项）的元素类型全名；不合法或未落地返回 None。"""
-        ult_row, landed = self._chase_ref_to_ultimate_row(target_row)
+        ult_row, landed = self._chase_ref_to_ultimate_row(target_row, require_active=require_active)
         if ult_row is None or landed is None:
             return None
         if ult_row["node_kind"] == "COMPOSITE":
@@ -389,7 +399,7 @@ class InstRuntime(SRC.SrcRuntime):
                 ref_row = self._find_any_instance(res["ref_target_id"])
                 if ref_row is None or (require_active and ref_row["voided"]):
                     return None
-                ult_row, _ = self._chase_ref_to_ultimate_row(ref_row)
+                ult_row, _ = self._chase_ref_to_ultimate_row(ref_row, require_active=require_active)
                 if ult_row is None or ult_row["node_kind"] != "COMPOSITE" or (require_active and ult_row["voided"]):
                     return None
                 cur_inst = ult_row
@@ -413,7 +423,7 @@ class InstRuntime(SRC.SrcRuntime):
         return base_val if base_val in RL.SIX_VALUE_BUILTINS else None
 
     def _validate_reference_target(self, host_inst, host_entry, field_def, ref_target_id, require_active=True):
-        """核对引用目标满足 R3 与 G2（同一执行、未作废、对应列表字段或列表参数元素类型已落地项）。"""
+        """核对引用目标满足 R3 与 G2（同一执行、引用链各跳及最终目标未作废、对应列表字段或列表参数元素类型已落地项）。"""
         target_row = self._find_any_instance(ref_target_id)
         if target_row is None:
             return False
@@ -426,7 +436,7 @@ class InstRuntime(SRC.SrcRuntime):
         if target_row["parent_instance_id"] is None or target_row["item_seq"] is None:
             return False
 
-        # 目标必须作为列表项已落地于其父实例的对应列表字段 items 中
+        # 目标必须作为列表项已落地于其父实例的对应列表字段 items 中，且沿引用链追到最终非引用项全程合法
         t_parent = self._find_composite_instance(target_row["parent_instance_id"])
         if t_parent is None:
             return False
@@ -434,6 +444,10 @@ class InstRuntime(SRC.SrcRuntime):
         if tp_field is None or "items" not in tp_field:
             return False
         if not any(it["item_id"] == target_row["ident"] for it in tp_field["items"]):
+            return False
+
+        ult_row, _ = self._chase_ref_to_ultimate_row(target_row, require_active=require_active)
+        if ult_row is None or (require_active and ult_row["voided"]):
             return False
 
         rt = field_def["ref_target"]
@@ -446,9 +460,6 @@ class InstRuntime(SRC.SrcRuntime):
         param_name = rt[1:]
         param_def = next((p for p in host_entry.get("params", []) if p["identifier"] == param_name), None)
         if param_def is None or param_def["quantity"] != "列表":
-            return False
-        ult_row, _ = self._chase_ref_to_ultimate_row(target_row)
-        if ult_row is None or (require_active and ult_row["voided"]):
             return False
         elem_type = self._ultimate_list_item_element_type(target_row, require_active=require_active)
         return elem_type == param_def["type"]

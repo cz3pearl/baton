@@ -112,8 +112,7 @@ def _load_ai_schema_metadata(v1_path, readme_path):
 
 
 AI_COLUMN_WIDTHS, V1_PROVIDER_TYPES = _load_ai_schema_metadata(V1_MIGRATION_PATH, README_PATH)
-# 同时兼容 V1__baseline_schema.sql 的 6 种协议类型与 README.md 表格列举的基线协议名
-ALLOWED_STATE_PROVIDER_TYPES = V1_PROVIDER_TYPES | {"openai-compatible", "ollama", "cli"}
+ALLOWED_STATE_PROVIDER_TYPES = V1_PROVIDER_TYPES
 
 
 # =====================================================================
