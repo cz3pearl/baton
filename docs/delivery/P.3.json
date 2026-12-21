@@ -1,0 +1,87 @@
+{
+  "format": "baton-delivery/1",
+  "step": "P.3",
+  "summary": "新增顶栏“构建进度”页签（B1–B5 总览、步骤详情、“去试”跳转与错误态）及验证台反向标注（B6），并在设计文档第五节补齐区块精确定义",
+  "case_groups": [],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "page",
+      "title": "构建进度总览、步骤详情与“去试”跳转页面",
+      "description": "在顶栏“构建进度”页签展示计划总览与下一步（B1）、9 层能力汇总（B2）、各阶段可展开步骤列表（B3）、三态步骤详情与按用例组批量运行（B4）及四类功能试验（B5）；支持 #progress 与 #progress/<步骤编号> 初次加载直达，能力类“去试”跨分页精准带入验证台且不自动运行，页面类“去试”切至目标页签；核对不通过时整页仅显示问题清单，零部分数据。",
+      "page": {
+        "tab": "progress",
+        "location": "“构建进度”页签总览（B1–B3）、步骤详情与功能试验（B4–B5）、未找到提示及核对错误态面板"
+      },
+      "tryouts": [
+        {
+          "steps": [
+            "点击顶栏“构建进度”页签查看计划总览、顶部“下一步”、9 层能力汇总与各阶段步骤列表（B1–B3）",
+            "依次打开已完成、已并入与未开始三类步骤详情，或以 #progress/<步骤编号> 初次加载直达（B4）",
+            "在含实现用例组的步骤详情点击“运行这一步的全部用例”，查看本步与返回总览后的通过数字变化"
+          ],
+          "look_for": "总览准确显示计划路径、完成步数、下一步、里程碑与 9 层统计（无能力层显示“尚无能力”）；详情完整展示一句话、计划行原文、四类功能、不做的事及用例组，批量运行后各处统计与试验状态实时同步",
+          "test": "me.mzj.baton.web.ConsoleSmokeTest#stepP3BuildProgressOverviewStepDetailAndBatchGroupRunCoverG1AndG2"
+        },
+        {
+          "steps": [
+            "在含多能力或后页用例的步骤详情点击能力类试验“去试”，核对验证台选中能力、分页、筛选与试验输入框",
+            "在含页面类功能的步骤详情点击“去试”（含切往其他页签、本页签回到总览，以及概念定义有未保存草稿时的离开保护）"
+          ],
+          "look_for": "能力类“去试”精确选中该试验所属能力、将状态筛选复位为全部状态、翻到目标用例所在页并高亮该行、带入格式化输入且清空旧试验结果，全程不自动运行；页面类“去试”准确切换视图并受未保存草稿离开确认保护",
+          "test": "me.mzj.baton.web.ConsoleSmokeTest#stepP3BuildProgressTryoutJumpsCoverMultiCapabilityCrossPageFilterResetAndLeaveGuardG3"
+        },
+        {
+          "steps": [
+            "当交付说明或计划触发 R1–R8 任一核对错误时打开或刷新“构建进度”总览与步骤详情，修复后点“重新核对”",
+            "以不存在的步骤编号 #progress/99.9 初次加载打开页面，查看未找到提示并点击“← 返回总览”",
+            "在受控快照下查看全部步骤已完成空态，以及用例运行失败时的失败计数和失败原因"
+          ],
+          "look_for": "核对不通过时整页仅显示排序后的问题清单（文件、规则编号、说明），B1–B5 全部隐藏清空；不存在步骤显示“计划步骤不存在：99.9”并可返回总览；全完成时显示“全部计划步骤均已完成”，失败用例显示失败原因",
+          "test": "me.mzj.baton.web.ConsoleSmokeTest#stepP3BuildProgressErrorStates404AllCompletedAndFailureSyncNegativeProofs"
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "kind": "page",
+      "title": "验证台能力来源反向标注与回跳步骤详情",
+      "description": "在顶栏“验证台”右栏节点概览面板新增构建进度归属区（B6）：根节点与层节点隐藏，选中具体能力节点时按计划步骤与功能顺序列出“来自 <步骤> · <功能编号> <功能名称>”（支持多来源能力），点击切到“构建进度”打开对应步骤详情；构建进度数据有误时验证台照常工作，仅在该处提示“构建进度数据有误”。",
+      "page": {
+        "tab": "workbench",
+        "location": "“验证台”页签右栏节点概览面板内的构建进度归属区（B6）"
+      },
+      "tryouts": [
+        {
+          "steps": [
+            "切换到顶栏“验证台”页签，依次选中根节点、层节点、单来源能力节点（如 link.check）与多来源能力节点（如 check.design）",
+            "点击节点概览中的“来自 <步骤> · <功能编号> <功能名称>”按钮"
+          ],
+          "look_for": "根节点与层节点不显示归属区；能力节点按计划顺序列出全部来源步骤与功能，点击后切换到“构建进度”页签并打开对应步骤的 B4 详情视图",
+          "test": "me.mzj.baton.web.ConsoleSmokeTest#stepP3WorkbenchReverseOriginsCoverSingleMultiOriginsAndJumpBackG4"
+        },
+        {
+          "steps": [
+            "在构建进度数据源核对不通过时打开“验证台”页签，依次查看各节点概览并执行能力手动试验"
+          ],
+          "look_for": "验证台顶部与全局提示条均不报错，能力树、用例列表与手动试验全部照常可用，仅在选中能力节点的 B6 归属区显示“构建进度数据有误”",
+          "test": "me.mzj.baton.web.ConsoleSmokeTest#stepP3BuildProgressErrorStates404AllCompletedAndFailureSyncNegativeProofs"
+        }
+      ]
+    },
+    {
+      "id": "F3",
+      "kind": "document",
+      "title": "构建进度页面区块精确定义设计文档",
+      "description": "在构建进度与交付说明设计文档第五节补齐顶栏入口、初次加载地址路由、用户目标 G1–G4 与区块 B1–B6 的 DOM 标识、接口字段映射、正常态/空态/三态步骤/运行态交互及步骤不存在与核对不通过错误态的精确定义。",
+      "files": [
+        "docs/design/build-progress.md"
+      ]
+    }
+  ],
+  "not_included": [
+    "不新建数据库表、不写数据库，也不新增后端业务接口",
+    "不读取构建流水线运行目录或推进队列文件，不展示流水线实时运行状态",
+    "不在“构建进度”页另做手动试验区或单条用例运行器（试验与运行统一在验证台）"
+  ]
+}
