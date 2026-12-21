@@ -19,6 +19,7 @@ SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[2]
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+from typing import Optional
 from unittest import mock
 
 from auto_pipeline.config import (
@@ -1674,6 +1675,122 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
 
     def test_plan_rounds_exceeded_resume_refused_when_last_review_missing(self):
         self._assert_plan_rounds_resume_refused("review-missing", 3, "RESUME_PLAN_FIX_ROUNDS_FILES_MISMATCH", drop_review_r3=True)
+
+    def _commit_decision_on_main(self, text: str) -> str:
+        (self.repo / "docs/process").mkdir(parents=True, exist_ok=True)
+        (self.repo / "docs/process/decisions.md").write_text(text, encoding="utf-8")
+        self._git(self.repo, ["add", "-A"])
+        self._git(self.repo, ["commit", "-m", "docs(process): grant decision"])
+        self._git(self.repo, ["push", "origin", "main"])
+        return self._git_out(self.repo, ["rev-parse", "HEAD"])
+
+    @staticmethod
+    def _grant_decision_text(dec_id: str, step_id: str, run_id: str) -> str:
+        return (
+            "# decisions\n\n"
+            f"## {dec_id}：批准多给一轮\n\n"
+            f"- **结论**：步骤 `{step_id}`，运行 `{run_id}`，多给一轮。\n\n"
+            "---\n\n## DEC-20261221-98：别的决定\n\n- 无关\n"
+        )
+
+    def test_grant_plan_round_resumes_by_recorded_decision_and_refuses_reuse(self):
+        """上限未提高时按决定记录批准多给一轮：在最新一版上写下一版；同一决定不能再用；不带批准则提示用法。"""
+        run_name = "20261221-140000-grant"
+        _, run_dir, step_dir = self._build_halted_plan_rounds_exceeded_run(run_name)
+        snapshots = {p.name: p.read_bytes() for p in step_dir.iterdir() if p.is_file()}
+        new_main = self._commit_decision_on_main(self._grant_decision_text("DEC-20261221-99", "3.1", run_name))
+        self._write_fake_calls([
+            {"mode": "ok", "envelope": {"conversation_id": "d4", "status": "SUCCESS",
+                                        "response": "# 3.1 方案 r4\n\n## 本版改动清单\n1. 去掉行号\n\n## 与提示不一致之处\n无\n"}},
+            {"mode": "ok", "envelope": {"conversation_id": "rv4", "status": "SUCCESS", "response": "revise",
+                                        "structured_output": {
+                                            "verdict": "REVISE", "needs_spec_change": False, "needs_product_decision": False,
+                                            "findings": [{"severity": "BLOCKING", "title": "LEFT", "location": "方案", "detail": "LEFT"}],
+                                            "review_markdown": "# 第 4 轮\n\n## 与提示不一致之处\n无\n"}}},
+        ])
+        engine = PipelineEngine(self.cfg, self._make_deps())
+        with mock.patch.object(auto_pipeline_cli, "MAX_PLAN_FIX_ROUNDS", 2):
+            rc = engine.resume("latest", grant_dec="DEC-20261221-99")
+        self.assertEqual(rc, EXIT_CODE_HALT)
+        st = load_validated_state(run_dir / "state.json")
+        self.assertEqual(st["halt_code"], "PLAN_FIX_ROUNDS_EXCEEDED")
+        self.assertEqual(st["plan_fix_round"], 3)
+        self.assertEqual(st["base_main_sha"], new_main)
+        self.assertIn("方案已修订 3 轮仍未通过审查（上限 2 轮）", st["halt_reason"])
+        grants = (step_dir / "plan-round-grants.jsonl").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(grants), 1)
+        g = json.loads(grants[0])
+        self.assertEqual(set(g), {"dec_id", "step_id", "plan_fix_round_before", "main_sha", "granted_at"})
+        self.assertEqual((g["dec_id"], g["step_id"], g["plan_fix_round_before"], g["main_sha"]), ("DEC-20261221-99", "3.1", 2, new_main))
+        log_text = (run_dir / "pipeline.log").read_text(encoding="utf-8")
+        self.assertIn("按决定 DEC-20261221-99 批准多给一轮：续跑进入第 3 轮修订（上限 2 轮）", log_text)
+        self.assertIn(f"## 上一版方案（第 3 版）：`{step_dir / '02-plan-r3.md'}`", (step_dir / "02-draft-plan-r4.in.md").read_text(encoding="utf-8"))
+        for name, orig in snapshots.items():
+            self.assertEqual((step_dir / name).read_bytes(), orig, f"已有文件不应被覆盖: {name}")
+
+        calls_before = len(json.loads(self.fake_state_path.read_text(encoding="utf-8")).get("recorded_invocations", []))
+        orig_state = (run_dir / "state.json").read_bytes()
+        for grant, code in (("DEC-20261221-99", "GRANT_PLAN_ROUND_DEC_ALREADY_USED"), (None, "--grant-plan-round <决定编号>")):
+            err_buf = io.StringIO()
+            with mock.patch.object(auto_pipeline_cli, "MAX_PLAN_FIX_ROUNDS", 2), contextlib.redirect_stderr(err_buf):
+                rc2 = engine.resume("latest", grant_dec=grant)
+            self.assertEqual(rc2, EXIT_CODE_HALT)
+            self.assertIn(code, err_buf.getvalue())
+            self.assertEqual((run_dir / "state.json").read_bytes(), orig_state)
+            self.assertEqual(len((step_dir / "plan-round-grants.jsonl").read_text(encoding="utf-8").splitlines()), 1)
+        calls_after = len(json.loads(self.fake_state_path.read_text(encoding="utf-8")).get("recorded_invocations", []))
+        self.assertEqual(calls_after, calls_before)
+
+    def _assert_grant_refused(self, label: str, cap: int, code: str, *, decision: Optional[str], halt_override: Optional[dict] = None) -> None:
+        run_name = f"20261221-141000-{label}"
+        _, run_dir, step_dir = self._build_halted_plan_rounds_exceeded_run(run_name)
+        if halt_override:
+            st = load_validated_state(run_dir / "state.json")
+            st.update(halt_override)
+            save_validated_state(run_dir / "state.json", st)
+        if decision is not None:
+            self._commit_decision_on_main(decision.replace("<RUN>", run_name))
+        else:
+            self._advance_main_with_framework_commit(f"advance {label}")
+        orig_state = (run_dir / "state.json").read_bytes()
+        self._write_fake_calls([])
+        engine = PipelineEngine(self.cfg, self._make_deps())
+        err_buf = io.StringIO()
+        with mock.patch.object(auto_pipeline_cli, "MAX_PLAN_FIX_ROUNDS", cap), contextlib.redirect_stderr(err_buf):
+            rc = engine.resume("latest", grant_dec="DEC-20261221-99")
+        self.assertEqual(rc, EXIT_CODE_HALT)
+        self.assertIn(code, err_buf.getvalue())
+        self.assertEqual((run_dir / "state.json").read_bytes(), orig_state)
+        self.assertFalse((step_dir / "plan-round-grants.jsonl").exists())
+        self.assertTrue((self.cfg.worktrees_dir / "step-3.1").exists())
+        self.assertEqual(json.loads(self.fake_state_path.read_text(encoding="utf-8")).get("recorded_invocations", []), [])
+
+    def test_grant_plan_round_refused_when_decision_misses_run_id(self):
+        self._assert_grant_refused("no-run", 2, "GRANT_PLAN_ROUND_DECISION_MISMATCH",
+                                   decision=self._grant_decision_text("DEC-20261221-99", "3.1", "20261221-000000-other"))
+
+    def test_grant_plan_round_refused_when_decision_not_on_main(self):
+        self._assert_grant_refused("no-dec", 2, "GRANT_PLAN_ROUND_DECISION_NOT_FOUND", decision=None)
+
+    def test_grant_plan_round_refused_when_cap_already_raised(self):
+        self._assert_grant_refused("unneeded", 3, "GRANT_PLAN_ROUND_UNNEEDED",
+                                   decision=self._grant_decision_text("DEC-20261221-99", "3.1", "<RUN>"))
+
+    def test_grant_plan_round_refused_for_other_halts(self):
+        self._assert_grant_refused("other-halt", 2, "GRANT_PLAN_ROUND_NOT_APPLICABLE",
+                                   decision=self._grant_decision_text("DEC-20261221-99", "3.1", "<RUN>"),
+                                   halt_override={"halt_category": 5, "halt_code": "AGY_CALL_FAILED_AFTER_RETRY"})
+
+    def test_grant_plan_round_cli_requires_resume_and_well_formed_id(self):
+        for argv, code in (
+            (["--run", "--grant-plan-round", "DEC-20261221-99"], "GRANT_WITHOUT_RESUME"),
+            (["--resume", "latest", "--grant-plan-round", "DEC-2026122-1"], "GRANT_PLAN_ROUND_BAD_ID"),
+        ):
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                rc = auto_pipeline_cli.main(argv + ["--repo-root", str(self.repo), "--runs-root", str(self.runs_root)])
+            self.assertEqual(rc, EXIT_CODE_HALT)
+            self.assertIn(code, err_buf.getvalue())
 
     def test_abandon_halted_run_records_residuals_preserves_artifacts_and_allows_new_run(self):
         base_sha = self._prepare_resolved_gate_for_3_1()

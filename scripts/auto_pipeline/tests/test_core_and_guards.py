@@ -1039,6 +1039,42 @@ class TestAgyRunnerAndSchemaValidation(unittest.TestCase):
         # 复审一节排在通用审查要求之前
         self.assertLess(p_rev.index("上轮阻塞项落实情况"), p_rev.index("## 审查与结构化输出要求"))
 
+    def test_plan_prompts_forbid_line_number_references(self):
+        """DEC-20261221-03：方案不写行号；生成方案提示词不要求行号；审查对行号判阻塞，改动清单引述旧写法除外。"""
+        step_info = PlanStepInfo(
+            step_id="P.1a",
+            raw_row="| P.1a | 交付说明核对程序 | mvn test 通过 | — |",
+            what_to_do="交付说明核对程序",
+            acceptance="mvn test 通过",
+            spec_section="—",
+            case_groups=(),
+        )
+        p_gen = build_gen_plan_prompt(
+            repo_root=self.repo_root, run_id="r1", step_slug_val="P.1a", spec_rel="docs/spec.md",
+            plan_rel="docs/plan.md", step_info=step_info, allow_paths=(), dry_run=False,
+        )
+        self.assertIn("不要求实施者在方案中写行号或带行号的链接", p_gen)
+        for rnd, prev in ((1, None), (2, self.tmp_root / "02-plan-r1.md")):
+            p_draft = build_draft_plan_prompt(
+                repo_root=self.repo_root, worktree_dir=self.tmp_root, spec_rel="docs/spec.md", plan_rel="docs/plan.md",
+                step_info=step_info, plan_prompt_md="请在第一章写明路径与行号。", plan_round=rnd,
+                prev_review_md="REV" if prev else None, prev_review_round=1 if prev else None,
+                prev_plan_path=prev, prev_plan_round=1 if prev else None, allow_paths=(), dry_run=False,
+            )
+            self.assertIn("**不写行号，也不写带行号的链接**", p_draft)
+            self.assertIn("方案提示词若要求写行号，以本条为准", p_draft)
+            self.assertIn("只有“本版改动清单”引述被删去的旧写法时例外", p_draft)
+            # 规则在硬性红线里，排在方案提示词正文之前
+            self.assertLess(p_draft.index("不写行号"), p_draft.index("请在第一章写明路径与行号。"))
+        p_rev = build_review_plan_prompt(
+            repo_root=self.repo_root, run_id="r1", step_slug_val="P.1a", spec_rel="docs/spec.md", plan_rel="docs/plan.md",
+            step_info=step_info, plan_prompt_path=self.tmp_root / "01-plan-prompt.md",
+            draft_plan_path=self.tmp_root / "02-plan-r1.md", plan_round=1, allow_paths=(), base_main_sha="f" * 64,
+        )
+        self.assertIn("出现行号或带行号的链接（如 `#L12-L30`）的，判为阻塞", p_rev)
+        self.assertIn("“本版改动清单”引述被删去的旧写法时除外", p_rev)
+        self.assertIn("只核对所引文件、符号或章节确实存在", p_rev)
+
     def test_draft_round2_prompt_revises_previous_plan_with_change_list(self):
         step_info = PlanStepInfo(
             step_id="P.1a",
@@ -1060,7 +1096,7 @@ class TestAgyRunnerAndSchemaValidation(unittest.TestCase):
         )
         p1 = build_draft_plan_prompt(plan_round=1, prev_review_md=None, **common)
         self.assertNotIn("上一版方案", p1)
-        self.assertNotIn("本版改动清单", p1)
+        self.assertNotIn("## 本版改动清单", p1)
         prev_plan = self.tmp_root / "02-plan-r1.md"
         p2 = build_draft_plan_prompt(
             plan_round=2,

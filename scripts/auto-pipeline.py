@@ -119,6 +119,27 @@ from auto_pipeline.worktrees import (
 )
 
 
+PLAN_ROUND_GRANTS_FILE = "plan-round-grants.jsonl"
+_PLAN_ROUND_GRANT_KEYS = {"dec_id", "step_id", "plan_fix_round_before", "main_sha", "granted_at"}
+
+
+def _read_plan_round_grants(step_dir: pathlib.Path) -> List[Dict[str, Any]]:
+    """读步骤目录的“批准多给一轮”台账；每行必须是恰好含白名单键的 JSON 对象，否则按第 7 类停下。"""
+    path = step_dir / PLAN_ROUND_GRANTS_FILE
+    if not path.exists():
+        return []
+    out: List[Dict[str, Any]] = []
+    for no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        try:
+            rec = json.loads(line)
+        except ValueError as exc:
+            raise PipelineHaltError(7, "GRANT_LEDGER_BAD_LINE", f"{path} 第 {no} 行不是合法 JSON: {exc}") from exc
+        if not isinstance(rec, dict) or set(rec) != _PLAN_ROUND_GRANT_KEYS or not isinstance(rec.get("plan_fix_round_before"), int):
+            raise PipelineHaltError(7, "GRANT_LEDGER_BAD_LINE", f"{path} 第 {no} 行字段不符: {line!r}")
+        out.append(rec)
+    return out
+
+
 def _max_numbered_step_file(
     step_dir: pathlib.Path,
     prefix: str,
@@ -428,7 +449,7 @@ class PipelineEngine:
                 self._log(run_dir, f"检测到已退出的残留锁进程 PID={lock.taken_over_stale_pid}，已按 R11 记录并接管")
             return self._drive(run_dir, state, queue, target_step_id=target_step_id)
 
-    def resume(self, run_target: str) -> int:
+    def resume(self, run_target: str, grant_dec: Optional[str] = None) -> int:
         if run_target == "latest":
             latest = self.cfg.runs_root / "latest"
             if not latest.exists():
@@ -454,7 +475,7 @@ class PipelineEngine:
 
             queue = load_pipeline_queue(self.cfg.queue_path)
             try:
-                self._verify_and_prepare_resume_anchors(run_dir, state, queue)
+                self._verify_and_prepare_resume_anchors(run_dir, state, queue, grant_dec=grant_dec)
             except PipelineHaltError as err:
                 return self._reject_resume(run_dir, state, err)
 
@@ -644,6 +665,7 @@ class PipelineEngine:
         run_dir: pathlib.Path,
         state: Dict[str, Any],
         queue: List[QueueItem],
+        grant_dec: Optional[str] = None,
     ) -> None:
         """R11、R14、R17：断点续跑前的白名单现场核对；现场与锚点不一致一律拒绝续跑。"""
         phase = state["phase"]
@@ -672,7 +694,13 @@ class PipelineEngine:
         # 方案修订轮数用完（类别 3）：只有上限已经提高时才能续跑，续跑后在最新一版上接着修订（DEC-20261221-02）
         rounds_exceeded_resume = False
         if state.get("halt_code") == "PLAN_FIX_ROUNDS_EXCEEDED":
-            rounds_exceeded_resume = self._check_plan_rounds_exceeded_resumable(run_dir, state)
+            rounds_exceeded_resume = self._check_plan_rounds_exceeded_resumable(run_dir, state, grant_dec)
+        elif grant_dec is not None:
+            raise PipelineHaltError(
+                7,
+                "GRANT_PLAN_ROUND_NOT_APPLICABLE",
+                f"--grant-plan-round 只用于停在 PLAN_FIX_ROUNDS_EXCEEDED 的运行，当前停下代码为 {state.get('halt_code')!r}",
+            )
 
         self._verify_no_temp_dbs(label="续跑前检查")
         git_fetch_origin(self.cfg.repo_root, retry_delay_sec=self.cfg.retry_git_delay_sec)
@@ -694,6 +722,8 @@ class PipelineEngine:
         rem_main = subprocess.check_output(["git", "-C", str(self.cfg.repo_root), "rev-parse", "origin/main"], text=True).strip()
         if loc_main != rem_main:
             raise PipelineHaltError(7, "RESUME_MAIN_NOT_SYNCED", f"本地 main ({loc_main}) != origin/main ({rem_main})，拒绝续跑")
+        if rounds_exceeded_resume and grant_dec is not None:
+            self._verify_plan_round_grant_decision(rem_main, grant_dec, state["step_id"], run_dir.name)
 
         q_map = {it.item_id: it for it in queue}
         cur_id = state["step_id"]
@@ -898,8 +928,7 @@ class PipelineEngine:
                 state["prev_branch_anchor_sha"] = rem_main
                 state["phase"] = next_phase
                 if rounds_exceeded_resume:
-                    state["plan_fix_round"] += 1
-                    self._log(run_dir, f"方案修订上限已提高到 {MAX_PLAN_FIX_ROUNDS} 轮：续跑进入第 {state['plan_fix_round']} 轮修订")
+                    self._apply_plan_rounds_resume(run_dir, state, grant_dec, rem_main)
                 return
 
             if step_wt.exists():
@@ -948,8 +977,7 @@ class PipelineEngine:
                     )
             if rounds_exceeded_resume:
                 state["phase"] = "DRAFT_PLAN"
-                state["plan_fix_round"] += 1
-                self._log(run_dir, f"方案修订上限已提高到 {MAX_PLAN_FIX_ROUNDS} 轮：续跑进入第 {state['plan_fix_round']} 轮修订")
+                self._apply_plan_rounds_resume(run_dir, state, grant_dec, rem_main)
             return
 
         # 实施及合入阶段：严格核对现场锚点
@@ -1000,8 +1028,13 @@ class PipelineEngine:
 
         raise PipelineHaltError(7, "RESUME_PHASE_UNHANDLED", f"白名单拒绝在此状态续跑: {phase!r}")
 
-    def _check_plan_rounds_exceeded_resumable(self, run_dir: pathlib.Path, state: Dict[str, Any]) -> bool:
-        """只读核对“方案修订轮数用完”能否续跑；不改 state，不动任何文件。认不出的一律拒绝。"""
+    def _check_plan_rounds_exceeded_resumable(
+        self, run_dir: pathlib.Path, state: Dict[str, Any], grant_dec: Optional[str] = None
+    ) -> bool:
+        """只读核对“方案修订轮数用完”能否续跑；不改 state，不动任何文件。认不出的一律拒绝。
+
+        两条路：上限已经提高（不带 grant_dec）；或上限未提高、由用户按次批准多给一轮（带 grant_dec，DEC-20261221-03）。
+        """
         if state.get("halt_category") != 3 or state.get("phase") != "REVIEW_PLAN":
             raise PipelineHaltError(
                 7,
@@ -1009,13 +1042,29 @@ class PipelineEngine:
                 f"PLAN_FIX_ROUNDS_EXCEEDED 只应出现在类别 3、REVIEW_PLAN 阶段，当前为类别 {state.get('halt_category')!r}、阶段 {state.get('phase')!r}",
             )
         done = state["plan_fix_round"]
-        if done >= MAX_PLAN_FIX_ROUNDS:
-            raise PipelineHaltError(
-                3,
-                "RESUME_PLAN_FIX_ROUNDS_STILL_EXCEEDED",
-                f"方案修订上限为 {MAX_PLAN_FIX_ROUNDS} 轮，本步已修订 {done} 轮：提高上限并合入 main 后再续跑，或用 --abandon 放弃",
-            )
         step_dir = run_dir / "steps" / step_slug(state["step_id"])
+        if grant_dec is None:
+            if done >= MAX_PLAN_FIX_ROUNDS:
+                raise PipelineHaltError(
+                    3,
+                    "RESUME_PLAN_FIX_ROUNDS_STILL_EXCEEDED",
+                    f"方案修订上限为 {MAX_PLAN_FIX_ROUNDS} 轮，本步已修订 {done} 轮：把批准多给一轮的决定合入 main 后用 "
+                    "`--resume latest --grant-plan-round <决定编号>` 续跑，或提高上限，或用 --abandon 放弃",
+                )
+        else:
+            if done < MAX_PLAN_FIX_ROUNDS:
+                raise PipelineHaltError(
+                    7,
+                    "GRANT_PLAN_ROUND_UNNEEDED",
+                    f"上限 {MAX_PLAN_FIX_ROUNDS} 轮已高于已修订的 {done} 轮，直接续跑即可，不要带 --grant-plan-round",
+                )
+            for rec in _read_plan_round_grants(step_dir):
+                if rec["dec_id"] == grant_dec:
+                    raise PipelineHaltError(
+                        7,
+                        "GRANT_PLAN_ROUND_DEC_ALREADY_USED",
+                        f"决定 {grant_dec} 已在本步批准过一轮（修订第 {rec['plan_fix_round_before'] + 1} 轮），每次多给一轮都要一条新的决定",
+                    )
         k = done + 1
         plan_num, _ = _max_numbered_step_file(step_dir, "02-plan-r", ".md")
         rev_num, _ = _max_numbered_step_file(step_dir, "03-review-plan-r", ".md")
@@ -1041,6 +1090,64 @@ class PipelineEngine:
                 f"第 {k} 轮审查结论应为 REVISE，实际为 {verdict!r}: {out_path}",
             )
         return True
+
+    def _verify_plan_round_grant_decision(self, main_sha: str, dec_id: str, step_id: str, run_id: str) -> None:
+        """只读核对 main 上的决定记录：恰有一个 `## <dec_id>：` 标题，且该条写明本步编号与本次运行号（均带反引号）。"""
+        res = subprocess.run(
+            ["git", "-C", str(self.cfg.repo_root), "show", f"{main_sha}:docs/process/decisions.md"],
+            env=build_subprocess_env(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        if res.returncode != 0:
+            raise PipelineHaltError(
+                7,
+                "GRANT_PLAN_ROUND_DECISIONS_UNREADABLE",
+                f"读不出 main 上的 docs/process/decisions.md (rc={res.returncode}): {res.stderr.strip()}",
+            )
+        lines = res.stdout.splitlines()
+        heads = [i for i, ln in enumerate(lines) if ln.startswith(f"## {dec_id}：")]
+        if len(heads) != 1:
+            raise PipelineHaltError(
+                7,
+                "GRANT_PLAN_ROUND_DECISION_NOT_FOUND",
+                f"main 上的决定记录中以 `## {dec_id}：` 开头的标题应恰有 1 个，实际 {len(heads)} 个",
+            )
+        start = heads[0]
+        end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## DEC-")), len(lines))
+        body = "\n".join(lines[start:end])
+        missing = [tok for tok in (f"`{step_id}`", f"`{run_id}`") if tok not in body]
+        if missing:
+            raise PipelineHaltError(
+                7,
+                "GRANT_PLAN_ROUND_DECISION_MISMATCH",
+                f"决定 {dec_id} 没有写明 {'、'.join(missing)}：批准多给一轮的决定必须写明步骤编号与运行号",
+            )
+
+    def _apply_plan_rounds_resume(
+        self, run_dir: pathlib.Path, state: Dict[str, Any], grant_dec: Optional[str], main_sha: str
+    ) -> None:
+        """核对全部通过后才调用：计入这次返工，按批准方式记日志；批准多给一轮的另记入步骤目录的批准台账。"""
+        before = state["plan_fix_round"]
+        state["plan_fix_round"] = before + 1
+        if grant_dec is None:
+            self._log(run_dir, f"方案修订上限已提高到 {MAX_PLAN_FIX_ROUNDS} 轮：续跑进入第 {state['plan_fix_round']} 轮修订")
+            return
+        step_dir = run_dir / "steps" / step_slug(state["step_id"])
+        rec = {
+            "dec_id": grant_dec,
+            "step_id": state["step_id"],
+            "plan_fix_round_before": before,
+            "main_sha": main_sha,
+            "granted_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        }
+        with open(step_dir / PLAN_ROUND_GRANTS_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        self._log(
+            run_dir,
+            f"按决定 {grant_dec} 批准多给一轮：续跑进入第 {state['plan_fix_round']} 轮修订（上限 {MAX_PLAN_FIX_ROUNDS} 轮）",
+        )
 
     def _reject_resume(self, run_dir: pathlib.Path, state: Dict[str, Any], err: PipelineHaltError) -> int:
         """拒绝续跑时绝不修改 state.json 与 HALTED.md，只写 pipeline.log、打印 stderr、发 osascript 通知并返回退出码 20。"""
@@ -1604,7 +1711,7 @@ class PipelineEngine:
                         raise PipelineHaltError(
                             3,
                             "PLAN_FIX_ROUNDS_EXCEEDED",
-                            f"步骤 {item.item_id} 方案已修订 {MAX_PLAN_FIX_ROUNDS} 轮仍未通过审查",
+                            f"步骤 {item.item_id} 方案已修订 {state['plan_fix_round']} 轮仍未通过审查（上限 {MAX_PLAN_FIX_ROUNDS} 轮）",
                         )
                     state["plan_fix_round"] += 1
                     state["phase"] = "DRAFT_PLAN"
@@ -2356,6 +2463,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     group.add_argument("--status", action="store_true", help="查看当前运行锁与最近一次运行状态")
     group.add_argument("--selftest", action="store_true", help="执行只读自检（至多调用一次模型）")
     parser.add_argument("--reason", help="放弃运行的原因说明（仅与 --abandon 配合使用）")
+    parser.add_argument(
+        "--grant-plan-round",
+        metavar="DEC_ID",
+        help="仅与 --resume 配合：方案修订轮数用完时，按 main 上写明本步与本次运行的决定记录多给一轮",
+    )
     parser.add_argument("--repo-root", help="可选覆盖主工作区根目录路径")
     parser.add_argument("--runs-root", help="可选覆盖运行记录根目录（默认 ~/baton-runs）")
 
@@ -2367,6 +2479,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         if args.reason is not None and not args.abandon:
             raise PipelineHaltError(7, "REASON_WITHOUT_ABANDON", "--reason 只能与 --abandon 配合使用")
+        grant_dec = None
+        if args.grant_plan_round is not None:
+            if not args.resume:
+                raise PipelineHaltError(7, "GRANT_WITHOUT_RESUME", "--grant-plan-round 只能与 --resume 配合使用")
+            grant_dec = args.grant_plan_round.strip()
+            if not re.fullmatch(r"DEC-[0-9]{8}-[0-9]{2}", grant_dec):
+                raise PipelineHaltError(7, "GRANT_PLAN_ROUND_BAD_ID", f"--grant-plan-round 的决定编号格式应为 DEC-YYYYMMDD-NN，实际 {grant_dec!r}")
         if args.status:
             return run_status(cfg)
         if args.selftest:
@@ -2384,7 +2503,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.run:
             return engine.start_new(mode="run")
         if args.resume:
-            return engine.resume(args.resume.strip())
+            return engine.resume(args.resume.strip(), grant_dec=grant_dec)
         return EXIT_CODE_OK
     except PipelineHaltError as err:
         print(str(err), file=sys.stderr)
