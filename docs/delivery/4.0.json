@@ -1,0 +1,34 @@
+{
+  "format": "baton-delivery/1",
+  "step": "4.0",
+  "summary": "完成阶段 4（运行底座 4.1–4.6）六组测试用例设计、运行表 DDL 与原子能力契约、baton-fake-ai/1 脚本格式、五份参考实现及核对工具扩展",
+  "case_groups": [],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "document",
+      "title": "阶段 4 运行底座用例、假 AI 格式与参考实现",
+      "description": "在测试说明第三节第 8 小节定义阶段 4 运行表 DDL、23 个第 6 层运行原子能力契约与 baton-fake-ai/1 假 AI 脚本格式，交付 TC-SRC、TC-INST、TC-EVAL、TC-PROB、TC-AI、TC-SRC-LOC 六组用例，编写五份 Python 参考实现并扩展 casecheck.py 与覆盖矩阵。",
+      "files": [
+        "docs/tests/README.md",
+        "docs/tests/coverage.md",
+        "docs/tests/tools/casecheck.py",
+        "docs/tests/tools/reference_src.py",
+        "docs/tests/tools/reference_inst.py",
+        "docs/tests/tools/reference_eval.py",
+        "docs/tests/tools/reference_prob.py",
+        "docs/tests/tools/reference_ai.py",
+        "server/src/test/resources/lang/TC-SRC.json",
+        "server/src/test/resources/lang/TC-INST.json",
+        "server/src/test/resources/lang/TC-EVAL.json",
+        "server/src/test/resources/lang/TC-PROB.json",
+        "server/src/test/resources/lang/TC-AI.json",
+        "server/src/test/resources/lang/TC-SRC-LOC.json"
+      ]
+    }
+  ],
+  "not_included": [
+    "不在 Java 服务端实现运行表 Flyway 迁移与第 6 层运行原子能力代码（4.1–4.6）",
+    "不在本步设计阶段 5–8 的执行器运行场景用例与其余 16 种具体 AI 调用契约"
+  ]
+}

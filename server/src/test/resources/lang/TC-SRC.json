@@ -1,0 +1,4215 @@
+{
+  "format": "baton-cases/1",
+  "group": "TC-SRC",
+  "title": "素材文档登记与字符位置读取",
+  "spec_version": "9.18",
+  "matrix": [
+    {
+      "row": "SRC_REGISTER",
+      "title": "素材文档按序登记、来源分类与 R4 替换链",
+      "spec": "一、3“素材位置”；五、3“初始化”；五、13；五、15；R4、R7；计划 4.1",
+      "cells": [
+        "正例.首次登记原始数据文档分配src/d1",
+        "正例.同一执行连续登记原始数据与用户补充按进入顺序递增编号",
+        "正例.跨不同执行各自独立从src/d1编号互不干扰",
+        "正例.含换行符、制表符与英文双引号的多行原文原样保存",
+        "正例.原始数据变更登记新文档replaces_doc替换旧文档并支持连续替换链（R4）",
+        "边界.单字符文档（char_count=1）正常登记",
+        "边界.含四字节增补平面Unicode字符（表情符号与扩展汉字）按码点精确计char_count",
+        "错误.register_doc外层结构非法、未知键或缺必填键",
+        "错误.register_doc执行标识词法非法（EXECUTION_ID_INVALID）",
+        "错误.register_doc来源枚举非法（FORMAT_VALUE_INVALID）",
+        "错误.register_doc的replaces_doc词法非法或带起止片段（MATERIAL_POSITION_INVALID）",
+        "错误.register_doc正文非字符串、空串、纯空白或含NUL字符（MATERIAL_CONTENT_EMPTY）",
+        "错误.register_doc执行不存在（EXECUTION_NOT_FOUND）",
+        "错误.register_doc的replaces_doc在本执行不存在或仅在另一执行存在（MATERIAL_DOC_NOT_FOUND）",
+        "错误.register_doc用户补充带replaces_doc、替换目标非原始数据或已被替换过（MATERIAL_REPLACE_INVALID）",
+        "顺序.register_doc外层格式错误先于词法，词法先于执行与替换规则检查"
+      ]
+    },
+    {
+      "row": "SRC_READ_SLICE",
+      "title": "整份文档读取与 1-based Unicode 码点闭区间切片",
+      "spec": "一、1；一、3“素材位置”；R4；计划 4.1",
+      "cells": [
+        "正例.读取整份文档src/dN返回全文与元数据",
+        "正例.读取头部、中部、尾部1-based闭区间切片src/dN/起~止",
+        "正例.读取已被替换的旧文档仍返回原内容并附replaced_by，新文档附replaces_doc（R4）",
+        "边界.首码点单字符切片（1~1）、末码点单字符切片（N~N）与全长切片（1~N）",
+        "边界.跨四字节增补平面Unicode字符前中后的精确码点切片（非UTF-16代码单元偏移）",
+        "错误.read_doc外层结构非法、未知键或缺必填键",
+        "错误.read_doc执行标识词法非法（EXECUTION_ID_INVALID）",
+        "错误.read_doc素材位置词法非法如d0、0~1、起大于止、前导零、超2147483647（MATERIAL_POSITION_INVALID）",
+        "错误.read_doc执行不存在（EXECUTION_NOT_FOUND）",
+        "错误.read_doc文档号未登记（MATERIAL_DOC_NOT_FOUND）",
+        "错误.read_doc切片终点超过文档char_count（MATERIAL_RANGE_OUT_OF_BOUNDS）",
+        "顺序.read_doc词法错误先于文档存在性，文档不存在先于越界检查"
+      ]
+    },
+    {
+      "row": "SRC_LIST",
+      "title": "执行素材文档有序清单查询",
+      "spec": "一、3“素材位置”；R4；计划 4.1",
+      "cells": [
+        "正例.尚无素材文档的执行返回空数组docs:[]",
+        "正例.含原始数据、用户补充与替换链的执行按doc_no升序返回完整摘要列表",
+        "错误.list_docs外层结构非法、未知键或缺必填键",
+        "错误.list_docs执行标识词法非法（EXECUTION_ID_INVALID）",
+        "错误.list_docs执行不存在（EXECUTION_NOT_FOUND）",
+        "顺序.list_docs外层格式错误先于执行标识词法与存在性检查"
+      ]
+    },
+    {
+      "row": "SRC_IMMUTABLE",
+      "title": "已登记素材文档不可修改、不可删除机制保证",
+      "spec": "一、3“素材位置”；R4、R7；计划 4.1",
+      "cells": [
+        "保证.对已登记原始数据、已被替换旧文档与用户补充文档调用update_doc恒报MATERIAL_DOC_IMMUTABLE且状态不变",
+        "保证.对已登记原始数据、已被替换旧文档与用户补充文档调用delete_doc恒报MATERIAL_DOC_IMMUTABLE且状态不变",
+        "错误.update_doc外层结构非法、未知键或缺必填键",
+        "错误.update_doc执行标识词法非法、doc位置非法（含带片段）或正文为空白/NUL",
+        "错误.update_doc执行不存在或文档未登记（先于MATERIAL_DOC_IMMUTABLE）",
+        "错误.delete_doc外层结构非法、未知键或缺必填键",
+        "错误.delete_doc执行标识词法非法或doc位置非法（含带片段）",
+        "错误.delete_doc执行不存在或文档未登记（先于MATERIAL_DOC_IMMUTABLE）",
+        "顺序.update_doc与delete_doc跨层检查优先级（格式->词法->存在性->不可变）"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "TC-SRC-001",
+      "capability": "src.register_doc",
+      "covers": [
+        "SRC_REGISTER/正例.首次登记原始数据文档分配src/d1"
+      ],
+      "title": "空文档执行首次登记原始数据分配 src/d1 并准确计算码点长度",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "source": "原始数据",
+        "content": "月底对账耗时不超过0.5小时。"
+      },
+      "expect": {
+        "ok": {
+          "doc": {
+            "doc": "src/d1",
+            "doc_no": 1,
+            "execution_id": "r01",
+            "source": "原始数据",
+            "char_count": 15,
+            "content": "月底对账耗时不超过0.5小时。"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-SRC-002",
+      "capability": "src.register_doc",
+      "covers": [
+        "SRC_REGISTER/正例.同一执行连续登记原始数据与用户补充按进入顺序递增编号"
+      ],
+      "title": "已有 src/d1 原始数据与 src/d2 用户补充时，继续登记用户补充递增为 src/d3",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "第一份原始材料"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d2",
+              "source": "用户补充",
+              "content": "用户第一次补充说明"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "source": "用户补充",
+        "content": "补充确认：统计口径按自然月。"
+      },
+      "expect": {
+        "ok": {
+          "doc": {
+            "doc": "src/d3",
+            "doc_no": 3,
+            "execution_id": "r01",
+            "source": "用户补充",
+            "char_count": 14,
+            "content": "补充确认：统计口径按自然月。"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-SRC-003",
+      "capability": "src.register_doc",
+      "covers": [
+        "SRC_REGISTER/正例.跨不同执行各自独立从src/d1编号互不干扰"
+      ],
+      "title": "r01 已登记两份文档时，r02 首次登记文档独立从 src/d1 开始编号",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01",
+            "r02"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            },
+            {
+              "execution_id": "r02",
+              "stage": "s2",
+              "entry_type": "def/demo/item@1",
+              "status": "执行中"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "执行一文档一"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d2",
+              "source": "原始数据",
+              "content": "执行一文档二"
+            }
+          ]
+        },
+        "execution_id": "r02",
+        "source": "原始数据",
+        "content": "执行二独立首份文档"
+      },
+      "expect": {
+        "ok": {
+          "doc": {
+            "doc": "src/d1",
+            "doc_no": 1,
+            "execution_id": "r02",
+            "source": "原始数据",
+            "char_count": 9,
+            "content": "执行二独立首份文档"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-SRC-004",
+      "capability": "src.register_doc",
+      "covers": [
+        "SRC_REGISTER/正例.含换行符、制表符与英文双引号的多行原文原样保存"
+      ],
+      "title": "包含首尾换行、CRLF、制表符与英文双引号的文档原样保存不裁剪",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "source": "原始数据",
+        "content": "\n第一行\t\"带引号\"\r\n第二行末尾留空格 \n"
+      },
+      "expect": {
+        "ok": {
+          "doc": {
+            "doc": "src/d1",
+            "doc_no": 1,
+            "execution_id": "r01",
+            "source": "原始数据",
+            "char_count": 22,
+            "content": "\n第一行\t\"带引号\"\r\n第二行末尾留空格 \n"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-SRC-005",
+      "capability": "src.register_doc",
+      "covers": [
+        "SRC_REGISTER/正例.原始数据变更登记新文档replaces_doc替换旧文档并支持连续替换链（R4）"
+      ],
+      "title": "原始数据连续变更支持 d1 <- d2 <- d3 替换链登记新文档 src/d3",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "初版需求：耗时1小时"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d2",
+              "source": "原始数据",
+              "content": "二版需求：耗时0.8小时",
+              "replaces_doc": "src/d1"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "source": "原始数据",
+        "content": "三版需求：耗时0.5小时",
+        "replaces_doc": "src/d2"
+      },
+      "expect": {
+        "ok": {
+          "doc": {
+            "doc": "src/d3",
+            "doc_no": 3,
+            "execution_id": "r01",
+            "source": "原始数据",
+            "char_count": 12,
+            "replaces_doc": "src/d2",
+            "content": "三版需求：耗时0.5小时"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-SRC-006",
+      "capability": "src.register_doc",
+      "covers": [
+        "SRC_REGISTER/边界.单字符文档（char_count=1）正常登记"
+      ],
+      "title": "单字符文档正常登记且 char_count 为 1",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "source": "用户补充",
+        "content": "是"
+      },
+      "expect": {
+        "ok": {
+          "doc": {
+            "doc": "src/d1",
+            "doc_no": 1,
+            "execution_id": "r01",
+            "source": "用户补充",
+            "char_count": 1,
+            "content": "是"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-SRC-007",
+      "capability": "src.register_doc",
+      "covers": [
+        "SRC_REGISTER/边界.含四字节增补平面Unicode字符（表情符号与扩展汉字）按码点精确计char_count"
+      ],
+      "title": "含四字节表情符号与中日韩扩展 B 汉字的原文按 Unicode 码点计数为 6（非 UTF-16 代码单元 9）",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "source": "原始数据",
+        "content": "A😀𠀀中🚀Z"
+      },
+      "expect": {
+        "ok": {
+          "doc": {
+            "doc": "src/d1",
+            "doc_no": 1,
+            "execution_id": "r01",
+            "source": "原始数据",
+            "char_count": 6,
+            "content": "A😀𠀀中🚀Z"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-SRC-008",
+      "capability": "src.register_doc",
+      "covers": [
+        "SRC_REGISTER/错误.register_doc外层结构非法、未知键或缺必填键"
+      ],
+      "title": "register_doc 顶层非对象（数组）返回 FORMAT_STRUCTURE_INVALID",
+      "input": [
+        "not-an-object"
+      ],
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-009",
+      "capability": "src.register_doc",
+      "covers": [
+        "SRC_REGISTER/错误.register_doc外层结构非法、未知键或缺必填键"
+      ],
+      "title": "register_doc 直接属性值为 null 返回 FORMAT_STRUCTURE_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "source": "原始数据",
+        "content": null
+      },
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-010",
+      "capability": "src.register_doc",
+      "covers": [
+        "SRC_REGISTER/错误.register_doc外层结构非法、未知键或缺必填键"
+      ],
+      "title": "register_doc 携带未知键返回 FORMAT_KEY_UNKNOWN",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "source": "原始数据",
+        "content": "正文",
+        "author": "张三"
+      },
+      "expect": {
+        "error": "FORMAT_KEY_UNKNOWN"
+      }
+    },
+    {
+      "id": "TC-SRC-011",
+      "capability": "src.register_doc",
+      "covers": [
+        "SRC_REGISTER/错误.register_doc外层结构非法、未知键或缺必填键"
+      ],
+      "title": "register_doc 缺少必填键 content 返回 FORMAT_KEY_MISSING",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "source": "原始数据"
+      },
+      "expect": {
+        "error": "FORMAT_KEY_MISSING"
+      }
+    },
+    {
+      "id": "TC-SRC-012",
+      "capability": "src.register_doc",
+      "covers": [
+        "SRC_REGISTER/错误.register_doc执行标识词法非法（EXECUTION_ID_INVALID）"
+      ],
+      "title": "register_doc 的 execution_id 含下划线或大写字母返回 EXECUTION_ID_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "R_01",
+        "source": "原始数据",
+        "content": "正文"
+      },
+      "expect": {
+        "error": "EXECUTION_ID_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-013",
+      "capability": "src.register_doc",
+      "covers": [
+        "SRC_REGISTER/错误.register_doc来源枚举非法（FORMAT_VALUE_INVALID）"
+      ],
+      "title": "register_doc 的 source 不在白名单枚举中返回 FORMAT_VALUE_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "source": "系统自动生成",
+        "content": "正文"
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-014",
+      "capability": "src.register_doc",
+      "covers": [
+        "SRC_REGISTER/错误.register_doc的replaces_doc词法非法或带起止片段（MATERIAL_POSITION_INVALID）"
+      ],
+      "title": "register_doc 的 replaces_doc 写成带起止范围的素材片段返回 MATERIAL_POSITION_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "旧正文"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "source": "原始数据",
+        "content": "新正文",
+        "replaces_doc": "src/d1/1~3"
+      },
+      "expect": {
+        "error": "MATERIAL_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-015",
+      "capability": "src.register_doc",
+      "covers": [
+        "SRC_REGISTER/错误.register_doc正文非字符串、空串、纯空白或含NUL字符（MATERIAL_CONTENT_EMPTY）"
+      ],
+      "title": "register_doc 的 content 为空字符串返回 MATERIAL_CONTENT_EMPTY",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "source": "原始数据",
+        "content": ""
+      },
+      "expect": {
+        "error": "MATERIAL_CONTENT_EMPTY"
+      }
+    },
+    {
+      "id": "TC-SRC-016",
+      "capability": "src.register_doc",
+      "covers": [
+        "SRC_REGISTER/错误.register_doc正文非字符串、空串、纯空白或含NUL字符（MATERIAL_CONTENT_EMPTY）"
+      ],
+      "title": "register_doc 的 content 仅含空白字符（含全角空格与换行）返回 MATERIAL_CONTENT_EMPTY",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "source": "原始数据",
+        "content": " \t\r\n　 "
+      },
+      "expect": {
+        "error": "MATERIAL_CONTENT_EMPTY"
+      }
+    },
+    {
+      "id": "TC-SRC-017",
+      "capability": "src.register_doc",
+      "covers": [
+        "SRC_REGISTER/错误.register_doc正文非字符串、空串、纯空白或含NUL字符（MATERIAL_CONTENT_EMPTY）"
+      ],
+      "title": "register_doc 的 content 含 \\u0000 字节返回 MATERIAL_CONTENT_EMPTY",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "source": "原始数据",
+        "content": "合法文字\u0000尾部"
+      },
+      "expect": {
+        "error": "MATERIAL_CONTENT_EMPTY"
+      }
+    },
+    {
+      "id": "TC-SRC-018",
+      "capability": "src.register_doc",
+      "covers": [
+        "SRC_REGISTER/错误.register_doc执行不存在（EXECUTION_NOT_FOUND）"
+      ],
+      "title": "register_doc 指向未创建的执行 r99 返回 EXECUTION_NOT_FOUND",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r99",
+        "source": "原始数据",
+        "content": "正文"
+      },
+      "expect": {
+        "error": "EXECUTION_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-SRC-019",
+      "capability": "src.register_doc",
+      "covers": [
+        "SRC_REGISTER/错误.register_doc的replaces_doc在本执行不存在或仅在另一执行存在（MATERIAL_DOC_NOT_FOUND）"
+      ],
+      "title": "register_doc 的 replaces_doc 在本执行 r01 未登记（仅在 r02 有 d2）返回 MATERIAL_DOC_NOT_FOUND",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01",
+            "r02"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            },
+            {
+              "execution_id": "r02",
+              "stage": "s2",
+              "entry_type": "def/demo/item@1",
+              "status": "执行中"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "r01文档一"
+            },
+            {
+              "execution_id": "r02",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "r02文档一"
+            },
+            {
+              "execution_id": "r02",
+              "doc": "src/d2",
+              "source": "原始数据",
+              "content": "r02文档二"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "source": "原始数据",
+        "content": "新文档",
+        "replaces_doc": "src/d2"
+      },
+      "expect": {
+        "error": "MATERIAL_DOC_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-SRC-020",
+      "capability": "src.register_doc",
+      "covers": [
+        "SRC_REGISTER/错误.register_doc用户补充带replaces_doc、替换目标非原始数据或已被替换过（MATERIAL_REPLACE_INVALID）"
+      ],
+      "title": "register_doc 来源为“用户补充”却携带 replaces_doc 返回 MATERIAL_REPLACE_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "原始文档"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "source": "用户补充",
+        "content": "补充回答",
+        "replaces_doc": "src/d1"
+      },
+      "expect": {
+        "error": "MATERIAL_REPLACE_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-021",
+      "capability": "src.register_doc",
+      "covers": [
+        "SRC_REGISTER/错误.register_doc用户补充带replaces_doc、替换目标非原始数据或已被替换过（MATERIAL_REPLACE_INVALID）"
+      ],
+      "title": "register_doc 尝试替换来源为“用户补充”的文档返回 MATERIAL_REPLACE_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "原始文档"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d2",
+              "source": "用户补充",
+              "content": "用户补充文档"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "source": "原始数据",
+        "content": "新原始文档",
+        "replaces_doc": "src/d2"
+      },
+      "expect": {
+        "error": "MATERIAL_REPLACE_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-022",
+      "capability": "src.register_doc",
+      "covers": [
+        "SRC_REGISTER/错误.register_doc用户补充带replaces_doc、替换目标非原始数据或已被替换过（MATERIAL_REPLACE_INVALID）"
+      ],
+      "title": "register_doc 尝试再次替换已被 src/d2 替换过的旧文档 src/d1 返回 MATERIAL_REPLACE_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "第一版"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d2",
+              "source": "原始数据",
+              "content": "第二版",
+              "replaces_doc": "src/d1"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "source": "原始数据",
+        "content": "分叉替换第一版",
+        "replaces_doc": "src/d1"
+      },
+      "expect": {
+        "error": "MATERIAL_REPLACE_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-023",
+      "capability": "src.register_doc",
+      "covers": [
+        "SRC_REGISTER/顺序.register_doc外层格式错误先于词法，词法先于执行与替换规则检查"
+      ],
+      "title": "register_doc 同时含未知键与非法 execution_id 时优先报第 1 层 FORMAT_KEY_UNKNOWN",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "BAD_ID",
+        "source": "非法来源",
+        "content": "",
+        "extra_key": "x"
+      },
+      "expect": {
+        "error": "FORMAT_KEY_UNKNOWN"
+      }
+    },
+    {
+      "id": "TC-SRC-024",
+      "capability": "src.register_doc",
+      "covers": [
+        "SRC_REGISTER/顺序.register_doc外层格式错误先于词法，词法先于执行与替换规则检查"
+      ],
+      "title": "register_doc 执行不存在且 replaces_doc 词法非法且 content 为空时按第 2 层顺序优先报 MATERIAL_POSITION_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r99",
+        "source": "用户补充",
+        "replaces_doc": "src/d1/1~2",
+        "content": "   "
+      },
+      "expect": {
+        "error": "MATERIAL_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-025",
+      "capability": "src.read_doc",
+      "covers": [
+        "SRC_READ_SLICE/正例.读取整份文档src/dN返回全文与元数据"
+      ],
+      "title": "读取整份文档 src/d1 返回完整原文与 char_count（不写 start/end/slice_length）",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "对账目标：月末耗时控制在30分钟内。"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "position": "src/d1"
+      },
+      "expect": {
+        "ok": {
+          "doc": "src/d1",
+          "position": "src/d1",
+          "source": "原始数据",
+          "char_count": 18,
+          "text": "对账目标：月末耗时控制在30分钟内。"
+        }
+      }
+    },
+    {
+      "id": "TC-SRC-026",
+      "capability": "src.read_doc",
+      "covers": [
+        "SRC_READ_SLICE/正例.读取头部、中部、尾部1-based闭区间切片src/dN/起~止"
+      ],
+      "title": "读取中部闭区间切片 src/d1/6~16 精确返回“月末耗时控制在30分钟”与 slice_length=11",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "对账目标：月末耗时控制在30分钟内。"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "position": "src/d1/6~16"
+      },
+      "expect": {
+        "ok": {
+          "doc": "src/d1",
+          "position": "src/d1/6~16",
+          "source": "原始数据",
+          "char_count": 18,
+          "start": 6,
+          "end": 16,
+          "slice_length": 11,
+          "text": "月末耗时控制在30分钟"
+        }
+      }
+    },
+    {
+      "id": "TC-SRC-027",
+      "capability": "src.read_doc",
+      "covers": [
+        "SRC_READ_SLICE/正例.读取已被替换的旧文档仍返回原内容并附replaced_by，新文档附replaces_doc（R4）"
+      ],
+      "title": "读取连续替换链中间文档 src/d2/5~7 仍返回原切片“95分”并同时携带 replaces_doc 与 replaced_by",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "初版指标90分"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d2",
+              "source": "原始数据",
+              "content": "二版指标95分",
+              "replaces_doc": "src/d1"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d3",
+              "source": "原始数据",
+              "content": "三版指标98分",
+              "replaces_doc": "src/d2"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "position": "src/d2/5~7"
+      },
+      "expect": {
+        "ok": {
+          "doc": "src/d2",
+          "position": "src/d2/5~7",
+          "source": "原始数据",
+          "char_count": 7,
+          "start": 5,
+          "end": 7,
+          "slice_length": 3,
+          "replaces_doc": "src/d1",
+          "replaced_by": "src/d3",
+          "text": "95分"
+        }
+      }
+    },
+    {
+      "id": "TC-SRC-028",
+      "capability": "src.read_doc",
+      "covers": [
+        "SRC_READ_SLICE/边界.首码点单字符切片（1~1）、末码点单字符切片（N~N）与全长切片（1~N）"
+      ],
+      "title": "首码点单字符切片 src/d1/1~1 返回第 1 个字符且 slice_length=1",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "甲乙丙丁"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "position": "src/d1/1~1"
+      },
+      "expect": {
+        "ok": {
+          "doc": "src/d1",
+          "position": "src/d1/1~1",
+          "source": "原始数据",
+          "char_count": 4,
+          "start": 1,
+          "end": 1,
+          "slice_length": 1,
+          "text": "甲"
+        }
+      }
+    },
+    {
+      "id": "TC-SRC-029",
+      "capability": "src.read_doc",
+      "covers": [
+        "SRC_READ_SLICE/边界.首码点单字符切片（1~1）、末码点单字符切片（N~N）与全长切片（1~N）"
+      ],
+      "title": "末码点单字符切片 src/d1/4~4 返回最后 1 个字符且 slice_length=1",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "甲乙丙丁"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "position": "src/d1/4~4"
+      },
+      "expect": {
+        "ok": {
+          "doc": "src/d1",
+          "position": "src/d1/4~4",
+          "source": "原始数据",
+          "char_count": 4,
+          "start": 4,
+          "end": 4,
+          "slice_length": 1,
+          "text": "丁"
+        }
+      }
+    },
+    {
+      "id": "TC-SRC-030",
+      "capability": "src.read_doc",
+      "covers": [
+        "SRC_READ_SLICE/边界.首码点单字符切片（1~1）、末码点单字符切片（N~N）与全长切片（1~N）"
+      ],
+      "title": "全长闭区间切片 src/d1/1~4 与整份文档正文逐字一致",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "甲乙丙丁"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "position": "src/d1/1~4"
+      },
+      "expect": {
+        "ok": {
+          "doc": "src/d1",
+          "position": "src/d1/1~4",
+          "source": "原始数据",
+          "char_count": 4,
+          "start": 1,
+          "end": 4,
+          "slice_length": 4,
+          "text": "甲乙丙丁"
+        }
+      }
+    },
+    {
+      "id": "TC-SRC-031",
+      "capability": "src.read_doc",
+      "covers": [
+        "SRC_READ_SLICE/边界.跨四字节增补平面Unicode字符前中后的精确码点切片（非UTF-16代码单元偏移）"
+      ],
+      "title": "跨四字节增补平面字符切片 src/d1/3~5 精确取第 3..5 码点“𠀀中🚀”",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "A😀𠀀中🚀Z"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "position": "src/d1/3~5"
+      },
+      "expect": {
+        "ok": {
+          "doc": "src/d1",
+          "position": "src/d1/3~5",
+          "source": "原始数据",
+          "char_count": 6,
+          "start": 3,
+          "end": 5,
+          "slice_length": 3,
+          "text": "𠀀中🚀"
+        }
+      }
+    },
+    {
+      "id": "TC-SRC-032",
+      "capability": "src.read_doc",
+      "covers": [
+        "SRC_READ_SLICE/错误.read_doc外层结构非法、未知键或缺必填键"
+      ],
+      "title": "read_doc 空对象输入返回 FORMAT_STRUCTURE_INVALID",
+      "input": {},
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-033",
+      "capability": "src.read_doc",
+      "covers": [
+        "SRC_READ_SLICE/错误.read_doc外层结构非法、未知键或缺必填键"
+      ],
+      "title": "read_doc 含未知键返回 FORMAT_KEY_UNKNOWN",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "position": "src/d1",
+        "encoding": "utf-8"
+      },
+      "expect": {
+        "error": "FORMAT_KEY_UNKNOWN"
+      }
+    },
+    {
+      "id": "TC-SRC-034",
+      "capability": "src.read_doc",
+      "covers": [
+        "SRC_READ_SLICE/错误.read_doc外层结构非法、未知键或缺必填键"
+      ],
+      "title": "read_doc 缺少 position 必填键返回 FORMAT_KEY_MISSING",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r01"
+      },
+      "expect": {
+        "error": "FORMAT_KEY_MISSING"
+      }
+    },
+    {
+      "id": "TC-SRC-035",
+      "capability": "src.read_doc",
+      "covers": [
+        "SRC_READ_SLICE/错误.read_doc执行标识词法非法（EXECUTION_ID_INVALID）"
+      ],
+      "title": "read_doc 的 execution_id 非法返回 EXECUTION_ID_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "123",
+        "position": "src/d1"
+      },
+      "expect": {
+        "error": "EXECUTION_ID_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-036",
+      "capability": "src.read_doc",
+      "covers": [
+        "SRC_READ_SLICE/错误.read_doc素材位置词法非法如d0、0~1、起大于止、前导零、超2147483647（MATERIAL_POSITION_INVALID）"
+      ],
+      "title": "read_doc 的 position 起大于止 src/d1/5~3 返回 MATERIAL_POSITION_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "123456"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "position": "src/d1/5~3"
+      },
+      "expect": {
+        "error": "MATERIAL_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-037",
+      "capability": "src.read_doc",
+      "covers": [
+        "SRC_READ_SLICE/错误.read_doc素材位置词法非法如d0、0~1、起大于止、前导零、超2147483647（MATERIAL_POSITION_INVALID）"
+      ],
+      "title": "read_doc 的 position 含 0 起点或超过 2147483647 返回 MATERIAL_POSITION_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "position": "src/d1/1~2147483648"
+      },
+      "expect": {
+        "error": "MATERIAL_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-038",
+      "capability": "src.read_doc",
+      "covers": [
+        "SRC_READ_SLICE/错误.read_doc执行不存在（EXECUTION_NOT_FOUND）"
+      ],
+      "title": "read_doc 目标执行不存在返回 EXECUTION_NOT_FOUND",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r88",
+        "position": "src/d1"
+      },
+      "expect": {
+        "error": "EXECUTION_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-SRC-039",
+      "capability": "src.read_doc",
+      "covers": [
+        "SRC_READ_SLICE/错误.read_doc文档号未登记（MATERIAL_DOC_NOT_FOUND）"
+      ],
+      "title": "read_doc 读取尚未登记的 src/d2 返回 MATERIAL_DOC_NOT_FOUND",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "仅有文档一"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "position": "src/d2"
+      },
+      "expect": {
+        "error": "MATERIAL_DOC_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-SRC-040",
+      "capability": "src.read_doc",
+      "covers": [
+        "SRC_READ_SLICE/错误.read_doc切片终点超过文档char_count（MATERIAL_RANGE_OUT_OF_BOUNDS）"
+      ],
+      "title": "read_doc 切片终点为 7 超过增补平面文档码点总数 6 返回 MATERIAL_RANGE_OUT_OF_BOUNDS",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "A😀𠀀中🚀Z"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "position": "src/d1/1~7"
+      },
+      "expect": {
+        "error": "MATERIAL_RANGE_OUT_OF_BOUNDS"
+      }
+    },
+    {
+      "id": "TC-SRC-041",
+      "capability": "src.read_doc",
+      "covers": [
+        "SRC_READ_SLICE/顺序.read_doc词法错误先于文档存在性，文档不存在先于越界检查"
+      ],
+      "title": "read_doc 文档未登记且起大于止（src/d9/5~3）时优先报第 2 层 MATERIAL_POSITION_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "position": "src/d9/5~3"
+      },
+      "expect": {
+        "error": "MATERIAL_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-042",
+      "capability": "src.read_doc",
+      "covers": [
+        "SRC_READ_SLICE/顺序.read_doc词法错误先于文档存在性，文档不存在先于越界检查"
+      ],
+      "title": "read_doc 文档未登记且带大范围切片（src/d9/1~999）时先报 MATERIAL_DOC_NOT_FOUND 而非越界",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "短文"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "position": "src/d9/1~999"
+      },
+      "expect": {
+        "error": "MATERIAL_DOC_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-SRC-043",
+      "capability": "src.list_docs",
+      "covers": [
+        "SRC_LIST/正例.尚无素材文档的执行返回空数组docs:[]"
+      ],
+      "title": "尚未登记任何素材文档的执行调用 list_docs 返回空数组",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r01"
+      },
+      "expect": {
+        "ok": {
+          "execution_id": "r01",
+          "docs": []
+        }
+      }
+    },
+    {
+      "id": "TC-SRC-044",
+      "capability": "src.list_docs",
+      "covers": [
+        "SRC_LIST/正例.含原始数据、用户补充与替换链的执行按doc_no升序返回完整摘要列表"
+      ],
+      "title": "含原始数据替换链与用户补充的执行按 doc_no 升序返回本执行全部文档摘要（不混入其他执行）",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01",
+            "r02"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            },
+            {
+              "execution_id": "r02",
+              "stage": "s2",
+              "entry_type": "def/demo/item@1",
+              "status": "执行中"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "第一版原始材料"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d2",
+              "source": "用户补充",
+              "content": "用户补充回答"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d3",
+              "source": "原始数据",
+              "content": "第二版修订原始材料",
+              "replaces_doc": "src/d1"
+            },
+            {
+              "execution_id": "r02",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "另一执行的材料"
+            }
+          ]
+        },
+        "execution_id": "r01"
+      },
+      "expect": {
+        "ok": {
+          "execution_id": "r01",
+          "docs": [
+            {
+              "doc": "src/d1",
+              "doc_no": 1,
+              "source": "原始数据",
+              "char_count": 7,
+              "replaced_by": "src/d3"
+            },
+            {
+              "doc": "src/d2",
+              "doc_no": 2,
+              "source": "用户补充",
+              "char_count": 6
+            },
+            {
+              "doc": "src/d3",
+              "doc_no": 3,
+              "source": "原始数据",
+              "char_count": 9,
+              "replaces_doc": "src/d1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-SRC-045",
+      "capability": "src.list_docs",
+      "covers": [
+        "SRC_LIST/错误.list_docs外层结构非法、未知键或缺必填键"
+      ],
+      "title": "list_docs 顶层为字符串返回 FORMAT_STRUCTURE_INVALID",
+      "input": "r01",
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-046",
+      "capability": "src.list_docs",
+      "covers": [
+        "SRC_LIST/错误.list_docs外层结构非法、未知键或缺必填键"
+      ],
+      "title": "list_docs 含多余键返回 FORMAT_KEY_UNKNOWN",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "page": 1
+      },
+      "expect": {
+        "error": "FORMAT_KEY_UNKNOWN"
+      }
+    },
+    {
+      "id": "TC-SRC-047",
+      "capability": "src.list_docs",
+      "covers": [
+        "SRC_LIST/错误.list_docs外层结构非法、未知键或缺必填键"
+      ],
+      "title": "list_docs 传仅含 state 的空业务体缺少 execution_id 返回 FORMAT_KEY_MISSING",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "FORMAT_KEY_MISSING"
+      }
+    },
+    {
+      "id": "TC-SRC-048",
+      "capability": "src.list_docs",
+      "covers": [
+        "SRC_LIST/错误.list_docs执行标识词法非法（EXECUTION_ID_INVALID）"
+      ],
+      "title": "list_docs 的 execution_id 非字符串返回 EXECUTION_ID_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": 101
+      },
+      "expect": {
+        "error": "EXECUTION_ID_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-049",
+      "capability": "src.list_docs",
+      "covers": [
+        "SRC_LIST/错误.list_docs执行不存在（EXECUTION_NOT_FOUND）"
+      ],
+      "title": "list_docs 查询不存在的执行 r77 返回 EXECUTION_NOT_FOUND",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r77"
+      },
+      "expect": {
+        "error": "EXECUTION_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-SRC-050",
+      "capability": "src.list_docs",
+      "covers": [
+        "SRC_LIST/顺序.list_docs外层格式错误先于执行标识词法与存在性检查"
+      ],
+      "title": "list_docs 同时含未知键与非法 execution_id 时优先报 FORMAT_KEY_UNKNOWN",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "999",
+        "unknown": true
+      },
+      "expect": {
+        "error": "FORMAT_KEY_UNKNOWN"
+      }
+    },
+    {
+      "id": "TC-SRC-051",
+      "capability": "src.update_doc",
+      "covers": [
+        "SRC_IMMUTABLE/保证.对已登记原始数据、已被替换旧文档与用户补充文档调用update_doc恒报MATERIAL_DOC_IMMUTABLE且状态不变"
+      ],
+      "title": "尝试调用 update_doc 修改当前原始数据文档（src/d2）被 R4 拦截返回 MATERIAL_DOC_IMMUTABLE 且状态不变",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "已替换旧原始数据"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d2",
+              "source": "原始数据",
+              "content": "当前活跃原始数据",
+              "replaces_doc": "src/d1"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d3",
+              "source": "用户补充",
+              "content": "已登记用户补充"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "doc": "src/d2",
+        "content": "企图篡改后的新内容"
+      },
+      "expect": {
+        "error": "MATERIAL_DOC_IMMUTABLE"
+      }
+    },
+    {
+      "id": "TC-SRC-052",
+      "capability": "src.delete_doc",
+      "covers": [
+        "SRC_IMMUTABLE/保证.对已登记原始数据、已被替换旧文档与用户补充文档调用delete_doc恒报MATERIAL_DOC_IMMUTABLE且状态不变"
+      ],
+      "title": "尝试调用 delete_doc 删除当前原始数据文档（src/d2）被 R4/R7 拦截返回 MATERIAL_DOC_IMMUTABLE 且状态不变",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "已替换旧原始数据"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d2",
+              "source": "原始数据",
+              "content": "当前活跃原始数据",
+              "replaces_doc": "src/d1"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d3",
+              "source": "用户补充",
+              "content": "已登记用户补充"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "doc": "src/d2"
+      },
+      "expect": {
+        "error": "MATERIAL_DOC_IMMUTABLE"
+      }
+    },
+    {
+      "id": "TC-SRC-053",
+      "capability": "src.update_doc",
+      "covers": [
+        "SRC_IMMUTABLE/保证.对已登记原始数据、已被替换旧文档与用户补充文档调用update_doc恒报MATERIAL_DOC_IMMUTABLE且状态不变"
+      ],
+      "title": "尝试调用 update_doc 修改已被替换的旧原始数据文档（src/d1）被 R4 拦截返回 MATERIAL_DOC_IMMUTABLE 且状态不变",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "已替换旧原始数据"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d2",
+              "source": "原始数据",
+              "content": "当前活跃原始数据",
+              "replaces_doc": "src/d1"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d3",
+              "source": "用户补充",
+              "content": "已登记用户补充"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "doc": "src/d1",
+        "content": "企图篡改后的新内容"
+      },
+      "expect": {
+        "error": "MATERIAL_DOC_IMMUTABLE"
+      }
+    },
+    {
+      "id": "TC-SRC-054",
+      "capability": "src.delete_doc",
+      "covers": [
+        "SRC_IMMUTABLE/保证.对已登记原始数据、已被替换旧文档与用户补充文档调用delete_doc恒报MATERIAL_DOC_IMMUTABLE且状态不变"
+      ],
+      "title": "尝试调用 delete_doc 删除已被替换的旧原始数据文档（src/d1）被 R4/R7 拦截返回 MATERIAL_DOC_IMMUTABLE 且状态不变",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "已替换旧原始数据"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d2",
+              "source": "原始数据",
+              "content": "当前活跃原始数据",
+              "replaces_doc": "src/d1"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d3",
+              "source": "用户补充",
+              "content": "已登记用户补充"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "doc": "src/d1"
+      },
+      "expect": {
+        "error": "MATERIAL_DOC_IMMUTABLE"
+      }
+    },
+    {
+      "id": "TC-SRC-055",
+      "capability": "src.update_doc",
+      "covers": [
+        "SRC_IMMUTABLE/保证.对已登记原始数据、已被替换旧文档与用户补充文档调用update_doc恒报MATERIAL_DOC_IMMUTABLE且状态不变"
+      ],
+      "title": "尝试调用 update_doc 修改用户补充文档（src/d3）被 R4 拦截返回 MATERIAL_DOC_IMMUTABLE 且状态不变",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "已替换旧原始数据"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d2",
+              "source": "原始数据",
+              "content": "当前活跃原始数据",
+              "replaces_doc": "src/d1"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d3",
+              "source": "用户补充",
+              "content": "已登记用户补充"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "doc": "src/d3",
+        "content": "企图篡改后的新内容"
+      },
+      "expect": {
+        "error": "MATERIAL_DOC_IMMUTABLE"
+      }
+    },
+    {
+      "id": "TC-SRC-056",
+      "capability": "src.delete_doc",
+      "covers": [
+        "SRC_IMMUTABLE/保证.对已登记原始数据、已被替换旧文档与用户补充文档调用delete_doc恒报MATERIAL_DOC_IMMUTABLE且状态不变"
+      ],
+      "title": "尝试调用 delete_doc 删除用户补充文档（src/d3）被 R4/R7 拦截返回 MATERIAL_DOC_IMMUTABLE 且状态不变",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "已替换旧原始数据"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d2",
+              "source": "原始数据",
+              "content": "当前活跃原始数据",
+              "replaces_doc": "src/d1"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d3",
+              "source": "用户补充",
+              "content": "已登记用户补充"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "doc": "src/d3"
+      },
+      "expect": {
+        "error": "MATERIAL_DOC_IMMUTABLE"
+      }
+    },
+    {
+      "id": "TC-SRC-057",
+      "capability": "src.update_doc",
+      "covers": [
+        "SRC_IMMUTABLE/错误.update_doc外层结构非法、未知键或缺必填键"
+      ],
+      "title": "update_doc 空对象返回 FORMAT_STRUCTURE_INVALID",
+      "input": {},
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-058",
+      "capability": "src.update_doc",
+      "covers": [
+        "SRC_IMMUTABLE/错误.update_doc外层结构非法、未知键或缺必填键"
+      ],
+      "title": "update_doc 含多余键返回 FORMAT_KEY_UNKNOWN",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "已替换旧原始数据"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d2",
+              "source": "原始数据",
+              "content": "当前活跃原始数据",
+              "replaces_doc": "src/d1"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d3",
+              "source": "用户补充",
+              "content": "已登记用户补充"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "doc": "src/d1",
+        "content": "新内容",
+        "force": true
+      },
+      "expect": {
+        "error": "FORMAT_KEY_UNKNOWN"
+      }
+    },
+    {
+      "id": "TC-SRC-059",
+      "capability": "src.update_doc",
+      "covers": [
+        "SRC_IMMUTABLE/错误.update_doc外层结构非法、未知键或缺必填键"
+      ],
+      "title": "update_doc 缺少 content 键返回 FORMAT_KEY_MISSING",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "已替换旧原始数据"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d2",
+              "source": "原始数据",
+              "content": "当前活跃原始数据",
+              "replaces_doc": "src/d1"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d3",
+              "source": "用户补充",
+              "content": "已登记用户补充"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "doc": "src/d1"
+      },
+      "expect": {
+        "error": "FORMAT_KEY_MISSING"
+      }
+    },
+    {
+      "id": "TC-SRC-060",
+      "capability": "src.update_doc",
+      "covers": [
+        "SRC_IMMUTABLE/错误.update_doc执行标识词法非法、doc位置非法（含带片段）或正文为空白/NUL"
+      ],
+      "title": "update_doc 的 execution_id 非法返回 EXECUTION_ID_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "已替换旧原始数据"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d2",
+              "source": "原始数据",
+              "content": "当前活跃原始数据",
+              "replaces_doc": "src/d1"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d3",
+              "source": "用户补充",
+              "content": "已登记用户补充"
+            }
+          ]
+        },
+        "execution_id": "r-01",
+        "doc": "src/d1",
+        "content": "新内容"
+      },
+      "expect": {
+        "error": "EXECUTION_ID_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-061",
+      "capability": "src.update_doc",
+      "covers": [
+        "SRC_IMMUTABLE/错误.update_doc执行标识词法非法、doc位置非法（含带片段）或正文为空白/NUL"
+      ],
+      "title": "update_doc 的 doc 传入片段位置 src/d1/1~2 返回 MATERIAL_POSITION_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "已替换旧原始数据"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d2",
+              "source": "原始数据",
+              "content": "当前活跃原始数据",
+              "replaces_doc": "src/d1"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d3",
+              "source": "用户补充",
+              "content": "已登记用户补充"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "doc": "src/d1/1~2",
+        "content": "新内容"
+      },
+      "expect": {
+        "error": "MATERIAL_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-062",
+      "capability": "src.update_doc",
+      "covers": [
+        "SRC_IMMUTABLE/错误.update_doc执行标识词法非法、doc位置非法（含带片段）或正文为空白/NUL"
+      ],
+      "title": "update_doc 的 content 为空白字符串返回 MATERIAL_CONTENT_EMPTY（先于不可变拦截）",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "已替换旧原始数据"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d2",
+              "source": "原始数据",
+              "content": "当前活跃原始数据",
+              "replaces_doc": "src/d1"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d3",
+              "source": "用户补充",
+              "content": "已登记用户补充"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "doc": "src/d1",
+        "content": "   "
+      },
+      "expect": {
+        "error": "MATERIAL_CONTENT_EMPTY"
+      }
+    },
+    {
+      "id": "TC-SRC-063",
+      "capability": "src.update_doc",
+      "covers": [
+        "SRC_IMMUTABLE/错误.update_doc执行不存在或文档未登记（先于MATERIAL_DOC_IMMUTABLE）"
+      ],
+      "title": "update_doc 执行不存在返回 EXECUTION_NOT_FOUND",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "已替换旧原始数据"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d2",
+              "source": "原始数据",
+              "content": "当前活跃原始数据",
+              "replaces_doc": "src/d1"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d3",
+              "source": "用户补充",
+              "content": "已登记用户补充"
+            }
+          ]
+        },
+        "execution_id": "r99",
+        "doc": "src/d1",
+        "content": "新内容"
+      },
+      "expect": {
+        "error": "EXECUTION_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-SRC-064",
+      "capability": "src.update_doc",
+      "covers": [
+        "SRC_IMMUTABLE/错误.update_doc执行不存在或文档未登记（先于MATERIAL_DOC_IMMUTABLE）"
+      ],
+      "title": "update_doc 文档未登记（src/d9）返回 MATERIAL_DOC_NOT_FOUND（先于 MATERIAL_DOC_IMMUTABLE）",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "已替换旧原始数据"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d2",
+              "source": "原始数据",
+              "content": "当前活跃原始数据",
+              "replaces_doc": "src/d1"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d3",
+              "source": "用户补充",
+              "content": "已登记用户补充"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "doc": "src/d9",
+        "content": "新内容"
+      },
+      "expect": {
+        "error": "MATERIAL_DOC_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-SRC-065",
+      "capability": "src.delete_doc",
+      "covers": [
+        "SRC_IMMUTABLE/错误.delete_doc外层结构非法、未知键或缺必填键"
+      ],
+      "title": "delete_doc 属性为 null 返回 FORMAT_STRUCTURE_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "已替换旧原始数据"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d2",
+              "source": "原始数据",
+              "content": "当前活跃原始数据",
+              "replaces_doc": "src/d1"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d3",
+              "source": "用户补充",
+              "content": "已登记用户补充"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "doc": null
+      },
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-066",
+      "capability": "src.delete_doc",
+      "covers": [
+        "SRC_IMMUTABLE/错误.delete_doc外层结构非法、未知键或缺必填键"
+      ],
+      "title": "delete_doc 含未知键返回 FORMAT_KEY_UNKNOWN",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "已替换旧原始数据"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d2",
+              "source": "原始数据",
+              "content": "当前活跃原始数据",
+              "replaces_doc": "src/d1"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d3",
+              "source": "用户补充",
+              "content": "已登记用户补充"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "doc": "src/d1",
+        "hard": true
+      },
+      "expect": {
+        "error": "FORMAT_KEY_UNKNOWN"
+      }
+    },
+    {
+      "id": "TC-SRC-067",
+      "capability": "src.delete_doc",
+      "covers": [
+        "SRC_IMMUTABLE/错误.delete_doc外层结构非法、未知键或缺必填键"
+      ],
+      "title": "delete_doc 缺少 doc 必填键返回 FORMAT_KEY_MISSING",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "已替换旧原始数据"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d2",
+              "source": "原始数据",
+              "content": "当前活跃原始数据",
+              "replaces_doc": "src/d1"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d3",
+              "source": "用户补充",
+              "content": "已登记用户补充"
+            }
+          ]
+        },
+        "execution_id": "r01"
+      },
+      "expect": {
+        "error": "FORMAT_KEY_MISSING"
+      }
+    },
+    {
+      "id": "TC-SRC-068",
+      "capability": "src.delete_doc",
+      "covers": [
+        "SRC_IMMUTABLE/错误.delete_doc执行标识词法非法或doc位置非法（含带片段）"
+      ],
+      "title": "delete_doc 的 execution_id 词法非法返回 EXECUTION_ID_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "已替换旧原始数据"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d2",
+              "source": "原始数据",
+              "content": "当前活跃原始数据",
+              "replaces_doc": "src/d1"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d3",
+              "source": "用户补充",
+              "content": "已登记用户补充"
+            }
+          ]
+        },
+        "execution_id": "01r",
+        "doc": "src/d1"
+      },
+      "expect": {
+        "error": "EXECUTION_ID_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-069",
+      "capability": "src.delete_doc",
+      "covers": [
+        "SRC_IMMUTABLE/错误.delete_doc执行标识词法非法或doc位置非法（含带片段）"
+      ],
+      "title": "delete_doc 的 doc 传入带范围片段 src/d1/1~3 返回 MATERIAL_POSITION_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "已替换旧原始数据"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d2",
+              "source": "原始数据",
+              "content": "当前活跃原始数据",
+              "replaces_doc": "src/d1"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d3",
+              "source": "用户补充",
+              "content": "已登记用户补充"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "doc": "src/d1/1~3"
+      },
+      "expect": {
+        "error": "MATERIAL_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-070",
+      "capability": "src.delete_doc",
+      "covers": [
+        "SRC_IMMUTABLE/错误.delete_doc执行不存在或文档未登记（先于MATERIAL_DOC_IMMUTABLE）"
+      ],
+      "title": "delete_doc 执行不存在返回 EXECUTION_NOT_FOUND",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "已替换旧原始数据"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d2",
+              "source": "原始数据",
+              "content": "当前活跃原始数据",
+              "replaces_doc": "src/d1"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d3",
+              "source": "用户补充",
+              "content": "已登记用户补充"
+            }
+          ]
+        },
+        "execution_id": "r99",
+        "doc": "src/d1"
+      },
+      "expect": {
+        "error": "EXECUTION_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-SRC-071",
+      "capability": "src.delete_doc",
+      "covers": [
+        "SRC_IMMUTABLE/错误.delete_doc执行不存在或文档未登记（先于MATERIAL_DOC_IMMUTABLE）"
+      ],
+      "title": "delete_doc 文档未登记返回 MATERIAL_DOC_NOT_FOUND",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "已替换旧原始数据"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d2",
+              "source": "原始数据",
+              "content": "当前活跃原始数据",
+              "replaces_doc": "src/d1"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d3",
+              "source": "用户补充",
+              "content": "已登记用户补充"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "doc": "src/d8"
+      },
+      "expect": {
+        "error": "MATERIAL_DOC_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-SRC-072",
+      "capability": "src.update_doc",
+      "covers": [
+        "SRC_IMMUTABLE/顺序.update_doc与delete_doc跨层检查优先级（格式->词法->存在性->不可变）"
+      ],
+      "title": "update_doc 同时存在 doc 片段位置非法、content 为空与执行不存在时优先报 MATERIAL_POSITION_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "已替换旧原始数据"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d2",
+              "source": "原始数据",
+              "content": "当前活跃原始数据",
+              "replaces_doc": "src/d1"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d3",
+              "source": "用户补充",
+              "content": "已登记用户补充"
+            }
+          ]
+        },
+        "execution_id": "r99",
+        "doc": "src/d1/1~2",
+        "content": ""
+      },
+      "expect": {
+        "error": "MATERIAL_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-073",
+      "capability": "src.delete_doc",
+      "covers": [
+        "SRC_IMMUTABLE/顺序.update_doc与delete_doc跨层检查优先级（格式->词法->存在性->不可变）"
+      ],
+      "title": "delete_doc 同时存在未知键与非法 execution_id 时优先报第 1 层 FORMAT_KEY_UNKNOWN",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "已替换旧原始数据"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d2",
+              "source": "原始数据",
+              "content": "当前活跃原始数据",
+              "replaces_doc": "src/d1"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d3",
+              "source": "用户补充",
+              "content": "已登记用户补充"
+            }
+          ]
+        },
+        "execution_id": "BAD",
+        "doc": "src/d0",
+        "extra": 1
+      },
+      "expect": {
+        "error": "FORMAT_KEY_UNKNOWN"
+      }
+    }
+  ]
+}

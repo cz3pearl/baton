@@ -1,0 +1,1911 @@
+{
+  "format": "baton-cases/1",
+  "group": "TC-SRC-LOC",
+  "title": "原文引文机械定位与素材位置生成",
+  "spec_version": "9.18",
+  "matrix": [
+    {
+      "row": "LOC_UNIQUE_MATCH",
+      "title": "原文引文唯一机械命中与绝对素材位置换算",
+      "spec": "一、3“素材位置”；计划 4.6、第九节",
+      "cells": [
+        "正例.整份文档scope唯一命中生成src/dN/起~止",
+        "正例.子片段scope内唯一命中并换算为文档绝对位置（片段外同文不干扰）",
+        "正例.多片段与跨多份文档scope中唯一一处命中",
+        "正例.含换行符与英文双引号的多行引文精确命中",
+        "正例.重叠scope窗口覆盖同一物理原文位置时按绝对位置去重判定为唯一命中",
+        "边界.文档首字符单码点（1~1）、末字符单码点（N~N）与整份全文引文定位",
+        "边界.含四字节增补平面Unicode字符前中后的精确1-based码点定位与read_doc往返一致"
+      ]
+    },
+    {
+      "row": "LOC_NOT_FOUND_AND_AMBIGUOUS",
+      "title": "0 处命中（QUOTE_NOT_FOUND）与多处命中（QUOTE_AMBIGUOUS）输出不合格拒绝",
+      "spec": "一、3“素材位置”；计划 4.6、第九节",
+      "cells": [
+        "错误.引文在文档全文中不存在（QUOTE_NOT_FOUND）",
+        "错误.引文存在于文档中但完全落在scope之外或跨越scope边界（QUOTE_NOT_FOUND）",
+        "错误.引文跨越两个相邻但未合并的scope片段拼接处（单片段均未完整包含，QUOTE_NOT_FOUND）",
+        "错误.引文与原文存在大小写、全半角空格或标点一字之差不模糊匹配（QUOTE_NOT_FOUND）",
+        "错误.同一scope片段内非重叠出现两处命中（QUOTE_AMBIGUOUS）",
+        "错误.同一scope片段内自重叠出现两处命中如ababa中的aba（QUOTE_AMBIGUOUS，附子窗口单处锁定正例对照）",
+        "错误.同一文档两个不重叠scope片段各命中一处或跨两份文档各命中一处（QUOTE_AMBIGUOUS）"
+      ]
+    },
+    {
+      "row": "LOC_ERRORS_AND_PRIORITY",
+      "title": "定位参数校验错误码与跨层检查优先级",
+      "spec": "一、3“素材位置”；计划 4.6",
+      "cells": [
+        "错误.locate_quote外层结构非法（非对象、空对象、null、空scope:[]或scope非数组）",
+        "错误.locate_quote含未知键或缺必填键",
+        "错误.locate_quote执行标识词法非法（EXECUTION_ID_INVALID）",
+        "错误.locate_quote的scope元素词法非法（MATERIAL_POSITION_INVALID）",
+        "错误.locate_quote的quote非字符串、空串或含NUL字节（QUOTE_INVALID）",
+        "错误.locate_quote执行不存在（EXECUTION_NOT_FOUND）",
+        "错误.locate_quote的scope中任一文档未登记（MATERIAL_DOC_NOT_FOUND，含前序scope已命中时不短路放行）",
+        "错误.locate_quote的scope中任一片段终点超过char_count（MATERIAL_RANGE_OUT_OF_BOUNDS）",
+        "顺序.locate_quote跨层检查优先级（第1层格式->第2层词法->第3层全量scope存在/越界->扫描计数）"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "TC-SRC-LOC-001",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_UNIQUE_MATCH/正例.整份文档scope唯一命中生成src/dN/起~止"
+      ],
+      "title": "在整份文档 src/d1 中唯一命中引文并输出精确闭区间位置 src/d1/15~22",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "第一章总则：系统月底对账耗时不超过0.5小时；第二章附则：月底对账耗时按月考核。"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1"
+        ],
+        "quote": "不超过0.5小时"
+      },
+      "expect": {
+        "ok": {
+          "position": "src/d1/15~22",
+          "doc": "src/d1",
+          "start": 15,
+          "end": 22,
+          "quote": "不超过0.5小时"
+        }
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-002",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_UNIQUE_MATCH/正例.子片段scope内唯一命中并换算为文档绝对位置（片段外同文不干扰）"
+      ],
+      "title": "引文在全文出现两处但在子片段 scope src/d1/24~40 内唯一命中时换算为文档绝对位置 src/d1/30~35",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "第一章总则：系统月底对账耗时不超过0.5小时；第二章附则：月底对账耗时按月考核。"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1/24~40"
+        ],
+        "quote": "月底对账耗时"
+      },
+      "expect": {
+        "ok": {
+          "position": "src/d1/30~35",
+          "doc": "src/d1",
+          "start": 30,
+          "end": 35,
+          "quote": "月底对账耗时"
+        }
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-003",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_UNIQUE_MATCH/正例.多片段与跨多份文档scope中唯一一处命中"
+      ],
+      "title": "跨 src/d1 子片段与 src/d2 子片段的多段 scope 中仅在 src/d2 唯一命中“张伟”",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "第一章总则：系统月底对账耗时不超过0.5小时；第二章附则：月底对账耗时按月考核。"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d2",
+              "source": "用户补充",
+              "content": "用户补充：负责人为张伟，复核人为李娜。"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1/1~22",
+          "src/d2/6~19"
+        ],
+        "quote": "张伟"
+      },
+      "expect": {
+        "ok": {
+          "position": "src/d2/10~11",
+          "doc": "src/d2",
+          "start": 10,
+          "end": 11,
+          "quote": "张伟"
+        }
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-004",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_UNIQUE_MATCH/正例.含换行符与英文双引号的多行引文精确命中"
+      ],
+      "title": "包含换行符 \\n 与英文双引号的多行引文精确命中 src/d1/4~17",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "前言\n条款一：\"核心窗口\"\n条款二：结束"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1"
+        ],
+        "quote": "条款一：\"核心窗口\"\n条款二"
+      },
+      "expect": {
+        "ok": {
+          "position": "src/d1/4~17",
+          "doc": "src/d1",
+          "start": 4,
+          "end": 17,
+          "quote": "条款一：\"核心窗口\"\n条款二"
+        }
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-005",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_UNIQUE_MATCH/正例.重叠scope窗口覆盖同一物理原文位置时按绝对位置去重判定为唯一命中"
+      ],
+      "title": "两个重叠 scope 窗口 src/d1/1~22 与 src/d1/12~27 覆盖同一绝对区间 src/d1/17~19 时去重判为唯一命中",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "0123456789ABCDEF目标词GHIJKLMN"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1/1~22",
+          "src/d1/12~27"
+        ],
+        "quote": "目标词"
+      },
+      "expect": {
+        "ok": {
+          "position": "src/d1/17~19",
+          "doc": "src/d1",
+          "start": 17,
+          "end": 19,
+          "quote": "目标词"
+        }
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-006",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_UNIQUE_MATCH/边界.文档首字符单码点（1~1）、末字符单码点（N~N）与整份全文引文定位"
+      ],
+      "title": "引文恰为文档第 1 个单字符时定位为 src/d1/1~1",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "首中尾"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1"
+        ],
+        "quote": "首"
+      },
+      "expect": {
+        "ok": {
+          "position": "src/d1/1~1",
+          "doc": "src/d1",
+          "start": 1,
+          "end": 1,
+          "quote": "首"
+        }
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-007",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_UNIQUE_MATCH/边界.文档首字符单码点（1~1）、末字符单码点（N~N）与整份全文引文定位"
+      ],
+      "title": "引文恰为文档最后一个单字符时定位为 src/d1/3~3",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "首中尾"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1"
+        ],
+        "quote": "尾"
+      },
+      "expect": {
+        "ok": {
+          "position": "src/d1/3~3",
+          "doc": "src/d1",
+          "start": 3,
+          "end": 3,
+          "quote": "尾"
+        }
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-008",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_UNIQUE_MATCH/边界.文档首字符单码点（1~1）、末字符单码点（N~N）与整份全文引文定位"
+      ],
+      "title": "引文恰为整份文档全文时定位为 src/d1/1~3",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "首中尾"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1"
+        ],
+        "quote": "首中尾"
+      },
+      "expect": {
+        "ok": {
+          "position": "src/d1/1~3",
+          "doc": "src/d1",
+          "start": 1,
+          "end": 3,
+          "quote": "首中尾"
+        }
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-009",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_UNIQUE_MATCH/边界.含四字节增补平面Unicode字符前中后的精确1-based码点定位与read_doc往返一致"
+      ],
+      "title": "两个四字节增补平面字符之后的“靶心”按 Unicode 码点精确定位为 src/d1/4~5（非 UTF-16 偏移 6~7）",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "前😀𠀀靶心🚀后"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1/2~7"
+        ],
+        "quote": "靶心"
+      },
+      "expect": {
+        "ok": {
+          "position": "src/d1/4~5",
+          "doc": "src/d1",
+          "start": 4,
+          "end": 5,
+          "quote": "靶心"
+        }
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-010",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_UNIQUE_MATCH/正例.子片段scope内唯一命中并换算为文档绝对位置（片段外同文不干扰）",
+        "LOC_NOT_FOUND_AND_AMBIGUOUS/错误.同一scope片段内自重叠出现两处命中如ababa中的aba（QUOTE_AMBIGUOUS，附子窗口单处锁定正例对照）"
+      ],
+      "title": "在“ababa”中限定子窗口 scope 为 src/d1/1~4 时唯一锁定前处“aba”为 src/d1/1~3",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "ababa"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1/1~4"
+        ],
+        "quote": "aba"
+      },
+      "expect": {
+        "ok": {
+          "position": "src/d1/1~3",
+          "doc": "src/d1",
+          "start": 1,
+          "end": 3,
+          "quote": "aba"
+        }
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-011",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_UNIQUE_MATCH/正例.子片段scope内唯一命中并换算为文档绝对位置（片段外同文不干扰）",
+        "LOC_NOT_FOUND_AND_AMBIGUOUS/错误.同一scope片段内自重叠出现两处命中如ababa中的aba（QUOTE_AMBIGUOUS，附子窗口单处锁定正例对照）"
+      ],
+      "title": "在“ababa”中限定子窗口 scope 为 src/d1/2~5 时唯一锁定后处“aba”为 src/d1/3~5",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "ababa"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1/2~5"
+        ],
+        "quote": "aba"
+      },
+      "expect": {
+        "ok": {
+          "position": "src/d1/3~5",
+          "doc": "src/d1",
+          "start": 3,
+          "end": 5,
+          "quote": "aba"
+        }
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-012",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_NOT_FOUND_AND_AMBIGUOUS/错误.引文在文档全文中不存在（QUOTE_NOT_FOUND）"
+      ],
+      "title": "引文在目标素材文档中完全不存在时返回 QUOTE_NOT_FOUND",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "第一章总则：系统月底对账耗时不超过0.5小时；第二章附则：月底对账耗时按月考核。"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1"
+        ],
+        "quote": "季度预算审批"
+      },
+      "expect": {
+        "error": "QUOTE_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-013",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_NOT_FOUND_AND_AMBIGUOUS/错误.引文存在于文档中但完全落在scope之外或跨越scope边界（QUOTE_NOT_FOUND）"
+      ],
+      "title": "引文位于 src/d1/15~22 但 scope 限定在 src/d1/1~18（引文后半截越过 scope 右边界）时返回 QUOTE_NOT_FOUND",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "第一章总则：系统月底对账耗时不超过0.5小时；第二章附则：月底对账耗时按月考核。"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1/1~18"
+        ],
+        "quote": "不超过0.5小时"
+      },
+      "expect": {
+        "error": "QUOTE_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-014",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_NOT_FOUND_AND_AMBIGUOUS/错误.引文跨越两个相邻但未合并的scope片段拼接处（单片段均未完整包含，QUOTE_NOT_FOUND）"
+      ],
+      "title": "两个相邻但未合并的 scope 片段 src/d1/1~5 与 src/d1/6~10 不跨段拼接，跨界引文返回 QUOTE_NOT_FOUND",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "甲乙丙丁戊己庚辛壬癸"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1/1~5",
+          "src/d1/6~10"
+        ],
+        "quote": "丁戊己庚"
+      },
+      "expect": {
+        "error": "QUOTE_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-015",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_NOT_FOUND_AND_AMBIGUOUS/错误.引文与原文存在大小写、全半角空格或标点一字之差不模糊匹配（QUOTE_NOT_FOUND）"
+      ],
+      "title": "引文将原文中文冒号改为英文冒号或改大小写时不模糊匹配，返回 QUOTE_NOT_FOUND",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "接口版本：HTTP/2"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1"
+        ],
+        "quote": "接口版本：http/2"
+      },
+      "expect": {
+        "error": "QUOTE_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-016",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_NOT_FOUND_AND_AMBIGUOUS/错误.同一scope片段内非重叠出现两处命中（QUOTE_AMBIGUOUS）"
+      ],
+      "title": "引文“月底对账耗时”在整份文档 src/d1 内非重叠出现 2 处返回 QUOTE_AMBIGUOUS",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "第一章总则：系统月底对账耗时不超过0.5小时；第二章附则：月底对账耗时按月考核。"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1"
+        ],
+        "quote": "月底对账耗时"
+      },
+      "expect": {
+        "error": "QUOTE_AMBIGUOUS"
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-017",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_NOT_FOUND_AND_AMBIGUOUS/错误.同一scope片段内自重叠出现两处命中如ababa中的aba（QUOTE_AMBIGUOUS，附子窗口单处锁定正例对照）"
+      ],
+      "title": "在“ababa”整份文档中查找“aba”按步长 1 扫描检出 1~3 与 3~5 两处自重叠命中返回 QUOTE_AMBIGUOUS",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "ababa"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1"
+        ],
+        "quote": "aba"
+      },
+      "expect": {
+        "error": "QUOTE_AMBIGUOUS"
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-018",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_NOT_FOUND_AND_AMBIGUOUS/错误.同一文档两个不重叠scope片段各命中一处或跨两份文档各命中一处（QUOTE_AMBIGUOUS）"
+      ],
+      "title": "同一文档两个不重叠 scope 片段 src/d1/1~20 与 src/d1/25~40 各命中 1 处“月底对账耗时”返回 QUOTE_AMBIGUOUS",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "第一章总则：系统月底对账耗时不超过0.5小时；第二章附则：月底对账耗时按月考核。"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1/1~20",
+          "src/d1/25~40"
+        ],
+        "quote": "月底对账耗时"
+      },
+      "expect": {
+        "error": "QUOTE_AMBIGUOUS"
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-019",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_NOT_FOUND_AND_AMBIGUOUS/错误.同一文档两个不重叠scope片段各命中一处或跨两份文档各命中一处（QUOTE_AMBIGUOUS）"
+      ],
+      "title": "跨 src/d1 与 src/d2 两份文档各命中 1 处相同引文返回 QUOTE_AMBIGUOUS",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "原始文档提到对账窗口"
+            },
+            {
+              "execution_id": "r01",
+              "doc": "src/d2",
+              "source": "用户补充",
+              "content": "补充文档也提到对账窗口"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1",
+          "src/d2"
+        ],
+        "quote": "对账窗口"
+      },
+      "expect": {
+        "error": "QUOTE_AMBIGUOUS"
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-020",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_ERRORS_AND_PRIORITY/错误.locate_quote外层结构非法（非对象、空对象、null、空scope:[]或scope非数组）"
+      ],
+      "title": "locate_quote 顶层非对象返回 FORMAT_STRUCTURE_INVALID",
+      "input": null,
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-021",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_ERRORS_AND_PRIORITY/错误.locate_quote外层结构非法（非对象、空对象、null、空scope:[]或scope非数组）"
+      ],
+      "title": "locate_quote 的 scope 为空数组 [] 在第 1 层返回 FORMAT_STRUCTURE_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [],
+        "quote": "引文"
+      },
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-022",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_ERRORS_AND_PRIORITY/错误.locate_quote外层结构非法（非对象、空对象、null、空scope:[]或scope非数组）"
+      ],
+      "title": "locate_quote 的 scope 为字符串而非数组返回 FORMAT_STRUCTURE_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": "src/d1",
+        "quote": "引文"
+      },
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-023",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_ERRORS_AND_PRIORITY/错误.locate_quote含未知键或缺必填键"
+      ],
+      "title": "locate_quote 含未知键返回 FORMAT_KEY_UNKNOWN",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1"
+        ],
+        "quote": "引文",
+        "case_insensitive": true
+      },
+      "expect": {
+        "error": "FORMAT_KEY_UNKNOWN"
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-024",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_ERRORS_AND_PRIORITY/错误.locate_quote含未知键或缺必填键"
+      ],
+      "title": "locate_quote 缺少 quote 必填键返回 FORMAT_KEY_MISSING",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1"
+        ]
+      },
+      "expect": {
+        "error": "FORMAT_KEY_MISSING"
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-025",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_ERRORS_AND_PRIORITY/错误.locate_quote执行标识词法非法（EXECUTION_ID_INVALID）"
+      ],
+      "title": "locate_quote 的 execution_id 词法非法返回 EXECUTION_ID_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "R01",
+        "scope": [
+          "src/d1"
+        ],
+        "quote": "引文"
+      },
+      "expect": {
+        "error": "EXECUTION_ID_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-026",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_ERRORS_AND_PRIORITY/错误.locate_quote的scope元素词法非法（MATERIAL_POSITION_INVALID）"
+      ],
+      "title": "locate_quote 的 scope 元素不合素材位置词法返回 MATERIAL_POSITION_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1",
+          "src/d2/10~5"
+        ],
+        "quote": "引文"
+      },
+      "expect": {
+        "error": "MATERIAL_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-027",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_ERRORS_AND_PRIORITY/错误.locate_quote的quote非字符串、空串或含NUL字节（QUOTE_INVALID）"
+      ],
+      "title": "locate_quote 的 quote 为空字符串 \"\" 在第 2 层返回 QUOTE_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "正文"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1"
+        ],
+        "quote": ""
+      },
+      "expect": {
+        "error": "QUOTE_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-028",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_ERRORS_AND_PRIORITY/错误.locate_quote的quote非字符串、空串或含NUL字节（QUOTE_INVALID）"
+      ],
+      "title": "locate_quote 的 quote 含 \\u0000 字节返回 QUOTE_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "正文"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1"
+        ],
+        "quote": "正\u0000文"
+      },
+      "expect": {
+        "error": "QUOTE_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-029",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_ERRORS_AND_PRIORITY/错误.locate_quote执行不存在（EXECUTION_NOT_FOUND）"
+      ],
+      "title": "locate_quote 目标执行不存在返回 EXECUTION_NOT_FOUND",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r99",
+        "scope": [
+          "src/d1"
+        ],
+        "quote": "引文"
+      },
+      "expect": {
+        "error": "EXECUTION_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-030",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_ERRORS_AND_PRIORITY/错误.locate_quote的scope中任一文档未登记（MATERIAL_DOC_NOT_FOUND，含前序scope已命中时不短路放行）"
+      ],
+      "title": "scope 第 1 段已包含引文但第 2 段指向未登记的 src/d2 时全量校验拦截报 MATERIAL_DOC_NOT_FOUND",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "包含目标引文"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1",
+          "src/d2"
+        ],
+        "quote": "目标引文"
+      },
+      "expect": {
+        "error": "MATERIAL_DOC_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-031",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_ERRORS_AND_PRIORITY/错误.locate_quote的scope中任一片段终点超过char_count（MATERIAL_RANGE_OUT_OF_BOUNDS）"
+      ],
+      "title": "scope 第 1 段已包含引文但第 2 段 src/d1/1~99 越过 char_count 时全量校验拦截报 MATERIAL_RANGE_OUT_OF_BOUNDS",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "包含目标引文"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1/1~6",
+          "src/d1/1~99"
+        ],
+        "quote": "目标引文"
+      },
+      "expect": {
+        "error": "MATERIAL_RANGE_OUT_OF_BOUNDS"
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-032",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_ERRORS_AND_PRIORITY/顺序.locate_quote跨层检查优先级（第1层格式->第2层词法->第3层全量scope存在/越界->扫描计数）"
+      ],
+      "title": "locate_quote 同时存在 scope 元素词法非法、quote 为空串与执行不存在时按第 2 层顺序优先报 MATERIAL_POSITION_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ]
+        },
+        "execution_id": "r99",
+        "scope": [
+          "src/d0"
+        ],
+        "quote": ""
+      },
+      "expect": {
+        "error": "MATERIAL_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-033",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_ERRORS_AND_PRIORITY/顺序.locate_quote跨层检查优先级（第1层格式->第2层词法->第3层全量scope存在/越界->扫描计数）"
+      ],
+      "title": "locate_quote 的 scope[0] 越界而 scope[1] 文档未登记时按 scope 数组下标顺序先报 MATERIAL_RANGE_OUT_OF_BOUNDS",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "短文本"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1/1~10",
+          "src/d2"
+        ],
+        "quote": "短文本"
+      },
+      "expect": {
+        "error": "MATERIAL_RANGE_OUT_OF_BOUNDS"
+      }
+    }
+  ]
+}

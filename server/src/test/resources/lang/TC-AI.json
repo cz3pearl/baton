@@ -1,0 +1,4358 @@
+{
+  "format": "baton-cases/1",
+  "group": "TC-AI",
+  "title": "AI 调用框架、假 AI 脚本与留痕缓存",
+  "spec_version": "9.18",
+  "matrix": [
+    {
+      "row": "AI_SCRIPT_FORMAT",
+      "title": "假 AI 脚本 baton-fake-ai/1 格式与白名单校验",
+      "spec": "六；计划 4.0、4.5",
+      "cells": [
+        "正例.script对象与text原文两种读入、空steps:[]及省略times默认补齐为1",
+        "正例.覆盖规范第六部分全部17种合法call_kind（生成类7种+判断类10种）、match三条件与三种响应动作",
+        "边界.times=1000上限及reply_json自身为{}、[]或含内部null值在脚本校验层合法放行",
+        "错误.FORMAT_UNSUPPORTED（format不等于baton-fake-ai/1）",
+        "错误.FORMAT_STRUCTURE_INVALID（非法JSON、重复键、同时传script与text、null属性、动作三选一缺失或冲突、reply_json自身为null）",
+        "错误.FORMAT_KEY_UNKNOWN（含误传state或顶层/steps/match含多余键）与FORMAT_KEY_MISSING（缺format/steps/call_kind）",
+        "错误.FORMAT_VALUE_INVALID（call_kind不在17种白名单、times越界或布尔、reply_raw空串、throw_error含引号或控制字符）",
+        "顺序.validate_script跨层检查优先级"
+      ]
+    },
+    {
+      "row": "AI_EXTRACT_CONTRACT",
+      "title": "示例调用“抽取”固定输入、固定 JSON 输出校验与拒绝不合格输出",
+      "spec": "六原则 1–4；计划 4.5、第九节",
+      "cells": [
+        "正例.找到值输出{found:true,value,quote}（覆盖带params、prior_fields、值类型限定options/min/max、自定义model_instance与prompt_version）",
+        "正例.找不到时明确输出{found:false,result:\"没有\"}通过校验并写入ai_cache与SUCCESS留痕",
+        "错误.AI_OUTPUT_INVALID（非JSON文本、含重复键JSON、顶层空对象或数组、缺found或found非布尔如null/\"true\"/1）且拒绝入缓存但记FAILED留痕",
+        "错误.AI_OUTPUT_INVALID（found:true缺value或quote、带多余键、value空白/控制字符或quote为空串/含NUL）且拒绝入缓存但记FAILED留痕",
+        "错误.AI_OUTPUT_INVALID（found:false缺result、result写成\"未找到\"而非\"没有\"、或夹带value/quote）且拒绝入缓存但记FAILED留痕"
+      ]
+    },
+    {
+      "row": "AI_RETRY_AND_FAILURES",
+      "title": "脚本按序消费、重试带原因、无匹配与调用异常留痕",
+      "spec": "六原则 4、5；计划 4.5",
+      "cells": [
+        "正例.call_sequence首次调用与携带previous_problem重试按match.is_retry分别消费脚本步骤，指纹不同各自入缓存与留痕",
+        "正例.同一脚本步骤times:2按次数消费完毕后自动推进到下一匹配步骤",
+        "错误.FAKE_AI_NO_MATCH（脚本耗尽或match不匹配）不写ai_cache但写FAILED留痕",
+        "错误.AI_INVOCATION_FAILED（脚本throw_error模拟底层异常）不写ai_cache但写FAILED留痕",
+        "正例.call_sequence第1笔成功入缓存、第2笔调用期失败中止时完整保留第1笔缓存与两笔调用留痕"
+      ]
+    },
+    {
+      "row": "AI_CACHE_AND_FINGERPRINT",
+      "title": "SHA-256 指纹去实例标识、二次命中缓存与复用留痕",
+      "spec": "六原则 4、6；计划 4.5、第九节",
+      "cells": [
+        "正例.单条times:1脚本下连续两次相同输入调用：第1次消费脚本入缓存（cache_hit:false），第2次直接命中缓存（cache_hit:true）不耗脚本且留痕2条",
+        "正例.预置state.ai_cache配合空脚本steps:[]直接命中缓存并返回cache_hit:true",
+        "正例.跨执行与跨实例位置（含previous_problem.position、dyn/校验found_at及params/prior_fields字符串与数组中的位置路径）剥离[id]后SHA-256指纹一致命中缓存",
+        "正例.指纹各维度敏感性（prompt_version、model_instance、materials一字之差、field描述/类型、params、prior_fields、previous_problem.reason不同均不误命中）"
+      ]
+    },
+    {
+      "row": "AI_ERRORS_AND_PRIORITY",
+      "title": "调用前置错误码与跨层检查优先级",
+      "spec": "六；计划 4.5",
+      "cells": [
+        "错误.ai.call与ai.call_sequence外层结构非法、未知键或缺必填键（零缓存零日志变化）",
+        "错误.AI_CALL_KIND_UNSUPPORTED（使用不在规范17种清单内的调用名如“自由聊天”）",
+        "错误.EXECUTION_ID_INVALID、INSTANCE_POSITION_INVALID及FORMAT_VALUE_INVALID（固定输入不合法、无execution_id单传instance_position或stage不符）",
+        "错误.FAKE_AI_SCRIPT_INVALID（内嵌fake_ai格式损坏、含steps:[null]或reply_json:null在第2层统一映射）",
+        "错误.EXECUTION_NOT_FOUND、MODEL_INSTANCE_NOT_FOUND与MODEL_INSTANCE_DISABLED（实例停用或通道停用，前置拦截零日志新增）",
+        "顺序.ai.call与ai.call_sequence跨层与同层检查优先级"
+      ]
+    },
+    {
+      "row": "AI_TRACE_IMMUTABILITY",
+      "title": "调用日志只增不删与完整字段对账",
+      "spec": "六原则 4；R7；计划 4.5",
+      "cells": [
+        "保证.预置历史直调日志（无call_kind）与历史框架日志在新调用成功、命中缓存或失败后原样保留在前、新日志追加在后（R7）"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "TC-AI-001",
+      "capability": "ai.validate_script",
+      "covers": [
+        "AI_SCRIPT_FORMAT/正例.script对象与text原文两种读入、空steps:[]及省略times默认补齐为1"
+      ],
+      "title": "ai.validate_script 校验空 steps:[] 脚本输出 step_count=0、total_slots=0",
+      "input": {
+        "script": {
+          "format": "baton-fake-ai/1",
+          "steps": []
+        }
+      },
+      "expect": {
+        "ok": {
+          "format": "baton-fake-ai/1",
+          "step_count": 0,
+          "total_slots": 0,
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "TC-AI-002",
+      "capability": "ai.validate_script",
+      "covers": [
+        "AI_SCRIPT_FORMAT/正例.script对象与text原文两种读入、空steps:[]及省略times默认补齐为1",
+        "AI_SCRIPT_FORMAT/正例.覆盖规范第六部分全部17种合法call_kind（生成类7种+判断类10种）、match三条件与三种响应动作",
+        "AI_SCRIPT_FORMAT/边界.times=1000上限及reply_json自身为{}、[]或含内部null值在脚本校验层合法放行"
+      ],
+      "title": "通过 text JSON 原文读入覆盖规范第六部分全部 17 种 call_kind、match 规范键序重排、times=1000 与三种动作",
+      "input": {
+        "text": "{\"format\": \"baton-fake-ai/1\", \"steps\": [{\"call_kind\": \"抽取\", \"match\": {\"input_contains\": \"耗时\", \"is_retry\": false, \"field_name\": \"对账耗时\"}, \"reply_json\": {\"found\": true, \"value\": \"0.5\", \"quote\": \"0.5小时\"}}, {\"call_kind\": \"选择\", \"times\": 1000, \"reply_raw\": \"原始模型文本\"}, {\"call_kind\": \"定位出处\", \"throw_error\": \"模型网关连接超时\"}, {\"call_kind\": \"列项\", \"reply_json\": {\"found\": null}}, {\"call_kind\": \"推断\", \"reply_json\": {}}, {\"call_kind\": \"动态定义\", \"reply_json\": []}, {\"call_kind\": \"生成引导问题\", \"reply_json\": []}, {\"call_kind\": \"字段校验（自然语言）\", \"reply_json\": []}, {\"call_kind\": \"类型校验（自然语言）\", \"reply_json\": []}, {\"call_kind\": \"推断核验\", \"reply_json\": []}, {\"call_kind\": \"回查核验（归属）\", \"reply_json\": []}, {\"call_kind\": \"列全核验\", \"reply_json\": []}, {\"call_kind\": \"还原检查\", \"reply_json\": []}, {\"call_kind\": \"动态定义的还原检查\", \"reply_json\": []}, {\"call_kind\": \"定义失败的排查\", \"reply_json\": []}, {\"call_kind\": \"收敛核验\", \"reply_json\": []}, {\"call_kind\": \"影响范围判定\", \"reply_json\": []}]}"
+      },
+      "expect": {
+        "ok": {
+          "format": "baton-fake-ai/1",
+          "step_count": 17,
+          "total_slots": 1016,
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "match": {
+                "field_name": "对账耗时",
+                "is_retry": false,
+                "input_contains": "耗时"
+              },
+              "times": 1,
+              "reply_json": {
+                "found": true,
+                "value": "0.5",
+                "quote": "0.5小时"
+              }
+            },
+            {
+              "call_kind": "选择",
+              "times": 1000,
+              "reply_raw": "原始模型文本"
+            },
+            {
+              "call_kind": "定位出处",
+              "times": 1,
+              "throw_error": "模型网关连接超时"
+            },
+            {
+              "call_kind": "列项",
+              "times": 1,
+              "reply_json": {
+                "found": null
+              }
+            },
+            {
+              "call_kind": "推断",
+              "times": 1,
+              "reply_json": {}
+            },
+            {
+              "call_kind": "动态定义",
+              "times": 1,
+              "reply_json": []
+            },
+            {
+              "call_kind": "生成引导问题",
+              "times": 1,
+              "reply_json": []
+            },
+            {
+              "call_kind": "字段校验（自然语言）",
+              "times": 1,
+              "reply_json": []
+            },
+            {
+              "call_kind": "类型校验（自然语言）",
+              "times": 1,
+              "reply_json": []
+            },
+            {
+              "call_kind": "推断核验",
+              "times": 1,
+              "reply_json": []
+            },
+            {
+              "call_kind": "回查核验（归属）",
+              "times": 1,
+              "reply_json": []
+            },
+            {
+              "call_kind": "列全核验",
+              "times": 1,
+              "reply_json": []
+            },
+            {
+              "call_kind": "还原检查",
+              "times": 1,
+              "reply_json": []
+            },
+            {
+              "call_kind": "动态定义的还原检查",
+              "times": 1,
+              "reply_json": []
+            },
+            {
+              "call_kind": "定义失败的排查",
+              "times": 1,
+              "reply_json": []
+            },
+            {
+              "call_kind": "收敛核验",
+              "times": 1,
+              "reply_json": []
+            },
+            {
+              "call_kind": "影响范围判定",
+              "times": 1,
+              "reply_json": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-AI-003",
+      "capability": "ai.validate_script",
+      "covers": [
+        "AI_SCRIPT_FORMAT/错误.FORMAT_UNSUPPORTED（format不等于baton-fake-ai/1）"
+      ],
+      "title": "脚本 format 为 baton-fake-ai/2 返回 FORMAT_UNSUPPORTED",
+      "input": {
+        "script": {
+          "format": "baton-fake-ai/2",
+          "steps": []
+        }
+      },
+      "expect": {
+        "error": "FORMAT_UNSUPPORTED"
+      }
+    },
+    {
+      "id": "TC-AI-004",
+      "capability": "ai.validate_script",
+      "covers": [
+        "AI_SCRIPT_FORMAT/错误.FORMAT_STRUCTURE_INVALID（非法JSON、重复键、同时传script与text、null属性、动作三选一缺失或冲突、reply_json自身为null）"
+      ],
+      "title": "text 含重复键 JSON 在严格解析时返回 FORMAT_STRUCTURE_INVALID",
+      "input": {
+        "text": "{\"format\":\"baton-fake-ai/1\",\"format\":\"baton-fake-ai/1\",\"steps\":[]}"
+      },
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-AI-005",
+      "capability": "ai.validate_script",
+      "covers": [
+        "AI_SCRIPT_FORMAT/错误.FORMAT_STRUCTURE_INVALID（非法JSON、重复键、同时传script与text、null属性、动作三选一缺失或冲突、reply_json自身为null）"
+      ],
+      "title": "同时传入互斥键 script 与 text 返回 FORMAT_STRUCTURE_INVALID",
+      "input": {
+        "script": {
+          "format": "baton-fake-ai/1",
+          "steps": []
+        },
+        "text": "{\"format\":\"baton-fake-ai/1\",\"steps\":[]}"
+      },
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-AI-006",
+      "capability": "ai.validate_script",
+      "covers": [
+        "AI_SCRIPT_FORMAT/错误.FORMAT_STRUCTURE_INVALID（非法JSON、重复键、同时传script与text、null属性、动作三选一缺失或冲突、reply_json自身为null）"
+      ],
+      "title": "脚本步骤同时给出 reply_json 与 reply_raw 违反动作三选一返回 FORMAT_STRUCTURE_INVALID",
+      "input": {
+        "script": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_json": {},
+              "reply_raw": "raw"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-AI-007",
+      "capability": "ai.validate_script",
+      "covers": [
+        "AI_SCRIPT_FORMAT/错误.FORMAT_STRUCTURE_INVALID（非法JSON、重复键、同时传script与text、null属性、动作三选一缺失或冲突、reply_json自身为null）"
+      ],
+      "title": "脚本步骤 reply_json 自身为 null 返回 FORMAT_STRUCTURE_INVALID",
+      "input": {
+        "script": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_json": null
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-AI-008",
+      "capability": "ai.validate_script",
+      "covers": [
+        "AI_SCRIPT_FORMAT/错误.FORMAT_KEY_UNKNOWN（含误传state或顶层/steps/match含多余键）与FORMAT_KEY_MISSING（缺format/steps/call_kind）"
+      ],
+      "title": "无状态能力 ai.validate_script 误传 state 键返回 FORMAT_KEY_UNKNOWN",
+      "input": {
+        "state": {
+          "allocated_ids": [
+            "r01"
+          ]
+        },
+        "script": {
+          "format": "baton-fake-ai/1",
+          "steps": []
+        }
+      },
+      "expect": {
+        "error": "FORMAT_KEY_UNKNOWN"
+      }
+    },
+    {
+      "id": "TC-AI-009",
+      "capability": "ai.validate_script",
+      "covers": [
+        "AI_SCRIPT_FORMAT/错误.FORMAT_KEY_UNKNOWN（含误传state或顶层/steps/match含多余键）与FORMAT_KEY_MISSING（缺format/steps/call_kind）"
+      ],
+      "title": "脚本步骤缺少必填键 call_kind 返回 FORMAT_KEY_MISSING",
+      "input": {
+        "script": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "reply_raw": "{}"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "FORMAT_KEY_MISSING"
+      }
+    },
+    {
+      "id": "TC-AI-010",
+      "capability": "ai.validate_script",
+      "covers": [
+        "AI_SCRIPT_FORMAT/错误.FORMAT_VALUE_INVALID（call_kind不在17种白名单、times越界或布尔、reply_raw空串、throw_error含引号或控制字符）"
+      ],
+      "title": "脚本步骤 call_kind 不在规范 17 种调用清单内（如“自由聊天”）返回 FORMAT_VALUE_INVALID",
+      "input": {
+        "script": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "自由聊天",
+              "reply_raw": "{}"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-AI-011",
+      "capability": "ai.validate_script",
+      "covers": [
+        "AI_SCRIPT_FORMAT/错误.FORMAT_VALUE_INVALID（call_kind不在17种白名单、times越界或布尔、reply_raw空串、throw_error含引号或控制字符）"
+      ],
+      "title": "脚本步骤 times 为布尔 true 或超过 1000 返回 FORMAT_VALUE_INVALID",
+      "input": {
+        "script": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "times": 1001,
+              "reply_raw": "{}"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-AI-012",
+      "capability": "ai.validate_script",
+      "covers": [
+        "AI_SCRIPT_FORMAT/顺序.validate_script跨层检查优先级"
+      ],
+      "title": "脚本顶层同时存在未知键与 format 版本不支持时按顺序优先报 FORMAT_KEY_UNKNOWN",
+      "input": {
+        "script": {
+          "format": "bad/9",
+          "steps": [],
+          "extra": 1
+        }
+      },
+      "expect": {
+        "error": "FORMAT_KEY_UNKNOWN"
+      }
+    },
+    {
+      "id": "TC-AI-013",
+      "capability": "ai.call",
+      "covers": [
+        "AI_EXTRACT_CONTRACT/正例.找到值输出{found:true,value,quote}（覆盖带params、prior_fields、值类型限定options/min/max、自定义model_instance与prompt_version）"
+      ],
+      "title": "示例调用“抽取”带 params、prior_fields、数值上下界限定与启用模型实例成功返回规范化结果并写入缓存与日志",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ],
+          "model_instances": [
+            {
+              "instance_key": "gpt-prod",
+              "name": "生产模型",
+              "provider_type": "openai",
+              "model_id": "gpt-4.1",
+              "enabled": true
+            }
+          ]
+        },
+        "call_kind": "抽取",
+        "model_instance": "gpt-prod",
+        "prompt_version": "v1.2",
+        "execution_id": "r01",
+        "instance_position": "inst/s1[r01]/duration",
+        "input": {
+          "materials": [
+            "月底对账耗时不超过0.5小时。"
+          ],
+          "field": {
+            "name": "对账耗时",
+            "description": "月底对账耗时，以小时为单位",
+            "type": {
+              "base": "def/core/number",
+              "min_value": "0",
+              "max_value": "24"
+            }
+          },
+          "params": [
+            {
+              "name": "默认地区",
+              "value": "中国"
+            }
+          ],
+          "prior_fields": [
+            {
+              "name": "已填标签",
+              "value": [
+                "核心",
+                "月末"
+              ]
+            }
+          ]
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "match": {
+                "field_name": "对账耗时",
+                "is_retry": false
+              },
+              "reply_json": {
+                "quote": "0.5小时",
+                "value": "0.5",
+                "found": true
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "call_kind": "抽取",
+          "model_instance": "gpt-prod",
+          "prompt_version": "v1.2",
+          "fingerprint": "dd72fc8b38d3b21b06788d5cd80fe400268f4fb061708777d9724b7845552db4",
+          "cache_hit": false,
+          "output": {
+            "found": true,
+            "value": "0.5",
+            "quote": "0.5小时"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-AI-014",
+      "capability": "ai.call",
+      "covers": [
+        "AI_EXTRACT_CONTRACT/正例.找不到时明确输出{found:false,result:\"没有\"}通过校验并写入ai_cache与SUCCESS留痕"
+      ],
+      "title": "示例调用“抽取”找不到时明确输出 {found:false, result:'没有'} 通过格式校验并写入 ai_cache 与 SUCCESS 日志",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "call_kind": "抽取",
+        "input": {
+          "materials": [
+            "本文仅说明组织架构，未提及耗时。"
+          ],
+          "field": {
+            "name": "对账耗时",
+            "description": "月底对账耗时，以小时为单位",
+            "type": {
+              "base": "def/core/number"
+            }
+          },
+          "params": [],
+          "prior_fields": []
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_json": {
+                "result": "没有",
+                "found": false
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "call_kind": "抽取",
+          "model_instance": "fake-default",
+          "prompt_version": "v1",
+          "fingerprint": "4291180113de3caf5c1c1ffde50c83c5858445fb7bbd2ac092ed7a79c3588d4e",
+          "cache_hit": false,
+          "output": {
+            "found": false,
+            "result": "没有"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-AI-015",
+      "capability": "ai.call",
+      "covers": [
+        "AI_EXTRACT_CONTRACT/错误.AI_OUTPUT_INVALID（非JSON文本、含重复键JSON、顶层空对象或数组、缺found或found非布尔如null/\"true\"/1）且拒绝入缓存但记FAILED留痕"
+      ],
+      "title": "模型返回非 JSON 纯文本时拒绝入缓存、记 FAILED 留痕并返回 AI_OUTPUT_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "call_kind": "抽取",
+        "input": {
+          "materials": [
+            "月底对账耗时不超过0.5小时。"
+          ],
+          "field": {
+            "name": "对账耗时",
+            "description": "月底对账耗时，以小时为单位",
+            "type": {
+              "base": "def/core/number"
+            }
+          },
+          "params": [],
+          "prior_fields": []
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_raw": "抱歉，这段材料里耗时大约是半小时。"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "AI_OUTPUT_INVALID"
+      }
+    },
+    {
+      "id": "TC-AI-016",
+      "capability": "ai.call",
+      "covers": [
+        "AI_EXTRACT_CONTRACT/错误.AI_OUTPUT_INVALID（非JSON文本、含重复键JSON、顶层空对象或数组、缺found或found非布尔如null/\"true\"/1）且拒绝入缓存但记FAILED留痕"
+      ],
+      "title": "模型返回含重复键的 JSON 文本时严格解析拒绝入缓存并返回 AI_OUTPUT_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "call_kind": "抽取",
+        "input": {
+          "materials": [
+            "月底对账耗时不超过0.5小时。"
+          ],
+          "field": {
+            "name": "对账耗时",
+            "description": "月底对账耗时，以小时为单位",
+            "type": {
+              "base": "def/core/number"
+            }
+          },
+          "params": [],
+          "prior_fields": []
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_raw": "{\"found\":false,\"result\":\"没有\",\"result\":\"没有\"}"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "AI_OUTPUT_INVALID"
+      }
+    },
+    {
+      "id": "TC-AI-017",
+      "capability": "ai.call",
+      "covers": [
+        "AI_EXTRACT_CONTRACT/错误.AI_OUTPUT_INVALID（非JSON文本、含重复键JSON、顶层空对象或数组、缺found或found非布尔如null/\"true\"/1）且拒绝入缓存但记FAILED留痕"
+      ],
+      "title": "模型返回空对象 {} 或顶层数组时返回 AI_OUTPUT_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "call_kind": "抽取",
+        "input": {
+          "materials": [
+            "月底对账耗时不超过0.5小时。"
+          ],
+          "field": {
+            "name": "对账耗时",
+            "description": "月底对账耗时，以小时为单位",
+            "type": {
+              "base": "def/core/number"
+            }
+          },
+          "params": [],
+          "prior_fields": []
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_json": {}
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "AI_OUTPUT_INVALID"
+      }
+    },
+    {
+      "id": "TC-AI-018",
+      "capability": "ai.call",
+      "covers": [
+        "AI_EXTRACT_CONTRACT/错误.AI_OUTPUT_INVALID（非JSON文本、含重复键JSON、顶层空对象或数组、缺found或found非布尔如null/\"true\"/1）且拒绝入缓存但记FAILED留痕"
+      ],
+      "title": "模型返回 found 为 null 或字符串 \"true\" 时返回 AI_OUTPUT_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "call_kind": "抽取",
+        "input": {
+          "materials": [
+            "月底对账耗时不超过0.5小时。"
+          ],
+          "field": {
+            "name": "对账耗时",
+            "description": "月底对账耗时，以小时为单位",
+            "type": {
+              "base": "def/core/number"
+            }
+          },
+          "params": [],
+          "prior_fields": []
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_json": {
+                "found": "true",
+                "value": "0.5",
+                "quote": "0.5小时"
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "AI_OUTPUT_INVALID"
+      }
+    },
+    {
+      "id": "TC-AI-019",
+      "capability": "ai.call",
+      "covers": [
+        "AI_EXTRACT_CONTRACT/错误.AI_OUTPUT_INVALID（found:true缺value或quote、带多余键、value空白/控制字符或quote为空串/含NUL）且拒绝入缓存但记FAILED留痕"
+      ],
+      "title": "模型返回 found:true 但缺少 quote 字段时返回 AI_OUTPUT_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "call_kind": "抽取",
+        "input": {
+          "materials": [
+            "月底对账耗时不超过0.5小时。"
+          ],
+          "field": {
+            "name": "对账耗时",
+            "description": "月底对账耗时，以小时为单位",
+            "type": {
+              "base": "def/core/number"
+            }
+          },
+          "params": [],
+          "prior_fields": []
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_json": {
+                "found": true,
+                "value": "0.5"
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "AI_OUTPUT_INVALID"
+      }
+    },
+    {
+      "id": "TC-AI-020",
+      "capability": "ai.call",
+      "covers": [
+        "AI_EXTRACT_CONTRACT/错误.AI_OUTPUT_INVALID（found:true缺value或quote、带多余键、value空白/控制字符或quote为空串/含NUL）且拒绝入缓存但记FAILED留痕"
+      ],
+      "title": "模型返回 found:true 但携带多余键 confidence 时白名单拒绝返回 AI_OUTPUT_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "call_kind": "抽取",
+        "input": {
+          "materials": [
+            "月底对账耗时不超过0.5小时。"
+          ],
+          "field": {
+            "name": "对账耗时",
+            "description": "月底对账耗时，以小时为单位",
+            "type": {
+              "base": "def/core/number"
+            }
+          },
+          "params": [],
+          "prior_fields": []
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_json": {
+                "found": true,
+                "value": "0.5",
+                "quote": "0.5",
+                "confidence": 0.9
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "AI_OUTPUT_INVALID"
+      }
+    },
+    {
+      "id": "TC-AI-021",
+      "capability": "ai.call",
+      "covers": [
+        "AI_EXTRACT_CONTRACT/错误.AI_OUTPUT_INVALID（found:true缺value或quote、带多余键、value空白/控制字符或quote为空串/含NUL）且拒绝入缓存但记FAILED留痕"
+      ],
+      "title": "模型返回 found:true 但 value 为空白或含换行控制字符时返回 AI_OUTPUT_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "call_kind": "抽取",
+        "input": {
+          "materials": [
+            "月底对账耗时不超过0.5小时。"
+          ],
+          "field": {
+            "name": "对账耗时",
+            "description": "月底对账耗时，以小时为单位",
+            "type": {
+              "base": "def/core/number"
+            }
+          },
+          "params": [],
+          "prior_fields": []
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_json": {
+                "found": true,
+                "value": "0.5\n",
+                "quote": "0.5"
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "AI_OUTPUT_INVALID"
+      }
+    },
+    {
+      "id": "TC-AI-022",
+      "capability": "ai.call",
+      "covers": [
+        "AI_EXTRACT_CONTRACT/错误.AI_OUTPUT_INVALID（found:true缺value或quote、带多余键、value空白/控制字符或quote为空串/含NUL）且拒绝入缓存但记FAILED留痕"
+      ],
+      "title": "模型返回 found:true 但 quote 为空字符串 \"\" 时返回 AI_OUTPUT_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "call_kind": "抽取",
+        "input": {
+          "materials": [
+            "月底对账耗时不超过0.5小时。"
+          ],
+          "field": {
+            "name": "对账耗时",
+            "description": "月底对账耗时，以小时为单位",
+            "type": {
+              "base": "def/core/number"
+            }
+          },
+          "params": [],
+          "prior_fields": []
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_json": {
+                "found": true,
+                "value": "0.5",
+                "quote": ""
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "AI_OUTPUT_INVALID"
+      }
+    },
+    {
+      "id": "TC-AI-023",
+      "capability": "ai.call",
+      "covers": [
+        "AI_EXTRACT_CONTRACT/错误.AI_OUTPUT_INVALID（found:false缺result、result写成\"未找到\"而非\"没有\"、或夹带value/quote）且拒绝入缓存但记FAILED留痕"
+      ],
+      "title": "模型返回 found:false 但 result 写成“未找到”（非“没有”）时返回 AI_OUTPUT_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "call_kind": "抽取",
+        "input": {
+          "materials": [
+            "月底对账耗时不超过0.5小时。"
+          ],
+          "field": {
+            "name": "对账耗时",
+            "description": "月底对账耗时，以小时为单位",
+            "type": {
+              "base": "def/core/number"
+            }
+          },
+          "params": [],
+          "prior_fields": []
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_json": {
+                "found": false,
+                "result": "未找到"
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "AI_OUTPUT_INVALID"
+      }
+    },
+    {
+      "id": "TC-AI-024",
+      "capability": "ai.call",
+      "covers": [
+        "AI_EXTRACT_CONTRACT/错误.AI_OUTPUT_INVALID（found:false缺result、result写成\"未找到\"而非\"没有\"、或夹带value/quote）且拒绝入缓存但记FAILED留痕"
+      ],
+      "title": "模型返回 found:false 且 result 为“没有”但多余夹带 quote 字段时返回 AI_OUTPUT_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "call_kind": "抽取",
+        "input": {
+          "materials": [
+            "月底对账耗时不超过0.5小时。"
+          ],
+          "field": {
+            "name": "对账耗时",
+            "description": "月底对账耗时，以小时为单位",
+            "type": {
+              "base": "def/core/number"
+            }
+          },
+          "params": [],
+          "prior_fields": []
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_json": {
+                "found": false,
+                "result": "没有",
+                "quote": "无"
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "AI_OUTPUT_INVALID"
+      }
+    },
+    {
+      "id": "TC-AI-025",
+      "capability": "ai.call_sequence",
+      "covers": [
+        "AI_RETRY_AND_FAILURES/正例.call_sequence首次调用与携带previous_problem重试按match.is_retry分别消费脚本步骤，指纹不同各自入缓存与留痕"
+      ],
+      "title": "call_sequence 第 1 笔首次抽取与第 2 笔带 previous_problem 重试按 is_retry 分别消费脚本，产出两个不同指纹并双双入缓存与日志",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "match": {
+                "is_retry": false
+              },
+              "reply_json": {
+                "found": true,
+                "value": "30分钟",
+                "quote": "0.5小时"
+              }
+            },
+            {
+              "call_kind": "抽取",
+              "match": {
+                "is_retry": true
+              },
+              "reply_json": {
+                "found": true,
+                "value": "0.5",
+                "quote": "0.5小时"
+              }
+            }
+          ]
+        },
+        "calls": [
+          {
+            "call_kind": "抽取",
+            "execution_id": "r01",
+            "instance_position": "inst/s1[r01]/duration",
+            "input": {
+              "materials": [
+                "月底对账耗时不超过0.5小时。"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以小时为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [],
+              "prior_fields": []
+            }
+          },
+          {
+            "call_kind": "抽取",
+            "execution_id": "r01",
+            "instance_position": "inst/s1[r01]/duration",
+            "input": {
+              "materials": [
+                "月底对账耗时不超过0.5小时。"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以小时为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [],
+              "prior_fields": [],
+              "previous_problem": {
+                "kind": "不清楚",
+                "position": "inst/s1[r01]/duration",
+                "found_at": "类型检查",
+                "reason": "30分钟不符合数值规范写法，请换算为小时纯数值"
+              }
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "call_kind": "抽取",
+              "model_instance": "fake-default",
+              "prompt_version": "v1",
+              "fingerprint": "8fe740aa7f022434c21d9e987fe3c0699a3432a0900f38d4f00a84c1ae69d5d3",
+              "cache_hit": false,
+              "output": {
+                "found": true,
+                "value": "30分钟",
+                "quote": "0.5小时"
+              }
+            },
+            {
+              "call_kind": "抽取",
+              "model_instance": "fake-default",
+              "prompt_version": "v1",
+              "fingerprint": "b4002d186b82f0618892de1b86aaef300bc520632a4de17e3293dfc3817bea27",
+              "cache_hit": false,
+              "output": {
+                "found": true,
+                "value": "0.5",
+                "quote": "0.5小时"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-AI-026",
+      "capability": "ai.call_sequence",
+      "covers": [
+        "AI_RETRY_AND_FAILURES/正例.同一脚本步骤times:2按次数消费完毕后自动推进到下一匹配步骤"
+      ],
+      "title": "同一脚本条目 times:2 连续匹配消费 2 次耗尽后，第 3 次调用自动推进匹配第 2 条脚本步骤",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "times": 2,
+              "reply_json": {
+                "found": false,
+                "result": "没有"
+              }
+            },
+            {
+              "call_kind": "抽取",
+              "times": 1,
+              "reply_json": {
+                "found": true,
+                "value": "0.5",
+                "quote": "0.5小时"
+              }
+            }
+          ]
+        },
+        "calls": [
+          {
+            "call_kind": "抽取",
+            "input": {
+              "materials": [
+                "片段一"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以小时为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [],
+              "prior_fields": []
+            }
+          },
+          {
+            "call_kind": "抽取",
+            "input": {
+              "materials": [
+                "片段二"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以小时为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [],
+              "prior_fields": []
+            }
+          },
+          {
+            "call_kind": "抽取",
+            "input": {
+              "materials": [
+                "片段三：0.5小时"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以小时为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [],
+              "prior_fields": []
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "call_kind": "抽取",
+              "model_instance": "fake-default",
+              "prompt_version": "v1",
+              "fingerprint": "2179e5d3f96d536a83f7f813792f4954827473507947fcc33b9dc5fe4d63b6cb",
+              "cache_hit": false,
+              "output": {
+                "found": false,
+                "result": "没有"
+              }
+            },
+            {
+              "call_kind": "抽取",
+              "model_instance": "fake-default",
+              "prompt_version": "v1",
+              "fingerprint": "d24e03dfe74258ba81d9818e57065769f93743f4a960c445b4fec8f4f071305d",
+              "cache_hit": false,
+              "output": {
+                "found": false,
+                "result": "没有"
+              }
+            },
+            {
+              "call_kind": "抽取",
+              "model_instance": "fake-default",
+              "prompt_version": "v1",
+              "fingerprint": "c859ade155856cdf31b70d797ed4c5f044e67d3b644ebae639a68e89e2e107c2",
+              "cache_hit": false,
+              "output": {
+                "found": true,
+                "value": "0.5",
+                "quote": "0.5小时"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-AI-027",
+      "capability": "ai.call",
+      "covers": [
+        "AI_RETRY_AND_FAILURES/错误.FAKE_AI_NO_MATCH（脚本耗尽或match不匹配）不写ai_cache但写FAILED留痕"
+      ],
+      "title": "ai.call 未命中缓存且假 AI 脚本无匹配步骤时写 FAILED 留痕并返回 FAKE_AI_NO_MATCH",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "call_kind": "抽取",
+        "input": {
+          "materials": [
+            "月底对账耗时不超过0.5小时。"
+          ],
+          "field": {
+            "name": "对账耗时",
+            "description": "月底对账耗时，以小时为单位",
+            "type": {
+              "base": "def/core/number"
+            }
+          },
+          "params": [],
+          "prior_fields": []
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": []
+        }
+      },
+      "expect": {
+        "error": "FAKE_AI_NO_MATCH"
+      }
+    },
+    {
+      "id": "TC-AI-028",
+      "capability": "ai.call",
+      "covers": [
+        "AI_RETRY_AND_FAILURES/错误.AI_INVOCATION_FAILED（脚本throw_error模拟底层异常）不写ai_cache但写FAILED留痕"
+      ],
+      "title": "ai.call 命中 throw_error 步骤时写 FAILED 留痕（记录异常消息）并返回 AI_INVOCATION_FAILED",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "call_kind": "抽取",
+        "input": {
+          "materials": [
+            "月底对账耗时不超过0.5小时。"
+          ],
+          "field": {
+            "name": "对账耗时",
+            "description": "月底对账耗时，以小时为单位",
+            "type": {
+              "base": "def/core/number"
+            }
+          },
+          "params": [],
+          "prior_fields": []
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "throw_error": "上游模型网关 HTTP 503"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "AI_INVOCATION_FAILED"
+      }
+    },
+    {
+      "id": "TC-AI-029",
+      "capability": "ai.call_sequence",
+      "covers": [
+        "AI_RETRY_AND_FAILURES/正例.call_sequence第1笔成功入缓存、第2笔调用期失败中止时完整保留第1笔缓存与两笔调用留痕"
+      ],
+      "title": "call_sequence 第 1 笔成功入缓存、第 2 笔报 AI_OUTPUT_INVALID 中止时，后状态完整保留第 1 笔缓存与两笔日志（1 SUCCESS + 1 FAILED）",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_json": {
+                "found": true,
+                "value": "0.5",
+                "quote": "0.5小时"
+              }
+            },
+            {
+              "call_kind": "抽取",
+              "reply_raw": "非法非JSON输出"
+            }
+          ]
+        },
+        "calls": [
+          {
+            "call_kind": "抽取",
+            "input": {
+              "materials": [
+                "材料A：0.5小时"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以小时为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [],
+              "prior_fields": []
+            }
+          },
+          {
+            "call_kind": "抽取",
+            "input": {
+              "materials": [
+                "材料B：1小时"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以小时为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [],
+              "prior_fields": []
+            }
+          }
+        ]
+      },
+      "expect": {
+        "error": "AI_OUTPUT_INVALID"
+      }
+    },
+    {
+      "id": "TC-AI-030",
+      "capability": "ai.call_sequence",
+      "covers": [
+        "AI_RETRY_AND_FAILURES/错误.FAKE_AI_NO_MATCH（脚本耗尽或match不匹配）不写ai_cache但写FAILED留痕"
+      ],
+      "title": "ai.call_sequence 第 2 笔不同输入在单槽位脚本耗尽后返回 FAKE_AI_NO_MATCH 并记录两笔日志",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "times": 1,
+              "reply_json": {
+                "found": false,
+                "result": "没有"
+              }
+            }
+          ]
+        },
+        "calls": [
+          {
+            "call_kind": "抽取",
+            "input": {
+              "materials": [
+                "材料一"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以小时为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [],
+              "prior_fields": []
+            }
+          },
+          {
+            "call_kind": "抽取",
+            "input": {
+              "materials": [
+                "材料二"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以小时为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [],
+              "prior_fields": []
+            }
+          }
+        ]
+      },
+      "expect": {
+        "error": "FAKE_AI_NO_MATCH"
+      }
+    },
+    {
+      "id": "TC-AI-031",
+      "capability": "ai.call_sequence",
+      "covers": [
+        "AI_RETRY_AND_FAILURES/错误.AI_INVOCATION_FAILED（脚本throw_error模拟底层异常）不写ai_cache但写FAILED留痕"
+      ],
+      "title": "ai.call_sequence 命中 throw_error 步骤返回 AI_INVOCATION_FAILED 并记录失败留痕",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "throw_error": "连接被重置"
+            }
+          ]
+        },
+        "calls": [
+          {
+            "call_kind": "抽取",
+            "input": {
+              "materials": [
+                "月底对账耗时不超过0.5小时。"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以小时为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [],
+              "prior_fields": []
+            }
+          }
+        ]
+      },
+      "expect": {
+        "error": "AI_INVOCATION_FAILED"
+      }
+    },
+    {
+      "id": "TC-AI-032",
+      "capability": "ai.call_sequence",
+      "covers": [
+        "AI_CACHE_AND_FINGERPRINT/正例.单条times:1脚本下连续两次相同输入调用：第1次消费脚本入缓存（cache_hit:false），第2次直接命中缓存（cache_hit:true）不耗脚本且留痕2条"
+      ],
+      "title": "单条 times:1 假 AI 脚本连续发起两次相同输入调用：第 1 次消费脚本入缓存，第 2 次直接命中缓存不报无匹配且记录复用留痕",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "times": 1,
+              "reply_json": {
+                "found": true,
+                "value": "0.5",
+                "quote": "0.5小时"
+              }
+            }
+          ]
+        },
+        "calls": [
+          {
+            "call_kind": "抽取",
+            "input": {
+              "materials": [
+                "月底对账耗时不超过0.5小时。"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以小时为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [],
+              "prior_fields": []
+            }
+          },
+          {
+            "call_kind": "抽取",
+            "input": {
+              "materials": [
+                "月底对账耗时不超过0.5小时。"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以小时为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [],
+              "prior_fields": []
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "call_kind": "抽取",
+              "model_instance": "fake-default",
+              "prompt_version": "v1",
+              "fingerprint": "8fe740aa7f022434c21d9e987fe3c0699a3432a0900f38d4f00a84c1ae69d5d3",
+              "cache_hit": false,
+              "output": {
+                "found": true,
+                "value": "0.5",
+                "quote": "0.5小时"
+              }
+            },
+            {
+              "call_kind": "抽取",
+              "model_instance": "fake-default",
+              "prompt_version": "v1",
+              "fingerprint": "8fe740aa7f022434c21d9e987fe3c0699a3432a0900f38d4f00a84c1ae69d5d3",
+              "cache_hit": true,
+              "output": {
+                "found": true,
+                "value": "0.5",
+                "quote": "0.5小时"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-AI-033",
+      "capability": "ai.call",
+      "covers": [
+        "AI_CACHE_AND_FINGERPRINT/正例.预置state.ai_cache配合空脚本steps:[]直接命中缓存并返回cache_hit:true"
+      ],
+      "title": "预置 state.ai_cache 且 fake_ai.steps 为空数组 [] 时直接命中缓存返回 cache_hit=true 并追加复用留痕",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ],
+          "ai_cache": [
+            {
+              "call_kind": "抽取",
+              "input": {
+                "materials": [
+                  "月底对账耗时不超过0.5小时。"
+                ],
+                "field": {
+                  "name": "对账耗时",
+                  "description": "月底对账耗时，以小时为单位",
+                  "type": {
+                    "base": "def/core/number"
+                  }
+                },
+                "params": [],
+                "prior_fields": []
+              },
+              "output": {
+                "found": true,
+                "value": "0.5",
+                "quote": "0.5小时"
+              }
+            }
+          ]
+        },
+        "call_kind": "抽取",
+        "input": {
+          "materials": [
+            "月底对账耗时不超过0.5小时。"
+          ],
+          "field": {
+            "name": "对账耗时",
+            "description": "月底对账耗时，以小时为单位",
+            "type": {
+              "base": "def/core/number"
+            }
+          },
+          "params": [],
+          "prior_fields": []
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": []
+        }
+      },
+      "expect": {
+        "ok": {
+          "call_kind": "抽取",
+          "model_instance": "fake-default",
+          "prompt_version": "v1",
+          "fingerprint": "8fe740aa7f022434c21d9e987fe3c0699a3432a0900f38d4f00a84c1ae69d5d3",
+          "cache_hit": true,
+          "output": {
+            "found": true,
+            "value": "0.5",
+            "quote": "0.5小时"
+          }
+        }
+      }
+    },
+    {
+      "id": "TC-AI-034",
+      "capability": "ai.call_sequence",
+      "covers": [
+        "AI_CACHE_AND_FINGERPRINT/正例.跨执行与跨实例位置（含previous_problem.position、dyn/校验found_at及params/prior_fields字符串与数组中的位置路径）剥离[id]后SHA-256指纹一致命中缓存"
+      ],
+      "title": "跨执行（r01 vs r02）且 previous_problem.position、dyn/ 校验 found_at 及 params/prior_fields 值中含不同 [id] 时剥离标识后指纹相同命中缓存",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01",
+            "r02"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            },
+            {
+              "execution_id": "r02",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "times": 1,
+              "reply_json": {
+                "found": true,
+                "value": "0.5",
+                "quote": "0.5小时"
+              }
+            }
+          ]
+        },
+        "calls": [
+          {
+            "call_kind": "抽取",
+            "execution_id": "r01",
+            "instance_position": "inst/s1[r01]/items[r03]/duration",
+            "input": {
+              "materials": [
+                "月底对账耗时不超过0.5小时。"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以小时为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [
+                {
+                  "name": "引用来源",
+                  "value": "inst/s1[r01]/pool[r04]"
+                }
+              ],
+              "prior_fields": [
+                {
+                  "name": "前序引用",
+                  "value": [
+                    "inst/s1[r01]/pool[r04]",
+                    "普通值"
+                  ]
+                }
+              ],
+              "previous_problem": {
+                "kind": "不清楚",
+                "position": "inst/s1[r01]/items[r03]/duration",
+                "found_at": "dyn/s1[r01]/items[r03]/scene_structure#duration/字段校验1",
+                "reason": "超出动态上限"
+              }
+            }
+          },
+          {
+            "call_kind": "抽取",
+            "execution_id": "r02",
+            "instance_position": "inst/s1[r02]/items[r19]/duration",
+            "input": {
+              "materials": [
+                "月底对账耗时不超过0.5小时。"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以小时为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [
+                {
+                  "name": "引用来源",
+                  "value": "inst/s1[r02]/pool[r20]"
+                }
+              ],
+              "prior_fields": [
+                {
+                  "name": "前序引用",
+                  "value": [
+                    "inst/s1[r02]/pool[r20]",
+                    "普通值"
+                  ]
+                }
+              ],
+              "previous_problem": {
+                "kind": "不清楚",
+                "position": "inst/s1[r02]/items[r19]/duration",
+                "found_at": "dyn/s1[r02]/items[r19]/scene_structure#duration/字段校验1",
+                "reason": "超出动态上限"
+              }
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "call_kind": "抽取",
+              "model_instance": "fake-default",
+              "prompt_version": "v1",
+              "fingerprint": "ee1bf7b0ca121ffac3851500ddb59827a4af46d3d4fba5ba6def58839213ae69",
+              "cache_hit": false,
+              "output": {
+                "found": true,
+                "value": "0.5",
+                "quote": "0.5小时"
+              }
+            },
+            {
+              "call_kind": "抽取",
+              "model_instance": "fake-default",
+              "prompt_version": "v1",
+              "fingerprint": "ee1bf7b0ca121ffac3851500ddb59827a4af46d3d4fba5ba6def58839213ae69",
+              "cache_hit": true,
+              "output": {
+                "found": true,
+                "value": "0.5",
+                "quote": "0.5小时"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-AI-035",
+      "capability": "ai.call_sequence",
+      "covers": [
+        "AI_CACHE_AND_FINGERPRINT/正例.指纹各维度敏感性（prompt_version、model_instance、materials一字之差、field描述/类型、params、prior_fields、previous_problem.reason不同均不误命中）"
+      ],
+      "title": "prompt_version、model_instance、materials、field.description、params、prior_fields 或 previous_problem.reason 任一维变化时指纹均不同且不误命中缓存",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ],
+          "model_instances": [
+            {
+              "instance_key": "m-alt",
+              "model_id": "gpt-4.1-mini"
+            }
+          ]
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "times": 8,
+              "reply_json": {
+                "found": false,
+                "result": "没有"
+              }
+            }
+          ]
+        },
+        "calls": [
+          {
+            "call_kind": "抽取",
+            "input": {
+              "materials": [
+                "月底对账耗时不超过0.5小时。"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以小时为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [],
+              "prior_fields": []
+            }
+          },
+          {
+            "call_kind": "抽取",
+            "prompt_version": "v2",
+            "input": {
+              "materials": [
+                "月底对账耗时不超过0.5小时。"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以小时为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [],
+              "prior_fields": []
+            }
+          },
+          {
+            "call_kind": "抽取",
+            "model_instance": "m-alt",
+            "input": {
+              "materials": [
+                "月底对账耗时不超过0.5小时。"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以小时为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [],
+              "prior_fields": []
+            }
+          },
+          {
+            "call_kind": "抽取",
+            "input": {
+              "materials": [
+                "月底对账耗时不超过0.6小时。"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以小时为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [],
+              "prior_fields": []
+            }
+          },
+          {
+            "call_kind": "抽取",
+            "input": {
+              "materials": [
+                "月底对账耗时不超过0.5小时。"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以分钟为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [],
+              "prior_fields": []
+            }
+          },
+          {
+            "call_kind": "抽取",
+            "input": {
+              "materials": [
+                "月底对账耗时不超过0.5小时。"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以小时为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [
+                {
+                  "name": "地区",
+                  "value": "华东"
+                }
+              ],
+              "prior_fields": []
+            }
+          },
+          {
+            "call_kind": "抽取",
+            "input": {
+              "materials": [
+                "月底对账耗时不超过0.5小时。"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以小时为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [],
+              "prior_fields": [
+                {
+                  "name": "前序",
+                  "value": "甲"
+                }
+              ]
+            }
+          },
+          {
+            "call_kind": "抽取",
+            "input": {
+              "materials": [
+                "月底对账耗时不超过0.5小时。"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以小时为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [],
+              "prior_fields": [],
+              "previous_problem": {
+                "kind": "不清楚",
+                "position": "inst/s1[r01]/duration",
+                "found_at": "类型检查",
+                "reason": "原因变了"
+              }
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "call_kind": "抽取",
+              "model_instance": "fake-default",
+              "prompt_version": "v1",
+              "fingerprint": "8fe740aa7f022434c21d9e987fe3c0699a3432a0900f38d4f00a84c1ae69d5d3",
+              "cache_hit": false,
+              "output": {
+                "found": false,
+                "result": "没有"
+              }
+            },
+            {
+              "call_kind": "抽取",
+              "model_instance": "fake-default",
+              "prompt_version": "v2",
+              "fingerprint": "c0fb988b231ece7b19a7b501292d8dfd40db723e1cec8f4f7eab0600ffc46720",
+              "cache_hit": false,
+              "output": {
+                "found": false,
+                "result": "没有"
+              }
+            },
+            {
+              "call_kind": "抽取",
+              "model_instance": "m-alt",
+              "prompt_version": "v1",
+              "fingerprint": "288cd6832a14daf2493b11af8d648f24e734f5e3e74ca2502e206c1df972f839",
+              "cache_hit": false,
+              "output": {
+                "found": false,
+                "result": "没有"
+              }
+            },
+            {
+              "call_kind": "抽取",
+              "model_instance": "fake-default",
+              "prompt_version": "v1",
+              "fingerprint": "db34fbeaed768540b879265f045ff0df0cc38d803780f277fd9d2a994889ae21",
+              "cache_hit": false,
+              "output": {
+                "found": false,
+                "result": "没有"
+              }
+            },
+            {
+              "call_kind": "抽取",
+              "model_instance": "fake-default",
+              "prompt_version": "v1",
+              "fingerprint": "b8498da5f2ddaae615dad96a14ed3edd563b12710d618ba71a04562ea00841f6",
+              "cache_hit": false,
+              "output": {
+                "found": false,
+                "result": "没有"
+              }
+            },
+            {
+              "call_kind": "抽取",
+              "model_instance": "fake-default",
+              "prompt_version": "v1",
+              "fingerprint": "40c74028a87e80934272bc213f65041344e9f09ed61b9b8cf85c05e6aaf757a6",
+              "cache_hit": false,
+              "output": {
+                "found": false,
+                "result": "没有"
+              }
+            },
+            {
+              "call_kind": "抽取",
+              "model_instance": "fake-default",
+              "prompt_version": "v1",
+              "fingerprint": "87e31afb9c05531699302c78a779b53315066d06f6e51d1e38c7a2bca138956f",
+              "cache_hit": false,
+              "output": {
+                "found": false,
+                "result": "没有"
+              }
+            },
+            {
+              "call_kind": "抽取",
+              "model_instance": "fake-default",
+              "prompt_version": "v1",
+              "fingerprint": "8b5c5499a4dfa71a00099f317b6adff04402f9ebf0aaa79bb2944a175f635088",
+              "cache_hit": false,
+              "output": {
+                "found": false,
+                "result": "没有"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-AI-036",
+      "capability": "ai.call",
+      "covers": [
+        "AI_ERRORS_AND_PRIORITY/错误.ai.call与ai.call_sequence外层结构非法、未知键或缺必填键（零缓存零日志变化）"
+      ],
+      "title": "ai.call 空对象返回 FORMAT_STRUCTURE_INVALID",
+      "input": {},
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-AI-037",
+      "capability": "ai.call",
+      "covers": [
+        "AI_ERRORS_AND_PRIORITY/错误.ai.call与ai.call_sequence外层结构非法、未知键或缺必填键（零缓存零日志变化）"
+      ],
+      "title": "ai.call 含未知键返回 FORMAT_KEY_UNKNOWN",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "call_kind": "抽取",
+        "input": {
+          "materials": [
+            "月底对账耗时不超过0.5小时。"
+          ],
+          "field": {
+            "name": "对账耗时",
+            "description": "月底对账耗时，以小时为单位",
+            "type": {
+              "base": "def/core/number"
+            }
+          },
+          "params": [],
+          "prior_fields": []
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_raw": "{}"
+            }
+          ]
+        },
+        "temperature": 0
+      },
+      "expect": {
+        "error": "FORMAT_KEY_UNKNOWN"
+      }
+    },
+    {
+      "id": "TC-AI-038",
+      "capability": "ai.call",
+      "covers": [
+        "AI_ERRORS_AND_PRIORITY/错误.ai.call与ai.call_sequence外层结构非法、未知键或缺必填键（零缓存零日志变化）"
+      ],
+      "title": "ai.call 缺少 fake_ai 键返回 FORMAT_KEY_MISSING",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "call_kind": "抽取",
+        "input": {
+          "materials": [
+            "月底对账耗时不超过0.5小时。"
+          ],
+          "field": {
+            "name": "对账耗时",
+            "description": "月底对账耗时，以小时为单位",
+            "type": {
+              "base": "def/core/number"
+            }
+          },
+          "params": [],
+          "prior_fields": []
+        }
+      },
+      "expect": {
+        "error": "FORMAT_KEY_MISSING"
+      }
+    },
+    {
+      "id": "TC-AI-039",
+      "capability": "ai.call",
+      "covers": [
+        "AI_ERRORS_AND_PRIORITY/错误.AI_CALL_KIND_UNSUPPORTED（使用不在规范17种清单内的调用名如“自由聊天”）"
+      ],
+      "title": "ai.call 传入不在规范 17 种调用清单内的名称“自由聊天”返回 AI_CALL_KIND_UNSUPPORTED",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "call_kind": "自由聊天",
+        "input": {
+          "materials": [
+            "月底对账耗时不超过0.5小时。"
+          ],
+          "field": {
+            "name": "对账耗时",
+            "description": "月底对账耗时，以小时为单位",
+            "type": {
+              "base": "def/core/number"
+            }
+          },
+          "params": [],
+          "prior_fields": []
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_raw": "{}"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "AI_CALL_KIND_UNSUPPORTED"
+      }
+    },
+    {
+      "id": "TC-AI-040",
+      "capability": "ai.call",
+      "covers": [
+        "AI_ERRORS_AND_PRIORITY/错误.EXECUTION_ID_INVALID、INSTANCE_POSITION_INVALID及FORMAT_VALUE_INVALID（固定输入不合法、无execution_id单传instance_position或stage不符）"
+      ],
+      "title": "ai.call 的 execution_id 词法非法返回 EXECUTION_ID_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "call_kind": "抽取",
+        "execution_id": "BAD",
+        "input": {
+          "materials": [
+            "月底对账耗时不超过0.5小时。"
+          ],
+          "field": {
+            "name": "对账耗时",
+            "description": "月底对账耗时，以小时为单位",
+            "type": {
+              "base": "def/core/number"
+            }
+          },
+          "params": [],
+          "prior_fields": []
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_raw": "{}"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "EXECUTION_ID_INVALID"
+      }
+    },
+    {
+      "id": "TC-AI-041",
+      "capability": "ai.call",
+      "covers": [
+        "AI_ERRORS_AND_PRIORITY/错误.EXECUTION_ID_INVALID、INSTANCE_POSITION_INVALID及FORMAT_VALUE_INVALID（固定输入不合法、无execution_id单传instance_position或stage不符）"
+      ],
+      "title": "ai.call 的 instance_position 词法非法返回 INSTANCE_POSITION_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "call_kind": "抽取",
+        "execution_id": "r01",
+        "instance_position": "def/demo/ai_item@1#duration",
+        "input": {
+          "materials": [
+            "月底对账耗时不超过0.5小时。"
+          ],
+          "field": {
+            "name": "对账耗时",
+            "description": "月底对账耗时，以小时为单位",
+            "type": {
+              "base": "def/core/number"
+            }
+          },
+          "params": [],
+          "prior_fields": []
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_raw": "{}"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "INSTANCE_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-AI-042",
+      "capability": "ai.call",
+      "covers": [
+        "AI_ERRORS_AND_PRIORITY/错误.EXECUTION_ID_INVALID、INSTANCE_POSITION_INVALID及FORMAT_VALUE_INVALID（固定输入不合法、无execution_id单传instance_position或stage不符）"
+      ],
+      "title": "ai.call 未传 execution_id 却单传 instance_position 或固定输入缺键返回 FORMAT_VALUE_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "call_kind": "抽取",
+        "instance_position": "inst/s1[r01]/duration",
+        "input": {
+          "materials": [
+            "月底对账耗时不超过0.5小时。"
+          ],
+          "field": {
+            "name": "对账耗时",
+            "description": "月底对账耗时，以小时为单位",
+            "type": {
+              "base": "def/core/number"
+            }
+          },
+          "params": [],
+          "prior_fields": []
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_raw": "{}"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-AI-043",
+      "capability": "ai.call",
+      "covers": [
+        "AI_ERRORS_AND_PRIORITY/错误.FAKE_AI_SCRIPT_INVALID（内嵌fake_ai格式损坏、含steps:[null]或reply_json:null在第2层统一映射）"
+      ],
+      "title": "ai.call 内嵌 fake_ai 含 steps:[null] 或损坏结构在第 2 层统一映射为 FAKE_AI_SCRIPT_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "call_kind": "抽取",
+        "input": {
+          "materials": [
+            "月底对账耗时不超过0.5小时。"
+          ],
+          "field": {
+            "name": "对账耗时",
+            "description": "月底对账耗时，以小时为单位",
+            "type": {
+              "base": "def/core/number"
+            }
+          },
+          "params": [],
+          "prior_fields": []
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            null
+          ]
+        }
+      },
+      "expect": {
+        "error": "FAKE_AI_SCRIPT_INVALID"
+      }
+    },
+    {
+      "id": "TC-AI-044",
+      "capability": "ai.call",
+      "covers": [
+        "AI_ERRORS_AND_PRIORITY/错误.EXECUTION_NOT_FOUND、MODEL_INSTANCE_NOT_FOUND与MODEL_INSTANCE_DISABLED（实例停用或通道停用，前置拦截零日志新增）"
+      ],
+      "title": "ai.call 关联的 execution_id 在库中不存在返回 EXECUTION_NOT_FOUND",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "call_kind": "抽取",
+        "execution_id": "r99",
+        "input": {
+          "materials": [
+            "月底对账耗时不超过0.5小时。"
+          ],
+          "field": {
+            "name": "对账耗时",
+            "description": "月底对账耗时，以小时为单位",
+            "type": {
+              "base": "def/core/number"
+            }
+          },
+          "params": [],
+          "prior_fields": []
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_raw": "{}"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "EXECUTION_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-AI-045",
+      "capability": "ai.call",
+      "covers": [
+        "AI_ERRORS_AND_PRIORITY/错误.EXECUTION_NOT_FOUND、MODEL_INSTANCE_NOT_FOUND与MODEL_INSTANCE_DISABLED（实例停用或通道停用，前置拦截零日志新增）"
+      ],
+      "title": "ai.call 指定的非默认 model_instance 不存在返回 MODEL_INSTANCE_NOT_FOUND",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "call_kind": "抽取",
+        "model_instance": "missing-model",
+        "input": {
+          "materials": [
+            "月底对账耗时不超过0.5小时。"
+          ],
+          "field": {
+            "name": "对账耗时",
+            "description": "月底对账耗时，以小时为单位",
+            "type": {
+              "base": "def/core/number"
+            }
+          },
+          "params": [],
+          "prior_fields": []
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_raw": "{}"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "MODEL_INSTANCE_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-AI-046",
+      "capability": "ai.call",
+      "covers": [
+        "AI_ERRORS_AND_PRIORITY/错误.EXECUTION_NOT_FOUND、MODEL_INSTANCE_NOT_FOUND与MODEL_INSTANCE_DISABLED（实例停用或通道停用，前置拦截零日志新增）"
+      ],
+      "title": "ai.call 指定的模型实例已停用（enabled=false）返回 MODEL_INSTANCE_DISABLED 且零日志新增",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ],
+          "model_instances": [
+            {
+              "instance_key": "disabled-m",
+              "model_id": "gpt-4.1",
+              "enabled": false
+            }
+          ]
+        },
+        "call_kind": "抽取",
+        "model_instance": "disabled-m",
+        "input": {
+          "materials": [
+            "月底对账耗时不超过0.5小时。"
+          ],
+          "field": {
+            "name": "对账耗时",
+            "description": "月底对账耗时，以小时为单位",
+            "type": {
+              "base": "def/core/number"
+            }
+          },
+          "params": [],
+          "prior_fields": []
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_raw": "{}"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "MODEL_INSTANCE_DISABLED"
+      }
+    },
+    {
+      "id": "TC-AI-047",
+      "capability": "ai.call_sequence",
+      "covers": [
+        "AI_ERRORS_AND_PRIORITY/错误.ai.call与ai.call_sequence外层结构非法、未知键或缺必填键（零缓存零日志变化）"
+      ],
+      "title": "ai.call_sequence 的 calls 为空数组 [] 返回 FORMAT_STRUCTURE_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_raw": "{}"
+            }
+          ]
+        },
+        "calls": []
+      },
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-AI-048",
+      "capability": "ai.call_sequence",
+      "covers": [
+        "AI_ERRORS_AND_PRIORITY/错误.ai.call与ai.call_sequence外层结构非法、未知键或缺必填键（零缓存零日志变化）"
+      ],
+      "title": "ai.call_sequence 含多余顶层键返回 FORMAT_KEY_UNKNOWN",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_raw": "{}"
+            }
+          ]
+        },
+        "calls": [
+          {
+            "call_kind": "抽取",
+            "input": {
+              "materials": [
+                "月底对账耗时不超过0.5小时。"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以小时为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [],
+              "prior_fields": []
+            }
+          }
+        ],
+        "extra": 1
+      },
+      "expect": {
+        "error": "FORMAT_KEY_UNKNOWN"
+      }
+    },
+    {
+      "id": "TC-AI-049",
+      "capability": "ai.call_sequence",
+      "covers": [
+        "AI_ERRORS_AND_PRIORITY/错误.ai.call与ai.call_sequence外层结构非法、未知键或缺必填键（零缓存零日志变化）"
+      ],
+      "title": "ai.call_sequence 缺少 calls 必填键返回 FORMAT_KEY_MISSING",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_raw": "{}"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "FORMAT_KEY_MISSING"
+      }
+    },
+    {
+      "id": "TC-AI-050",
+      "capability": "ai.call_sequence",
+      "covers": [
+        "AI_ERRORS_AND_PRIORITY/错误.AI_CALL_KIND_UNSUPPORTED（使用不在规范17种清单内的调用名如“自由聊天”）"
+      ],
+      "title": "ai.call_sequence 中某笔调用使用非规范名称“全文翻译”返回 AI_CALL_KIND_UNSUPPORTED",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_raw": "{}"
+            }
+          ]
+        },
+        "calls": [
+          {
+            "call_kind": "全文翻译",
+            "input": {
+              "materials": [
+                "月底对账耗时不超过0.5小时。"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以小时为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [],
+              "prior_fields": []
+            }
+          }
+        ]
+      },
+      "expect": {
+        "error": "AI_CALL_KIND_UNSUPPORTED"
+      }
+    },
+    {
+      "id": "TC-AI-051",
+      "capability": "ai.call_sequence",
+      "covers": [
+        "AI_ERRORS_AND_PRIORITY/错误.EXECUTION_ID_INVALID、INSTANCE_POSITION_INVALID及FORMAT_VALUE_INVALID（固定输入不合法、无execution_id单传instance_position或stage不符）"
+      ],
+      "title": "ai.call_sequence 中调用项 execution_id 词法非法返回 EXECUTION_ID_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_raw": "{}"
+            }
+          ]
+        },
+        "calls": [
+          {
+            "call_kind": "抽取",
+            "execution_id": "BAD",
+            "input": {
+              "materials": [
+                "月底对账耗时不超过0.5小时。"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以小时为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [],
+              "prior_fields": []
+            }
+          }
+        ]
+      },
+      "expect": {
+        "error": "EXECUTION_ID_INVALID"
+      }
+    },
+    {
+      "id": "TC-AI-052",
+      "capability": "ai.call_sequence",
+      "covers": [
+        "AI_ERRORS_AND_PRIORITY/错误.EXECUTION_ID_INVALID、INSTANCE_POSITION_INVALID及FORMAT_VALUE_INVALID（固定输入不合法、无execution_id单传instance_position或stage不符）"
+      ],
+      "title": "ai.call_sequence 中调用项 instance_position 词法非法返回 INSTANCE_POSITION_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_raw": "{}"
+            }
+          ]
+        },
+        "calls": [
+          {
+            "call_kind": "抽取",
+            "execution_id": "r01",
+            "instance_position": "bad_pos",
+            "input": {
+              "materials": [
+                "月底对账耗时不超过0.5小时。"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以小时为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [],
+              "prior_fields": []
+            }
+          }
+        ]
+      },
+      "expect": {
+        "error": "INSTANCE_POSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-AI-053",
+      "capability": "ai.call_sequence",
+      "covers": [
+        "AI_ERRORS_AND_PRIORITY/错误.EXECUTION_ID_INVALID、INSTANCE_POSITION_INVALID及FORMAT_VALUE_INVALID（固定输入不合法、无execution_id单传instance_position或stage不符）"
+      ],
+      "title": "ai.call_sequence 中调用项 instance_position 的环节与执行 stage 不一致返回 FORMAT_VALUE_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_raw": "{}"
+            }
+          ]
+        },
+        "calls": [
+          {
+            "call_kind": "抽取",
+            "execution_id": "r01",
+            "instance_position": "inst/other_stage[r01]/duration",
+            "input": {
+              "materials": [
+                "月底对账耗时不超过0.5小时。"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以小时为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [],
+              "prior_fields": []
+            }
+          }
+        ]
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-AI-054",
+      "capability": "ai.call_sequence",
+      "covers": [
+        "AI_ERRORS_AND_PRIORITY/错误.FAKE_AI_SCRIPT_INVALID（内嵌fake_ai格式损坏、含steps:[null]或reply_json:null在第2层统一映射）"
+      ],
+      "title": "ai.call_sequence 外层 fake_ai 的 reply_json 为 null 在第 2 层统一映射为 FAKE_AI_SCRIPT_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_json": null
+            }
+          ]
+        },
+        "calls": [
+          {
+            "call_kind": "抽取",
+            "input": {
+              "materials": [
+                "月底对账耗时不超过0.5小时。"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以小时为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [],
+              "prior_fields": []
+            }
+          }
+        ]
+      },
+      "expect": {
+        "error": "FAKE_AI_SCRIPT_INVALID"
+      }
+    },
+    {
+      "id": "TC-AI-055",
+      "capability": "ai.call_sequence",
+      "covers": [
+        "AI_ERRORS_AND_PRIORITY/错误.EXECUTION_NOT_FOUND、MODEL_INSTANCE_NOT_FOUND与MODEL_INSTANCE_DISABLED（实例停用或通道停用，前置拦截零日志新增）"
+      ],
+      "title": "ai.call_sequence 第 2 笔调用的 execution_id 不存在时在执行前统一拦截返回 EXECUTION_NOT_FOUND（第 1 笔不执行零日志）",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_json": {
+                "found": false,
+                "result": "没有"
+              }
+            }
+          ]
+        },
+        "calls": [
+          {
+            "call_kind": "抽取",
+            "input": {
+              "materials": [
+                "月底对账耗时不超过0.5小时。"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以小时为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [],
+              "prior_fields": []
+            }
+          },
+          {
+            "call_kind": "抽取",
+            "execution_id": "r99",
+            "input": {
+              "materials": [
+                "月底对账耗时不超过0.5小时。"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以小时为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [],
+              "prior_fields": []
+            }
+          }
+        ]
+      },
+      "expect": {
+        "error": "EXECUTION_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-AI-056",
+      "capability": "ai.call_sequence",
+      "covers": [
+        "AI_ERRORS_AND_PRIORITY/错误.EXECUTION_NOT_FOUND、MODEL_INSTANCE_NOT_FOUND与MODEL_INSTANCE_DISABLED（实例停用或通道停用，前置拦截零日志新增）"
+      ],
+      "title": "ai.call_sequence 调用项 model_instance 不存在返回 MODEL_INSTANCE_NOT_FOUND",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_raw": "{}"
+            }
+          ]
+        },
+        "calls": [
+          {
+            "call_kind": "抽取",
+            "model_instance": "no-such-m",
+            "input": {
+              "materials": [
+                "月底对账耗时不超过0.5小时。"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以小时为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [],
+              "prior_fields": []
+            }
+          }
+        ]
+      },
+      "expect": {
+        "error": "MODEL_INSTANCE_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-AI-057",
+      "capability": "ai.call_sequence",
+      "covers": [
+        "AI_ERRORS_AND_PRIORITY/错误.EXECUTION_NOT_FOUND、MODEL_INSTANCE_NOT_FOUND与MODEL_INSTANCE_DISABLED（实例停用或通道停用，前置拦截零日志新增）"
+      ],
+      "title": "ai.call_sequence 调用项模型关联通道停用（provider_enabled=false）返回 MODEL_INSTANCE_DISABLED",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ],
+          "model_instances": [
+            {
+              "instance_key": "prov-off-m",
+              "model_id": "gpt-4.1",
+              "provider_enabled": false
+            }
+          ]
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_raw": "{}"
+            }
+          ]
+        },
+        "calls": [
+          {
+            "call_kind": "抽取",
+            "model_instance": "prov-off-m",
+            "input": {
+              "materials": [
+                "月底对账耗时不超过0.5小时。"
+              ],
+              "field": {
+                "name": "对账耗时",
+                "description": "月底对账耗时，以小时为单位",
+                "type": {
+                  "base": "def/core/number"
+                }
+              },
+              "params": [],
+              "prior_fields": []
+            }
+          }
+        ]
+      },
+      "expect": {
+        "error": "MODEL_INSTANCE_DISABLED"
+      }
+    },
+    {
+      "id": "TC-AI-058",
+      "capability": "ai.call",
+      "covers": [
+        "AI_ERRORS_AND_PRIORITY/顺序.ai.call与ai.call_sequence跨层与同层检查优先级"
+      ],
+      "title": "ai.call 同时存在 call_kind 不支持（“自由聊天”）、input 损坏与 fake_ai 损坏时按第 2 层顺序优先报 AI_CALL_KIND_UNSUPPORTED",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ]
+        },
+        "call_kind": "自由聊天",
+        "input": "bad",
+        "fake_ai": "bad"
+      },
+      "expect": {
+        "error": "AI_CALL_KIND_UNSUPPORTED"
+      }
+    },
+    {
+      "id": "TC-AI-059",
+      "capability": "ai.call",
+      "covers": [
+        "AI_TRACE_IMMUTABILITY/保证.预置历史直调日志（无call_kind）与历史框架日志在新调用成功、命中缓存或失败后原样保留在前、新日志追加在后（R7）"
+      ],
+      "title": "预置历史直调调试日志（无 call_kind）与历史框架日志时，新调用留痕严格追加在末尾且原历史记录一字不变（R7）",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/ai_item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "抽取项",
+              "sentence": "耗时为{duration}。",
+              "fields": [
+                {
+                  "identifier": "duration",
+                  "name": "对账耗时",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "月底对账耗时，以小时为单位"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/ai_item@1",
+              "status": "执行中"
+            }
+          ],
+          "ai_call_logs": [
+            {
+              "instance_key": "legacy-gpt",
+              "provider_type": "openai",
+              "model_id": "gpt-4o-mini",
+              "status": "SUCCESS",
+              "prompt": "历史直调测试提示词",
+              "reply": "历史直调回复"
+            },
+            {
+              "instance_key": "fake-default",
+              "provider_type": "fake-ai",
+              "model_id": "fake-script",
+              "call_kind": "抽取",
+              "prompt_version": "v1",
+              "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "cache_hit": false,
+              "execution_id": "r01",
+              "instance_position": "inst/s1[r01]/duration",
+              "status": "FAILED",
+              "prompt": "[baton-prompt/v1] 抽取\n{}",
+              "error_message": "AI_OUTPUT_INVALID"
+            }
+          ]
+        },
+        "call_kind": "抽取",
+        "execution_id": "r01",
+        "instance_position": "inst/s1[r01]/duration",
+        "input": {
+          "materials": [
+            "月底对账耗时不超过0.5小时。"
+          ],
+          "field": {
+            "name": "对账耗时",
+            "description": "月底对账耗时，以小时为单位",
+            "type": {
+              "base": "def/core/number"
+            }
+          },
+          "params": [],
+          "prior_fields": []
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "reply_json": {
+                "found": true,
+                "value": "0.5",
+                "quote": "0.5小时"
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "call_kind": "抽取",
+          "model_instance": "fake-default",
+          "prompt_version": "v1",
+          "fingerprint": "8fe740aa7f022434c21d9e987fe3c0699a3432a0900f38d4f00a84c1ae69d5d3",
+          "cache_hit": false,
+          "output": {
+            "found": true,
+            "value": "0.5",
+            "quote": "0.5小时"
+          }
+        }
+      }
+    }
+  ]
+}

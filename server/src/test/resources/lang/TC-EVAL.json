@@ -1,0 +1,4291 @@
+{
+  "format": "baton-cases/1",
+  "group": "TC-EVAL",
+  "title": "表达式求值",
+  "spec_version": "9.18",
+  "matrix": [
+    {
+      "row": "EVAL_EMPTY_OP",
+      "title": "为空 / 不为空 与路径空值判定",
+      "spec": "三、2；四、1 S12；五、6；计划 4.3",
+      "cells": [
+        "正例.可选单值字段与可选参数为空（empty:true）与有值（optional:true）",
+        "正例.可选引用与可选复合实例为空与有值",
+        "正例.列表字段与列表参数0项空列表（items:[]）与非空列表",
+        "正例.经过空可选复合或空可选引用到单值子字段（为空成立）与到列表子字段（按空列表计，为空成立）",
+        "正例.经过有值可选复合字段到非空必填子字段与空可选子字段"
+      ]
+    },
+    {
+      "row": "EVAL_LOGIC_4VAL",
+      "title": "四值逻辑（成立、不成立、不清楚、因空不成立）及 非、且、或 括号优先级真值表",
+      "spec": "三、1；五、6；DEC-20261220-01 第 2 条；计划 4.3",
+      "cells": [
+        "正例.非对四种结果的映射（尤其非(因空不成立)=因空不成立、非(不清楚)=不清楚）",
+        "正例.且的四值组合优先级（不成立 > 因空不成立 > 不清楚 > 成立）与多条件连写",
+        "正例.或的四值组合优先级（成立 > 不清楚 > 因空不成立 > 不成立）与{x}为空或{x}不高于100惯用法",
+        "正例.多层括号与非>且>或运算优先级组合"
+      ]
+    },
+    {
+      "row": "EVAL_NULL_PROP",
+      "title": "空单个值参与六种运算得 因空不成立 vs 空列表 [] 正常计算",
+      "spec": "五、6；DEC-20261220-01 第 2 条；计划 4.3",
+      "cells": [
+        "正例.等于、不等于、不低于、不高于、属于、不属于六种运算左空、右空、双空均得因空不成立",
+        "正例.空列表items:[]参与属于/不属于/等于正常得不成立或成立（不按空单值算因空不成立）",
+        "正例.经过空可选复合或空可选引用的路径：终点为列表按空列表[]计算，终点为单值按因空不成立计算"
+      ]
+    },
+    {
+      "row": "EVAL_EQ_TYPES",
+      "title": "等于 / 不等于 在全部类型上的相等比较（E1–E3）",
+      "spec": "二、4 E1–E3；五、6；计划 4.3",
+      "cells": [
+        "正例.6种内置值类型相等与不等（含相对时间7天与1周规范写法不同判不相等、不同事件判不相等）",
+        "正例.类型比较（内置类型、静态同版本vs不同版本、动态同位置vs不同位置、type_ref与定义字段比较）",
+        "正例.引用比较：双边直接引用与链式引用追到底比最终项身份（E1同内容异ID不等），单边引用解引用按内容比（E2）",
+        "正例.复合实例逐字段递归比较（含双空可选子字段相等、一空一有值判不成立、内嵌定义字段按defined_type身份比较）",
+        "正例.列表按序逐项相等（空列表相等、顺序不同不等、引用列表逐项比身份）"
+      ]
+    },
+    {
+      "row": "EVAL_ORDER_NUM_TP_OPT",
+      "title": "不低于 / 不高于 在数值、时点与同位置有序可选值动态类型上的比较",
+      "spec": "一、5；五、6；DEC-20261220-01 第 4 条；计划 4.3",
+      "cells": [
+        "正例.数值整数、负数、高精度小数边界比较",
+        "正例.时点只写日期（按00:00）与带时分、跨年及闰日02-29先后比较",
+        "正例.同一dyn/定义位置上options_ordered=true的动态值类型按options下标顺序比较先后"
+      ]
+    },
+    {
+      "row": "EVAL_ORDER_REL_TIME",
+      "title": "相对时间跨单位公历 400 年全周期比较与不同事件“不清楚”",
+      "spec": "一、5；五、6；DEC-20261220-01 第 1 条；计划 4.3",
+      "cells": [
+        "正例.不同事件的相对时间比较不低于/不高于恒为不清楚",
+        "正例.同事件同单位前后比较及天与周1:7精确等价（后7天与后1周互不低于且互不高于）",
+        "边界.后1月对28天（成立）、29天/30天（不清楚）、31天（成立）与前1月对称边界",
+        "边界.后12月对365天/366天及跨整百平年2100的48月对1460天（成立）/1461天（不清楚）400年周期边界",
+        "边界.数量达正整数上限2147483647月与天的比较无溢出正常判定"
+      ]
+    },
+    {
+      "row": "EVAL_BELONGS_SET_LIST_SPAN",
+      "title": "属于 / 不属于 集合、列表与时间段",
+      "spec": "一、5；二、4；五、6；计划 4.3",
+      "cells": [
+        "正例.6种内置值类型属于与不属于集合字面量",
+        "正例.普通列表、引用列表与链式引用成员判定及列表每项校验self_field绑定",
+        "边界.时点属于与不属于时间段（起无时分00:00、止无时分含当天23:59全天与次日00:00、单分钟闭区间）"
+      ]
+    },
+    {
+      "row": "EVAL_BELONGS_TYPE_AND_VTD",
+      "title": "属于 / 不属于 内置类型、复合类型与 value_type_def 值类型定义",
+      "spec": "二、3；五、6；附录 A；计划 4.3",
+      "cells": [
+        "正例.属于内置类型、静态复合类型、动态复合类型与type_ref/composite_type_def字段",
+        "正例.属于value_type_def（基础不符、无限定、options限定、数值与时点min/max上下界）",
+        "正例.相对时间属于/不属于带min_value/max_value的value_type_def产生成立、不成立与不清楚四值结果",
+        "边界.内置def/core/value_type_def类型校验1在base=def/core/text且min/max为空时自洽通过（含或分支交换律）"
+      ]
+    },
+    {
+      "row": "EVAL_PENDING_RUNTIME_INCOMPATIBLE",
+      "title": "运行时“取值待定”实际类型不相容错误 EVAL_PENDING_TYPE_INCOMPATIBLE",
+      "spec": "五、3 D3；五、6；DEC-20261220-01 第 4 条；计划 4.3",
+      "cells": [
+        "错误.等于/不等于两边实际内置值类型不同（含动态单值与动态列表元素类型不同）",
+        "错误.属于/不属于集合或列表（含空列表[]）时实际内置值类型不同",
+        "错误.属于/不属于单个取值待定右值非time_span或取值待定左值非time_point",
+        "错误.不低于/不高于遇到无序基础（含value_type_def在text下填非空min/max）、不同有序内置类型、不同dyn/位置有序可选值互比或与内置类型互比",
+        "顺序.或/且另一分支已成立或不成立时非空分支上的EVAL_PENDING_TYPE_INCOMPATIBLE不短路掩盖"
+      ]
+    },
+    {
+      "row": "EVAL_ERRORS_AND_PRIORITY",
+      "title": "输入格式、句法、绑定、路径 S11、静态 S12 错误码与跨层检查优先级",
+      "spec": "三、1；四、1 S11、S12；计划 4.3",
+      "cells": [
+        "错误.FORMAT_STRUCTURE_INVALID（非对象、空对象、null/{}/[]直接属性及types/dynamic_types/bindings容器类型不符）",
+        "错误.FORMAT_KEY_UNKNOWN（含误传state）与FORMAT_KEY_MISSING（缺expression）",
+        "错误.FORMAT_VALUE_INVALID（expression非字符串或self_field非合法标识符）",
+        "错误.EXPRESSION_INVALID（空串或表达式句法错误）",
+        "错误.EVAL_BINDING_INVALID（empty与optional冲突、self_field为列表或可选、复合缺子字段、type_ref指未声明dyn/、普通text含英文引号）",
+        "错误.EVAL_NAME_UNRESOLVED（未绑定名字、穿过列表、深入值类型或深入动态复合类型）",
+        "错误.EVAL_TYPE_INVALID（必填单值或self_field写为空、静态不同内置类型比较、有序动态值类型与静态text字面量比大小）",
+        "顺序.跨层检查优先级（第0/1层格式->第2层标量FORMAT_VALUE_INVALID->2a句法->2b绑定->2c路径S11->2c静态S12->第3层运行时相容性）"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "TC-EVAL-001",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_EMPTY_OP/正例.可选单值字段与可选参数为空（empty:true）与有值（optional:true）"
+      ],
+      "title": "可选字段 x 为空（empty:true）且可选参数 $p 有值（optional:true）时，{x} 为空 且 {$p} 不为空 得成立",
+      "input": {
+        "expression": "{x} 为空 且 {$p} 不为空",
+        "bindings": {
+          "x": {
+            "type": "def/core/number",
+            "empty": true
+          },
+          "$p": {
+            "type": "def/core/text",
+            "value": "默认口径",
+            "optional": true
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "成立",
+          "passed": true
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-002",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_EMPTY_OP/正例.可选引用与可选复合实例为空与有值"
+      ],
+      "title": "可选引用 opt_ref 为空且可选复合 opt_person 有值时，{opt_ref} 为空 且 {opt_person} 不为空 得成立",
+      "input": {
+        "expression": "{opt_ref} 为空 且 {opt_person} 不为空",
+        "types": [
+          {
+            "identifier": "def/demo/person",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "人员",
+            "sentence": "{name}[（{age}岁） | 年龄未知][，外号{nicknames} | 无外号]。",
+            "fields": [
+              {
+                "identifier": "name",
+                "name": "姓名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "姓名"
+              },
+              {
+                "identifier": "age",
+                "name": "年龄",
+                "quantity": "可选",
+                "type": "def/core/number",
+                "description": "年龄"
+              },
+              {
+                "identifier": "nicknames",
+                "name": "外号",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "外号列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/person",
+            "version": 2,
+            "upgrade_reason": "自身修改",
+            "name": "人员",
+            "sentence": "{name}[（{age}岁） | 年龄未知][，外号{nicknames} | 无外号]。",
+            "fields": [
+              {
+                "identifier": "name",
+                "name": "姓名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "姓名"
+              },
+              {
+                "identifier": "age",
+                "name": "年龄",
+                "quantity": "可选",
+                "type": "def/core/number",
+                "description": "年龄"
+              },
+              {
+                "identifier": "nicknames",
+                "name": "外号",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "外号列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/team",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "小组",
+            "sentence": "小组{team_name}，成员{members}，[组长{leader} | 无组长]，[标签{tags} | 无标签]。",
+            "fields": [
+              {
+                "identifier": "team_name",
+                "name": "组名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "组名"
+              },
+              {
+                "identifier": "members",
+                "name": "成员",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 1
+                },
+                "type": "def/demo/person@1",
+                "description": "成员列表"
+              },
+              {
+                "identifier": "leader",
+                "name": "组长",
+                "quantity": "可选",
+                "ref_target": "members",
+                "description": "组长引用"
+              },
+              {
+                "identifier": "tags",
+                "name": "标签",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "标签列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/metric_holder",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "指标容器",
+            "sentence": "指标{label}的取值形式为{value_form}。",
+            "fields": [
+              {
+                "identifier": "label",
+                "name": "标签",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "标签"
+              },
+              {
+                "identifier": "value_form",
+                "name": "取值形式",
+                "quantity": "必填",
+                "type": "def/core/value_type_def",
+                "description": "值类型定义"
+              }
+            ]
+          }
+        ],
+        "bindings": {
+          "opt_ref": {
+            "kind": "ref",
+            "target_type": "def/demo/person@1",
+            "empty": true
+          },
+          "opt_person": {
+            "type": "def/demo/person@1",
+            "optional": true,
+            "fields": {
+              "name": {
+                "type": "def/core/text",
+                "value": "张伟"
+              },
+              "age": {
+                "type": "def/core/number",
+                "value": "32"
+              },
+              "nicknames": {
+                "type": "def/core/text",
+                "items": []
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "成立",
+          "passed": true
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-003",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_EMPTY_OP/正例.列表字段与列表参数0项空列表（items:[]）与非空列表"
+      ],
+      "title": "0 项列表字段 tags 与非空列表参数 $items 分别判 为空 与 不为空 均成立",
+      "input": {
+        "expression": "{tags} 为空 且 {$items} 不为空",
+        "bindings": {
+          "tags": {
+            "type": "def/core/text",
+            "items": []
+          },
+          "$items": {
+            "type": "def/core/number",
+            "items": [
+              {
+                "type": "def/core/number",
+                "value": "1"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "成立",
+          "passed": true
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-004",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_EMPTY_OP/正例.经过空可选复合或空可选引用到单值子字段（为空成立）与到列表子字段（按空列表计，为空成立）"
+      ],
+      "title": "经过空可选引用 opt_leader 到单值子字段 age 与到列表子字段 nicknames 的 为空 均成立、不为空 均不成立",
+      "input": {
+        "expression": "{opt_leader.age} 为空 且 {opt_leader.nicknames} 为空 且 非 ({opt_leader.nicknames} 不为空)",
+        "types": [
+          {
+            "identifier": "def/demo/person",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "人员",
+            "sentence": "{name}[（{age}岁） | 年龄未知][，外号{nicknames} | 无外号]。",
+            "fields": [
+              {
+                "identifier": "name",
+                "name": "姓名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "姓名"
+              },
+              {
+                "identifier": "age",
+                "name": "年龄",
+                "quantity": "可选",
+                "type": "def/core/number",
+                "description": "年龄"
+              },
+              {
+                "identifier": "nicknames",
+                "name": "外号",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "外号列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/person",
+            "version": 2,
+            "upgrade_reason": "自身修改",
+            "name": "人员",
+            "sentence": "{name}[（{age}岁） | 年龄未知][，外号{nicknames} | 无外号]。",
+            "fields": [
+              {
+                "identifier": "name",
+                "name": "姓名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "姓名"
+              },
+              {
+                "identifier": "age",
+                "name": "年龄",
+                "quantity": "可选",
+                "type": "def/core/number",
+                "description": "年龄"
+              },
+              {
+                "identifier": "nicknames",
+                "name": "外号",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "外号列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/team",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "小组",
+            "sentence": "小组{team_name}，成员{members}，[组长{leader} | 无组长]，[标签{tags} | 无标签]。",
+            "fields": [
+              {
+                "identifier": "team_name",
+                "name": "组名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "组名"
+              },
+              {
+                "identifier": "members",
+                "name": "成员",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 1
+                },
+                "type": "def/demo/person@1",
+                "description": "成员列表"
+              },
+              {
+                "identifier": "leader",
+                "name": "组长",
+                "quantity": "可选",
+                "ref_target": "members",
+                "description": "组长引用"
+              },
+              {
+                "identifier": "tags",
+                "name": "标签",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "标签列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/metric_holder",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "指标容器",
+            "sentence": "指标{label}的取值形式为{value_form}。",
+            "fields": [
+              {
+                "identifier": "label",
+                "name": "标签",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "标签"
+              },
+              {
+                "identifier": "value_form",
+                "name": "取值形式",
+                "quantity": "必填",
+                "type": "def/core/value_type_def",
+                "description": "值类型定义"
+              }
+            ]
+          }
+        ],
+        "bindings": {
+          "opt_leader": {
+            "kind": "ref",
+            "target_type": "def/demo/person@1",
+            "empty": true
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "成立",
+          "passed": true
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-005",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_EMPTY_OP/正例.经过有值可选复合字段到非空必填子字段与空可选子字段"
+      ],
+      "title": "经过有值可选复合 opt_person 到非空必填子字段 name 不为空成立，到空可选子字段 age 为空成立",
+      "input": {
+        "expression": "{opt_person.name} 不为空 且 {opt_person.age} 为空",
+        "types": [
+          {
+            "identifier": "def/demo/person",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "人员",
+            "sentence": "{name}[（{age}岁） | 年龄未知][，外号{nicknames} | 无外号]。",
+            "fields": [
+              {
+                "identifier": "name",
+                "name": "姓名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "姓名"
+              },
+              {
+                "identifier": "age",
+                "name": "年龄",
+                "quantity": "可选",
+                "type": "def/core/number",
+                "description": "年龄"
+              },
+              {
+                "identifier": "nicknames",
+                "name": "外号",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "外号列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/person",
+            "version": 2,
+            "upgrade_reason": "自身修改",
+            "name": "人员",
+            "sentence": "{name}[（{age}岁） | 年龄未知][，外号{nicknames} | 无外号]。",
+            "fields": [
+              {
+                "identifier": "name",
+                "name": "姓名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "姓名"
+              },
+              {
+                "identifier": "age",
+                "name": "年龄",
+                "quantity": "可选",
+                "type": "def/core/number",
+                "description": "年龄"
+              },
+              {
+                "identifier": "nicknames",
+                "name": "外号",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "外号列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/team",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "小组",
+            "sentence": "小组{team_name}，成员{members}，[组长{leader} | 无组长]，[标签{tags} | 无标签]。",
+            "fields": [
+              {
+                "identifier": "team_name",
+                "name": "组名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "组名"
+              },
+              {
+                "identifier": "members",
+                "name": "成员",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 1
+                },
+                "type": "def/demo/person@1",
+                "description": "成员列表"
+              },
+              {
+                "identifier": "leader",
+                "name": "组长",
+                "quantity": "可选",
+                "ref_target": "members",
+                "description": "组长引用"
+              },
+              {
+                "identifier": "tags",
+                "name": "标签",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "标签列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/metric_holder",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "指标容器",
+            "sentence": "指标{label}的取值形式为{value_form}。",
+            "fields": [
+              {
+                "identifier": "label",
+                "name": "标签",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "标签"
+              },
+              {
+                "identifier": "value_form",
+                "name": "取值形式",
+                "quantity": "必填",
+                "type": "def/core/value_type_def",
+                "description": "值类型定义"
+              }
+            ]
+          }
+        ],
+        "bindings": {
+          "opt_person": {
+            "type": "def/demo/person@1",
+            "optional": true,
+            "fields": {
+              "name": {
+                "type": "def/core/text",
+                "value": "李娜"
+              },
+              "age": {
+                "type": "def/core/number",
+                "empty": true
+              },
+              "nicknames": {
+                "type": "def/core/text",
+                "items": []
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "成立",
+          "passed": true
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-006",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_LOGIC_4VAL/正例.非对四种结果的映射（尤其非(因空不成立)=因空不成立、非(不清楚)=不清楚）"
+      ],
+      "title": "非 (因空不成立) 保持“因空不成立”不变，passed 为 false（落实用户规则：为空时除非约束为空否则均不成立）",
+      "input": {
+        "expression": "非 ({opt_num} 不高于 100)",
+        "bindings": {
+          "opt_num": {
+            "type": "def/core/number",
+            "empty": true
+          },
+          "has_num": {
+            "type": "def/core/number",
+            "value": "80",
+            "optional": true
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "因空不成立",
+          "passed": false
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-007",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_LOGIC_4VAL/正例.非对四种结果的映射（尤其非(因空不成立)=因空不成立、非(不清楚)=不清楚）"
+      ],
+      "title": "非 (不清楚) 保持“不清楚”不变，passed 为 false",
+      "input": {
+        "expression": "非 (\"上线\" 后 10 天 不高于 \"验收\" 后 10 天)"
+      },
+      "expect": {
+        "ok": {
+          "result": "不清楚",
+          "passed": false
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-008",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_LOGIC_4VAL/正例.且的四值组合优先级（不成立 > 因空不成立 > 不清楚 > 成立）与多条件连写"
+      ],
+      "title": "“且”中含有“因空不成立”与“不清楚”时结果为“因空不成立”（不再为不清楚部分去问用户）",
+      "input": {
+        "expression": "1 等于 1 且 {opt_num} 不高于 100 且 \"上线\" 后 10 天 不高于 \"验收\" 后 10 天",
+        "bindings": {
+          "opt_num": {
+            "type": "def/core/number",
+            "empty": true
+          },
+          "has_num": {
+            "type": "def/core/number",
+            "value": "80",
+            "optional": true
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "因空不成立",
+          "passed": false
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-009",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_LOGIC_4VAL/正例.且的四值组合优先级（不成立 > 因空不成立 > 不清楚 > 成立）与多条件连写"
+      ],
+      "title": "“且”中含有“不成立”与“因空不成立”与“不清楚”时最高优先级结果为“不成立”",
+      "input": {
+        "expression": "\"上线\" 后 10 天 不高于 \"验收\" 后 10 天 且 {opt_num} 不高于 100 且 1 等于 2",
+        "bindings": {
+          "opt_num": {
+            "type": "def/core/number",
+            "empty": true
+          },
+          "has_num": {
+            "type": "def/core/number",
+            "value": "80",
+            "optional": true
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "不成立",
+          "passed": false
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-010",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_LOGIC_4VAL/正例.或的四值组合优先级（成立 > 不清楚 > 因空不成立 > 不成立）与{x}为空或{x}不高于100惯用法"
+      ],
+      "title": "“因空不成立 或 成立”得出“成立”（另一半已成立，含 {opt_num} 为空 或 {opt_num} 不高于 100 惯用法）",
+      "input": {
+        "expression": "({opt_num} 不高于 100 或 1 等于 1) 且 ({opt_num} 为空 或 {opt_num} 不高于 100)",
+        "bindings": {
+          "opt_num": {
+            "type": "def/core/number",
+            "empty": true
+          },
+          "has_num": {
+            "type": "def/core/number",
+            "value": "80",
+            "optional": true
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "成立",
+          "passed": true
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-011",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_LOGIC_4VAL/正例.或的四值组合优先级（成立 > 不清楚 > 因空不成立 > 不成立）与{x}为空或{x}不高于100惯用法"
+      ],
+      "title": "“因空不成立 或 不清楚”得出“不清楚”，“因空不成立 或 不成立”得出“因空不成立”",
+      "input": {
+        "expression": "{opt_num} 不高于 100 或 1 等于 2",
+        "bindings": {
+          "opt_num": {
+            "type": "def/core/number",
+            "empty": true
+          },
+          "has_num": {
+            "type": "def/core/number",
+            "value": "80",
+            "optional": true
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "因空不成立",
+          "passed": false
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-012",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_LOGIC_4VAL/正例.或的四值组合优先级（成立 > 不清楚 > 因空不成立 > 不成立）与{x}为空或{x}不高于100惯用法"
+      ],
+      "title": "“不成立 或 因空不成立 或 不清楚”按优先级得出“不清楚”",
+      "input": {
+        "expression": "1 等于 2 或 {opt_num} 不高于 100 或 \"上线\" 后 30 天 不高于 \"上线\" 后 1 月",
+        "bindings": {
+          "opt_num": {
+            "type": "def/core/number",
+            "empty": true
+          },
+          "has_num": {
+            "type": "def/core/number",
+            "value": "80",
+            "optional": true
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "不清楚",
+          "passed": false
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-013",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_LOGIC_4VAL/正例.多层括号与非>且>或运算优先级组合"
+      ],
+      "title": "无括号混合表达式按 非 > 且 > 或 优先级求值，括号可改变结合顺序",
+      "input": {
+        "expression": "非 1 等于 1 且 1 等于 2 或 (1 等于 2 或 非 1 等于 2) 且 {has_num} 不高于 100",
+        "bindings": {
+          "opt_num": {
+            "type": "def/core/number",
+            "empty": true
+          },
+          "has_num": {
+            "type": "def/core/number",
+            "value": "80",
+            "optional": true
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "成立",
+          "passed": true
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-014",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_NULL_PROP/正例.等于、不等于、不低于、不高于、属于、不属于六种运算左空、右空、双空均得因空不成立"
+      ],
+      "title": "空单个值参与二元运算（等于左空：{opt_num} 等于 1）得出“因空不成立”",
+      "input": {
+        "expression": "{opt_num} 等于 1",
+        "bindings": {
+          "opt_num": {
+            "type": "def/core/number",
+            "empty": true
+          },
+          "opt_num2": {
+            "type": "def/core/number",
+            "empty": true
+          },
+          "tp": {
+            "type": "def/core/time_point",
+            "value": "2026-10-01"
+          },
+          "opt_span": {
+            "type": "def/core/time_span",
+            "empty": true
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "因空不成立",
+          "passed": false
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-015",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_NULL_PROP/正例.等于、不等于、不低于、不高于、属于、不属于六种运算左空、右空、双空均得因空不成立"
+      ],
+      "title": "空单个值参与二元运算（不等于右空：1 不等于 {opt_num}）得出“因空不成立”",
+      "input": {
+        "expression": "1 不等于 {opt_num}",
+        "bindings": {
+          "opt_num": {
+            "type": "def/core/number",
+            "empty": true
+          },
+          "opt_num2": {
+            "type": "def/core/number",
+            "empty": true
+          },
+          "tp": {
+            "type": "def/core/time_point",
+            "value": "2026-10-01"
+          },
+          "opt_span": {
+            "type": "def/core/time_span",
+            "empty": true
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "因空不成立",
+          "passed": false
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-016",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_NULL_PROP/正例.等于、不等于、不低于、不高于、属于、不属于六种运算左空、右空、双空均得因空不成立"
+      ],
+      "title": "空单个值参与二元运算（不低于双空：{opt_num} 不低于 {opt_num2}）得出“因空不成立”",
+      "input": {
+        "expression": "{opt_num} 不低于 {opt_num2}",
+        "bindings": {
+          "opt_num": {
+            "type": "def/core/number",
+            "empty": true
+          },
+          "opt_num2": {
+            "type": "def/core/number",
+            "empty": true
+          },
+          "tp": {
+            "type": "def/core/time_point",
+            "value": "2026-10-01"
+          },
+          "opt_span": {
+            "type": "def/core/time_span",
+            "empty": true
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "因空不成立",
+          "passed": false
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-017",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_NULL_PROP/正例.等于、不等于、不低于、不高于、属于、不属于六种运算左空、右空、双空均得因空不成立"
+      ],
+      "title": "空单个值参与二元运算（不高于右空：10 不高于 {opt_num}）得出“因空不成立”",
+      "input": {
+        "expression": "10 不高于 {opt_num}",
+        "bindings": {
+          "opt_num": {
+            "type": "def/core/number",
+            "empty": true
+          },
+          "opt_num2": {
+            "type": "def/core/number",
+            "empty": true
+          },
+          "tp": {
+            "type": "def/core/time_point",
+            "value": "2026-10-01"
+          },
+          "opt_span": {
+            "type": "def/core/time_span",
+            "empty": true
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "因空不成立",
+          "passed": false
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-018",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_NULL_PROP/正例.等于、不等于、不低于、不高于、属于、不属于六种运算左空、右空、双空均得因空不成立"
+      ],
+      "title": "空单个值参与二元运算（属于左空：{opt_num} 属于 {1, 2}）得出“因空不成立”",
+      "input": {
+        "expression": "{opt_num} 属于 {1, 2}",
+        "bindings": {
+          "opt_num": {
+            "type": "def/core/number",
+            "empty": true
+          },
+          "opt_num2": {
+            "type": "def/core/number",
+            "empty": true
+          },
+          "tp": {
+            "type": "def/core/time_point",
+            "value": "2026-10-01"
+          },
+          "opt_span": {
+            "type": "def/core/time_span",
+            "empty": true
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "因空不成立",
+          "passed": false
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-019",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_NULL_PROP/正例.等于、不等于、不低于、不高于、属于、不属于六种运算左空、右空、双空均得因空不成立"
+      ],
+      "title": "空单个值参与二元运算（不属于右空时间段：{tp} 不属于 {opt_span}）得出“因空不成立”",
+      "input": {
+        "expression": "{tp} 不属于 {opt_span}",
+        "bindings": {
+          "opt_num": {
+            "type": "def/core/number",
+            "empty": true
+          },
+          "opt_num2": {
+            "type": "def/core/number",
+            "empty": true
+          },
+          "tp": {
+            "type": "def/core/time_point",
+            "value": "2026-10-01"
+          },
+          "opt_span": {
+            "type": "def/core/time_span",
+            "empty": true
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "因空不成立",
+          "passed": false
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-020",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_NULL_PROP/正例.空列表items:[]参与属于/不属于/等于正常得不成立或成立（不按空单值算因空不成立）"
+      ],
+      "title": "x 有值而 empty_tags 为空列表 [] 时，{x} 属于 {empty_tags} 为“不成立”（而非因空不成立），不属于为“成立”",
+      "input": {
+        "expression": "非 ({x} 属于 {empty_tags}) 且 {x} 不属于 {empty_tags}",
+        "bindings": {
+          "x": {
+            "type": "def/core/text",
+            "value": "核心"
+          },
+          "empty_tags": {
+            "type": "def/core/text",
+            "items": []
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "成立",
+          "passed": true
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-021",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_NULL_PROP/正例.经过空可选复合或空可选引用的路径：终点为列表按空列表[]计算，终点为单值按因空不成立计算"
+      ],
+      "title": "经过空可选复合 opt_team 到列表终点 tags 按空列表 [] 计算（不属于成立且等于空列表成立）",
+      "input": {
+        "expression": "\"核心\" 不属于 {opt_team.tags} 且 {opt_team.tags} 等于 {empty_tags}",
+        "types": [
+          {
+            "identifier": "def/demo/person",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "人员",
+            "sentence": "{name}[（{age}岁） | 年龄未知][，外号{nicknames} | 无外号]。",
+            "fields": [
+              {
+                "identifier": "name",
+                "name": "姓名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "姓名"
+              },
+              {
+                "identifier": "age",
+                "name": "年龄",
+                "quantity": "可选",
+                "type": "def/core/number",
+                "description": "年龄"
+              },
+              {
+                "identifier": "nicknames",
+                "name": "外号",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "外号列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/person",
+            "version": 2,
+            "upgrade_reason": "自身修改",
+            "name": "人员",
+            "sentence": "{name}[（{age}岁） | 年龄未知][，外号{nicknames} | 无外号]。",
+            "fields": [
+              {
+                "identifier": "name",
+                "name": "姓名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "姓名"
+              },
+              {
+                "identifier": "age",
+                "name": "年龄",
+                "quantity": "可选",
+                "type": "def/core/number",
+                "description": "年龄"
+              },
+              {
+                "identifier": "nicknames",
+                "name": "外号",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "外号列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/team",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "小组",
+            "sentence": "小组{team_name}，成员{members}，[组长{leader} | 无组长]，[标签{tags} | 无标签]。",
+            "fields": [
+              {
+                "identifier": "team_name",
+                "name": "组名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "组名"
+              },
+              {
+                "identifier": "members",
+                "name": "成员",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 1
+                },
+                "type": "def/demo/person@1",
+                "description": "成员列表"
+              },
+              {
+                "identifier": "leader",
+                "name": "组长",
+                "quantity": "可选",
+                "ref_target": "members",
+                "description": "组长引用"
+              },
+              {
+                "identifier": "tags",
+                "name": "标签",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "标签列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/metric_holder",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "指标容器",
+            "sentence": "指标{label}的取值形式为{value_form}。",
+            "fields": [
+              {
+                "identifier": "label",
+                "name": "标签",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "标签"
+              },
+              {
+                "identifier": "value_form",
+                "name": "取值形式",
+                "quantity": "必填",
+                "type": "def/core/value_type_def",
+                "description": "值类型定义"
+              }
+            ]
+          }
+        ],
+        "bindings": {
+          "opt_team": {
+            "type": "def/demo/team@1",
+            "empty": true
+          },
+          "empty_tags": {
+            "type": "def/core/text",
+            "items": []
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "成立",
+          "passed": true
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-022",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_NULL_PROP/正例.经过空可选复合或空可选引用的路径：终点为列表按空列表[]计算，终点为单值按因空不成立计算"
+      ],
+      "title": "经过空可选复合 opt_team 到单值终点 team_name 按没有值的单个值计算得出“因空不成立”",
+      "input": {
+        "expression": "{opt_team.team_name} 不等于 \"财务组\"",
+        "types": [
+          {
+            "identifier": "def/demo/person",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "人员",
+            "sentence": "{name}[（{age}岁） | 年龄未知][，外号{nicknames} | 无外号]。",
+            "fields": [
+              {
+                "identifier": "name",
+                "name": "姓名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "姓名"
+              },
+              {
+                "identifier": "age",
+                "name": "年龄",
+                "quantity": "可选",
+                "type": "def/core/number",
+                "description": "年龄"
+              },
+              {
+                "identifier": "nicknames",
+                "name": "外号",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "外号列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/person",
+            "version": 2,
+            "upgrade_reason": "自身修改",
+            "name": "人员",
+            "sentence": "{name}[（{age}岁） | 年龄未知][，外号{nicknames} | 无外号]。",
+            "fields": [
+              {
+                "identifier": "name",
+                "name": "姓名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "姓名"
+              },
+              {
+                "identifier": "age",
+                "name": "年龄",
+                "quantity": "可选",
+                "type": "def/core/number",
+                "description": "年龄"
+              },
+              {
+                "identifier": "nicknames",
+                "name": "外号",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "外号列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/team",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "小组",
+            "sentence": "小组{team_name}，成员{members}，[组长{leader} | 无组长]，[标签{tags} | 无标签]。",
+            "fields": [
+              {
+                "identifier": "team_name",
+                "name": "组名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "组名"
+              },
+              {
+                "identifier": "members",
+                "name": "成员",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 1
+                },
+                "type": "def/demo/person@1",
+                "description": "成员列表"
+              },
+              {
+                "identifier": "leader",
+                "name": "组长",
+                "quantity": "可选",
+                "ref_target": "members",
+                "description": "组长引用"
+              },
+              {
+                "identifier": "tags",
+                "name": "标签",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "标签列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/metric_holder",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "指标容器",
+            "sentence": "指标{label}的取值形式为{value_form}。",
+            "fields": [
+              {
+                "identifier": "label",
+                "name": "标签",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "标签"
+              },
+              {
+                "identifier": "value_form",
+                "name": "取值形式",
+                "quantity": "必填",
+                "type": "def/core/value_type_def",
+                "description": "值类型定义"
+              }
+            ]
+          }
+        ],
+        "bindings": {
+          "opt_team": {
+            "type": "def/demo/team@1",
+            "empty": true
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "因空不成立",
+          "passed": false
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-023",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_EQ_TYPES/正例.6种内置值类型相等与不等（含相对时间7天与1周规范写法不同判不相等、不同事件判不相等）"
+      ],
+      "title": "6 种内置值类型按规范写法判等：\"上线\" 后 7 天 与 \"上线\" 后 1 周 不相等，不同事件等于得“不成立”（非不清楚）",
+      "input": {
+        "expression": "\"甲\" 等于 \"甲\" 且 -0.5 等于 -0.5 且 是 等于 是 且 2026-12-31 等于 2026-12-31 且 2026-09-01 ~ 2026-11-30 等于 2026-09-01 ~ 2026-11-30 且 \"上线\" 后 7 天 不等于 \"上线\" 后 1 周 且 非 (\"上线\" 后 7 天 等于 \"验收\" 后 7 天)"
+      },
+      "expect": {
+        "ok": {
+          "result": "成立",
+          "passed": true
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-024",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_EQ_TYPES/正例.类型比较（内置类型、静态同版本vs不同版本、动态同位置vs不同位置、type_ref与定义字段比较）"
+      ],
+      "title": "类型相等按身份比较：静态不同版本不等、动态不同 dyn/ 位置即使结构相同也不等、type_ref 与定义字段同身份相等",
+      "input": {
+        "expression": "def/demo/person@1 等于 def/demo/person@1 且 def/demo/person@1 不等于 def/demo/person@2 且 {vf_a} 等于 {tr_a} 且 {vf_a} 不等于 {vf_b} 且 {vf_a.base} 等于 def/core/number",
+        "types": [
+          {
+            "identifier": "def/demo/person",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "人员",
+            "sentence": "{name}[（{age}岁） | 年龄未知][，外号{nicknames} | 无外号]。",
+            "fields": [
+              {
+                "identifier": "name",
+                "name": "姓名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "姓名"
+              },
+              {
+                "identifier": "age",
+                "name": "年龄",
+                "quantity": "可选",
+                "type": "def/core/number",
+                "description": "年龄"
+              },
+              {
+                "identifier": "nicknames",
+                "name": "外号",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "外号列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/person",
+            "version": 2,
+            "upgrade_reason": "自身修改",
+            "name": "人员",
+            "sentence": "{name}[（{age}岁） | 年龄未知][，外号{nicknames} | 无外号]。",
+            "fields": [
+              {
+                "identifier": "name",
+                "name": "姓名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "姓名"
+              },
+              {
+                "identifier": "age",
+                "name": "年龄",
+                "quantity": "可选",
+                "type": "def/core/number",
+                "description": "年龄"
+              },
+              {
+                "identifier": "nicknames",
+                "name": "外号",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "外号列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/team",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "小组",
+            "sentence": "小组{team_name}，成员{members}，[组长{leader} | 无组长]，[标签{tags} | 无标签]。",
+            "fields": [
+              {
+                "identifier": "team_name",
+                "name": "组名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "组名"
+              },
+              {
+                "identifier": "members",
+                "name": "成员",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 1
+                },
+                "type": "def/demo/person@1",
+                "description": "成员列表"
+              },
+              {
+                "identifier": "leader",
+                "name": "组长",
+                "quantity": "可选",
+                "ref_target": "members",
+                "description": "组长引用"
+              },
+              {
+                "identifier": "tags",
+                "name": "标签",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "标签列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/metric_holder",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "指标容器",
+            "sentence": "指标{label}的取值形式为{value_form}。",
+            "fields": [
+              {
+                "identifier": "label",
+                "name": "标签",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "标签"
+              },
+              {
+                "identifier": "value_form",
+                "name": "取值形式",
+                "quantity": "必填",
+                "type": "def/core/value_type_def",
+                "description": "值类型定义"
+              }
+            ]
+          }
+        ],
+        "bindings": {
+          "vf_a": {
+            "type": "def/core/value_type_def",
+            "defined_type": "dyn/s1[r01]/vf_a",
+            "fields": {
+              "readable_name": {
+                "type": "def/core/text",
+                "empty": true
+              },
+              "description": {
+                "type": "def/core/text",
+                "empty": true
+              },
+              "base": {
+                "type": "def/core/type_ref",
+                "value": "def/core/number"
+              },
+              "options": {
+                "type": "def/core/number",
+                "items": []
+              },
+              "options_ordered": {
+                "type": "def/core/boolean",
+                "value": "否"
+              },
+              "min_value": {
+                "type": "def/core/number",
+                "value": "0"
+              },
+              "max_value": {
+                "type": "def/core/number",
+                "empty": true
+              }
+            }
+          },
+          "vf_b": {
+            "type": "def/core/value_type_def",
+            "defined_type": "dyn/s1[r01]/vf_b",
+            "fields": {
+              "readable_name": {
+                "type": "def/core/text",
+                "empty": true
+              },
+              "description": {
+                "type": "def/core/text",
+                "empty": true
+              },
+              "base": {
+                "type": "def/core/type_ref",
+                "value": "def/core/number"
+              },
+              "options": {
+                "type": "def/core/number",
+                "items": []
+              },
+              "options_ordered": {
+                "type": "def/core/boolean",
+                "value": "否"
+              },
+              "min_value": {
+                "type": "def/core/number",
+                "value": "0"
+              },
+              "max_value": {
+                "type": "def/core/number",
+                "empty": true
+              }
+            }
+          },
+          "tr_a": {
+            "type": "def/core/type_ref",
+            "value": "dyn/s1[r01]/vf_a"
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "成立",
+          "passed": true
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-025",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_EQ_TYPES/正例.引用比较：双边直接引用与链式引用追到底比最终项身份（E1同内容异ID不等），单边引用解引用按内容比（E2）"
+      ],
+      "title": "双边引用（含链式引用）追到底按最终项身份比较（内容相同但 m1!=m2 判不等），单边引用解引用与复合值按内容比较判相等",
+      "input": {
+        "expression": "{ref_m1} 等于 {chain_to_m1} 且 {ref_m1} 不等于 {ref_m2} 且 {ref_m2} 等于 {standalone_p}",
+        "types": [
+          {
+            "identifier": "def/demo/person",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "人员",
+            "sentence": "{name}[（{age}岁） | 年龄未知][，外号{nicknames} | 无外号]。",
+            "fields": [
+              {
+                "identifier": "name",
+                "name": "姓名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "姓名"
+              },
+              {
+                "identifier": "age",
+                "name": "年龄",
+                "quantity": "可选",
+                "type": "def/core/number",
+                "description": "年龄"
+              },
+              {
+                "identifier": "nicknames",
+                "name": "外号",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "外号列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/person",
+            "version": 2,
+            "upgrade_reason": "自身修改",
+            "name": "人员",
+            "sentence": "{name}[（{age}岁） | 年龄未知][，外号{nicknames} | 无外号]。",
+            "fields": [
+              {
+                "identifier": "name",
+                "name": "姓名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "姓名"
+              },
+              {
+                "identifier": "age",
+                "name": "年龄",
+                "quantity": "可选",
+                "type": "def/core/number",
+                "description": "年龄"
+              },
+              {
+                "identifier": "nicknames",
+                "name": "外号",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "外号列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/team",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "小组",
+            "sentence": "小组{team_name}，成员{members}，[组长{leader} | 无组长]，[标签{tags} | 无标签]。",
+            "fields": [
+              {
+                "identifier": "team_name",
+                "name": "组名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "组名"
+              },
+              {
+                "identifier": "members",
+                "name": "成员",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 1
+                },
+                "type": "def/demo/person@1",
+                "description": "成员列表"
+              },
+              {
+                "identifier": "leader",
+                "name": "组长",
+                "quantity": "可选",
+                "ref_target": "members",
+                "description": "组长引用"
+              },
+              {
+                "identifier": "tags",
+                "name": "标签",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "标签列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/metric_holder",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "指标容器",
+            "sentence": "指标{label}的取值形式为{value_form}。",
+            "fields": [
+              {
+                "identifier": "label",
+                "name": "标签",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "标签"
+              },
+              {
+                "identifier": "value_form",
+                "name": "取值形式",
+                "quantity": "必填",
+                "type": "def/core/value_type_def",
+                "description": "值类型定义"
+              }
+            ]
+          }
+        ],
+        "bindings": {
+          "ref_m1": {
+            "kind": "ref",
+            "target_id": "m1",
+            "target": {
+              "item_id": "m1",
+              "type": "def/demo/person@1",
+              "fields": {
+                "name": {
+                  "type": "def/core/text",
+                  "value": "张伟"
+                },
+                "age": {
+                  "type": "def/core/number",
+                  "empty": true
+                },
+                "nicknames": {
+                  "type": "def/core/text",
+                  "items": []
+                }
+              }
+            }
+          },
+          "chain_to_m1": {
+            "kind": "ref",
+            "target_id": "d1",
+            "target": {
+              "item_id": "d1",
+              "kind": "ref",
+              "target_id": "m1",
+              "target": {
+                "item_id": "m1",
+                "type": "def/demo/person@1",
+                "fields": {
+                  "name": {
+                    "type": "def/core/text",
+                    "value": "张伟"
+                  },
+                  "age": {
+                    "type": "def/core/number",
+                    "empty": true
+                  },
+                  "nicknames": {
+                    "type": "def/core/text",
+                    "items": []
+                  }
+                }
+              }
+            }
+          },
+          "ref_m2": {
+            "kind": "ref",
+            "target_id": "m2",
+            "target": {
+              "item_id": "m2",
+              "type": "def/demo/person@1",
+              "fields": {
+                "name": {
+                  "type": "def/core/text",
+                  "value": "张伟"
+                },
+                "age": {
+                  "type": "def/core/number",
+                  "empty": true
+                },
+                "nicknames": {
+                  "type": "def/core/text",
+                  "items": []
+                }
+              }
+            }
+          },
+          "standalone_p": {
+            "type": "def/demo/person@1",
+            "fields": {
+              "name": {
+                "type": "def/core/text",
+                "value": "张伟"
+              },
+              "age": {
+                "type": "def/core/number",
+                "empty": true
+              },
+              "nicknames": {
+                "type": "def/core/text",
+                "items": []
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "成立",
+          "passed": true
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-026",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_EQ_TYPES/正例.复合实例逐字段递归比较（含双空可选子字段相等、一空一有值判不成立、内嵌定义字段按defined_type身份比较）"
+      ],
+      "title": "复合实例含定义字段子项时按 defined_type 动态类型身份比较，且可选子字段一空一有值判“不成立”而非“因空不成立”",
+      "input": {
+        "expression": "{mh_a} 等于 {mh_a2} 且 {mh_a} 不等于 {mh_b} 且 非 ({p_empty_age} 等于 {p_has_age})",
+        "types": [
+          {
+            "identifier": "def/demo/person",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "人员",
+            "sentence": "{name}[（{age}岁） | 年龄未知][，外号{nicknames} | 无外号]。",
+            "fields": [
+              {
+                "identifier": "name",
+                "name": "姓名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "姓名"
+              },
+              {
+                "identifier": "age",
+                "name": "年龄",
+                "quantity": "可选",
+                "type": "def/core/number",
+                "description": "年龄"
+              },
+              {
+                "identifier": "nicknames",
+                "name": "外号",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "外号列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/person",
+            "version": 2,
+            "upgrade_reason": "自身修改",
+            "name": "人员",
+            "sentence": "{name}[（{age}岁） | 年龄未知][，外号{nicknames} | 无外号]。",
+            "fields": [
+              {
+                "identifier": "name",
+                "name": "姓名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "姓名"
+              },
+              {
+                "identifier": "age",
+                "name": "年龄",
+                "quantity": "可选",
+                "type": "def/core/number",
+                "description": "年龄"
+              },
+              {
+                "identifier": "nicknames",
+                "name": "外号",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "外号列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/team",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "小组",
+            "sentence": "小组{team_name}，成员{members}，[组长{leader} | 无组长]，[标签{tags} | 无标签]。",
+            "fields": [
+              {
+                "identifier": "team_name",
+                "name": "组名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "组名"
+              },
+              {
+                "identifier": "members",
+                "name": "成员",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 1
+                },
+                "type": "def/demo/person@1",
+                "description": "成员列表"
+              },
+              {
+                "identifier": "leader",
+                "name": "组长",
+                "quantity": "可选",
+                "ref_target": "members",
+                "description": "组长引用"
+              },
+              {
+                "identifier": "tags",
+                "name": "标签",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "标签列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/metric_holder",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "指标容器",
+            "sentence": "指标{label}的取值形式为{value_form}。",
+            "fields": [
+              {
+                "identifier": "label",
+                "name": "标签",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "标签"
+              },
+              {
+                "identifier": "value_form",
+                "name": "取值形式",
+                "quantity": "必填",
+                "type": "def/core/value_type_def",
+                "description": "值类型定义"
+              }
+            ]
+          }
+        ],
+        "bindings": {
+          "mh_a": {
+            "type": "def/demo/metric_holder@1",
+            "fields": {
+              "label": {
+                "type": "def/core/text",
+                "value": "延迟"
+              },
+              "value_form": {
+                "type": "def/core/value_type_def",
+                "defined_type": "dyn/s1[r01]/mh1[r02]/value_form",
+                "fields": {
+                  "readable_name": {
+                    "type": "def/core/text",
+                    "empty": true
+                  },
+                  "description": {
+                    "type": "def/core/text",
+                    "empty": true
+                  },
+                  "base": {
+                    "type": "def/core/type_ref",
+                    "value": "def/core/number"
+                  },
+                  "options": {
+                    "type": "def/core/number",
+                    "items": []
+                  },
+                  "options_ordered": {
+                    "type": "def/core/boolean",
+                    "value": "否"
+                  },
+                  "min_value": {
+                    "type": "def/core/number",
+                    "empty": true
+                  },
+                  "max_value": {
+                    "type": "def/core/number",
+                    "empty": true
+                  }
+                }
+              }
+            }
+          },
+          "mh_a2": {
+            "type": "def/demo/metric_holder@1",
+            "fields": {
+              "label": {
+                "type": "def/core/text",
+                "value": "延迟"
+              },
+              "value_form": {
+                "type": "def/core/value_type_def",
+                "defined_type": "dyn/s1[r01]/mh1[r02]/value_form",
+                "fields": {
+                  "readable_name": {
+                    "type": "def/core/text",
+                    "empty": true
+                  },
+                  "description": {
+                    "type": "def/core/text",
+                    "empty": true
+                  },
+                  "base": {
+                    "type": "def/core/type_ref",
+                    "value": "def/core/number"
+                  },
+                  "options": {
+                    "type": "def/core/number",
+                    "items": []
+                  },
+                  "options_ordered": {
+                    "type": "def/core/boolean",
+                    "value": "否"
+                  },
+                  "min_value": {
+                    "type": "def/core/number",
+                    "empty": true
+                  },
+                  "max_value": {
+                    "type": "def/core/number",
+                    "empty": true
+                  }
+                }
+              }
+            }
+          },
+          "mh_b": {
+            "type": "def/demo/metric_holder@1",
+            "fields": {
+              "label": {
+                "type": "def/core/text",
+                "value": "延迟"
+              },
+              "value_form": {
+                "type": "def/core/value_type_def",
+                "defined_type": "dyn/s1[r01]/mh2[r03]/value_form",
+                "fields": {
+                  "readable_name": {
+                    "type": "def/core/text",
+                    "empty": true
+                  },
+                  "description": {
+                    "type": "def/core/text",
+                    "empty": true
+                  },
+                  "base": {
+                    "type": "def/core/type_ref",
+                    "value": "def/core/number"
+                  },
+                  "options": {
+                    "type": "def/core/number",
+                    "items": []
+                  },
+                  "options_ordered": {
+                    "type": "def/core/boolean",
+                    "value": "否"
+                  },
+                  "min_value": {
+                    "type": "def/core/number",
+                    "empty": true
+                  },
+                  "max_value": {
+                    "type": "def/core/number",
+                    "empty": true
+                  }
+                }
+              }
+            }
+          },
+          "p_empty_age": {
+            "type": "def/demo/person@1",
+            "fields": {
+              "name": {
+                "type": "def/core/text",
+                "value": "张伟"
+              },
+              "age": {
+                "type": "def/core/number",
+                "empty": true
+              },
+              "nicknames": {
+                "type": "def/core/text",
+                "items": []
+              }
+            }
+          },
+          "p_has_age": {
+            "type": "def/demo/person@1",
+            "fields": {
+              "name": {
+                "type": "def/core/text",
+                "value": "张伟"
+              },
+              "age": {
+                "type": "def/core/number",
+                "value": "30"
+              },
+              "nicknames": {
+                "type": "def/core/text",
+                "items": []
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "成立",
+          "passed": true
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-027",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_EQ_TYPES/正例.列表按序逐项相等（空列表相等、顺序不同不等、引用列表逐项比身份）"
+      ],
+      "title": "列表按序逐项比较：相同顺序相等、元素顺序调换不等、引用列表按各项指向身份比较",
+      "input": {
+        "expression": "{list_ab} 等于 {list_ab2} 且 {list_ab} 不等于 {list_ba} 且 {rlist_1} 不等于 {rlist_2}",
+        "types": [
+          {
+            "identifier": "def/demo/person",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "人员",
+            "sentence": "{name}[（{age}岁） | 年龄未知][，外号{nicknames} | 无外号]。",
+            "fields": [
+              {
+                "identifier": "name",
+                "name": "姓名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "姓名"
+              },
+              {
+                "identifier": "age",
+                "name": "年龄",
+                "quantity": "可选",
+                "type": "def/core/number",
+                "description": "年龄"
+              },
+              {
+                "identifier": "nicknames",
+                "name": "外号",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "外号列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/person",
+            "version": 2,
+            "upgrade_reason": "自身修改",
+            "name": "人员",
+            "sentence": "{name}[（{age}岁） | 年龄未知][，外号{nicknames} | 无外号]。",
+            "fields": [
+              {
+                "identifier": "name",
+                "name": "姓名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "姓名"
+              },
+              {
+                "identifier": "age",
+                "name": "年龄",
+                "quantity": "可选",
+                "type": "def/core/number",
+                "description": "年龄"
+              },
+              {
+                "identifier": "nicknames",
+                "name": "外号",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "外号列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/team",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "小组",
+            "sentence": "小组{team_name}，成员{members}，[组长{leader} | 无组长]，[标签{tags} | 无标签]。",
+            "fields": [
+              {
+                "identifier": "team_name",
+                "name": "组名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "组名"
+              },
+              {
+                "identifier": "members",
+                "name": "成员",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 1
+                },
+                "type": "def/demo/person@1",
+                "description": "成员列表"
+              },
+              {
+                "identifier": "leader",
+                "name": "组长",
+                "quantity": "可选",
+                "ref_target": "members",
+                "description": "组长引用"
+              },
+              {
+                "identifier": "tags",
+                "name": "标签",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "标签列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/metric_holder",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "指标容器",
+            "sentence": "指标{label}的取值形式为{value_form}。",
+            "fields": [
+              {
+                "identifier": "label",
+                "name": "标签",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "标签"
+              },
+              {
+                "identifier": "value_form",
+                "name": "取值形式",
+                "quantity": "必填",
+                "type": "def/core/value_type_def",
+                "description": "值类型定义"
+              }
+            ]
+          }
+        ],
+        "bindings": {
+          "list_ab": {
+            "type": "def/core/text",
+            "items": [
+              {
+                "type": "def/core/text",
+                "value": "甲"
+              },
+              {
+                "type": "def/core/text",
+                "value": "乙"
+              }
+            ]
+          },
+          "list_ab2": {
+            "type": "def/core/text",
+            "items": [
+              {
+                "type": "def/core/text",
+                "value": "甲"
+              },
+              {
+                "type": "def/core/text",
+                "value": "乙"
+              }
+            ]
+          },
+          "list_ba": {
+            "type": "def/core/text",
+            "items": [
+              {
+                "type": "def/core/text",
+                "value": "乙"
+              },
+              {
+                "type": "def/core/text",
+                "value": "甲"
+              }
+            ]
+          },
+          "rlist_1": {
+            "kind": "ref_list",
+            "target_type": "def/demo/person@1",
+            "items": [
+              {
+                "item_id": "r1",
+                "kind": "ref",
+                "target_id": "m1",
+                "target": {
+                  "item_id": "m1",
+                  "type": "def/demo/person@1",
+                  "fields": {
+                    "name": {
+                      "type": "def/core/text",
+                      "value": "张伟"
+                    },
+                    "age": {
+                      "type": "def/core/number",
+                      "empty": true
+                    },
+                    "nicknames": {
+                      "type": "def/core/text",
+                      "items": []
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "rlist_2": {
+            "kind": "ref_list",
+            "target_type": "def/demo/person@1",
+            "items": [
+              {
+                "item_id": "r2",
+                "kind": "ref",
+                "target_id": "m2",
+                "target": {
+                  "item_id": "m2",
+                  "type": "def/demo/person@1",
+                  "fields": {
+                    "name": {
+                      "type": "def/core/text",
+                      "value": "张伟"
+                    },
+                    "age": {
+                      "type": "def/core/number",
+                      "empty": true
+                    },
+                    "nicknames": {
+                      "type": "def/core/text",
+                      "items": []
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "成立",
+          "passed": true
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-028",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ORDER_NUM_TP_OPT/正例.数值整数、负数、高精度小数边界比较"
+      ],
+      "title": "数值支持负数、零与超双精度浮点尾数的高精度十进制小数精确比较",
+      "input": {
+        "expression": "-3.5 不高于 -3.49999999999999999999 且 9007199254740993 不低于 9007199254740992"
+      },
+      "expect": {
+        "ok": {
+          "result": "成立",
+          "passed": true
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-029",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ORDER_NUM_TP_OPT/正例.时点只写日期（按00:00）与带时分、跨年及闰日02-29先后比较"
+      ],
+      "title": "时点只写日期按当天 00:00 计，早于同日 00:01 且支持闰年 02-29 跨月比较",
+      "input": {
+        "expression": "2024-02-29 不高于 2024-02-29 00:01 且 2024-03-01 不低于 2024-02-29 23:59"
+      },
+      "expect": {
+        "ok": {
+          "result": "成立",
+          "passed": true
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-030",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ORDER_NUM_TP_OPT/正例.同一dyn/定义位置上options_ordered=true的动态值类型按options下标顺序比较先后"
+      ],
+      "title": "同一 dyn/ 位置上 options_ordered=true 的动态值类型按 options [\"低\", \"中\", \"高\"] 下标顺序比较先后",
+      "input": {
+        "expression": "{lv_low} 不高于 {lv_mid} 且 {lv_high} 不低于 {lv_mid} 且 非 ({lv_high} 不高于 {lv_low})",
+        "dynamic_types": {
+          "dyn/s1[r01]/level_def": {
+            "kind": "value_type",
+            "base": "def/core/text",
+            "options": [
+              "低",
+              "中",
+              "高"
+            ],
+            "options_ordered": true
+          }
+        },
+        "bindings": {
+          "lv_low": {
+            "type": "dyn/s1[r01]/level_def",
+            "value": "低"
+          },
+          "lv_mid": {
+            "type": "dyn/s1[r01]/level_def",
+            "value": "中"
+          },
+          "lv_high": {
+            "type": "dyn/s1[r01]/level_def",
+            "value": "高"
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "成立",
+          "passed": true
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-031",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ORDER_REL_TIME/正例.不同事件的相对时间比较不低于/不高于恒为不清楚"
+      ],
+      "title": "不同事件的相对时间比较先后恒返回“不清楚”",
+      "input": {
+        "expression": "\"上线\" 后 1 天 不高于 \"封板\" 后 100 天"
+      },
+      "expect": {
+        "ok": {
+          "result": "不清楚",
+          "passed": false
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-032",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ORDER_REL_TIME/正例.同事件同单位前后比较及天与周1:7精确等价（后7天与后1周互不低于且互不高于）"
+      ],
+      "title": "同一事件天与周按 1 周 = 7 天精确换算：后 7 天与后 1 周、前 14 天与前 2 周均互不低于且互不高于",
+      "input": {
+        "expression": "\"上线\" 后 7 天 不低于 \"上线\" 后 1 周 且 \"上线\" 后 7 天 不高于 \"上线\" 后 1 周 且 \"上线\" 前 14 天 不低于 \"上线\" 前 2 周 且 \"上线\" 前 14 天 不高于 \"上线\" 前 2 周 且 \"上线\" 前 1 月 不高于 \"上线\" 后 1 天 且 \"上线\" 后 2 月 不低于 \"上线\" 后 1 月"
+      },
+      "expect": {
+        "ok": {
+          "result": "成立",
+          "passed": true
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-033",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ORDER_REL_TIME/边界.后1月对28天（成立）、29天/30天（不清楚）、31天（成立）与前1月对称边界"
+      ],
+      "title": "相对时间 1 个月对日边界：后 1 月夹在 [28天, 31天] 之间恒成立",
+      "input": {
+        "expression": "\"上线\" 后 28 天 不高于 \"上线\" 后 1 月 且 \"上线\" 后 31 天 不低于 \"上线\" 后 1 月"
+      },
+      "expect": {
+        "ok": {
+          "result": "成立",
+          "passed": true
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-034",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ORDER_REL_TIME/边界.后1月对28天（成立）、29天/30天（不清楚）、31天（成立）与前1月对称边界"
+      ],
+      "title": "相对时间 1 个月对日边界：后 29 天 vs 后 1 月（平年 2 月仅 28 天故不清楚）",
+      "input": {
+        "expression": "\"上线\" 后 29 天 不高于 \"上线\" 后 1 月"
+      },
+      "expect": {
+        "ok": {
+          "result": "不清楚",
+          "passed": false
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-035",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ORDER_REL_TIME/边界.后1月对28天（成立）、29天/30天（不清楚）、31天（成立）与前1月对称边界"
+      ],
+      "title": "相对时间 1 个月对日边界：后 30 天 vs 后 1 月（2 月 28/29 天不成立，大月 31 天成立）",
+      "input": {
+        "expression": "\"上线\" 后 30 天 不高于 \"上线\" 后 1 月"
+      },
+      "expect": {
+        "ok": {
+          "result": "不清楚",
+          "passed": false
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-036",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ORDER_REL_TIME/边界.后1月对28天（成立）、29天/30天（不清楚）、31天（成立）与前1月对称边界"
+      ],
+      "title": "相对时间 1 个月对日边界：前 1 月夹在 [前31天, 前28天] 之间恒成立",
+      "input": {
+        "expression": "\"上线\" 前 28 天 不低于 \"上线\" 前 1 月 且 \"上线\" 前 31 天 不高于 \"上线\" 前 1 月"
+      },
+      "expect": {
+        "ok": {
+          "result": "成立",
+          "passed": true
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-037",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ORDER_REL_TIME/边界.后1月对28天（成立）、29天/30天（不清楚）、31天（成立）与前1月对称边界"
+      ],
+      "title": "相对时间 1 个月对日边界：前 29 天 vs 前 1 月（3 月 29 日前 1 月为平年 2 月 28 日差 29 天，3 月 1 日前 1 月差 28 天，故不清楚）",
+      "input": {
+        "expression": "\"上线\" 前 29 天 不低于 \"上线\" 前 1 月"
+      },
+      "expect": {
+        "ok": {
+          "result": "不清楚",
+          "passed": false
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-038",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ORDER_REL_TIME/边界.后1月对28天（成立）、29天/30天（不清楚）、31天（成立）与前1月对称边界"
+      ],
+      "title": "相对时间 1 个月对日边界：前 30 天 vs 前 1 月得不清楚",
+      "input": {
+        "expression": "\"上线\" 前 30 天 不低于 \"上线\" 前 1 月"
+      },
+      "expect": {
+        "ok": {
+          "result": "不清楚",
+          "passed": false
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-039",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ORDER_REL_TIME/边界.后12月对365天/366天及跨整百平年2100的48月对1460天（成立）/1461天（不清楚）400年周期边界"
+      ],
+      "title": "后 12 月恒不低于后 365 天且恒不高于后 366 天，后 48 月恒不低于后 1460 天",
+      "input": {
+        "expression": "\"上线\" 后 12 月 不低于 \"上线\" 后 365 天 且 \"上线\" 后 12 月 不高于 \"上线\" 后 366 天 且 \"上线\" 后 48 月 不低于 \"上线\" 后 1460 天"
+      },
+      "expect": {
+        "ok": {
+          "result": "成立",
+          "passed": true
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-040",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ORDER_REL_TIME/边界.后12月对365天/366天及跨整百平年2100的48月对1460天（成立）/1461天（不清楚）400年周期边界"
+      ],
+      "title": "后 12 月 不高于 后 365 天 因闰年存在 366 天返回“不清楚”",
+      "input": {
+        "expression": "\"上线\" 后 12 月 不高于 \"上线\" 后 365 天"
+      },
+      "expect": {
+        "ok": {
+          "result": "不清楚",
+          "passed": false
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-041",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ORDER_REL_TIME/边界.后12月对365天/366天及跨整百平年2100的48月对1460天（成立）/1461天（不清楚）400年周期边界"
+      ],
+      "title": "跨公历整百平年 2100 时连续 48 个月可仅含 1460 天，故 后 48 月 不低于 后 1461 天 返回“不清楚”（击穿 4 年周期近似）",
+      "input": {
+        "expression": "\"上线\" 后 48 月 不低于 \"上线\" 后 1461 天"
+      },
+      "expect": {
+        "ok": {
+          "result": "不清楚",
+          "passed": false
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-042",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ORDER_REL_TIME/边界.数量达正整数上限2147483647月与天的比较无溢出正常判定"
+      ],
+      "title": "相对时间数量达正整数最大值 2147483647 月与 2147483647 天比较无年份溢出正常返回“成立”",
+      "input": {
+        "expression": "\"上线\" 后 2147483647 月 不低于 \"上线\" 后 2147483647 天"
+      },
+      "expect": {
+        "ok": {
+          "result": "成立",
+          "passed": true
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-043",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_BELONGS_SET_LIST_SPAN/正例.6种内置值类型属于与不属于集合字面量"
+      ],
+      "title": "6 种内置值类型在集合字面量上的 属于 与 不属于 全部精确判定",
+      "input": {
+        "expression": "\"可商量\" 属于 {\"可商量\", \"不可商量\"} 且 0.5 属于 {0, 0.5, 1} 且 是 属于 {是} 且 2026-12-31 属于 {2026-12-31} 且 2026-09-01 ~ 2026-11-30 属于 {2026-09-01 ~ 2026-11-30} 且 \"上线\" 后 7 天 不属于 {\"上线\" 后 1 周}"
+      },
+      "expect": {
+        "ok": {
+          "result": "成立",
+          "passed": true
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-044",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_BELONGS_SET_LIST_SPAN/正例.普通列表、引用列表与链式引用成员判定及列表每项校验self_field绑定"
+      ],
+      "title": "列表每项校验（self_field='scores'）结合引用列表双边身份判定与单边解引用成员判定",
+      "input": {
+        "expression": "{scores} 属于 {10, 20, 30} 且 {ref_m1} 属于 {rlist_m1} 且 {ref_m2} 不属于 {rlist_m1} 且 {standalone_p} 属于 {rlist_m1}",
+        "types": [
+          {
+            "identifier": "def/demo/person",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "人员",
+            "sentence": "{name}[（{age}岁） | 年龄未知][，外号{nicknames} | 无外号]。",
+            "fields": [
+              {
+                "identifier": "name",
+                "name": "姓名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "姓名"
+              },
+              {
+                "identifier": "age",
+                "name": "年龄",
+                "quantity": "可选",
+                "type": "def/core/number",
+                "description": "年龄"
+              },
+              {
+                "identifier": "nicknames",
+                "name": "外号",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "外号列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/person",
+            "version": 2,
+            "upgrade_reason": "自身修改",
+            "name": "人员",
+            "sentence": "{name}[（{age}岁） | 年龄未知][，外号{nicknames} | 无外号]。",
+            "fields": [
+              {
+                "identifier": "name",
+                "name": "姓名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "姓名"
+              },
+              {
+                "identifier": "age",
+                "name": "年龄",
+                "quantity": "可选",
+                "type": "def/core/number",
+                "description": "年龄"
+              },
+              {
+                "identifier": "nicknames",
+                "name": "外号",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "外号列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/team",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "小组",
+            "sentence": "小组{team_name}，成员{members}，[组长{leader} | 无组长]，[标签{tags} | 无标签]。",
+            "fields": [
+              {
+                "identifier": "team_name",
+                "name": "组名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "组名"
+              },
+              {
+                "identifier": "members",
+                "name": "成员",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 1
+                },
+                "type": "def/demo/person@1",
+                "description": "成员列表"
+              },
+              {
+                "identifier": "leader",
+                "name": "组长",
+                "quantity": "可选",
+                "ref_target": "members",
+                "description": "组长引用"
+              },
+              {
+                "identifier": "tags",
+                "name": "标签",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "标签列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/metric_holder",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "指标容器",
+            "sentence": "指标{label}的取值形式为{value_form}。",
+            "fields": [
+              {
+                "identifier": "label",
+                "name": "标签",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "标签"
+              },
+              {
+                "identifier": "value_form",
+                "name": "取值形式",
+                "quantity": "必填",
+                "type": "def/core/value_type_def",
+                "description": "值类型定义"
+              }
+            ]
+          }
+        ],
+        "self_field": "scores",
+        "bindings": {
+          "scores": {
+            "type": "def/core/number",
+            "value": "20"
+          },
+          "ref_m1": {
+            "kind": "ref",
+            "target_id": "m1",
+            "target": {
+              "item_id": "m1",
+              "type": "def/demo/person@1",
+              "fields": {
+                "name": {
+                  "type": "def/core/text",
+                  "value": "张伟"
+                },
+                "age": {
+                  "type": "def/core/number",
+                  "empty": true
+                },
+                "nicknames": {
+                  "type": "def/core/text",
+                  "items": []
+                }
+              }
+            }
+          },
+          "ref_m2": {
+            "kind": "ref",
+            "target_id": "m2",
+            "target": {
+              "item_id": "m2",
+              "type": "def/demo/person@1",
+              "fields": {
+                "name": {
+                  "type": "def/core/text",
+                  "value": "张伟"
+                },
+                "age": {
+                  "type": "def/core/number",
+                  "empty": true
+                },
+                "nicknames": {
+                  "type": "def/core/text",
+                  "items": []
+                }
+              }
+            }
+          },
+          "standalone_p": {
+            "type": "def/demo/person@1",
+            "fields": {
+              "name": {
+                "type": "def/core/text",
+                "value": "张伟"
+              },
+              "age": {
+                "type": "def/core/number",
+                "empty": true
+              },
+              "nicknames": {
+                "type": "def/core/text",
+                "items": []
+              }
+            }
+          },
+          "rlist_m1": {
+            "kind": "ref_list",
+            "target_type": "def/demo/person@1",
+            "items": [
+              {
+                "item_id": "r1",
+                "kind": "ref",
+                "target_id": "m1",
+                "target": {
+                  "item_id": "m1",
+                  "type": "def/demo/person@1",
+                  "fields": {
+                    "name": {
+                      "type": "def/core/text",
+                      "value": "张伟"
+                    },
+                    "age": {
+                      "type": "def/core/number",
+                      "empty": true
+                    },
+                    "nicknames": {
+                      "type": "def/core/text",
+                      "items": []
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "成立",
+          "passed": true
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-045",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_BELONGS_SET_LIST_SPAN/边界.时点属于与不属于时间段（起无时分00:00、止无时分含当天23:59全天与次日00:00、单分钟闭区间）"
+      ],
+      "title": "时点属于时间段闭区间边界：止只写日期时包含当天 23:59、不包含次日 00:00，单分钟时间段精确包含该分钟",
+      "input": {
+        "expression": "2026-09-01 属于 2026-09-01 ~ 2026-11-30 且 2026-11-30 23:59 属于 2026-09-01 ~ 2026-11-30 且 2026-12-01 不属于 2026-09-01 ~ 2026-11-30 且 2026-05-01 10:00 属于 2026-05-01 10:00 ~ 2026-05-01 10:00"
+      },
+      "expect": {
+        "ok": {
+          "result": "成立",
+          "passed": true
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-046",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_BELONGS_TYPE_AND_VTD/正例.属于内置类型、静态复合类型、动态复合类型与type_ref/composite_type_def字段"
+      ],
+      "title": "单值属于内置类型字面量、静态复合类型（含版本区分）、动态复合类型定义字段及指向动态复合类型的 type_ref",
+      "input": {
+        "expression": "{dyn_num} 属于 def/core/number 且 {p1} 属于 def/demo/person@1 且 {p1} 不属于 def/demo/person@2 且 {scene_inst} 属于 {scene_def} 且 {scene_inst} 属于 {scene_tr}",
+        "types": [
+          {
+            "identifier": "def/demo/person",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "人员",
+            "sentence": "{name}[（{age}岁） | 年龄未知][，外号{nicknames} | 无外号]。",
+            "fields": [
+              {
+                "identifier": "name",
+                "name": "姓名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "姓名"
+              },
+              {
+                "identifier": "age",
+                "name": "年龄",
+                "quantity": "可选",
+                "type": "def/core/number",
+                "description": "年龄"
+              },
+              {
+                "identifier": "nicknames",
+                "name": "外号",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "外号列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/person",
+            "version": 2,
+            "upgrade_reason": "自身修改",
+            "name": "人员",
+            "sentence": "{name}[（{age}岁） | 年龄未知][，外号{nicknames} | 无外号]。",
+            "fields": [
+              {
+                "identifier": "name",
+                "name": "姓名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "姓名"
+              },
+              {
+                "identifier": "age",
+                "name": "年龄",
+                "quantity": "可选",
+                "type": "def/core/number",
+                "description": "年龄"
+              },
+              {
+                "identifier": "nicknames",
+                "name": "外号",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "外号列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/team",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "小组",
+            "sentence": "小组{team_name}，成员{members}，[组长{leader} | 无组长]，[标签{tags} | 无标签]。",
+            "fields": [
+              {
+                "identifier": "team_name",
+                "name": "组名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "组名"
+              },
+              {
+                "identifier": "members",
+                "name": "成员",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 1
+                },
+                "type": "def/demo/person@1",
+                "description": "成员列表"
+              },
+              {
+                "identifier": "leader",
+                "name": "组长",
+                "quantity": "可选",
+                "ref_target": "members",
+                "description": "组长引用"
+              },
+              {
+                "identifier": "tags",
+                "name": "标签",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "标签列表"
+              }
+            ]
+          },
+          {
+            "identifier": "def/demo/metric_holder",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "指标容器",
+            "sentence": "指标{label}的取值形式为{value_form}。",
+            "fields": [
+              {
+                "identifier": "label",
+                "name": "标签",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "标签"
+              },
+              {
+                "identifier": "value_form",
+                "name": "取值形式",
+                "quantity": "必填",
+                "type": "def/core/value_type_def",
+                "description": "值类型定义"
+              }
+            ]
+          }
+        ],
+        "bindings": {
+          "num_def": {
+            "type": "def/core/value_type_def",
+            "defined_type": "dyn/s1[r01]/num_def",
+            "fields": {
+              "readable_name": {
+                "type": "def/core/text",
+                "empty": true
+              },
+              "description": {
+                "type": "def/core/text",
+                "empty": true
+              },
+              "base": {
+                "type": "def/core/type_ref",
+                "value": "def/core/number"
+              },
+              "options": {
+                "type": "def/core/number",
+                "items": []
+              },
+              "options_ordered": {
+                "type": "def/core/boolean",
+                "value": "否"
+              },
+              "min_value": {
+                "type": "def/core/number",
+                "value": "0"
+              },
+              "max_value": {
+                "type": "def/core/number",
+                "value": "100"
+              }
+            }
+          },
+          "dyn_num": {
+            "type": "dyn/s1[r01]/num_def",
+            "value": "60"
+          },
+          "p1": {
+            "type": "def/demo/person@1",
+            "fields": {
+              "name": {
+                "type": "def/core/text",
+                "value": "张伟"
+              },
+              "age": {
+                "type": "def/core/number",
+                "empty": true
+              },
+              "nicknames": {
+                "type": "def/core/text",
+                "items": []
+              }
+            }
+          },
+          "scene_def": {
+            "type": "def/core/composite_type_def",
+            "defined_type": "dyn/s1[r01]/scene_def",
+            "fields": {
+              "readable_name": {
+                "type": "def/core/text",
+                "value": "scene_struct"
+              },
+              "name": {
+                "type": "def/core/text",
+                "value": "场景结构"
+              },
+              "description": {
+                "type": "def/core/text",
+                "empty": true
+              },
+              "params": {
+                "type": "def/core/param",
+                "items": []
+              },
+              "sentence": {
+                "type": "def/core/text",
+                "value": "场景为{title}。"
+              },
+              "fields": {
+                "type": "def/core/field",
+                "items": [
+                  {
+                    "type": "def/core/field",
+                    "fields": {
+                      "identifier": {
+                        "type": "def/core/text",
+                        "value": "title"
+                      },
+                      "name": {
+                        "type": "def/core/text",
+                        "value": "标题"
+                      },
+                      "quantity": {
+                        "type": "def/core/text",
+                        "value": "必填"
+                      },
+                      "list_spec": {
+                        "type": "def/core/list_spec",
+                        "empty": true
+                      },
+                      "type": {
+                        "type": "def/core/type_ref",
+                        "value": "def/core/text"
+                      },
+                      "ref_target": {
+                        "type": "def/core/text",
+                        "empty": true
+                      },
+                      "arguments": {
+                        "type": "def/core/argument",
+                        "items": []
+                      },
+                      "description": {
+                        "type": "def/core/text",
+                        "value": "场景标题"
+                      },
+                      "field_checks": {
+                        "type": "def/core/check",
+                        "items": []
+                      }
+                    }
+                  }
+                ]
+              },
+              "type_checks": {
+                "type": "def/core/check",
+                "items": []
+              }
+            }
+          },
+          "scene_tr": {
+            "type": "def/core/type_ref",
+            "value": "dyn/s1[r01]/scene_def"
+          },
+          "scene_inst": {
+            "type": "dyn/s1[r01]/scene_def",
+            "fields": {
+              "title": {
+                "type": "def/core/text",
+                "value": "月末对账"
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "成立",
+          "passed": true
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-047",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_BELONGS_TYPE_AND_VTD/正例.属于value_type_def（基础不符、无限定、options限定、数值与时点min/max上下界）"
+      ],
+      "title": "属于 value_type_def 全分支：基础类型不符得不成立、options 限定与数值上下界同时核验（含 metric 样例 {current} 不属于 {target}）",
+      "input": {
+        "expression": "\"文字\" 不属于 {target} 且 0.4 属于 {target} 且 {current} 不属于 {target} 且 \"乙\" 属于 {opt_def} 且 \"丁\" 不属于 {opt_def}",
+        "bindings": {
+          "target": {
+            "type": "def/core/value_type_def",
+            "defined_type": "dyn/s1[r01]/target",
+            "fields": {
+              "readable_name": {
+                "type": "def/core/text",
+                "empty": true
+              },
+              "description": {
+                "type": "def/core/text",
+                "empty": true
+              },
+              "base": {
+                "type": "def/core/type_ref",
+                "value": "def/core/number"
+              },
+              "options": {
+                "type": "def/core/number",
+                "items": []
+              },
+              "options_ordered": {
+                "type": "def/core/boolean",
+                "value": "否"
+              },
+              "min_value": {
+                "type": "def/core/number",
+                "value": "0"
+              },
+              "max_value": {
+                "type": "def/core/number",
+                "value": "0.5"
+              }
+            }
+          },
+          "current": {
+            "type": "def/core/number",
+            "value": "1.2"
+          },
+          "opt_def": {
+            "type": "def/core/value_type_def",
+            "defined_type": "dyn/s1[r01]/opt_def",
+            "fields": {
+              "readable_name": {
+                "type": "def/core/text",
+                "empty": true
+              },
+              "description": {
+                "type": "def/core/text",
+                "empty": true
+              },
+              "base": {
+                "type": "def/core/type_ref",
+                "value": "def/core/text"
+              },
+              "options": {
+                "type": "def/core/text",
+                "items": [
+                  {
+                    "type": "def/core/text",
+                    "value": "甲"
+                  },
+                  {
+                    "type": "def/core/text",
+                    "value": "乙"
+                  },
+                  {
+                    "type": "def/core/text",
+                    "value": "丙"
+                  }
+                ]
+              },
+              "options_ordered": {
+                "type": "def/core/boolean",
+                "value": "否"
+              },
+              "min_value": {
+                "type": "def/core/text",
+                "empty": true
+              },
+              "max_value": {
+                "type": "def/core/text",
+                "empty": true
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "成立",
+          "passed": true
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-048",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_BELONGS_TYPE_AND_VTD/正例.相对时间属于/不属于带min_value/max_value的value_type_def产生成立、不成立与不清楚四值结果"
+      ],
+      "title": "相对时间属于带 max_value='\"上线\" 后 1 月' 的 value_type_def 时：后 20 天成立、后 40 天不成立、后 30 天得“不清楚”",
+      "input": {
+        "expression": "\"上线\" 后 20 天 属于 {rel_def} 且 \"上线\" 后 40 天 不属于 {rel_def}",
+        "bindings": {
+          "rel_def": {
+            "type": "def/core/value_type_def",
+            "defined_type": "dyn/s1[r01]/rel_def",
+            "fields": {
+              "readable_name": {
+                "type": "def/core/text",
+                "empty": true
+              },
+              "description": {
+                "type": "def/core/text",
+                "empty": true
+              },
+              "base": {
+                "type": "def/core/type_ref",
+                "value": "def/core/relative_time"
+              },
+              "options": {
+                "type": "def/core/relative_time",
+                "items": []
+              },
+              "options_ordered": {
+                "type": "def/core/boolean",
+                "value": "否"
+              },
+              "min_value": {
+                "type": "def/core/relative_time",
+                "empty": true
+              },
+              "max_value": {
+                "type": "def/core/relative_time",
+                "value": "\"上线\" 后 1 月"
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "成立",
+          "passed": true
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-049",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_BELONGS_TYPE_AND_VTD/正例.相对时间属于/不属于带min_value/max_value的value_type_def产生成立、不成立与不清楚四值结果"
+      ],
+      "title": "相对时间 \"上线\" 后 30 天 不属于 max_value='\"上线\" 后 1 月' 的 value_type_def 时返回“不清楚”",
+      "input": {
+        "expression": "\"上线\" 后 30 天 不属于 {rel_def}",
+        "bindings": {
+          "rel_def": {
+            "type": "def/core/value_type_def",
+            "defined_type": "dyn/s1[r01]/rel_def",
+            "fields": {
+              "readable_name": {
+                "type": "def/core/text",
+                "empty": true
+              },
+              "description": {
+                "type": "def/core/text",
+                "empty": true
+              },
+              "base": {
+                "type": "def/core/type_ref",
+                "value": "def/core/relative_time"
+              },
+              "options": {
+                "type": "def/core/relative_time",
+                "items": []
+              },
+              "options_ordered": {
+                "type": "def/core/boolean",
+                "value": "否"
+              },
+              "min_value": {
+                "type": "def/core/relative_time",
+                "empty": true
+              },
+              "max_value": {
+                "type": "def/core/relative_time",
+                "value": "\"上线\" 后 1 月"
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "不清楚",
+          "passed": false
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-050",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_BELONGS_TYPE_AND_VTD/边界.内置def/core/value_type_def类型校验1在base=def/core/text且min/max为空时自洽通过（含或分支交换律）"
+      ],
+      "title": "内置 def/core/value_type_def 类型校验 1 在 base=def/core/text 且 min_value/max_value 为空时（无论或分支先后）自洽得“成立”",
+      "input": {
+        "expression": "({vtd.min_value} 为空 或 {vtd.max_value} 为空 或 {vtd.min_value} 不高于 {vtd.max_value}) 且 ({vtd.min_value} 不高于 {vtd.max_value} 或 {vtd.min_value} 为空 或 {vtd.max_value} 为空)",
+        "bindings": {
+          "vtd": {
+            "type": "def/core/value_type_def",
+            "defined_type": "dyn/s1[r01]/text_vtd",
+            "fields": {
+              "readable_name": {
+                "type": "def/core/text",
+                "empty": true
+              },
+              "description": {
+                "type": "def/core/text",
+                "empty": true
+              },
+              "base": {
+                "type": "def/core/type_ref",
+                "value": "def/core/text"
+              },
+              "options": {
+                "type": "def/core/text",
+                "items": []
+              },
+              "options_ordered": {
+                "type": "def/core/boolean",
+                "value": "否"
+              },
+              "min_value": {
+                "type": "def/core/text",
+                "empty": true
+              },
+              "max_value": {
+                "type": "def/core/text",
+                "empty": true
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "成立",
+          "passed": true
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-051",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_PENDING_RUNTIME_INCOMPATIBLE/错误.等于/不等于两边实际内置值类型不同（含动态单值与动态列表元素类型不同）"
+      ],
+      "title": "动态值类型实际 base=def/core/number 与文本字面量做 等于 比较时返回 EVAL_PENDING_TYPE_INCOMPATIBLE",
+      "input": {
+        "expression": "{dyn_x} 等于 \"文本\"",
+        "dynamic_types": {
+          "dyn/s1[r01]/num_t": {
+            "kind": "value_type",
+            "base": "def/core/number",
+            "options": [],
+            "options_ordered": false
+          }
+        },
+        "bindings": {
+          "dyn_x": {
+            "type": "dyn/s1[r01]/num_t",
+            "value": "42"
+          }
+        }
+      },
+      "expect": {
+        "error": "EVAL_PENDING_TYPE_INCOMPATIBLE"
+      }
+    },
+    {
+      "id": "TC-EVAL-052",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_PENDING_RUNTIME_INCOMPATIBLE/错误.等于/不等于两边实际内置值类型不同（含动态单值与动态列表元素类型不同）"
+      ],
+      "title": "两个取值待定列表在运行时实际元素内置类型分别为 number 与 text 时做 等于 比较返回 EVAL_PENDING_TYPE_INCOMPATIBLE",
+      "input": {
+        "expression": "{list_a} 等于 {list_b}",
+        "bindings": {
+          "list_a": {
+            "type": "def/core/number",
+            "pending": true,
+            "items": []
+          },
+          "list_b": {
+            "type": "def/core/text",
+            "pending": true,
+            "items": []
+          }
+        }
+      },
+      "expect": {
+        "error": "EVAL_PENDING_TYPE_INCOMPATIBLE"
+      }
+    },
+    {
+      "id": "TC-EVAL-053",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_PENDING_RUNTIME_INCOMPATIBLE/错误.属于/不属于集合或列表（含空列表[]）时实际内置值类型不同"
+      ],
+      "title": "动态值类型（实际 base=number）属于 0 项文本列表 [] 时仍检出运行时元素类型不相容返回 EVAL_PENDING_TYPE_INCOMPATIBLE",
+      "input": {
+        "expression": "{dyn_x} 属于 {empty_text_list}",
+        "dynamic_types": {
+          "dyn/s1[r01]/num_t": {
+            "kind": "value_type",
+            "base": "def/core/number",
+            "options": [],
+            "options_ordered": false
+          }
+        },
+        "bindings": {
+          "dyn_x": {
+            "type": "dyn/s1[r01]/num_t",
+            "value": "1"
+          },
+          "empty_text_list": {
+            "type": "def/core/text",
+            "items": []
+          }
+        }
+      },
+      "expect": {
+        "error": "EVAL_PENDING_TYPE_INCOMPATIBLE"
+      }
+    },
+    {
+      "id": "TC-EVAL-054",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_PENDING_RUNTIME_INCOMPATIBLE/错误.属于/不属于单个取值待定右值非time_span或取值待定左值非time_point"
+      ],
+      "title": "属于的右边为单个取值待定值但运行时实际 base 为 text（非 time_span）时返回 EVAL_PENDING_TYPE_INCOMPATIBLE",
+      "input": {
+        "expression": "2026-10-01 属于 {dyn_right}",
+        "dynamic_types": {
+          "dyn/s1[r01]/txt_t": {
+            "kind": "value_type",
+            "base": "def/core/text",
+            "options": [],
+            "options_ordered": false
+          }
+        },
+        "bindings": {
+          "dyn_right": {
+            "type": "dyn/s1[r01]/txt_t",
+            "value": "区间"
+          }
+        }
+      },
+      "expect": {
+        "error": "EVAL_PENDING_TYPE_INCOMPATIBLE"
+      }
+    },
+    {
+      "id": "TC-EVAL-055",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_PENDING_RUNTIME_INCOMPATIBLE/错误.属于/不属于单个取值待定右值非time_span或取值待定左值非time_point"
+      ],
+      "title": "属于时间段时左边为取值待定值但运行时实际 base 为 number（非 time_point）返回 EVAL_PENDING_TYPE_INCOMPATIBLE",
+      "input": {
+        "expression": "{dyn_left} 属于 2026-09-01 ~ 2026-11-30",
+        "dynamic_types": {
+          "dyn/s1[r01]/num_t": {
+            "kind": "value_type",
+            "base": "def/core/number",
+            "options": [],
+            "options_ordered": false
+          }
+        },
+        "bindings": {
+          "dyn_left": {
+            "type": "dyn/s1[r01]/num_t",
+            "value": "10"
+          }
+        }
+      },
+      "expect": {
+        "error": "EVAL_PENDING_TYPE_INCOMPATIBLE"
+      }
+    },
+    {
+      "id": "TC-EVAL-056",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_PENDING_RUNTIME_INCOMPATIBLE/错误.不低于/不高于遇到无序基础（含value_type_def在text下填非空min/max）、不同有序内置类型、不同dyn/位置有序可选值互比或与内置类型互比"
+      ],
+      "title": "取值待定运行时实际为 number 与实际为 time_point 做 不低于 比较返回 EVAL_PENDING_TYPE_INCOMPATIBLE",
+      "input": {
+        "expression": "{dyn_num} 不低于 2026-12-31",
+        "dynamic_types": {
+          "dyn/s1[r01]/num_t": {
+            "kind": "value_type",
+            "base": "def/core/number",
+            "options": [],
+            "options_ordered": false
+          }
+        },
+        "bindings": {
+          "dyn_num": {
+            "type": "dyn/s1[r01]/num_t",
+            "value": "10"
+          }
+        }
+      },
+      "expect": {
+        "error": "EVAL_PENDING_TYPE_INCOMPATIBLE"
+      }
+    },
+    {
+      "id": "TC-EVAL-057",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_PENDING_RUNTIME_INCOMPATIBLE/错误.不低于/不高于遇到无序基础（含value_type_def在text下填非空min/max）、不同有序内置类型、不同dyn/位置有序可选值互比或与内置类型互比"
+      ],
+      "title": "options_ordered=true 动态值类型与标记 pending:true 的无序 {base} 文本字段互比返回 EVAL_PENDING_TYPE_INCOMPATIBLE",
+      "input": {
+        "expression": "{lv_a} 不高于 {base_txt}",
+        "dynamic_types": {
+          "dyn/s1[r01]/lv_def_1": {
+            "kind": "value_type",
+            "base": "def/core/text",
+            "options": [
+              "低",
+              "高"
+            ],
+            "options_ordered": true
+          }
+        },
+        "bindings": {
+          "lv_a": {
+            "type": "dyn/s1[r01]/lv_def_1",
+            "value": "低"
+          },
+          "base_txt": {
+            "type": "def/core/text",
+            "value": "高",
+            "pending": true
+          }
+        }
+      },
+      "expect": {
+        "error": "EVAL_PENDING_TYPE_INCOMPATIBLE"
+      }
+    },
+    {
+      "id": "TC-EVAL-058",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_PENDING_RUNTIME_INCOMPATIBLE/错误.不低于/不高于遇到无序基础（含value_type_def在text下填非空min/max）、不同有序内置类型、不同dyn/位置有序可选值互比或与内置类型互比"
+      ],
+      "title": "两个不同 dyn/ 位置的 options_ordered=true 动态值类型即使选项完全相同，比较大小也返回 EVAL_PENDING_TYPE_INCOMPATIBLE",
+      "input": {
+        "expression": "{lv_a} 不高于 {lv_b}",
+        "dynamic_types": {
+          "dyn/s1[r01]/lv_def_1": {
+            "kind": "value_type",
+            "base": "def/core/text",
+            "options": [
+              "低",
+              "高"
+            ],
+            "options_ordered": true
+          },
+          "dyn/s1[r01]/lv_def_2": {
+            "kind": "value_type",
+            "base": "def/core/text",
+            "options": [
+              "低",
+              "高"
+            ],
+            "options_ordered": true
+          }
+        },
+        "bindings": {
+          "lv_a": {
+            "type": "dyn/s1[r01]/lv_def_1",
+            "value": "低"
+          },
+          "lv_b": {
+            "type": "dyn/s1[r01]/lv_def_2",
+            "value": "高"
+          }
+        }
+      },
+      "expect": {
+        "error": "EVAL_PENDING_TYPE_INCOMPATIBLE"
+      }
+    },
+    {
+      "id": "TC-EVAL-059",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_PENDING_RUNTIME_INCOMPATIBLE/错误.不低于/不高于遇到无序基础（含value_type_def在text下填非空min/max）、不同有序内置类型、不同dyn/位置有序可选值互比或与内置类型互比"
+      ],
+      "title": "base=def/core/text（无序）下两个标记 pending:true 的非空 {base} 文本值比较不高于时返回 EVAL_PENDING_TYPE_INCOMPATIBLE",
+      "input": {
+        "expression": "{min_v} 为空 或 {max_v} 为空 或 {min_v} 不高于 {max_v}",
+        "bindings": {
+          "min_v": {
+            "type": "def/core/text",
+            "value": "甲",
+            "optional": true,
+            "pending": true
+          },
+          "max_v": {
+            "type": "def/core/text",
+            "value": "乙",
+            "optional": true,
+            "pending": true
+          }
+        }
+      },
+      "expect": {
+        "error": "EVAL_PENDING_TYPE_INCOMPATIBLE"
+      }
+    },
+    {
+      "id": "TC-EVAL-060",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_PENDING_RUNTIME_INCOMPATIBLE/顺序.或/且另一分支已成立或不成立时非空分支上的EVAL_PENDING_TYPE_INCOMPATIBLE不短路掩盖"
+      ],
+      "title": "“1 等于 1 或 {dyn_text} 不高于 100”虽左分支已成立，仍不短路掩盖右分支运行时类型不相容，返回 EVAL_PENDING_TYPE_INCOMPATIBLE",
+      "input": {
+        "expression": "1 等于 1 或 {dyn_text} 不高于 100",
+        "dynamic_types": {
+          "dyn/s1[r01]/txt_t": {
+            "kind": "value_type",
+            "base": "def/core/text",
+            "options": [
+              "低",
+              "高"
+            ],
+            "options_ordered": true
+          }
+        },
+        "bindings": {
+          "dyn_text": {
+            "type": "dyn/s1[r01]/txt_t",
+            "value": "低"
+          }
+        }
+      },
+      "expect": {
+        "error": "EVAL_PENDING_TYPE_INCOMPATIBLE"
+      }
+    },
+    {
+      "id": "TC-EVAL-061",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/错误.FORMAT_STRUCTURE_INVALID（非对象、空对象、null/{}/[]直接属性及types/dynamic_types/bindings容器类型不符）"
+      ],
+      "title": "eval.expression 顶层非对象或空对象返回 FORMAT_STRUCTURE_INVALID",
+      "input": {},
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-EVAL-062",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/错误.FORMAT_STRUCTURE_INVALID（非对象、空对象、null/{}/[]直接属性及types/dynamic_types/bindings容器类型不符）"
+      ],
+      "title": "eval.expression 可选顶层容器键 bindings 为数组而非对象返回 FORMAT_STRUCTURE_INVALID",
+      "input": {
+        "expression": "1 等于 1",
+        "bindings": [
+          "bad"
+        ]
+      },
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-EVAL-063",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/错误.FORMAT_KEY_UNKNOWN（含误传state）与FORMAT_KEY_MISSING（缺expression）"
+      ],
+      "title": "无状态能力 eval.expression 误传 state 键返回 FORMAT_KEY_UNKNOWN",
+      "input": {
+        "state": {
+          "allocated_ids": [
+            "r01"
+          ]
+        },
+        "expression": "1 等于 1"
+      },
+      "expect": {
+        "error": "FORMAT_KEY_UNKNOWN"
+      }
+    },
+    {
+      "id": "TC-EVAL-064",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/错误.FORMAT_KEY_UNKNOWN（含误传state）与FORMAT_KEY_MISSING（缺expression）"
+      ],
+      "title": "eval.expression 缺少必填键 expression 返回 FORMAT_KEY_MISSING",
+      "input": {
+        "self_field": "tags"
+      },
+      "expect": {
+        "error": "FORMAT_KEY_MISSING"
+      }
+    },
+    {
+      "id": "TC-EVAL-065",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/错误.FORMAT_VALUE_INVALID（expression非字符串或self_field非合法标识符）"
+      ],
+      "title": "eval.expression 的 expression 为整数而非字符串在第 2 层返回 FORMAT_VALUE_INVALID",
+      "input": {
+        "expression": 123
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-EVAL-066",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/错误.FORMAT_VALUE_INVALID（expression非字符串或self_field非合法标识符）"
+      ],
+      "title": "eval.expression 的 self_field 不合标识符词法（如带 $ 或大写）返回 FORMAT_VALUE_INVALID",
+      "input": {
+        "expression": "1 等于 1",
+        "self_field": "$bad_self"
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-EVAL-067",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/错误.EXPRESSION_INVALID（空串或表达式句法错误）"
+      ],
+      "title": "eval.expression 的 expression 为空串 \"\" 或句法非法在第 2a 步返回 EXPRESSION_INVALID",
+      "input": {
+        "expression": ""
+      },
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EVAL-068",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/错误.EVAL_BINDING_INVALID（empty与optional冲突、self_field为列表或可选、复合缺子字段、type_ref指未声明dyn/、普通text含英文引号）"
+      ],
+      "title": "bindings 中普通 def/core/text 值包含英文双引号在第 2b 步返回 EVAL_BINDING_INVALID",
+      "input": {
+        "expression": "{x} 等于 \"甲\"",
+        "bindings": {
+          "x": {
+            "type": "def/core/text",
+            "value": "\"甲\""
+          }
+        }
+      },
+      "expect": {
+        "error": "EVAL_BINDING_INVALID"
+      }
+    },
+    {
+      "id": "TC-EVAL-069",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/错误.EVAL_BINDING_INVALID（empty与optional冲突、self_field为列表或可选、复合缺子字段、type_ref指未声明dyn/、普通text含英文引号）"
+      ],
+      "title": "bindings[self_field] 被写为列表或 optional:true 时在第 2b 步返回 EVAL_BINDING_INVALID",
+      "input": {
+        "expression": "{scores} 不低于 0",
+        "self_field": "scores",
+        "bindings": {
+          "scores": {
+            "type": "def/core/number",
+            "value": "10",
+            "optional": true
+          }
+        }
+      },
+      "expect": {
+        "error": "EVAL_BINDING_INVALID"
+      }
+    },
+    {
+      "id": "TC-EVAL-070",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/错误.EVAL_NAME_UNRESOLVED（未绑定名字、穿过列表、深入值类型或深入动态复合类型）"
+      ],
+      "title": "表达式路径穿过列表或深入动态复合类型子字段违反 S11 返回 EVAL_NAME_UNRESOLVED",
+      "input": {
+        "expression": "{scene_inst.title} 等于 \"月末对账\"",
+        "bindings": {
+          "scene_def": {
+            "type": "def/core/composite_type_def",
+            "defined_type": "dyn/s1[r01]/scene_def",
+            "fields": {
+              "readable_name": {
+                "type": "def/core/text",
+                "value": "scene_struct"
+              },
+              "name": {
+                "type": "def/core/text",
+                "value": "场景结构"
+              },
+              "description": {
+                "type": "def/core/text",
+                "empty": true
+              },
+              "params": {
+                "type": "def/core/param",
+                "items": []
+              },
+              "sentence": {
+                "type": "def/core/text",
+                "value": "场景为{title}。"
+              },
+              "fields": {
+                "type": "def/core/field",
+                "items": [
+                  {
+                    "type": "def/core/field",
+                    "fields": {
+                      "identifier": {
+                        "type": "def/core/text",
+                        "value": "title"
+                      },
+                      "name": {
+                        "type": "def/core/text",
+                        "value": "标题"
+                      },
+                      "quantity": {
+                        "type": "def/core/text",
+                        "value": "必填"
+                      },
+                      "list_spec": {
+                        "type": "def/core/list_spec",
+                        "empty": true
+                      },
+                      "type": {
+                        "type": "def/core/type_ref",
+                        "value": "def/core/text"
+                      },
+                      "ref_target": {
+                        "type": "def/core/text",
+                        "empty": true
+                      },
+                      "arguments": {
+                        "type": "def/core/argument",
+                        "items": []
+                      },
+                      "description": {
+                        "type": "def/core/text",
+                        "value": "场景标题"
+                      },
+                      "field_checks": {
+                        "type": "def/core/check",
+                        "items": []
+                      }
+                    }
+                  }
+                ]
+              },
+              "type_checks": {
+                "type": "def/core/check",
+                "items": []
+              }
+            }
+          },
+          "scene_inst": {
+            "type": "dyn/s1[r01]/scene_def",
+            "fields": {
+              "title": {
+                "type": "def/core/text",
+                "value": "月末对账"
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "error": "EVAL_NAME_UNRESOLVED"
+      }
+    },
+    {
+      "id": "TC-EVAL-071",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/错误.EVAL_TYPE_INVALID（必填单值或self_field写为空、静态不同内置类型比较、有序动态值类型与静态text字面量比大小）"
+      ],
+      "title": "列表每项校验（self_field）对本项写 {scores} 为空 或有序动态值类型与静态非 pending 文本字面量比大小违反静态 S12 返回 EVAL_TYPE_INVALID",
+      "input": {
+        "expression": "{lv} 不高于 \"高\"",
+        "dynamic_types": {
+          "dyn/s1[r01]/level_def": {
+            "kind": "value_type",
+            "base": "def/core/text",
+            "options": [
+              "低",
+              "高"
+            ],
+            "options_ordered": true
+          }
+        },
+        "bindings": {
+          "lv": {
+            "type": "dyn/s1[r01]/level_def",
+            "value": "低"
+          }
+        }
+      },
+      "expect": {
+        "error": "EVAL_TYPE_INVALID"
+      }
+    },
+    {
+      "id": "TC-EVAL-072",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/错误.EVAL_TYPE_INVALID（必填单值或self_field写为空、静态不同内置类型比较、有序动态值类型与静态text字面量比大小）"
+      ],
+      "title": "顶层默认必填单值（未写 optional:true）写 {x} 为空 违反静态 S12 返回 EVAL_TYPE_INVALID",
+      "input": {
+        "expression": "{x} 为空",
+        "bindings": {
+          "x": {
+            "type": "def/core/number",
+            "value": "1"
+          }
+        }
+      },
+      "expect": {
+        "error": "EVAL_TYPE_INVALID"
+      }
+    },
+    {
+      "id": "TC-EVAL-073",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/顺序.跨层检查优先级（第0/1层格式->第2层标量FORMAT_VALUE_INVALID->2a句法->2b绑定->2c路径S11->2c静态S12->第3层运行时相容性）"
+      ],
+      "title": "self_field 词法非法且 expression 句法非法且 bindings 损坏时按第 2 层顺序优先报 FORMAT_VALUE_INVALID",
+      "input": {
+        "expression": "1 ===",
+        "self_field": "123bad",
+        "bindings": {
+          "x": {
+            "bad": 1
+          }
+        }
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-EVAL-074",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/顺序.跨层检查优先级（第0/1层格式->第2层标量FORMAT_VALUE_INVALID->2a句法->2b绑定->2c路径S11->2c静态S12->第3层运行时相容性）"
+      ],
+      "title": "expression 句法非法且 bindings 内部损坏时第 2a 步优先于第 2b 步报 EXPRESSION_INVALID",
+      "input": {
+        "expression": "{x} === 1",
+        "bindings": {
+          "x": {
+            "bad": 1
+          }
+        }
+      },
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EVAL-075",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/顺序.跨层检查优先级（第0/1层格式->第2层标量FORMAT_VALUE_INVALID->2a句法->2b绑定->2c路径S11->2c静态S12->第3层运行时相容性）"
+      ],
+      "title": "同一表达式中既有静态 S12 错误（1 等于 \"a\"）又有未绑定路径 {missing} 时第 2c 步先查整树 S11 报 EVAL_NAME_UNRESOLVED",
+      "input": {
+        "expression": "1 等于 \"a\" 且 {missing} 等于 1"
+      },
+      "expect": {
+        "error": "EVAL_NAME_UNRESOLVED"
+      }
+    }
+  ]
+}
