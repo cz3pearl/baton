@@ -46,7 +46,7 @@
 
 - 概念定义语言（元逻辑）的实现，以 `docs/meta-logic-v9.18.md` 为唯一依据；规范升级时，同步更新该文件以及本节中的文件名。
 - 代码中的规则编号沿用规范（S1–S20、L1–L3、D1–D2、E1–E3、G1–G4、V1–V10 等）。现有概念模块中的旧编号 V1–V6 与规范的版本规则同名，新代码不再沿用旧编号。
-- 实现按 `docs/implementation-plan-v13.md` 的步骤逐步推进，每一步只做该步写明的内容；本步没写的，一律不做。
+- 实现按 `docs/implementation-plan-v14.md` 的步骤逐步推进，每一步只做该步写明的内容；本步没写的，一律不做。
 - 阶段 0 的设计产物放在 `docs/design/` 下：语言样例集 `docs/design/language-samples-v3.md`；交换格式 `docs/design/exchange-format.md`，样例文件在 `docs/design/types/`；库表设计 `docs/design/db-schema.md`，类型库的 DDL 在 `docs/design/db/type-library.sql`。
 - 测试用例：格式、能力与结果结构、覆盖矩阵的做法见 `docs/tests/README.md`；用例文件在 `server/src/test/resources/lang/`。实现以用例为验收标准，发现用例有错，先改用例并重新评审，不能为了通过而改期望。
 - 交付说明：每个计划步骤随本步提交 `docs/delivery/<步骤>.json`，写明本步交付的功能与试法；格式与核对规则见 `docs/design/build-progress.md`。本步改变了已有功能的试法的，同一步更新受影响步骤的交付说明。
