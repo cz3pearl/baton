@@ -1,0 +1,37 @@
+{
+  "format": "baton-delivery/1",
+  "step": "3.2",
+  "summary": "给定一个已定稿的入口类型，找出它用到的全部静态类型，并检查能不能放在一起执行（L1、L2）",
+  "case_groups": [
+    "TC-LINK"
+  ],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "capability",
+      "title": "链接检查",
+      "description": "从入口类型出发，沿字段、参数和校验里的类型字面量收集整棵依赖树；依赖都已定稿且同一类型只用一个版本，才算链接通过，否则列出链接问题，执行停在“执行未开始”。",
+      "capabilities": [
+        "link.check"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-LINK-002",
+          "look_for": "linked 为 true；dependencies 共 6 个静态类型（含入口自身 portfolio@1），按类型名升序，没有 def/core 内置类型"
+        },
+        {
+          "case": "TC-LINK-009",
+          "look_for": "入口类型不存在：linked 为 false，结局为“执行未开始”；problems 只有一条 L1（版本不可用），交给设计"
+        },
+        {
+          "case": "TC-LINK-018",
+          "look_for": "两个字段分别引用 def/a/base 的 @1 和 @2：只报一条 L2（版本冲突），报在入口 def/a/pair@1，versions 为 [1, 2]"
+        }
+      ]
+    }
+  ],
+  "not_included": [
+    "不生成执行计划（3.3）",
+    "不提供页面（3.4）"
+  ]
+}

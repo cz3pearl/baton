@@ -1,0 +1,70 @@
+{
+  "format": "baton-delivery/1",
+  "step": "3.1",
+  "summary": "实现单调递增且作废不复用的全局标识生成器（G3）与单环节执行记录的创建、查询和作废能力",
+  "case_groups": [
+    "TC-LINK-EXEC"
+  ],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "capability",
+      "title": "全局标识生成器",
+      "description": "按 r01..r99、r100… 格式单调递增分配全局唯一标识（单次 1–100 个），已分配或随执行作废的标识永久保留不复用（G3）。",
+      "capabilities": [
+        "link.allocate_id"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-LINK-EXEC-001",
+          "look_for": "默认空对象请求分配 1 个全局标识，返回 ids: [\"r01\"]"
+        },
+        {
+          "case": "TC-LINK-EXEC-007",
+          "look_for": "单次请求上限 count: 100，连续返回 r01 至 r100 共 100 个标识"
+        },
+        {
+          "case": "TC-LINK-EXEC-016",
+          "look_for": "请求 count: 101 超出单次上限 100 被拒绝，返回错误码 FORMAT_VALUE_INVALID"
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "kind": "capability",
+      "title": "单环节执行记录创建、查询与作废",
+      "description": "校验环节标识与已定稿静态入口类型版本（def/…@版本），分配全局标识同时作为 execution_id 与 root_instance_id 创建初始状态“已创建”的执行记录，支持按标识查询及将未结束执行作废为“已结束（已作废）”（可选记录取代它的新执行标识）。",
+      "capabilities": [
+        "link.create_execution",
+        "link.get_execution",
+        "link.void_execution"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-LINK-EXEC-017",
+          "look_for": "为已定稿入口 def/a/item@1 创建环节 extract_item 的执行，execution_id 与 root_instance_id 均为 \"r01\"，status 为 \"已创建\""
+        },
+        {
+          "case": "TC-LINK-EXEC-068",
+          "look_for": "入口类型版本 def/a/missing@1 在库中不存在时拒绝创建且不消耗标识，返回错误码 VERSION_NOT_FOUND"
+        },
+        {
+          "case": "TC-LINK-EXEC-053",
+          "look_for": "查询仅分配过标识但未创建执行的 \"r01\"，返回错误码 EXECUTION_NOT_FOUND"
+        },
+        {
+          "case": "TC-LINK-EXEC-026",
+          "look_for": "作废执行 r01 并指定 superseded_by 为 \"r02\"，状态变为 \"已结束\"、outcome 为 \"已作废\"、superseded_by 为 \"r02\""
+        },
+        {
+          "case": "TC-LINK-EXEC-064",
+          "look_for": "对已处于“已结束”状态的执行再次作废被拒绝，返回错误码 EXECUTION_ALREADY_ENDED"
+        }
+      ]
+    }
+  ],
+  "not_included": [
+    "不执行依赖树链接校验 L1、L2（3.2）",
+    "不生成或保存执行计划快照（3.3）"
+  ]
+}

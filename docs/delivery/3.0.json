@@ -1,0 +1,27 @@
+{
+  "format": "baton-delivery/1",
+  "step": "3.0",
+  "summary": "完成阶段 3（执行记录、链接校验与执行计划）三组测试用例设计、baton-plan/1 快照格式定义、链接参考实现与核对工具扩展",
+  "case_groups": [],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "document",
+      "title": "阶段 3 链接与执行计划用例、参考实现及契约文档",
+      "description": "在测试说明第三节第 7 小节定义阶段 3 全部 7 个能力的输入输出契约与 baton-plan/1 七项执行计划快照格式，交付 TC-LINK-EXEC、TC-LINK、TC-PLAN 三组用例，编写参考实现 reference_link.py 并扩展 casecheck.py 与覆盖矩阵。",
+      "files": [
+        "docs/tests/README.md",
+        "docs/tests/coverage.md",
+        "docs/tests/tools/casecheck.py",
+        "docs/tests/tools/reference_link.py",
+        "server/src/test/resources/lang/TC-LINK-EXEC.json",
+        "server/src/test/resources/lang/TC-LINK.json",
+        "server/src/test/resources/lang/TC-PLAN.json"
+      ]
+    }
+  ],
+  "not_included": [
+    "不在 Java 服务端实现执行记录、链接检查与执行计划生成代码（3.1–3.3）",
+    "不提供执行计划查看页面（3.4）"
+  ]
+}

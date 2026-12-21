@@ -1,0 +1,96 @@
+{
+  "format": "baton-delivery/1",
+  "step": "3.4",
+  "summary": "新增顶栏“执行”页签与 /api/executions/* 接口，支持链接预览、带确认依据生成保存计划、七项结构化快照查看、安全作废及与类型详情双向互跳",
+  "case_groups": [],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "page",
+      "title": "执行页签链接预览、计划快照查看与安全作废",
+      "description": "在顶栏“执行”页签提供入口版本选择与只读预览（展示 L1/L2 问题表或 baton-plan/1 七项结构化计划与原始规范 JSON）、携带预览依据生成并保存计划、执行记录列表状态与关键词筛选、原样读取已保存快照详情（严格落实 V9）、跳往类型版本详情，以及固定底栏与焦点循环的作废确认弹窗（B1–B7）。",
+      "page": {
+        "tab": "executions",
+        "location": "“执行”页签主视图（B1–B3 预览、准备栏与执行列表）、快照详情（B4–B6）与作废弹窗（B7）"
+      },
+      "tryouts": [
+        {
+          "steps": [
+            "切换到顶栏“执行”页签，选择或输入已定稿静态类型版本点击“预览执行计划”，查看 L1/L2 问题表或七项结构化计划及原始 JSON",
+            "在链接通过态输入环节标识点击“生成并保存执行计划”，进入执行详情查看 V9 原样快照及完成提示条",
+            "在执行列表或详情点击“作废执行”，在确认弹窗核对当前状态依据并可选填入取代执行标识后确认作废"
+          ],
+          "look_for": "预览与快照同源完整渲染七项计划内容（含全部条件子键与空数组空态）；改动入口未重预览时保存按钮自动禁用；事后类型不再推荐、升版级联或执行作废后原快照内容一字不变",
+          "test": "me.mzj.baton.web.ConsoleSmokeTest#step34ExecutionPlanPageCoversAllGoalsBlocksBidirectionalJumpsFocusTrapAndV9"
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "kind": "page",
+      "title": "类型浏览详情一键跳转预览执行计划",
+      "description": "在“概念定义 → 类型浏览”单类型详情顶栏（B2），当所选目标为已定稿静态类型版本时显示“预览执行计划”按钮，点击后受未保存草稿离开保护切至“执行”页签，自动填入该“类型全名@版本”并立即触发只读链接校验与执行计划预览。",
+      "page": {
+        "tab": "concepts",
+        "location": "子页签“类型浏览”单类型详情顶栏（B2）右侧“预览执行计划”按钮"
+      },
+      "tryouts": [
+        {
+          "steps": [
+            "在“概念定义 → 类型浏览”打开任一已定稿静态类型版本详情（确认草稿与内置类型不显示该按钮）",
+            "点击详情顶栏右侧的“预览执行计划”按钮"
+          ],
+          "look_for": "页面自动切换到“执行”页签，入口输入框带入该类型版本并立即完成只读链接与执行计划预览",
+          "test": "me.mzj.baton.web.ConsoleSmokeTest#step34ExecutionPlanPageCoversAllGoalsBlocksBidirectionalJumpsFocusTrapAndV9"
+        }
+      ]
+    },
+    {
+      "id": "F3",
+      "kind": "api",
+      "title": "链接预览、准备执行、计划快照查询与作废接口",
+      "description": "新增与类型库服务共用同一把公平锁的 6 个 HTTP 接口：只读链接与计划预览（L1/L2 失败返回 200 未通过且零标识消耗）、携带预览确认依据原子准备执行并保存计划、执行列表查询、执行元数据详情、已存计划原样快照查询及携带当前状态确认依据的执行作废。",
+      "endpoints": [
+        "POST /api/executions/preview",
+        "POST /api/executions/prepare",
+        "GET /api/executions",
+        "GET /api/executions/detail",
+        "GET /api/executions/plan",
+        "POST /api/executions/void"
+      ],
+      "tryouts": [
+        {
+          "test": "me.mzj.baton.web.ExecutionPlanControllerTest#allSampleTypesPreviewPrepareListDetailAndPlanMatchReferenceKernel",
+          "look_for": "样例集各已定稿类型的预览、准备执行、列表、详情与计划查询返回同参考内核及规范 JSON 完全一致"
+        },
+        {
+          "test": "me.mzj.baton.web.ExecutionPlanControllerTest#v9SavedPlanSnapshotRemainsByteIdenticalAfterDeprecationCascadeUpgradeAndVoiding",
+          "look_for": "入口或依赖类型事后标为不再推荐、定稿升版级联及该执行被作废后，计划查询接口返回的规范 JSON 文本逐字节不变"
+        },
+        {
+          "test": "me.mzj.baton.web.ExecutionPlanControllerTest#prepareExecutionConfirmationBasisFormatAndStaleConflictProof",
+          "look_for": "预览后库状态变化导致计划不一致时，准备执行接口返回 409 PLAN_PREVIEW_STALE 且不消耗全局标识"
+        },
+        {
+          "test": "me.mzj.baton.web.ExecutionPlanConcurrencyTest#concurrentTypeLibraryFinalizeDeprecateAndExecutionPreviewPrepareReadVoidNeverTearOrCorrupt",
+          "look_for": "类型库定稿/不再推荐与执行预览/准备/读取/作废高并发交错运行时共享同一公平锁，无状态撕裂或快照损坏"
+        }
+      ]
+    },
+    {
+      "id": "F4",
+      "kind": "document",
+      "title": "链接与执行计划接口及查看页面设计文档",
+      "description": "编写链接与执行计划 HTTP 接口设计文档和执行计划查看页面设计文档（目标 G1–G5、区块 B1–B7、七项结构化渲染与确认依据规则），并同步更新类型库页面设计文档中的跨页签跳转说明。",
+      "files": [
+        "docs/design/execution-plan-api.md",
+        "docs/design/execution-plan-pages.md",
+        "docs/design/type-library-pages.md"
+      ]
+    }
+  ],
+  "not_included": [
+    "不提供运行素材输入、实例树抽取过程查看与人工引导回答（阶段 4–阶段 6）",
+    "不支持多环节执行链录入与跨环节重跑（阶段 8）"
+  ]
+}

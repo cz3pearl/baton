@@ -1,0 +1,64 @@
+{
+  "format": "baton-delivery/1",
+  "step": "3.3",
+  "summary": "推导包含七项执行安排的 baton-plan/1 执行计划，在链接通过时原子创建“已就绪”执行记录并持久化不可变计划快照（V9）",
+  "case_groups": [
+    "TC-PLAN"
+  ],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "capability",
+      "title": "准备执行并生成保存执行计划",
+      "description": "先做链接检查（未通过时返回 L1/L2 问题且不消耗全局标识）；通过后按规范五、3 推导静态类型清单、动态类型槽位与 D2 预解析传参、参数按值/按引用传递、S4 字段顺序与填写方式、校验判定人与判定时机、可能递归点及同实例重新生成依赖边，原子落库状态为“已就绪”的执行记录与规范 JSON 快照。",
+      "capabilities": [
+        "link.prepare_execution"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-PLAN-001",
+          "look_for": "入口 def/sample/param/portfolio@1 链接通过，创建状态为“已就绪”的执行 r01，并生成含 6 个静态类型执行安排的 baton-plan/1 计划"
+        },
+        {
+          "case": "TC-PLAN-025",
+          "look_for": "下层依赖未定稿触发 L1 时返回 linked: false、outcome: \"执行未开始\" 与 problems 清单，不创建执行记录也不消耗标识"
+        },
+        {
+          "case": "TC-PLAN-052",
+          "look_for": "动态复合类型使用处向内置复合类型部件传参时，准确完成 D2 预解析传参并生成计划"
+        },
+        {
+          "case": "TC-PLAN-041",
+          "look_for": "环节标识超出数据库列宽上限时拒绝落库且整体回滚，返回错误码 STORAGE_CONFLICT"
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "kind": "capability",
+      "title": "按执行标识原样读取已保存执行计划快照",
+      "description": "从数据库计划表原样读取指定执行创建时固化的 baton-plan/1 执行计划快照及当前执行记录元数据；即使入口类型或依赖版本事后被标为不再推荐、升版级联或该执行被作废，已保存快照仍一字不改（V9）。",
+      "capabilities": [
+        "link.get_plan"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-PLAN-002",
+          "look_for": "读取已就绪执行 r01 的计划快照，返回的 execution 元数据与 baton-plan/1 七项内容同创建时完全一致"
+        },
+        {
+          "case": "TC-PLAN-024",
+          "look_for": "即使入口类型已升至 @2 且执行 r01 已被作废（superseded_by 为 \"r02\"），读取 r01 仍原样返回当时锁定的 @1 计划快照"
+        },
+        {
+          "case": "TC-PLAN-051",
+          "look_for": "查询未保存过执行计划的“已创建”或已作废无计划执行 r01，返回错误码 PLAN_NOT_FOUND"
+        }
+      ]
+    }
+  ],
+  "not_included": [
+    "不暴露执行与计划 HTTP 接口及查看页面（3.4）",
+    "不登记运行素材或启动 AI 抽取执行器（阶段 4、阶段 5）"
+  ]
+}
