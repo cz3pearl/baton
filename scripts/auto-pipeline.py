@@ -669,6 +669,11 @@ class PipelineEngine:
                     f"实施前阶段 {phase!r} 不应出现类别 1、2 停机，按第 7 类白名单拒绝续跑",
                 )
 
+        # 方案修订轮数用完（类别 3）：只有上限已经提高时才能续跑，续跑后在最新一版上接着修订（DEC-20261221-02）
+        rounds_exceeded_resume = False
+        if state.get("halt_code") == "PLAN_FIX_ROUNDS_EXCEEDED":
+            rounds_exceeded_resume = self._check_plan_rounds_exceeded_resumable(run_dir, state)
+
         self._verify_no_temp_dbs(label="续跑前检查")
         git_fetch_origin(self.cfg.repo_root, retry_delay_sec=self.cfg.retry_git_delay_sec)
 
@@ -775,6 +780,8 @@ class PipelineEngine:
                             "RESUME_ESCALATION_UNEXPECTED_PRE_IMPL_PHASE",
                             f"实施前阶段 {phase!r} 不应出现类别 1、2 停机，按第 7 类白名单拒绝续跑",
                         )
+                elif rounds_exceeded_resume:
+                    next_phase = "DRAFT_PLAN"
 
                 # 2. 确认远端没有 step-<slug>
                 verify_no_remote_step_branch(
@@ -890,6 +897,9 @@ class PipelineEngine:
                 state["base_main_sha"] = rem_main
                 state["prev_branch_anchor_sha"] = rem_main
                 state["phase"] = next_phase
+                if rounds_exceeded_resume:
+                    state["plan_fix_round"] += 1
+                    self._log(run_dir, f"方案修订上限已提高到 {MAX_PLAN_FIX_ROUNDS} 轮：续跑进入第 {state['plan_fix_round']} 轮修订")
                 return
 
             if step_wt.exists():
@@ -936,6 +946,10 @@ class PipelineEngine:
                         "RESUME_PRE_IMPL_SHOW_REF_FAILED",
                         f"检查本地分支 {branch_ref} 失败 (rc={br_show_same.returncode}): {br_show_same.stderr.strip()}",
                     )
+            if rounds_exceeded_resume:
+                state["phase"] = "DRAFT_PLAN"
+                state["plan_fix_round"] += 1
+                self._log(run_dir, f"方案修订上限已提高到 {MAX_PLAN_FIX_ROUNDS} 轮：续跑进入第 {state['plan_fix_round']} 轮修订")
             return
 
         # 实施及合入阶段：严格核对现场锚点
@@ -985,6 +999,48 @@ class PipelineEngine:
             return
 
         raise PipelineHaltError(7, "RESUME_PHASE_UNHANDLED", f"白名单拒绝在此状态续跑: {phase!r}")
+
+    def _check_plan_rounds_exceeded_resumable(self, run_dir: pathlib.Path, state: Dict[str, Any]) -> bool:
+        """只读核对“方案修订轮数用完”能否续跑；不改 state，不动任何文件。认不出的一律拒绝。"""
+        if state.get("halt_category") != 3 or state.get("phase") != "REVIEW_PLAN":
+            raise PipelineHaltError(
+                7,
+                "RESUME_PLAN_FIX_ROUNDS_UNEXPECTED_STATE",
+                f"PLAN_FIX_ROUNDS_EXCEEDED 只应出现在类别 3、REVIEW_PLAN 阶段，当前为类别 {state.get('halt_category')!r}、阶段 {state.get('phase')!r}",
+            )
+        done = state["plan_fix_round"]
+        if done >= MAX_PLAN_FIX_ROUNDS:
+            raise PipelineHaltError(
+                3,
+                "RESUME_PLAN_FIX_ROUNDS_STILL_EXCEEDED",
+                f"方案修订上限为 {MAX_PLAN_FIX_ROUNDS} 轮，本步已修订 {done} 轮：提高上限并合入 main 后再续跑，或用 --abandon 放弃",
+            )
+        step_dir = run_dir / "steps" / step_slug(state["step_id"])
+        k = done + 1
+        plan_num, _ = _max_numbered_step_file(step_dir, "02-plan-r", ".md")
+        rev_num, _ = _max_numbered_step_file(step_dir, "03-review-plan-r", ".md")
+        if plan_num != k or rev_num != k:
+            raise PipelineHaltError(
+                7,
+                "RESUME_PLAN_FIX_ROUNDS_FILES_MISMATCH",
+                f"已修订 {done} 轮，应恰有第 1–{k} 版方案与审查；实际最大方案号 {plan_num}、最大审查号 {rev_num}: {step_dir}",
+            )
+        out_path = step_dir / f"03-review-plan-r{k}.out.json"
+        try:
+            verdict = (json.loads(out_path.read_text(encoding="utf-8")).get("structured_output") or {}).get("verdict")
+        except (OSError, ValueError, AttributeError) as exc:
+            raise PipelineHaltError(
+                7,
+                "RESUME_PLAN_FIX_ROUNDS_REVIEW_UNREADABLE",
+                f"读不出第 {k} 轮审查结论: {out_path}: {exc}",
+            ) from exc
+        if verdict != "REVISE":
+            raise PipelineHaltError(
+                7,
+                "RESUME_PLAN_FIX_ROUNDS_VERDICT_NOT_REVISE",
+                f"第 {k} 轮审查结论应为 REVISE，实际为 {verdict!r}: {out_path}",
+            )
+        return True
 
     def _reject_resume(self, run_dir: pathlib.Path, state: Dict[str, Any], err: PipelineHaltError) -> int:
         """拒绝续跑时绝不修改 state.json 与 HALTED.md，只写 pipeline.log、打印 stderr、发 osascript 通知并返回退出码 20。"""

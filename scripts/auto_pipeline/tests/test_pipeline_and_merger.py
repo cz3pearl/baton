@@ -19,10 +19,13 @@ SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[2]
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+from unittest import mock
+
 from auto_pipeline.config import (
     EXIT_CODE_GATE,
     EXIT_CODE_HALT,
     EXIT_CODE_OK,
+    MAX_PLAN_FIX_ROUNDS,
     PipelineConfig,
     PipelineHaltError,
     discover_spec_and_plan,
@@ -1523,7 +1526,8 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
                 },
             }
 
-        # 上报续跑写出 r2；r2 REVISE (fix=1) -> 写 r3；r3 REVISE (fix=2) -> 写 r4；r4 REVISE -> 达上限 2 停下
+        # 上报续跑写出 r2；r2 REVISE (fix=1) -> r3；r3 REVISE (fix=2) -> r4；r4 REVISE (fix=3) -> r5；r5 REVISE -> 达上限 3 停下
+        self.assertEqual(MAX_PLAN_FIX_ROUNDS, 3)
         self._write_fake_calls([
             _draft_call("d2", 2),
             _revise_call("rv2", "REV_FROM_R2"),
@@ -1531,6 +1535,8 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
             _revise_call("rv3", "REV_FROM_R3"),
             _draft_call("d4", 4),
             _revise_call("rv4", "REV_FROM_R4"),
+            _draft_call("d5", 5),
+            _revise_call("rv5", "REV_FROM_R5"),
         ])
         rc = engine.resume("latest")
         self.assertEqual(rc, EXIT_CODE_HALT)
@@ -1538,12 +1544,135 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
         self.assertEqual(st["status"], "HALTED_FOR_USER")
         self.assertEqual(st["halt_category"], 3)
         self.assertEqual(st["halt_code"], "PLAN_FIX_ROUNDS_EXCEEDED")
-        self.assertEqual(st["plan_fix_round"], 2)
-        for r_idx in (1, 2, 3, 4):
+        self.assertEqual(st["plan_fix_round"], 3)
+        for r_idx in (1, 2, 3, 4, 5):
             self.assertTrue((step_dir / f"02-plan-r{r_idx}.md").is_file())
             self.assertTrue((step_dir / f"03-review-plan-r{r_idx}.md").is_file())
+        self.assertFalse((step_dir / "02-plan-r6.md").exists())
         self.assertIn("REV_FROM_R2", (step_dir / "02-draft-plan-r3.in.md").read_text(encoding="utf-8"))
         self.assertIn("REV_FROM_R3", (step_dir / "02-draft-plan-r4.in.md").read_text(encoding="utf-8"))
+        self.assertIn("REV_FROM_R4", (step_dir / "02-draft-plan-r5.in.md").read_text(encoding="utf-8"))
+
+    def _build_halted_plan_rounds_exceeded_run(self, run_name: str, *, r3_verdict: str = "REVISE", drop_review_r3: bool = False):
+        """手工搭出“修订 2 轮后第 3 版仍判 REVISE”停下的现场（类别 3、REVIEW_PLAN、plan_fix_round=2）。"""
+        base_sha = self._prepare_resolved_gate_for_3_1()
+        prepare_detached_worktree(self.repo, "review-ro", base_sha)
+        prepare_step_worktree(self.repo, "3.1", base_sha)
+        run_dir = self.runs_root / run_name
+        step_dir = run_dir / "steps" / "3.1"
+        step_dir.mkdir(parents=True)
+        os.symlink(run_dir.name, self.runs_root / "latest")
+        (step_dir / "01-plan-prompt.md").write_text("请只读出 3.1 方案。\n", encoding="utf-8")
+        for r in (1, 2, 3):
+            (step_dir / f"02-plan-r{r}.md").write_text(f"# 3.1 方案 r{r}\n\n## 与提示不一致之处\n无\n", encoding="utf-8")
+            if r == 3 and drop_review_r3:
+                continue
+            verdict = r3_verdict if r == 3 else "REVISE"
+            (step_dir / f"03-review-plan-r{r}.md").write_text(f"# 3.1 审查 r{r} REVIEW_R{r}_MARKER\n\n## 与提示不一致之处\n无\n", encoding="utf-8")
+            (step_dir / f"03-review-plan-r{r}.out.json").write_text(
+                json.dumps({"status": "SUCCESS", "structured_output": {"verdict": verdict}}, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+        st = {
+            "schema_version": 1,
+            "run_id": run_dir.name,
+            "mode": "step",
+            "status": "HALTED_FOR_USER",
+            "step_id": "3.1",
+            "phase": "REVIEW_PLAN",
+            "plan_fix_round": 2,
+            "impl_fix_round": 0,
+            "subgoal_index": 0,
+            "subgoal_total": 0,
+            "req_code": "REQ-SIM-CAP",
+            "base_main_sha": base_sha,
+            "prev_branch_anchor_sha": base_sha,
+            "suite_sha": None,
+            "verified_sha": None,
+            "pre_restart_pid": None,
+            "declared_db_delta": None,
+            "completed_steps": [],
+            "halt_category": 3,
+            "halt_code": "PLAN_FIX_ROUNDS_EXCEEDED",
+            "halt_reason": "步骤 3.1 方案已修订 2 轮仍未通过审查",
+            "updated_at": "2026-12-21T13:00:00",
+        }
+        save_validated_state(run_dir / "state.json", st)
+        return base_sha, run_dir, step_dir
+
+    def _advance_main_with_framework_commit(self, marker: str) -> str:
+        (self.repo / "docs/design").mkdir(parents=True, exist_ok=True)
+        (self.repo / "docs/design/auto-pipeline.md").write_text(f"# {marker}\n", encoding="utf-8")
+        self._git(self.repo, ["add", "-A"])
+        self._git(self.repo, ["commit", "-m", f"fix(pipeline): {marker}"])
+        self._git(self.repo, ["push", "origin", "main"])
+        return self._git_out(self.repo, ["rev-parse", "HEAD"])
+
+    def test_plan_rounds_exceeded_resumes_on_latest_version_after_cap_raised(self):
+        """上限从 2 提到 3 并合入后续跑：在第 3 版上出第 4 版；第 4 版仍判 REVISE 时按新上限停下，再续跑被拒且不改 state。"""
+        base_sha, run_dir, step_dir = self._build_halted_plan_rounds_exceeded_run("20261221-130000-cap")
+        snapshots = {p.name: p.read_bytes() for p in step_dir.iterdir() if p.is_file()}
+        new_main = self._advance_main_with_framework_commit("raise plan fix cap to 3")
+        self.assertNotEqual(base_sha, new_main)
+        self._write_fake_calls([
+            {"mode": "ok", "envelope": {"conversation_id": "d4", "status": "SUCCESS",
+                                        "response": "# 3.1 方案 r4\n\n## 本版改动清单\n1. 改行号\n\n## 与提示不一致之处\n无\n"}},
+            {"mode": "ok", "envelope": {"conversation_id": "rv4", "status": "SUCCESS", "response": "revise",
+                                        "structured_output": {
+                                            "verdict": "REVISE", "needs_spec_change": False, "needs_product_decision": False,
+                                            "findings": [{"severity": "BLOCKING", "title": "R4_LEFT", "location": "方案", "detail": "R4_LEFT"}],
+                                            "review_markdown": "# 第 4 轮\n\n## 与提示不一致之处\n无\n"}}},
+        ])
+        engine = PipelineEngine(self.cfg, self._make_deps())
+        rc = engine.resume("latest")
+        self.assertEqual(rc, EXIT_CODE_HALT)
+        st = load_validated_state(run_dir / "state.json")
+        self.assertEqual(st["halt_code"], "PLAN_FIX_ROUNDS_EXCEEDED")
+        self.assertEqual(st["phase"], "REVIEW_PLAN")
+        self.assertEqual(st["plan_fix_round"], 3)
+        self.assertEqual(st["base_main_sha"], new_main)
+        draft_r4_in = (step_dir / "02-draft-plan-r4.in.md").read_text(encoding="utf-8")
+        self.assertIn(f"## 上一版方案（第 3 版）：`{step_dir / '02-plan-r3.md'}`", draft_r4_in)
+        self.assertIn("REVIEW_R3_MARKER", draft_r4_in)
+        review_r4_in = (step_dir / "03-review-plan-r4.in.md").read_text(encoding="utf-8")
+        self.assertIn(f"- 上一版方案（第 `3` 版）：`{step_dir / '02-plan-r3.md'}`", review_r4_in)
+        self.assertIn(f"- 上一轮审查意见（第 `3` 轮）：`{step_dir / '03-review-plan-r3.md'}`", review_r4_in)
+        for name, orig in snapshots.items():
+            self.assertEqual((step_dir / name).read_bytes(), orig, f"已有文件不应被覆盖: {name}")
+        # 新上限也用完：再续跑被拒，state.json 逐字节不变
+        orig_state = (run_dir / "state.json").read_bytes()
+        err_buf = io.StringIO()
+        with contextlib.redirect_stderr(err_buf):
+            rc2 = engine.resume("latest")
+        self.assertEqual(rc2, EXIT_CODE_HALT)
+        self.assertIn("RESUME_PLAN_FIX_ROUNDS_STILL_EXCEEDED", err_buf.getvalue())
+        self.assertEqual((run_dir / "state.json").read_bytes(), orig_state)
+
+    def _assert_plan_rounds_resume_refused(self, label: str, cap: int, code: str, **kwargs) -> None:
+        """上限没提高、或现场文件与计数对不上时，一律拒绝续跑：state.json、步骤工作树都不动，也不调用 agy。"""
+        _, run_dir, _ = self._build_halted_plan_rounds_exceeded_run(f"20261221-131000-{label}", **kwargs)
+        self._advance_main_with_framework_commit(f"advance {label}")
+        orig_state = (run_dir / "state.json").read_bytes()
+        self._write_fake_calls([])
+        engine = PipelineEngine(self.cfg, self._make_deps())
+        err_buf = io.StringIO()
+        with mock.patch.object(auto_pipeline_cli, "MAX_PLAN_FIX_ROUNDS", cap), contextlib.redirect_stderr(err_buf):
+            rc = engine.resume("latest")
+        self.assertEqual(rc, EXIT_CODE_HALT)
+        self.assertIn(code, err_buf.getvalue())
+        self.assertEqual((run_dir / "state.json").read_bytes(), orig_state)
+        self.assertTrue((self.cfg.worktrees_dir / "step-3.1").exists())
+        recorded = json.loads(self.fake_state_path.read_text(encoding="utf-8")).get("recorded_invocations", [])
+        self.assertEqual(recorded, [])
+
+    def test_plan_rounds_exceeded_resume_refused_when_cap_not_raised(self):
+        self._assert_plan_rounds_resume_refused("cap-not-raised", 2, "RESUME_PLAN_FIX_ROUNDS_STILL_EXCEEDED")
+
+    def test_plan_rounds_exceeded_resume_refused_when_last_verdict_not_revise(self):
+        self._assert_plan_rounds_resume_refused("verdict-pass", 3, "RESUME_PLAN_FIX_ROUNDS_VERDICT_NOT_REVISE", r3_verdict="PASS")
+
+    def test_plan_rounds_exceeded_resume_refused_when_last_review_missing(self):
+        self._assert_plan_rounds_resume_refused("review-missing", 3, "RESUME_PLAN_FIX_ROUNDS_FILES_MISMATCH", drop_review_r3=True)
 
     def test_abandon_halted_run_records_residuals_preserves_artifacts_and_allows_new_run(self):
         base_sha = self._prepare_resolved_gate_for_3_1()
