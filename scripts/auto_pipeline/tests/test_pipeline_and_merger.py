@@ -1558,9 +1558,10 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
         base_sha = self._prepare_resolved_gate_for_3_1()
         prepare_detached_worktree(self.repo, "review-ro", base_sha)
         prepare_step_worktree(self.repo, "3.1", base_sha)
-        run_dir = self.runs_root / run_name
+        (self.runs_root / run_name / "steps" / "3.1").mkdir(parents=True)
+        # 续跑时 engine 会把 latest 解析成真实路径（macOS 的 /tmp 是 /private/tmp 的软链），这里同样取真实路径，路径字符串才可比
+        run_dir = (self.runs_root / run_name).resolve()
         step_dir = run_dir / "steps" / "3.1"
-        step_dir.mkdir(parents=True)
         os.symlink(run_dir.name, self.runs_root / "latest")
         (step_dir / "01-plan-prompt.md").write_text("请只读出 3.1 方案。\n", encoding="utf-8")
         for r in (1, 2, 3):
