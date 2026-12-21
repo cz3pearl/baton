@@ -79,7 +79,92 @@ CAPABILITIES = {
                                "STORAGE_CONFLICT"},
     "link.get_plan": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
                       "EXECUTION_ID_INVALID", "EXECUTION_NOT_FOUND", "PLAN_NOT_FOUND"},
+    # 阶段 4：运行底座（4.1–4.6，共 23 个能力、222 项错误码映射）
+    "src.register_doc": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                         "FORMAT_VALUE_INVALID", "EXECUTION_ID_INVALID", "MATERIAL_POSITION_INVALID",
+                         "MATERIAL_CONTENT_EMPTY", "EXECUTION_NOT_FOUND", "MATERIAL_DOC_NOT_FOUND",
+                         "MATERIAL_REPLACE_INVALID"},
+    "src.read_doc": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                     "EXECUTION_ID_INVALID", "MATERIAL_POSITION_INVALID", "EXECUTION_NOT_FOUND",
+                     "MATERIAL_DOC_NOT_FOUND", "MATERIAL_RANGE_OUT_OF_BOUNDS"},
+    "src.list_docs": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                      "EXECUTION_ID_INVALID", "EXECUTION_NOT_FOUND"},
+    "src.update_doc": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                       "EXECUTION_ID_INVALID", "MATERIAL_POSITION_INVALID", "MATERIAL_CONTENT_EMPTY",
+                       "EXECUTION_NOT_FOUND", "MATERIAL_DOC_NOT_FOUND", "MATERIAL_DOC_IMMUTABLE"},
+    "src.delete_doc": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                       "EXECUTION_ID_INVALID", "MATERIAL_POSITION_INVALID", "EXECUTION_NOT_FOUND",
+                       "MATERIAL_DOC_NOT_FOUND", "MATERIAL_DOC_IMMUTABLE"},
+    "inst.create_root": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                         "EXECUTION_ID_INVALID", "MATERIAL_POSITION_INVALID", "FORMAT_VALUE_INVALID",
+                         "EXECUTION_NOT_FOUND", "ROOT_INSTANCE_ALREADY_EXISTS", "MATERIAL_DOC_NOT_FOUND",
+                         "MATERIAL_RANGE_OUT_OF_BOUNDS"},
+    "inst.create_child": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                          "FORMAT_VALUE_INVALID", "INSTANCE_ID_INVALID", "IDENTIFIER_INVALID",
+                          "TYPE_INVALID", "MATERIAL_POSITION_INVALID", "INSTANCE_NOT_FOUND",
+                          "INSTANCE_IMMUTABLE", "FIELD_NOT_DECLARED", "VERSION_NOT_FOUND",
+                          "FIELD_KIND_MISMATCH", "MATERIAL_DOC_NOT_FOUND", "MATERIAL_RANGE_OUT_OF_BOUNDS",
+                          "STORAGE_CONFLICT"},
+    "inst.append_material": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                             "FORMAT_VALUE_INVALID", "INSTANCE_ID_INVALID", "MATERIAL_POSITION_INVALID",
+                             "INSTANCE_NOT_FOUND", "INSTANCE_IMMUTABLE", "MATERIAL_DOC_NOT_FOUND",
+                             "MATERIAL_RANGE_OUT_OF_BOUNDS"},
+    "inst.put_field": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                       "FORMAT_VALUE_INVALID", "INSTANCE_ID_INVALID", "IDENTIFIER_INVALID",
+                       "MATERIAL_POSITION_INVALID", "INSTANCE_POSITION_INVALID", "INSTANCE_NOT_FOUND",
+                       "INSTANCE_IMMUTABLE", "FIELD_NOT_DECLARED", "FIELD_VALUE_INVALID",
+                       "REFERENCE_TARGET_INVALID", "MATERIAL_DOC_NOT_FOUND", "MATERIAL_RANGE_OUT_OF_BOUNDS",
+                       "STORAGE_CONFLICT"},
+    "inst.complete": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                      "INSTANCE_ID_INVALID", "INSTANCE_NOT_FOUND", "INSTANCE_IMMUTABLE"},
+    "inst.void_subtree": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                          "FORMAT_VALUE_INVALID", "INSTANCE_ID_INVALID", "INSTANCE_NOT_FOUND",
+                          "INSTANCE_ALREADY_VOIDED", "STORAGE_CONFLICT"},
+    "inst.get": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                 "INSTANCE_ID_INVALID", "INSTANCE_NOT_FOUND"},
+    "eval.expression": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                        "FORMAT_VALUE_INVALID", "EXPRESSION_INVALID", "EVAL_BINDING_INVALID",
+                        "EVAL_NAME_UNRESOLVED", "EVAL_TYPE_INVALID", "EVAL_PENDING_TYPE_INCOMPATIBLE"},
+    "prob.table_config": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "PROBLEM_KIND_UNKNOWN"},
+    "prob.record": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                    "FORMAT_VALUE_INVALID", "EXECUTION_ID_INVALID", "PROBLEM_KIND_UNKNOWN",
+                    "INSTANCE_POSITION_INVALID", "DEF_POSITION_INVALID", "MATERIAL_POSITION_INVALID",
+                    "EXPRESSION_INVALID", "PROBLEM_ID_INVALID", "EXECUTION_NOT_FOUND",
+                    "INSTANCE_NOT_FOUND", "FIELD_NOT_DECLARED", "MATERIAL_DOC_NOT_FOUND",
+                    "MATERIAL_RANGE_OUT_OF_BOUNDS", "PROBLEM_NOT_FOUND", "STORAGE_CONFLICT"},
+    "prob.append_step": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                         "FORMAT_VALUE_INVALID", "EXECUTION_ID_INVALID", "PROBLEM_ID_INVALID",
+                         "EXECUTION_NOT_FOUND", "PROBLEM_NOT_FOUND", "PROBLEM_ALREADY_RESOLVED",
+                         "STORAGE_CONFLICT"},
+    "prob.resolve": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                     "FORMAT_VALUE_INVALID", "EXECUTION_ID_INVALID", "PROBLEM_ID_INVALID",
+                     "INSTANCE_POSITION_INVALID", "EXECUTION_NOT_FOUND", "PROBLEM_NOT_FOUND",
+                     "PROBLEM_ALREADY_RESOLVED", "PROBLEM_TRANSITION_INVALID", "INSTANCE_NOT_FOUND",
+                     "INSTANCE_IMMUTABLE", "FIELD_NOT_DECLARED", "STORAGE_CONFLICT"},
+    "prob.get": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                 "EXECUTION_ID_INVALID", "PROBLEM_ID_INVALID", "EXECUTION_NOT_FOUND",
+                 "PROBLEM_NOT_FOUND"},
+    "prob.list": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                  "EXECUTION_ID_INVALID", "EXECUTION_NOT_FOUND"},
+    "ai.validate_script": {"FORMAT_UNSUPPORTED", "FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN",
+                           "FORMAT_KEY_MISSING", "FORMAT_VALUE_INVALID"},
+    "ai.call": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                "FORMAT_VALUE_INVALID", "EXECUTION_ID_INVALID", "INSTANCE_POSITION_INVALID",
+                "AI_CALL_KIND_UNSUPPORTED", "FAKE_AI_SCRIPT_INVALID", "EXECUTION_NOT_FOUND",
+                "MODEL_INSTANCE_NOT_FOUND", "MODEL_INSTANCE_DISABLED", "FAKE_AI_NO_MATCH",
+                "AI_INVOCATION_FAILED", "AI_OUTPUT_INVALID"},
+    "ai.call_sequence": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                         "FORMAT_VALUE_INVALID", "EXECUTION_ID_INVALID", "INSTANCE_POSITION_INVALID",
+                         "AI_CALL_KIND_UNSUPPORTED", "FAKE_AI_SCRIPT_INVALID", "EXECUTION_NOT_FOUND",
+                         "MODEL_INSTANCE_NOT_FOUND", "MODEL_INSTANCE_DISABLED", "FAKE_AI_NO_MATCH",
+                         "AI_INVOCATION_FAILED", "AI_OUTPUT_INVALID"},
+    "src.locate_quote": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                         "EXECUTION_ID_INVALID", "MATERIAL_POSITION_INVALID", "QUOTE_INVALID",
+                         "EXECUTION_NOT_FOUND", "MATERIAL_DOC_NOT_FOUND", "MATERIAL_RANGE_OUT_OF_BOUNDS",
+                         "QUOTE_NOT_FOUND", "QUOTE_AMBIGUOUS"},
 }
+STAGE4_LAYERS = {"src", "inst", "eval", "prob", "ai"}
+STAGE4_STATELESS_CAPS = {"eval.expression", "prob.table_config", "ai.validate_script"}
 RULES = {"S1", "S3", "S5", "S6", "S7", "S8", "S9", "S10", "S11", "S12", "S15", "S16", "S19", "S20", "V3", "V6"}
 TOP_KEYS = ["format", "group", "title", "spec_version", "matrix", "cases"]
 CASE_KEYS = ["id", "capability", "covers", "title", "input", "expect"]
@@ -177,6 +262,330 @@ def _check_link_problems(cid, probs):
             return
     if sort_keys != sorted(sort_keys) or len(sort_keys) != len(set(sort_keys)):
         report(cid, "链接问题清单须按 (rule, at, target/conflict_type) 严格升序排列且去重")
+
+
+def _check_ordered_obj(cid, where, obj, full_order, required_keys):
+    if not isinstance(obj, dict):
+        report(cid, f"{where} 必须是对象：{obj}")
+        return False
+    for k, v in obj.items():
+        if v is None:
+            report(cid, f"{where}.{k} 不能为 null")
+            return False
+    allowed = set(full_order)
+    if not set(obj.keys()) <= allowed:
+        report(cid, f"{where} 含未知键：{sorted(set(obj.keys()) - allowed)}")
+        return False
+    if not set(required_keys) <= set(obj.keys()):
+        report(cid, f"{where} 缺少必填键：{sorted(set(required_keys) - set(obj.keys()))}")
+        return False
+    expected_keys = [k for k in full_order if k in obj]
+    if list(obj.keys()) != expected_keys:
+        report(cid, f"{where} 键顺序不合规范，实际 {list(obj.keys())}，期望 {expected_keys}")
+        return False
+    return True
+
+
+def _check_extraction_result_snapshot(cid, where, er, is_list):
+    prefix = ["item_seq", "item_id", "item_position"] if is_list else []
+    full_order = prefix + [
+        "value_kind", "value", "child_instance_id", "ref_position", "ref_target_id",
+        "source", "status", "blocked_by_problem", "provided_by", "provide_when",
+    ]
+    req = set(prefix) | {"value_kind", "source", "status"}
+    if not _check_ordered_obj(cid, where, er, full_order, req):
+        return
+    vk = er["value_kind"]
+    if vk == "字面量":
+        if "value" not in er or any(k in er for k in ("child_instance_id", "ref_position", "ref_target_id")):
+            report(cid, f"{where} 字面量载荷键不合规范：{list(er.keys())}")
+    elif vk in ("下层实例", "定义数据"):
+        if "child_instance_id" not in er or any(k in er for k in ("value", "ref_position", "ref_target_id")):
+            report(cid, f"{where} {vk} 载荷键不合规范：{list(er.keys())}")
+    elif vk == "引用":
+        if not ("ref_position" in er and "ref_target_id" in er) or any(k in er for k in ("value", "child_instance_id")):
+            report(cid, f"{where} 引用载荷键不合规范：{list(er.keys())}")
+    else:
+        report(cid, f"{where}.value_kind 不合法：{vk}")
+
+    src = er["source"]
+    if _check_ordered_obj(cid, f"{where}.source", src, ["kind", "basis_positions", "materials"], {"kind", "materials"}):
+        if ("basis_positions" in src) != (src.get("kind") == "推断"):
+            report(cid, f"{where}.source.basis_positions 条件键与 kind 不一致：{src}")
+        if not isinstance(src.get("materials"), list) or not src["materials"]:
+            report(cid, f"{where}.source.materials 必须是非空数组")
+
+    st = er["status"]
+    if ("blocked_by_problem" in er) != (st == "受阻"):
+        report(cid, f"{where}.blocked_by_problem 条件键与 status={st!r} 不一致")
+    if ("provided_by" in er) != (st == "暂缺") or ("provide_when" in er) != (st == "暂缺"):
+        report(cid, f"{where} 暂缺条件键与 status={st!r} 不一致")
+
+
+def _check_instance_snapshot(cid, where, snap):
+    full_order = [
+        "instance_id", "execution_id", "position", "node_kind", "type_kind", "type",
+        "parent_instance_id", "parent_field", "item_seq",
+        "status", "voided", "void_reason", "voided_by",
+        "materials", "fields",
+    ]
+    req = {
+        "instance_id", "execution_id", "position", "node_kind", "type_kind", "type",
+        "status", "voided", "materials", "fields",
+    }
+    if not _check_ordered_obj(cid, where, snap, full_order, req):
+        return
+    if ("parent_instance_id" in snap) != ("parent_field" in snap):
+        report(cid, f"{where} parent_instance_id 与 parent_field 必须同时出现或同时省略")
+    if "item_seq" in snap and "parent_instance_id" not in snap:
+        report(cid, f"{where} 根实例不应含 item_seq")
+    is_voided = snap["voided"]
+    if not isinstance(is_voided, bool) or ("void_reason" in snap) != is_voided or ("voided_by" in snap and not is_voided):
+        report(cid, f"{where} voided 与 void_reason/voided_by 条件键不一致")
+    if not isinstance(snap["materials"], list):
+        report(cid, f"{where}.materials 必须是数组")
+    else:
+        for m_i, m in enumerate(snap["materials"]):
+            _check_ordered_obj(cid, f"{where}.materials[{m_i}]", m, ["position", "source"], {"position", "source"})
+    if not isinstance(snap["fields"], list) or not snap["fields"]:
+        report(cid, f"{where}.fields 必须是非空数组")
+    else:
+        f_order = [
+            "field", "quantity", "status", "blocked_by_problem",
+            "provided_by", "provide_when", "result", "items",
+        ]
+        for f_i, f in enumerate(snap["fields"]):
+            fw = f"{where}.fields[{f_i}]"
+            if not _check_ordered_obj(cid, fw, f, f_order, {"field", "quantity", "status"}):
+                continue
+            fst = f["status"]
+            if ("blocked_by_problem" in f) != (fst == "受阻"):
+                report(cid, f"{fw}.blocked_by_problem 条件键与 status={fst!r} 不一致")
+            if ("provided_by" in f) != (fst == "暂缺") or ("provide_when" in f) != (fst == "暂缺"):
+                report(cid, f"{fw} 暂缺条件键与 status={fst!r} 不一致")
+            if f["quantity"] == "列表":
+                if "result" in f or "items" not in f or not isinstance(f["items"], list):
+                    report(cid, f"{fw} 列表字段必须含 items 数组且不含 result")
+                else:
+                    for it_i, it in enumerate(f["items"]):
+                        _check_extraction_result_snapshot(cid, f"{fw}.items[{it_i}]", it, is_list=True)
+            else:
+                if "items" in f:
+                    report(cid, f"{fw} 非列表字段不能含 items")
+                if "result" in f:
+                    _check_extraction_result_snapshot(cid, f"{fw}.result", f["result"], is_list=False)
+
+
+def _check_problem_config_snapshot(cid, where, cfg):
+    full_order = [
+        "kind", "phase", "default_action", "default_treatment",
+        "hand_to", "blocks_field", "target_field_status", "handler_registered",
+    ]
+    req = {
+        "kind", "phase", "default_action", "default_treatment",
+        "hand_to", "blocks_field", "handler_registered",
+    }
+    if not _check_ordered_obj(cid, where, cfg, full_order, req):
+        return
+    if ("target_field_status" in cfg) != (cfg.get("blocks_field") is True):
+        report(cid, f"{where}.target_field_status 条件键与 blocks_field 不一致")
+
+
+def _check_problem_snapshot(cid, where, prob):
+    full_order = [
+        "problem_id", "problem_no", "execution_id", "kind", "position_kind", "position",
+        "candidate_sources", "found_at", "judgment", "cause_problem_id",
+        "steps", "hand_to", "outcome",
+    ]
+    req = {
+        "problem_id", "problem_no", "execution_id", "kind",
+        "position_kind", "position", "found_at", "judgment", "steps",
+    }
+    if not _check_ordered_obj(cid, where, prob, full_order, req):
+        return
+    if "candidate_sources" in prob and (not isinstance(prob["candidate_sources"], list) or not prob["candidate_sources"]):
+        report(cid, f"{where}.candidate_sources 若写出必须是非空数组")
+    fa = prob["found_at"]
+    if not isinstance(fa, dict) or fa.get("kind") not in ("校验", "核验"):
+        report(cid, f"{where}.found_at.kind 不合法：{fa}")
+    elif fa["kind"] == "校验":
+        _check_ordered_obj(cid, f"{where}.found_at", fa, ["kind", "position", "check_text"], {"kind", "position"})
+    else:
+        _check_ordered_obj(cid, f"{where}.found_at", fa, ["kind", "name"], {"kind", "name"})
+
+    jg = prob["judgment"]
+    if not isinstance(jg, dict) or jg.get("kind") not in ("系统计算", "判断"):
+        report(cid, f"{where}.judgment.kind 不合法：{jg}")
+    elif jg["kind"] == "系统计算":
+        _check_ordered_obj(cid, f"{where}.judgment", jg, ["kind", "expression", "result"], {"kind", "expression", "result"})
+    else:
+        if _check_ordered_obj(cid, f"{where}.judgment", jg, ["kind", "conclusion", "evidence", "reason"], {"kind", "conclusion", "reason"}):
+            if "evidence" in jg and (not isinstance(jg["evidence"], list) or not jg["evidence"]):
+                report(cid, f"{where}.judgment.evidence 若写出必须是非空数组")
+
+    if not isinstance(prob["steps"], list):
+        report(cid, f"{where}.steps 必须是数组")
+    else:
+        for s_i, stp in enumerate(prob["steps"]):
+            _check_ordered_obj(cid, f"{where}.steps[{s_i}]", stp, ["step_no", "action", "result"], {"step_no", "action", "result"})
+
+
+def _check_field_state_summary(cid, where, sm):
+    full_order = [
+        "instance_id", "field", "position", "status",
+        "blocked_by_problem", "provided_by", "provide_when",
+    ]
+    if not _check_ordered_obj(cid, where, sm, full_order, {"instance_id", "field", "position", "status"}):
+        return
+    st = sm["status"]
+    if ("blocked_by_problem" in sm) != (st == "受阻"):
+        report(cid, f"{where}.blocked_by_problem 条件键与 status={st!r} 不一致")
+    if ("provided_by" in sm) != (st == "暂缺") or ("provide_when" in sm) != (st == "暂缺"):
+        report(cid, f"{where} 暂缺条件键与 status={st!r} 不一致")
+
+
+def _check_ai_call_result_snapshot(cid, where, res_obj):
+    full_order = ["call_kind", "model_instance", "prompt_version", "fingerprint", "cache_hit", "output"]
+    if not _check_ordered_obj(cid, where, res_obj, full_order, set(full_order)):
+        return
+    if not isinstance(res_obj["cache_hit"], bool):
+        report(cid, f"{where}.cache_hit 必须是布尔值")
+    out = res_obj["output"]
+    if not isinstance(out, dict) or not isinstance(out.get("found"), bool):
+        report(cid, f"{where}.output 必须是包含布尔 found 的对象：{out}")
+    elif out["found"] is True:
+        _check_ordered_obj(cid, f"{where}.output", out, ["found", "value", "quote"], {"found", "value", "quote"})
+    else:
+        if _check_ordered_obj(cid, f"{where}.output", out, ["found", "result"], {"found", "result"}):
+            if out["result"] != "没有":
+                report(cid, f"{where}.output.result 在 found==false 时必须为 '没有'")
+
+
+def _check_stage4_expect_ok(cid, cap, okv):
+    if cap in ("src.update_doc", "src.delete_doc"):
+        report(cid, f"{cap} 为恒拒绝不可变能力，不应存在 expect.ok")
+        return
+    if not isinstance(okv, dict):
+        report(cid, f"{cap} 的 ok 结果必须是对象：{okv}")
+        return
+
+    if cap == "src.register_doc":
+        if _check_ordered_obj(cid, "ok", okv, ["doc"], {"doc"}):
+            _check_ordered_obj(
+                cid, "ok.doc", okv["doc"],
+                ["doc", "doc_no", "execution_id", "source", "char_count", "replaces_doc", "content"],
+                {"doc", "doc_no", "execution_id", "source", "char_count", "content"},
+            )
+    elif cap == "src.read_doc":
+        if "start" in okv or "end" in okv or "slice_length" in okv:
+            _check_ordered_obj(
+                cid, "ok", okv,
+                ["doc", "position", "source", "char_count", "start", "end", "slice_length", "replaces_doc", "replaced_by", "text"],
+                {"doc", "position", "source", "char_count", "start", "end", "slice_length", "text"},
+            )
+        else:
+            _check_ordered_obj(
+                cid, "ok", okv,
+                ["doc", "position", "source", "char_count", "replaces_doc", "replaced_by", "text"],
+                {"doc", "position", "source", "char_count", "text"},
+            )
+    elif cap == "src.list_docs":
+        if _check_ordered_obj(cid, "ok", okv, ["execution_id", "docs"], {"execution_id", "docs"}):
+            if not isinstance(okv["docs"], list):
+                report(cid, "ok.docs 必须是数组")
+            else:
+                for d_i, d in enumerate(okv["docs"]):
+                    _check_ordered_obj(
+                        cid, f"ok.docs[{d_i}]", d,
+                        ["doc", "doc_no", "source", "char_count", "replaces_doc", "replaced_by"],
+                        {"doc", "doc_no", "source", "char_count"},
+                    )
+    elif cap == "src.locate_quote":
+        _check_ordered_obj(
+            cid, "ok", okv,
+            ["position", "doc", "start", "end", "quote"],
+            {"position", "doc", "start", "end", "quote"},
+        )
+    elif cap in ("inst.create_root", "inst.create_child", "inst.append_material", "inst.put_field", "inst.complete", "inst.get"):
+        if _check_ordered_obj(cid, "ok", okv, ["instance"], {"instance"}):
+            _check_instance_snapshot(cid, "ok.instance", okv["instance"])
+    elif cap == "inst.void_subtree":
+        if _check_ordered_obj(cid, "ok", okv, ["voided_ids", "root_voided"], {"voided_ids", "root_voided"}):
+            if not isinstance(okv["voided_ids"], list) or not okv["voided_ids"]:
+                report(cid, "ok.voided_ids 必须是非空数组")
+            _check_instance_snapshot(cid, "ok.root_voided", okv["root_voided"])
+    elif cap == "eval.expression":
+        if _check_ordered_obj(cid, "ok", okv, ["result", "passed"], {"result", "passed"}):
+            if okv["result"] not in ("成立", "不成立", "不清楚", "因空不成立"):
+                report(cid, f"eval.expression 的 result 取值不合法：{okv['result']}")
+            if not isinstance(okv["passed"], bool) or okv["passed"] != (okv["result"] == "成立"):
+                report(cid, f"eval.expression 的 passed 与 result 不一致：{okv}")
+    elif cap == "prob.table_config":
+        if list(okv.keys()) == ["entries"]:
+            if not isinstance(okv["entries"], list) or len(okv["entries"]) != 14:
+                report(cid, "prob.table_config 全表查询 entries 必须为 14 项数组")
+            else:
+                for e_i, e in enumerate(okv["entries"]):
+                    _check_problem_config_snapshot(cid, f"ok.entries[{e_i}]", e)
+        elif list(okv.keys()) == ["entry"]:
+            _check_problem_config_snapshot(cid, "ok.entry", okv["entry"])
+        else:
+            report(cid, f"prob.table_config 的 ok 键须为 ['entries'] 或 ['entry']：{list(okv.keys())}")
+    elif cap in ("prob.record", "prob.append_step", "prob.get"):
+        if _check_ordered_obj(cid, "ok", okv, ["problem"], {"problem"}):
+            _check_problem_snapshot(cid, "ok.problem", okv["problem"])
+    elif cap == "prob.resolve":
+        if _check_ordered_obj(cid, "ok", okv, ["problem", "updated_fields"], {"problem", "updated_fields"}):
+            _check_problem_snapshot(cid, "ok.problem", okv["problem"])
+            if not isinstance(okv["updated_fields"], list):
+                report(cid, "ok.updated_fields 必须是数组")
+            else:
+                for u_i, uf in enumerate(okv["updated_fields"]):
+                    _check_field_state_summary(cid, f"ok.updated_fields[{u_i}]", uf)
+    elif cap == "prob.list":
+        if _check_ordered_obj(cid, "ok", okv, ["execution_id", "problems"], {"execution_id", "problems"}):
+            if not isinstance(okv["problems"], list):
+                report(cid, "ok.problems 必须是数组")
+            else:
+                for p_i, pb in enumerate(okv["problems"]):
+                    _check_problem_snapshot(cid, f"ok.problems[{p_i}]", pb)
+    elif cap == "ai.validate_script":
+        if _check_ordered_obj(cid, "ok", okv, ["format", "step_count", "total_slots", "steps"], {"format", "step_count", "total_slots", "steps"}):
+            if okv["format"] != "baton-fake-ai/1" or not isinstance(okv["steps"], list):
+                report(cid, f"ai.validate_script 的 ok.format 或 ok.steps 不合规范：{okv}")
+            else:
+                for s_i, stp in enumerate(okv["steps"]):
+                    sw = f"ok.steps[{s_i}]"
+                    if not isinstance(stp, dict):
+                        report(cid, f"{sw} 必须是对象")
+                        continue
+                    acts = [ak for ak in ("reply_json", "reply_raw", "throw_error") if ak in stp]
+                    if len(acts) != 1:
+                        report(cid, f"{sw} 响应动作键须恰好三选一：{list(stp.keys())}")
+                        continue
+                    act_k = acts[0]
+                    exp_s_order = [k for k in ("call_kind", "match", "times", act_k) if k in stp]
+                    if (not {"call_kind", "times", act_k} <= set(stp.keys())
+                            or not set(stp.keys()) <= {"call_kind", "match", "times", act_k}
+                            or list(stp.keys()) != exp_s_order):
+                        report(cid, f"{sw} 键或顺序不合规范：{list(stp.keys())}")
+                        continue
+                    if stp["call_kind"] is None or stp["times"] is None or stp[act_k] is None:
+                        report(cid, f"{sw} 属性值不能为 null")
+                    if "match" in stp:
+                        if not isinstance(stp["match"], dict) or not stp["match"]:
+                            report(cid, f"{sw}.match 必须是非空对象")
+                        else:
+                            _check_ordered_obj(cid, f"{sw}.match", stp["match"], ["field_name", "is_retry", "input_contains"], set())
+    elif cap == "ai.call":
+        _check_ai_call_result_snapshot(cid, "ok", okv)
+    elif cap == "ai.call_sequence":
+        if _check_ordered_obj(cid, "ok", okv, ["results"], {"results"}):
+            if not isinstance(okv["results"], list) or not okv["results"]:
+                report(cid, "ai.call_sequence 的 ok.results 必须是非空数组")
+            else:
+                for r_i, r_item in enumerate(okv["results"]):
+                    _check_ai_call_result_snapshot(cid, f"ok.results[{r_i}]", r_item)
 
 
 def check_group(g):
@@ -292,7 +701,9 @@ def check_group(g):
                         rlink.validate_plan_snapshot(okv["plan"], strict_key_order=True)
                     except rlink.CaseStateError as err:
                         report(cid, f"expect.ok.plan 结构或键序不合规范：{err}")
-        if isinstance(cap, str) and cap.startswith("link.") and isinstance(case.get("input"), dict):
+        elif isinstance(cap, str) and cap.split(".")[0] in STAGE4_LAYERS and "ok" in exp:
+            _check_stage4_expect_ok(cid, cap, exp["ok"])
+        if isinstance(cap, str) and cap.split(".")[0] in ({"link"} | STAGE4_LAYERS) and isinstance(case.get("input"), dict):
             st = case["input"].get("state")
             if isinstance(st, dict) and isinstance(st.get("executions"), list):
                 rlink = __import__("reference_link")
@@ -339,6 +750,7 @@ def render_coverage(groups, all_cells):
 
 
 def run_reference(groups, samples_dir):
+    import copy
     import reference_lex
     import reference_syntax
     import reference_model
@@ -346,6 +758,11 @@ def run_reference(groups, samples_dir):
     import reference_db
     import reference_library
     import reference_link
+    import reference_src
+    import reference_inst
+    import reference_eval
+    import reference_prob
+    import reference_ai
     reference_model.SAMPLES_DIR = samples_dir
     impls = {
         "lex": reference_lex,
@@ -355,6 +772,11 @@ def run_reference(groups, samples_dir):
         "db": reference_db,
         "library": reference_library,
         "link": reference_link,
+        "src": reference_src,
+        "inst": reference_inst,
+        "eval": reference_eval,
+        "prob": reference_prob,
+        "ai": reference_ai,
     }
     by_id = {c["id"]: c for g in groups for c in g["cases"]}
     failed = 0
@@ -363,6 +785,7 @@ def run_reference(groups, samples_dir):
             cap = case["capability"]
             layer = cap.split(".")[0]
             before = after = None
+            is_stage4_stateful = (layer in STAGE4_LAYERS and cap not in STAGE4_STATELESS_CAPS)
             if layer == "library":
                 try:
                     got, before, after = reference_library.execute_with_state(cap, case["input"])
@@ -374,6 +797,13 @@ def run_reference(groups, samples_dir):
                 try:
                     got, before, after = reference_link.execute_with_state(cap, case["input"])
                 except reference_link.CaseStateError as err:
+                    report(case["id"], f"用例写法错误：{err}")
+                    failed += 1
+                    continue
+            elif is_stage4_stateful:
+                try:
+                    got, before, after = impls[layer].execute_with_state(cap, case["input"])
+                except impls[layer].CaseStateError as err:
                     report(case["id"], f"用例写法错误：{err}")
                     failed += 1
                     continue
@@ -402,6 +832,24 @@ def run_reference(groups, samples_dir):
                 msg = reference_link.verify_post_state(cap, case["input"], got, before, after)
                 if msg is not None:
                     report(case["id"], f"执行后运行状态与返回结果不一致：{msg}")
+                    failed += 1
+                    continue
+            if same and is_stage4_stateful:
+                msg = impls[layer].verify_post_state(cap, case["input"], got, before, after)
+                if msg is not None:
+                    report(case["id"], f"执行后运行状态与返回结果不一致：{msg}")
+                    failed += 1
+                    continue
+            if same and cap == "src.locate_quote" and "ok" in exp:
+                read_inp = {
+                    "execution_id": case["input"]["execution_id"],
+                    "position": got["ok"]["position"],
+                }
+                if "state" in case["input"]:
+                    read_inp["state"] = copy.deepcopy(case["input"]["state"])
+                read_res, _, _ = reference_src.execute_with_state("src.read_doc", read_inp)
+                if "ok" not in read_res or read_res["ok"].get("text") != case["input"]["quote"]:
+                    report(case["id"], f"locate_quote 定位结果经 read_doc 读回切片与输入 quote 不一致：{read_res}")
                     failed += 1
                     continue
             if not same:
