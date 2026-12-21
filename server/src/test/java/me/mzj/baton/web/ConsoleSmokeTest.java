@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.fail;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.microsoft.playwright.Browser;
@@ -25,7 +26,9 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
@@ -41,8 +44,12 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.sql.DataSource;
+import me.mzj.baton.lang.capability.CapabilityLayer;
+import me.mzj.baton.lang.capability.CapabilityRegistry;
+import me.mzj.baton.lang.capability.RegisteredCapability;
 import me.mzj.baton.lang.cases.CaseFileReader;
 import me.mzj.baton.lang.cases.CaseGroupFile;
 import me.mzj.baton.lang.cases.DefaultCapabilities;
@@ -57,6 +64,14 @@ import me.mzj.baton.lang.model.CanonicalJsonPrinter;
 import me.mzj.baton.lang.model.LibraryInputReader;
 import me.mzj.baton.lang.model.ModelFormatException;
 import me.mzj.baton.lang.model.TypePackageReader;
+import me.mzj.baton.progress.BatonProgressProperties;
+import me.mzj.baton.progress.DeliveryChecker;
+import me.mzj.baton.progress.DeliveryNote;
+import me.mzj.baton.progress.ImplementationPlan;
+import me.mzj.baton.progress.PlanReader;
+import me.mzj.baton.progress.ProgressService;
+import me.mzj.baton.workbench.BatonWorkbenchProperties;
+import me.mzj.baton.workbench.WorkbenchService;
 import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -65,6 +80,7 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -96,6 +112,18 @@ class ConsoleSmokeTest {
 
     @Autowired
     private DataSource dataSource;
+
+    @Autowired
+    private WorkbenchService workbenchService;
+
+    @Autowired
+    private ProgressService progressService;
+
+    @Autowired
+    private BatonProgressProperties progressProperties;
+
+    @Autowired
+    private BatonWorkbenchProperties workbenchProperties;
 
     @BeforeAll
     static void startPlaywrightBrowser() throws Exception {
@@ -169,12 +197,28 @@ class ConsoleSmokeTest {
                 tracker.waitForSettled();
                 tracker.assertHealthy();
 
-                // 1. B21 顶栏 6 页签顺序与独立“类型库”页签移除核对
+                // 1. B21 & P.3 顶栏 7 页签顺序与独立“类型库”页签移除核对
                 List<TabMeta> topTabs = discoverTopTabs(page);
                 assertThat(topTabs).extracting(TabMeta::key)
-                        .containsExactly("requirements", "concepts", "executions", "ai-models", "workbench", "legacy-concepts");
+                        .containsExactly(
+                                "requirements",
+                                "concepts",
+                                "executions",
+                                "ai-models",
+                                "progress",
+                                "workbench",
+                                "legacy-concepts"
+                        );
                 assertThat(topTabs).extracting(TabMeta::label)
-                        .containsExactly("需求管理", "概念定义", "执行", "AI模型", "验证台", "旧概念（只读）");
+                        .containsExactly(
+                                "需求管理",
+                                "概念定义",
+                                "执行",
+                                "AI模型",
+                                "构建进度",
+                                "验证台",
+                                "旧概念（只读）"
+                        );
                 assertThat(page.locator("header .tab-nav button[data-tab='type-library']").count()).isZero();
                 assertThat(page.locator("#tab-type-library").count()).isZero();
                 assertThat(page.locator("header .tab-nav").innerText()).doesNotContain("类型库");
@@ -437,6 +481,20 @@ class ConsoleSmokeTest {
             for (String hash : List.of("#executions", "#executions/detail")) {
                 assertInitialHashOpensExecutionsTab(context, baseUrl, hash);
             }
+            ImplementationPlan currentPlan = readCurrentImplementationPlan();
+            for (String hash : List.of("#progress", "#progress/")) {
+                assertInitialHashOpensProgressOverview(context, baseUrl, hash);
+            }
+            for (String stepId : List.of("0.5.1", "2.9a", "P.1a")) {
+                ImplementationPlan.PlanStep expectedStep = currentPlan.stepsById().get(stepId);
+                assertThat(expectedStep).as("计划中应存在步骤 " + stepId).isNotNull();
+                assertInitialHashOpensProgressStepDetail(
+                        context,
+                        baseUrl,
+                        "#progress/" + stepId,
+                        stepId + " · " + expectedStep.shortTitle()
+                );
+            }
             for (String hash : List.of("#legacy-concepts", "#legacy-concepts/list")) {
                 assertInitialHashOpensLegacyConceptsSubtab(context, baseUrl, hash, "list");
             }
@@ -452,6 +510,7 @@ class ConsoleSmokeTest {
                     tracker.assertHealthy();
                     assertThat(page.locator("#tab-concepts").isVisible()).isTrue();
                     assertThat(page.locator("#tab-executions").isVisible()).isFalse();
+                    assertThat(page.locator("#tab-progress").isVisible()).isFalse();
                     assertThat(page.locator("#tab-legacy-concepts").isVisible()).isFalse();
 
                     page.evaluate("() => { window.location.hash = '#legacy-concepts/tree'; }");
@@ -469,6 +528,22 @@ class ConsoleSmokeTest {
                             .as("页面已加载后将 hash 改为 #executions 不应触发跨页签跳转（不监听 hashchange）")
                             .isTrue();
                     assertThat(page.locator("#tab-executions").isVisible()).isFalse();
+
+                    page.evaluate("() => { window.location.hash = '#progress'; }");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
+                    assertThat(page.locator("#tab-concepts").isVisible())
+                            .as("页面已加载后将 hash 改为 #progress 不应触发跨页签跳转（不监听 hashchange）")
+                            .isTrue();
+                    assertThat(page.locator("#tab-progress").isVisible()).isFalse();
+
+                    page.evaluate("() => { window.location.hash = '#progress/3.2'; }");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
+                    assertThat(page.locator("#tab-concepts").isVisible())
+                            .as("页面已加载后将 hash 改为 #progress/3.2 不应触发跨页签跳转（不监听 hashchange）")
+                            .isTrue();
+                    assertThat(page.locator("#tab-progress").isVisible()).isFalse();
                 } catch (Throwable t) {
                     throw failWithScreenshot(page, tracker, "initial-hash-only", t);
                 }
@@ -569,6 +644,64 @@ class ConsoleSmokeTest {
                 assertThat(page.locator("#tab-requirements").isVisible()).isFalse();
             } catch (Throwable t) {
                 throw failWithScreenshot(page, tracker, "initial-route-executions", t);
+            }
+        }
+    }
+
+    private static void assertInitialHashOpensProgressOverview(
+            BrowserContext context,
+            String baseUrl,
+            String hash) {
+        try (Page page = context.newPage()) {
+            SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+            try {
+                tracker.setContext("初次加载路由 " + hash, "document");
+                page.navigate(baseUrl + "/index.html" + hash);
+                tracker.waitForSettled();
+                tracker.assertHealthy();
+
+                assertThat(isElementActive(page, "header .tab-nav button[data-tab='progress']"))
+                        .as("初次加载 " + hash + " 应激活顶栏「构建进度」").isTrue();
+                assertThat(page.locator("#tab-progress").isVisible())
+                        .as("初次加载 " + hash + " 应打开构建进度面板 #tab-progress").isTrue();
+                assertThat(page.locator("#prog-overview-view").isVisible())
+                        .as("初次加载 " + hash + " 应显示总览视图 #prog-overview-view").isTrue();
+                assertThat(page.locator("#prog-detail-view").isVisible()).isFalse();
+                assertThat(page.locator("#prog-step-not-found-panel").isVisible()).isFalse();
+                assertThat(page.locator("#prog-source-error-panel").isVisible()).isFalse();
+                assertThat(page.locator("#tab-requirements").isVisible()).isFalse();
+            } catch (Throwable t) {
+                throw failWithScreenshot(page, tracker, "initial-route-progress-overview", t);
+            }
+        }
+    }
+
+    private static void assertInitialHashOpensProgressStepDetail(
+            BrowserContext context,
+            String baseUrl,
+            String hash,
+            String expectedDetailTitle) {
+        try (Page page = context.newPage()) {
+            SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+            try {
+                tracker.setContext("初次加载路由 " + hash, "document");
+                page.navigate(baseUrl + "/index.html" + hash);
+                tracker.waitForSettled();
+                tracker.assertHealthy();
+
+                assertThat(isElementActive(page, "header .tab-nav button[data-tab='progress']"))
+                        .as("初次加载 " + hash + " 应激活顶栏「构建进度」").isTrue();
+                assertThat(page.locator("#tab-progress").isVisible())
+                        .as("初次加载 " + hash + " 应打开构建进度面板 #tab-progress").isTrue();
+                assertThat(page.locator("#prog-detail-view").isVisible())
+                        .as("初次加载 " + hash + " 应直接打开步骤详情视图 #prog-detail-view 且不被 loadAll() 重置回总览").isTrue();
+                assertThat(page.locator("#prog-overview-view").isVisible()).isFalse();
+                assertThat(page.locator("#prog-step-not-found-panel").isVisible()).isFalse();
+                assertThat(page.locator("#prog-source-error-panel").isVisible()).isFalse();
+                assertThat(page.locator("#prog-detail-title").innerText().trim())
+                        .isEqualTo(expectedDetailTitle);
+            } catch (Throwable t) {
+                throw failWithScreenshot(page, tracker, "initial-route-progress-detail", t);
             }
         }
     }
@@ -4060,6 +4193,1338 @@ class ConsoleSmokeTest {
         }
     }
 
+    @Test
+    @Order(22)
+    void stepP3BuildProgressOverviewStepDetailAndBatchGroupRunCoverG1AndG2() throws Exception {
+        String origRepoRoot = progressProperties.getRepoRoot();
+        String origCasesDir = workbenchProperties.getCasesDir();
+        workbenchService.clearRunResults();
+        try {
+            Path repoRoot = progressService.resolveRepoRoot();
+            CapabilityRegistry registry = DefaultCapabilities.registry();
+            Set<String> registeredCapNames = DeliveryChecker.capabilityNamesOf(registry);
+
+            ImplementationPlan plan = readCurrentImplementationPlan();
+            DeliveryChecker.DetailedCheckReport report =
+                    DeliveryChecker.checkDetailed(repoRoot, registeredCapNames);
+            assertThat(report.isValid())
+                    .withFailMessage(() -> "真实仓库 R1–R8 核对必须通过：" + report.issues())
+                    .isTrue();
+
+            int expectedTotalSteps = plan.stepsInOrder().size();
+            int expectedCompletedSteps = report.validNotesByStep().size();
+            ImplementationPlan.PlanStep expectedNextStep = plan.stepsInOrder().stream()
+                    .filter(s -> !report.validNotesByStep().containsKey(s.step()))
+                    .findFirst()
+                    .orElse(null);
+
+            Map<String, ImplementationPlan.PlanStage> stageByKey = new LinkedHashMap<>();
+            for (ImplementationPlan.PlanStage st : plan.stages()) {
+                stageByKey.put(st.key(), st);
+            }
+
+            String baseUrl = "http://127.0.0.1:" + port;
+            HttpClient http = HttpClient.newHttpClient();
+            JsonNode wbTreeBefore = httpGetJson200(http, baseUrl, "/api/workbench/tree");
+            Map<String, JsonNode> wbLayerByKey = new LinkedHashMap<>();
+            for (JsonNode wbLayer : wbTreeBefore.path("root").path("layers")) {
+                wbLayerByKey.put(wbLayer.path("layerKey").asText(), wbLayer);
+            }
+
+            try (BrowserContext context = browser.newContext();
+                 Page page = context.newPage()) {
+                SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+                List<String> capturedRunNodeIds = new CopyOnWriteArrayList<>();
+                page.onRequest(req -> {
+                    if ("POST".equalsIgnoreCase(req.method()) && req.url().endsWith("/api/workbench/run")) {
+                        try {
+                            JsonNode body = JSON.readTree(req.postData());
+                            capturedRunNodeIds.add(body.path("nodeId").asText());
+                        } catch (Exception ex) {
+                            throw new RuntimeException("解析 POST /api/workbench/run 请求体失败", ex);
+                        }
+                    }
+                });
+
+                try {
+                    tracker.setContext("初始加载", "document");
+                    page.navigate(baseUrl + "/index.html");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
+
+                    // ==================== 1. B1 总览与未开始步骤详情（G1） ====================
+                    tracker.setContext("构建进度 / 顶栏导航", "button.tab-btn[data-tab='progress']");
+                    clickAndRequireReaction(page, tracker, page.locator("header .tab-nav button[data-tab='progress']"));
+                    assertThat(page.locator("#tab-progress").isVisible()).isTrue();
+                    assertThat(page.locator("#prog-overview-view").isVisible()).isTrue();
+                    assertThat(page.locator("#prog-detail-view").isVisible()).isFalse();
+                    assertThat(page.locator("#prog-step-not-found-panel").isVisible()).isFalse();
+                    assertThat(page.locator("#prog-source-error-panel").isVisible()).isFalse();
+                    assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#progress");
+
+                    assertThat(page.locator("#prog-plan-file").innerText().trim()).isEqualTo(plan.planFile());
+                    assertThat(page.locator("#prog-overall-steps").innerText().trim())
+                            .isEqualTo("已完成 " + expectedCompletedSteps + " / " + expectedTotalSteps + " 步");
+
+                    assertThat(plan.stages()).hasSize(11);
+                    assertThat(page.locator("#prog-stages-tbody tr").count()).isEqualTo(plan.stages().size());
+
+                    for (ImplementationPlan.PlanStage stage : plan.stages()) {
+                        int stTotal = stage.steps().size();
+                        int stCompleted = (int) stage.steps().stream()
+                                .filter(s -> report.validNotesByStep().containsKey(s.step()))
+                                .count();
+                        String expectedStageStatus = stCompleted == 0
+                                ? "未开始"
+                                : (stCompleted == stTotal ? "已完成" : "进行中");
+                        Path milestonePath = repoRoot.resolve("docs/milestones/stage-" + stage.key() + ".md");
+                        boolean expectMilestone = Files.isRegularFile(milestonePath, LinkOption.NOFOLLOW_LINKS)
+                                && !Files.isSymbolicLink(milestonePath);
+                        if ("2".equals(stage.key()) || "3".equals(stage.key())) {
+                            assertThat(expectMilestone).isTrue();
+                        }
+
+                        String rowText = page.locator("#prog-stages-tbody tr[data-stage-key='" + stage.key() + "']")
+                                .innerText();
+                        assertThat(rowText)
+                                .contains("阶段 " + stage.key() + "：" + stage.name())
+                                .contains(expectedStageStatus)
+                                .contains(stCompleted + " / " + stTotal);
+                        if (expectMilestone) {
+                            assertThat(rowText)
+                                    .contains("已过里程碑")
+                                    .contains("docs/milestones/stage-" + stage.key() + ".md");
+                        } else {
+                            assertThat(rowText).contains("未设或未过里程碑");
+                        }
+                    }
+
+                    // 明确核对已封板阶段 0–3 完成步数
+                    assertThat(page.locator("#prog-stages-tbody tr[data-stage-key='0']").innerText()).contains("9 / 9");
+                    assertThat(page.locator("#prog-stages-tbody tr[data-stage-key='1']").innerText()).contains("9 / 9");
+                    assertThat(page.locator("#prog-stages-tbody tr[data-stage-key='2']").innerText()).contains("12 / 12");
+                    assertThat(page.locator("#prog-stages-tbody tr[data-stage-key='3']").innerText()).contains("5 / 5");
+
+                    assertThat(expectedNextStep).as("当前真实仓库应存在未开始步骤").isNotNull();
+                    String nextStageName = stageByKey.get(expectedNextStep.stageKey()).name();
+                    String nextCardText = page.locator("#prog-next-step-card").innerText();
+                    assertThat(nextCardText)
+                            .contains("下一步")
+                            .contains(expectedNextStep.step())
+                            .contains(expectedNextStep.shortTitle())
+                            .contains("阶段 " + expectedNextStep.stageKey() + "：" + nextStageName)
+                            .contains(expectedNextStep.whatToDo());
+
+                    // 点击“查看步骤详情”进入未开始步骤 B4 详情，核对全部空态与禁用运行按钮
+                    tracker.setContext("构建进度 / 下一步卡片", "#btn-prog-next-step");
+                    clickAndSettle(tracker, page.locator("#btn-prog-next-step"));
+                    assertThat(page.locator("#prog-detail-view").isVisible()).isTrue();
+                    assertThat(page.locator("#prog-overview-view").isVisible()).isFalse();
+                    assertThat(page.evaluate("() => window.location.hash"))
+                            .isEqualTo("#progress/" + expectedNextStep.step());
+                    assertThat(page.locator("#prog-detail-title").innerText().trim())
+                            .isEqualTo(expectedNextStep.step() + " · " + expectedNextStep.shortTitle());
+                    assertThat(page.locator("#prog-detail-badges").innerText())
+                            .contains("阶段 " + expectedNextStep.stageKey() + "：" + nextStageName)
+                            .contains("未开始")
+                            .contains("所属层：无");
+                    assertThat(page.locator("#btn-prog-run-step-cases").isDisabled()).isTrue();
+                    assertThat(page.locator("#prog-detail-summary-box").innerText().trim())
+                            .isEqualTo("该步骤尚未开始（仓库中尚无交付说明）。");
+                    assertThat(page.locator("#prog-plan-what").innerText().trim())
+                            .isEqualTo(expectedNextStep.whatToDo());
+                    assertThat(page.locator("#prog-plan-acceptance").innerText().trim())
+                            .isEqualTo(expectedNextStep.acceptance());
+                    assertThat(page.locator("#prog-plan-spec").innerText().trim())
+                            .isEqualTo(expectedNextStep.spec());
+                    assertThat(page.locator("#prog-detail-case-groups-box").innerText().trim())
+                            .isEqualTo("本步无关联实现用例组。");
+                    assertThat(page.locator("#prog-b5-features-list").innerText().trim())
+                            .isEqualTo("该步骤尚未开始，暂无已交付功能。");
+                    assertThat(page.locator("#prog-detail-not-included-box").innerText().trim())
+                            .isEqualTo("无单独列出的排除事项。");
+
+                    clickAndSettle(tracker, page.locator("#btn-prog-back"));
+                    assertThat(page.locator("#prog-overview-view").isVisible()).isTrue();
+                    assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#progress");
+
+                    // ==================== 2. B2 9 层能力汇总与验证台同源及层跳转（G1、G3） ====================
+                    CapabilityLayer[] allLayers = CapabilityLayer.values();
+                    assertThat(allLayers).hasSize(9);
+                    assertThat(page.locator("#prog-layers-tbody tr").count()).isEqualTo(9);
+
+                    for (CapabilityLayer layer : allLayers) {
+                        Locator layerRow = page.locator(
+                                "#prog-layers-tbody tr[data-layer-number='" + layer.number() + "']");
+                        assertThat(layerRow.getAttribute("data-layer-key")).isEqualTo(layer.key());
+                        List<RegisteredCapability> layerCaps = registry.byLayer(layer);
+                        String rowText = layerRow.innerText();
+
+                        if (!layerCaps.isEmpty()) {
+                            int expectedLayerTotalCases = wbLayerByKey.get(layer.key()).path("totalCases").asInt();
+                            Locator jumpBtn = layerRow.locator(
+                                    "button[data-action='jump-wb-layer'][data-key='layer:" + layer.key() + "']");
+                            assertThat(jumpBtn.isVisible()).isTrue();
+                            assertThat(jumpBtn.innerText().trim()).isEqualTo(layer.displayLabel());
+                            assertThat(rowText)
+                                    .contains(layerCaps.size() + " 个能力")
+                                    .contains("未运行 · 0/" + expectedLayerTotalCases);
+
+                            Set<String> layerCapNameSet = layerCaps.stream()
+                                    .map(RegisteredCapability::name)
+                                    .collect(Collectors.toCollection(LinkedHashSet::new));
+                            List<String> expectedSourceSteps = plan.stepsInOrder().stream()
+                                    .map(ImplementationPlan.PlanStep::step)
+                                    .filter(stId -> {
+                                        DeliveryNote note = report.validNotesByStep().get(stId);
+                                        return note != null && note.mergedInto() == null
+                                                && note.features().stream().anyMatch(f ->
+                                                        f.kind() == DeliveryNote.FeatureKind.CAPABILITY
+                                                                && f.capabilities().stream().anyMatch(layerCapNameSet::contains));
+                                    })
+                                    .toList();
+                            List<String> actualSourceSteps = layerRow
+                                    .locator("button[data-action='open-step-from-layer']")
+                                    .allInnerTexts()
+                                    .stream()
+                                    .map(String::trim)
+                                    .toList();
+                            assertThat(actualSourceSteps).containsExactlyElementsOf(expectedSourceSteps);
+                        } else {
+                            assertThat(layerRow.locator("button[data-action='jump-wb-layer']").count()).isZero();
+                            assertThat(rowText)
+                                    .contains(layer.displayLabel())
+                                    .contains("尚无能力")
+                                    .contains("-")
+                                    .contains("—");
+                        }
+                    }
+
+                    // 点击第 1 层来源步骤 1.1 进入详情，再返回总览
+                    clickAndSettle(tracker, page.locator(
+                            "#prog-layers-tbody tr[data-layer-number='1'] button[data-action='open-step-from-layer'][data-step='1.1']"));
+                    assertThat(page.locator("#prog-detail-view").isVisible()).isTrue();
+                    assertThat(page.locator("#prog-detail-title").innerText()).startsWith("1.1 · ");
+                    clickAndSettle(tracker, page.locator("#btn-prog-back"));
+                    assertThat(page.locator("#prog-overview-view").isVisible()).isTrue();
+
+                    // 点击第 5 层名称按钮跳往验证台，断言选中 layer:link
+                    clickAndSettle(tracker, page.locator(
+                            "#prog-layers-tbody button[data-action='jump-wb-layer'][data-key='layer:link']"));
+                    assertThat(page.locator("#tab-workbench").isVisible()).isTrue();
+                    assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#workbench");
+                    assertThat(isElementActive(page, "#wb-tree-container button[data-key='layer:link']")).isTrue();
+                    assertThat(page.locator("#wb-node-badge-id").innerText().trim()).isEqualTo("layer:link");
+
+                    // ==================== 3. B3 阶段步骤折叠联动与三态步骤行（G1、G2） ====================
+                    clickAndSettle(tracker, page.locator("header .tab-nav button[data-tab='progress']"));
+                    assertThat(page.locator("#prog-overview-view").isVisible()).isTrue();
+
+                    if (!page.locator("#btn-prog-collapse-all-stages").isDisabled()) {
+                        clickAndSettle(tracker, page.locator("#btn-prog-collapse-all-stages"));
+                    }
+                    assertThat(page.locator("#btn-prog-collapse-all-stages").isDisabled()).isTrue();
+                    assertThat(page.locator("#btn-prog-expand-all-stages").isDisabled()).isFalse();
+                    assertThat((Boolean) page.evaluate(
+                            "() => Array.from(document.querySelectorAll('#prog-b3-stages-container details.prog-stage-details')).every(d => !d.open)"
+                    )).isTrue();
+                    assertThat(page.locator("#prog-stages-tbody button[data-action='toggle-stage']")
+                            .allInnerTexts().stream().map(String::trim).toList())
+                            .allMatch("展开步骤"::equals);
+
+                    // 通过 B1 阶段 1 行“展开步骤”联动展开 B3 阶段 1
+                    Locator toggleStage1Btn = page.locator(
+                            "#prog-stages-tbody button[data-action='toggle-stage'][data-key='stage:1']");
+                    clickAndSettle(tracker, toggleStage1Btn);
+                    assertThat(toggleStage1Btn.innerText().trim()).isEqualTo("收起步骤");
+                    Locator stage1Details = page.locator(
+                            "#prog-b3-stages-container details.prog-stage-details[data-stage-key='1']");
+                    assertThat((Boolean) stage1Details.evaluate("el => el.open")).isTrue();
+
+                    assertThat(stage1Details.locator("tr[data-step='1.1']").innerText())
+                            .contains("1.1")
+                            .contains("已完成")
+                            .contains("1 词法")
+                            .contains("未运行 · 0/323");
+                    assertThat(stage1Details.locator("tr[data-step='1.2']").innerText())
+                            .contains("1.2")
+                            .contains("已完成")
+                            .contains("—")
+                            .contains("无用例组");
+                    assertThat(stage1Details.locator("tr[data-step='1.9']").innerText())
+                            .contains("1.9")
+                            .contains("已并入 1.4")
+                            .contains("—")
+                            .contains("无用例组");
+
+                    // 全部展开后核对未开始步骤行
+                    clickAndSettle(tracker, page.locator("#btn-prog-expand-all-stages"));
+                    assertThat(page.locator("#btn-prog-expand-all-stages").isDisabled()).isTrue();
+                    assertThat(page.locator("#btn-prog-collapse-all-stages").isDisabled()).isFalse();
+                    assertThat((Boolean) page.evaluate(
+                            "() => Array.from(document.querySelectorAll('#prog-b3-stages-container details.prog-stage-details')).every(d => d.open)"
+                    )).isTrue();
+                    assertThat(page.locator(
+                            "#prog-b3-stages-container tr[data-step='" + expectedNextStep.step() + "']").innerText())
+                            .contains(expectedNextStep.step())
+                            .contains("未开始")
+                            .contains("—")
+                            .contains("无用例组");
+
+                    // ==================== 4. B4 三态与 B5 四类功能详情（G2、G3） ====================
+                    // 4a. 已并入步骤 1.9（not_included 为空数组）及“查看并入目标 1.4 →”跳转
+                    clickAndSettle(tracker, page.locator(
+                            "#prog-b3-stages-container tr[data-step='1.9'] button[data-action='open-step']"));
+                    assertThat(page.locator("#prog-detail-view").isVisible()).isTrue();
+                    assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#progress/1.9");
+                    assertThat(page.locator("#prog-detail-badges").innerText()).contains("已并入 1.4");
+                    assertThat(page.locator("#btn-prog-run-step-cases").isDisabled()).isTrue();
+                    assertThat(page.locator("#prog-detail-summary-box").innerText())
+                            .contains("本步骤已并入步骤 1.4 一并交付");
+                    assertThat(page.locator("#prog-b5-features-list").innerText().trim())
+                            .isEqualTo("本步已并入步骤 1.4，无独立功能条目。");
+                    assertThat(page.locator("#prog-detail-not-included-box").innerText().trim())
+                            .isEqualTo("无单独列出的排除事项。");
+
+                    Locator openMergedBtn = page.locator(
+                            "#prog-detail-badges button[data-action='open-merged-step'][data-key='1.4']");
+                    assertThat(openMergedBtn.innerText().trim()).isEqualTo("查看并入目标 1.4 →");
+                    clickAndSettle(tracker, openMergedBtn);
+                    assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#progress/1.4");
+                    assertThat(page.locator("#prog-detail-title").innerText()).startsWith("1.4 · ");
+                    assertThat(page.locator("#prog-detail-badges").innerText())
+                            .contains("已完成")
+                            .contains("所属层：2 句法");
+
+                    // 4b. 纯 document 步骤 0.1
+                    clickAndSettle(tracker, page.locator("#btn-prog-back"));
+                    clickAndSettle(tracker, page.locator(
+                            "#prog-b3-stages-container tr[data-step='0.1'] button[data-action='open-step']"));
+                    assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#progress/0.1");
+                    Locator step01F1 = page.locator(
+                            "#prog-b5-features-list .prog-feature-card[data-feature-id='F1'][data-feature-kind='document']");
+                    assertThat(step01F1.isVisible()).isTrue();
+                    assertThat(step01F1.innerText()).contains("文档").contains("AGENTS.md");
+                    assertThat(step01F1.locator("button").count()).isZero();
+                    DeliveryNote note01 = report.validNotesByStep().get("0.1");
+                    for (String excl : note01.notIncluded()) {
+                        assertThat(page.locator("#prog-detail-not-included-box").innerText()).contains(excl);
+                    }
+
+                    // 4c. 含 page + api + document 三类功能的步骤 2.9a
+                    clickAndSettle(tracker, page.locator("#btn-prog-back"));
+                    clickAndSettle(tracker, page.locator(
+                            "#prog-b3-stages-container tr[data-step='2.9a'] button[data-action='open-step']"));
+                    assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#progress/2.9a");
+                    Locator step29aF1 = page.locator(
+                            "#prog-b5-features-list .prog-feature-card[data-feature-id='F1'][data-feature-kind='page']");
+                    Locator step29aF2 = page.locator(
+                            "#prog-b5-features-list .prog-feature-card[data-feature-id='F2'][data-feature-kind='api']");
+                    Locator step29aF3 = page.locator(
+                            "#prog-b5-features-list .prog-feature-card[data-feature-id='F3'][data-feature-kind='document']");
+                    assertThat(step29aF1.isVisible()).isTrue();
+                    assertThat(step29aF1.innerText()).contains("页面").contains("概念定义（concepts）");
+                    assertThat(step29aF1.locator("button[data-action='try-page'][data-target-tab='concepts']").count())
+                            .isEqualTo(2);
+                    assertThat(step29aF2.isVisible()).isTrue();
+                    assertThat(step29aF2.innerText())
+                            .contains("接口")
+                            .contains("POST /api/type-library/drafts/verify")
+                            .contains("PUT /api/type-library/drafts");
+                    assertThat(step29aF2.locator("button").count()).isZero();
+                    assertThat(step29aF3.isVisible()).isTrue();
+                    assertThat(step29aF3.innerText())
+                            .contains("文档")
+                            .contains("docs/design/type-library-pages.md")
+                            .contains("docs/design/type-library-api.md");
+                    assertThat(step29aF3.locator("button").count()).isZero();
+
+                    // ==================== 5. B4“运行这一步的全部用例”单组（3.2）与多组串行（1.1）同源同步 ====================
+                    clickAndSettle(tracker, page.locator("#btn-prog-back"));
+                    clickAndSettle(tracker, page.locator(
+                            "#prog-b3-stages-container tr[data-step='3.2'] button[data-action='open-step']"));
+                    assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#progress/3.2");
+                    assertThat(page.locator("#prog-detail-case-summary").innerText().trim())
+                            .isEqualTo("未运行 · 0/38");
+                    assertThat(page.locator("#btn-prog-run-step-cases").isDisabled()).isFalse();
+                    for (String cid : List.of("TC-LINK-002", "TC-LINK-009", "TC-LINK-018")) {
+                        assertThat(page.locator("#prog-b5-features-list .prog-tryout-item[data-tryout-case='" + cid + "']")
+                                .innerText()).contains("未运行");
+                    }
+
+                    capturedRunNodeIds.clear();
+                    clickAndSettle(tracker, page.locator("#btn-prog-run-step-cases"));
+                    assertThat(capturedRunNodeIds).containsExactly("group:TC-LINK");
+                    assertThat(page.locator("#prog-run-banner").isVisible()).isTrue();
+                    assertThat(page.locator("#prog-run-banner").innerText().trim())
+                            .isEqualTo("已完成本步全部用例运行（共 1 个用例组，38 个用例：38 个通过，0 个失败）。");
+                    assertThat(page.locator("#prog-detail-case-summary").innerText().trim())
+                            .isEqualTo("通过 38/38");
+                    assertThat(page.locator("#prog-detail-case-groups-box tr[data-case-group='TC-LINK']").innerText())
+                            .contains("TC-LINK")
+                            .contains("group:TC-LINK")
+                            .contains("通过 38/38");
+                    for (String cid : List.of("TC-LINK-002", "TC-LINK-009", "TC-LINK-018")) {
+                        assertThat(page.locator("#prog-b5-features-list .prog-tryout-item[data-tryout-case='" + cid + "']")
+                                .innerText()).contains("通过");
+                    }
+
+                    clickAndSettle(tracker, page.locator("#btn-prog-back"));
+                    int layer5Total = wbLayerByKey.get("link").path("totalCases").asInt();
+                    String expectedLayer5Badge = layer5Total == 38
+                            ? "通过 38/38"
+                            : ("通过 38/" + layer5Total + " · 未运行 " + (layer5Total - 38));
+                    assertThat(page.locator("#prog-layers-tbody tr[data-layer-number='5']").innerText())
+                            .contains(expectedLayer5Badge);
+                    assertThat(page.locator("#prog-b3-stages-container tr[data-step='3.2']").innerText())
+                            .contains("通过 38/38");
+
+                    // 含 2 个用例组（TC-NAME 167 + TC-LIT 156 = 323）的步骤 1.1 串行运行核对
+                    clickAndSettle(tracker, page.locator(
+                            "#prog-b3-stages-container tr[data-step='1.1'] button[data-action='open-step']"));
+                    assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#progress/1.1");
+                    assertThat(page.locator("#prog-detail-case-summary").innerText().trim())
+                            .isEqualTo("未运行 · 0/323");
+
+                    capturedRunNodeIds.clear();
+                    clickAndSettle(tracker, page.locator("#btn-prog-run-step-cases"));
+                    assertThat(capturedRunNodeIds).containsExactly("group:TC-NAME", "group:TC-LIT");
+                    assertThat(page.locator("#prog-run-banner").isVisible()).isTrue();
+                    assertThat(page.locator("#prog-run-banner").innerText().trim())
+                            .isEqualTo("已完成本步全部用例运行（共 2 个用例组，323 个用例：323 个通过，0 个失败）。");
+                    assertThat(page.locator("#prog-detail-case-summary").innerText().trim())
+                            .isEqualTo("通过 323/323");
+                    assertThat(page.locator("#prog-detail-case-groups-box tr[data-case-group='TC-NAME']").innerText())
+                            .contains("通过 167/167");
+                    assertThat(page.locator("#prog-detail-case-groups-box tr[data-case-group='TC-LIT']").innerText())
+                            .contains("通过 156/156");
+
+                    clickAndSettle(tracker, page.locator("#btn-prog-back"));
+                    int layer1Total = wbLayerByKey.get("lex").path("totalCases").asInt();
+                    String expectedLayer1Badge = layer1Total == 323
+                            ? "通过 323/323"
+                            : ("通过 323/" + layer1Total + " · 未运行 " + (layer1Total - 323));
+                    assertThat(page.locator("#prog-layers-tbody tr[data-layer-number='1']").innerText())
+                            .contains(expectedLayer1Badge);
+                    assertThat(page.locator("#prog-b3-stages-container tr[data-step='1.1']").innerText())
+                            .contains("通过 323/323");
+
+                    tracker.assertHealthy();
+                } catch (Throwable t) {
+                    throw failWithScreenshot(page, tracker, "step-p3-overview-detail-g1-g2", t);
+                }
+            }
+        } finally {
+            progressProperties.setRepoRoot(origRepoRoot);
+            workbenchProperties.setCasesDir(origCasesDir);
+            workbenchService.clearRunResults();
+            resetTypeTablesToBuiltinsOnly();
+        }
+    }
+
+    @Test
+    @Order(23)
+    void stepP3BuildProgressTryoutJumpsCoverMultiCapabilityCrossPageFilterResetAndLeaveGuardG3(
+            @TempDir Path tempDir) throws Exception {
+        String origRepoRoot = progressProperties.getRepoRoot();
+        String origCasesDir = workbenchProperties.getCasesDir();
+        workbenchService.clearRunResults();
+        resetTypeTablesToBuiltinsOnly();
+        try {
+            Path realRepoRoot = progressService.resolveRepoRoot();
+            CaseGroupFile tcXGroup = CaseFileReader.read(
+                    realRepoRoot.resolve("server/src/test/resources/lang/TC-X.json"));
+            CaseGroupFile.CaseItem tcX016 = tcXGroup.cases().stream()
+                    .filter(c -> "TC-X-016".equals(c.id()))
+                    .findFirst()
+                    .orElseThrow();
+            String expectedTcX016Json = CanonicalJsonPrinter.printJsonNode(tcX016.input()).stripTrailing();
+
+            String baseUrl = "http://127.0.0.1:" + port;
+            try (BrowserContext context = browser.newContext();
+                 Page page = context.newPage()) {
+                SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+                AtomicInteger workbenchExecPostCount = new AtomicInteger();
+
+                page.onRequest(req -> {
+                    String url = req.url();
+                    String method = req.method();
+                    if ("POST".equalsIgnoreCase(method)
+                            && (url.endsWith("/api/workbench/try")
+                            || url.endsWith("/api/workbench/run")
+                            || url.contains("/api/workbench/cases/"))) {
+                        workbenchExecPostCount.incrementAndGet();
+                    }
+                });
+
+                try {
+                    // 1. 前置在验证台 cap:check.design 产生残留试验结果，并将筛选设为 FAILED
+                    page.navigate(baseUrl + "/index.html#workbench");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
+
+                    clickAndSettle(tracker, page.locator("#wb-tree-container button[data-key='cap:check.design']"));
+                    page.locator("#wb-trial-json-input").fill("""
+                            {
+                              "package": {
+                                "format": "baton-types/2",
+                                "language_version": "9.15",
+                                "package": "设计",
+                                "design": { "name": "前置残留试验" },
+                                "types": [
+                                  {
+                                    "identifier": "def/smoke_p3/t",
+                                    "name": "项",
+                                    "sentence": "{v}。",
+                                    "fields": [
+                                      { "identifier": "v", "name": "值", "quantity": "必填", "type": "def/core/text", "description": "值" }
+                                    ]
+                                  }
+                                ]
+                              }
+                            }
+                            """);
+                    clickAndSettle(tracker, page.locator("#btn-wb-trial-run"));
+                    assertThat(page.locator("#wb-trial-result-box").isVisible()).isTrue();
+
+                    page.locator("#wb-case-filter").selectOption("FAILED");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
+                    assertThat(page.locator("#wb-cases-tbody").innerText()).contains("当前筛选条件下没有匹配的用例");
+
+                    // 2. 从步骤 1.8 点击后页用例 TC-X-016“去试”：跨分页（15/16）、复位筛选 ALL、带入输入、清空旧试验结果、高亮行且零自动运行
+                    clickAndSettle(tracker, page.locator("header .tab-nav button[data-tab='progress']"));
+                    clickAndSettle(tracker, page.locator(
+                            "#prog-layers-tbody tr[data-layer-number='3'] button[data-action='open-step-from-layer'][data-step='1.8']"));
+                    assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#progress/1.8");
+
+                    workbenchExecPostCount.set(0);
+                    clickAndSettle(tracker, page.locator(
+                            "#prog-b5-features-list button[data-action='try-capability'][data-key='TC-X-016']"));
+
+                    assertThat(page.locator("#tab-workbench").isVisible()).isTrue();
+                    assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#workbench");
+                    assertThat(isElementActive(page, "#wb-tree-container button[data-key='cap:check.design']")).isTrue();
+                    assertThat(page.locator("#wb-node-badge-id").innerText().trim()).isEqualTo("check.design");
+                    assertThat(page.locator("#wb-case-filter").inputValue()).isEqualTo("ALL");
+                    assertThat(page.locator("#wb-cases-page-info").innerText().trim())
+                            .isEqualTo("显示第 351-375 条，共 385 条（第 15/16 页）");
+                    assertThat(page.locator("#wb-trial-json-input").inputValue()).isEqualTo(expectedTcX016Json);
+                    assertThat(page.locator("#wb-trial-source-note").innerText().trim())
+                            .isEqualTo("已带入用例 TC-X-016 的输入");
+                    assertThat(page.locator("#wb-trial-result-box").isVisible()).isFalse();
+                    assertThat((String) page.locator("#wb-trial-result-box").evaluate("el => el.innerHTML"))
+                            .isEmpty();
+
+                    Locator tcX016Row = page.locator("#wb-cases-tbody tr[data-case-id='TC-X-016']");
+                    assertThat(tcX016Row.isVisible()).isTrue();
+                    assertThat(tcX016Row.getAttribute("data-highlighted")).isEqualTo("true");
+                    assertThat((Boolean) tcX016Row.evaluate("el => el.classList.contains('wb-case-row-highlight')"))
+                            .isTrue();
+                    assertThat(tcX016Row.innerText()).contains("未运行");
+                    assertThat(workbenchExecPostCount.get())
+                            .as("能力类“去试”只定位并带入输入，严禁自动发起 /try 或 /run 请求")
+                            .isZero();
+
+                    // 3. 同一多能力功能（1.1 F1 含 lex.identifier 与 lex.type）按每条试验精确落位
+                    clickAndSettle(tracker, page.locator("header .tab-nav button[data-tab='progress']"));
+                    clickAndSettle(tracker, page.locator(
+                            "#prog-layers-tbody tr[data-layer-number='1'] button[data-action='open-step-from-layer'][data-step='1.1']"));
+                    assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#progress/1.1");
+
+                    workbenchExecPostCount.set(0);
+                    clickAndSettle(tracker, page.locator(
+                            "#prog-b5-features-list button[data-action='try-capability'][data-key='TC-NAME-002']"));
+                    assertThat(page.locator("#tab-workbench").isVisible()).isTrue();
+                    assertThat(isElementActive(page, "#wb-tree-container button[data-key='cap:lex.identifier']")).isTrue();
+                    assertThat(page.locator("#wb-node-badge-id").innerText().trim()).isEqualTo("lex.identifier");
+                    assertThat(page.locator("#wb-cases-page-info").innerText().trim())
+                            .isEqualTo("显示第 1-11 条，共 11 条（第 1/1 页）");
+                    assertThat(page.locator("#wb-trial-text-wrap").isVisible()).isTrue();
+                    assertThat(page.locator("#wb-trial-json-wrap").isVisible()).isFalse();
+                    assertThat(page.locator("#wb-trial-text-input").inputValue()).isEqualTo("value_form_2");
+                    assertThat(page.locator("#wb-trial-source-note").innerText().trim())
+                            .isEqualTo("已带入用例 TC-NAME-002 的输入");
+                    assertThat(page.locator("#wb-cases-tbody tr[data-case-id='TC-NAME-002']")
+                            .getAttribute("data-highlighted")).isEqualTo("true");
+                    assertThat(workbenchExecPostCount.get()).isZero();
+
+                    clickAndSettle(tracker, page.locator(
+                            "#wb-cap-origins button[data-action='jump-progress-step'][data-step='1.1']"));
+                    assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#progress/1.1");
+
+                    workbenchExecPostCount.set(0);
+                    clickAndSettle(tracker, page.locator(
+                            "#prog-b5-features-list button[data-action='try-capability'][data-key='TC-NAME-156']"));
+                    assertThat(page.locator("#tab-workbench").isVisible()).isTrue();
+                    assertThat(isElementActive(page, "#wb-tree-container button[data-key='cap:lex.type']")).isTrue();
+                    assertThat(page.locator("#wb-node-badge-id").innerText().trim()).isEqualTo("lex.type");
+                    assertThat(page.locator("#wb-cases-page-info").innerText().trim())
+                            .isEqualTo("显示第 26-42 条，共 42 条（第 2/2 页）");
+                    assertThat(page.locator("#wb-trial-text-wrap").isVisible()).isTrue();
+                    assertThat(page.locator("#wb-trial-text-input").inputValue())
+                            .isEqualTo("def/goal/effect@2147483647");
+                    assertThat(page.locator("#wb-trial-source-note").innerText().trim())
+                            .isEqualTo("已带入用例 TC-NAME-156 的输入");
+                    assertThat(page.locator("#wb-cases-tbody tr[data-case-id='TC-NAME-156']")
+                            .getAttribute("data-highlighted")).isEqualTo("true");
+                    assertThat(workbenchExecPostCount.get()).isZero();
+
+                    // 4. 页面类“去试”：跨页签（3.4 F1 -> #tab-executions）与自反页签（page.tab === "progress" -> 回总览并请求 GET /api/progress）
+                    clickAndSettle(tracker, page.locator("header .tab-nav button[data-tab='progress']"));
+                    if (!page.locator("#btn-prog-expand-all-stages").isDisabled()) {
+                        clickAndSettle(tracker, page.locator("#btn-prog-expand-all-stages"));
+                    }
+                    clickAndSettle(tracker, page.locator(
+                            "#prog-b3-stages-container tr[data-step='3.4'] button[data-action='open-step']"));
+                    assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#progress/3.4");
+                    clickAndSettle(tracker, page.locator(
+                            "#prog-b5-features-list .prog-feature-card[data-feature-id='F1'] button[data-action='try-page'][data-target-tab='executions']")
+                            .first());
+                    assertThat(page.locator("#tab-executions").isVisible()).isTrue();
+                    assertThat(page.locator("#tab-progress").isVisible()).isFalse();
+                    assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#executions");
+
+                    boolean realRepoHasP3Note = Files.isRegularFile(
+                            realRepoRoot.resolve("docs/delivery/P.3.json"), LinkOption.NOFOLLOW_LINKS);
+                    if (!realRepoHasP3Note) {
+                        Set<String> registeredCapNames =
+                                DeliveryChecker.capabilityNamesOf(DefaultCapabilities.registry());
+                        Path p3SelfSnap = tempDir.resolve("p3-self-jump-snap");
+                        copyProgressRepositorySnapshotForSmoke(realRepoRoot, p3SelfSnap, registeredCapNames);
+                        writeMinimalProgressPageDeliveryNoteForSmoke(
+                                p3SelfSnap.resolve("docs/delivery/P.3.json"));
+                        progressProperties.setRepoRoot(p3SelfSnap.toString());
+                    }
+                    try (Page p3Page = context.newPage()) {
+                        SmokeTracker p3Tracker = new SmokeTracker(p3Page, baseUrl);
+                        AtomicInteger p3OverviewGetCount = new AtomicInteger();
+                        p3Page.onRequest(req -> {
+                            if ("GET".equalsIgnoreCase(req.method()) && req.url().endsWith("/api/progress")) {
+                                p3OverviewGetCount.incrementAndGet();
+                            }
+                        });
+                        try {
+                            p3Page.navigate(baseUrl + "/index.html#progress/P.3");
+                            p3Tracker.waitForSettled();
+                            p3Tracker.assertHealthy();
+                            assertThat(p3Page.locator("#prog-detail-view").isVisible()).isTrue();
+                            assertThat(p3Page.locator("#prog-overview-view").isVisible()).isFalse();
+                            assertThat(p3Page.evaluate("() => window.location.hash")).isEqualTo("#progress/P.3");
+
+                            p3OverviewGetCount.set(0);
+                            clickAndSettle(p3Tracker, p3Page.locator(
+                                    "#prog-b5-features-list button[data-action='try-page'][data-target-tab='progress']")
+                                    .first());
+                            assertThat(p3Page.locator("#prog-overview-view").isVisible()).isTrue();
+                            assertThat(p3Page.locator("#prog-detail-view").isVisible()).isFalse();
+                            assertThat(p3Page.evaluate("() => window.location.hash")).isEqualTo("#progress");
+                            assertThat(p3OverviewGetCount.get())
+                                    .as("page.tab === 'progress' 的“去试”应切回总览视图并发起 GET /api/progress")
+                                    .isGreaterThanOrEqualTo(1);
+                            p3Tracker.assertHealthy();
+                        } catch (Throwable t) {
+                            throw failWithScreenshot(p3Page, p3Tracker, "step-p3-self-jump", t);
+                        }
+                    } finally {
+                        progressProperties.setRepoRoot(origRepoRoot);
+                    }
+
+                    // 5. “概念定义 → 设计与草稿”存在未保存草稿改动时，点击顶栏“构建进度”触发 #tl-unsaved-confirm-modal
+                    clickAndSettle(tracker, page.locator("header .tab-nav button[data-tab='concepts']"));
+                    clickAndSettle(tracker,
+                            page.locator("#tab-concepts .subtab-nav button[data-tl-subtab='designs']"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-open-create-design"));
+                    page.locator("#tl-new-design-name").fill("构建进度离开保护验证");
+                    clickAndSettle(tracker, page.locator("#btn-tl-submit-create-design"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-open-create-draft"));
+                    clickAndSettle(tracker, page.locator("#btn-tl-start-blank-draft"));
+                    page.locator("#tl-form-name").fill("未保存临时概念名称");
+
+                    clickAndSettle(tracker, page.locator("header .tab-nav button[data-tab='progress']"));
+                    assertThat(page.locator("#tl-unsaved-confirm-modal").isVisible()).isTrue();
+                    assertThat(page.locator("#tab-concepts").isVisible()).isTrue();
+                    assertThat(page.locator("#tab-progress").isVisible()).isFalse();
+
+                    clickAndSettle(tracker, page.locator("#btn-tl-unsaved-stay"));
+                    assertThat(page.locator("#tl-unsaved-confirm-modal").isVisible()).isFalse();
+                    assertThat(page.locator("#tab-concepts").isVisible()).isTrue();
+                    assertThat(page.locator("#tl-form-name").inputValue()).isEqualTo("未保存临时概念名称");
+
+                    clickAndSettle(tracker, page.locator("header .tab-nav button[data-tab='progress']"));
+                    assertThat(page.locator("#tl-unsaved-confirm-modal").isVisible()).isTrue();
+                    clickAndSettle(tracker, page.locator("#btn-tl-unsaved-discard"));
+                    assertThat(page.locator("#tl-unsaved-confirm-modal").isVisible()).isFalse();
+                    assertThat(page.locator("#tab-progress").isVisible()).isTrue();
+                    assertThat(page.locator("#prog-overview-view").isVisible()).isTrue();
+                    assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#progress");
+
+                    tracker.assertHealthy();
+                } catch (Throwable t) {
+                    throw failWithScreenshot(page, tracker, "step-p3-tryout-jumps-g3", t);
+                }
+            }
+        } finally {
+            progressProperties.setRepoRoot(origRepoRoot);
+            workbenchProperties.setCasesDir(origCasesDir);
+            workbenchService.clearRunResults();
+            resetTypeTablesToBuiltinsOnly();
+        }
+    }
+
+    @Test
+    @Order(24)
+    void stepP3WorkbenchReverseOriginsCoverSingleMultiOriginsAndJumpBackG4() throws Exception {
+        String origRepoRoot = progressProperties.getRepoRoot();
+        String origCasesDir = workbenchProperties.getCasesDir();
+        workbenchService.clearRunResults();
+        try {
+            String baseUrl = "http://127.0.0.1:" + port;
+            try (BrowserContext context = browser.newContext();
+                 Page page = context.newPage()) {
+                SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+                try {
+                    page.navigate(baseUrl + "/index.html");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
+
+                    clickAndSettle(tracker, page.locator("header .tab-nav button[data-tab='workbench']"));
+                    assertThat(page.locator("#tab-workbench").isVisible()).isTrue();
+
+                    // 1. 根节点与层节点下 #wb-cap-origins 必须隐藏
+                    clickAndSettle(tracker, page.locator("#wb-tree-container button[data-key='root']"));
+                    assertThat(page.locator("#wb-cap-origins").isVisible()).isFalse();
+                    assertThat((Boolean) page.locator("#wb-cap-origins")
+                            .evaluate("el => el.classList.contains('hidden')")).isTrue();
+
+                    clickAndSettle(tracker, page.locator("#wb-tree-container button[data-key='layer:link']"));
+                    assertThat(page.locator("#wb-cap-origins").isVisible()).isFalse();
+                    assertThat((Boolean) page.locator("#wb-cap-origins")
+                            .evaluate("el => el.classList.contains('hidden')")).isTrue();
+
+                    // 2. 单来源能力 cap:link.check -> 来自 3.2 · F1 链接检查
+                    clickAndSettle(tracker, page.locator("#wb-tree-container button[data-key='cap:link.check']"));
+                    assertThat(page.locator("#wb-cap-origins").isVisible()).isTrue();
+                    Locator linkOriginBtns = page.locator(
+                            "#wb-cap-origins button[data-action='jump-progress-step']");
+                    assertThat(linkOriginBtns.count()).isEqualTo(1);
+                    assertThat(linkOriginBtns.first().innerText().trim())
+                            .isEqualTo("来自 3.2 · F1 链接检查");
+
+                    // 3. 多来源能力 cap:check.design（1.5, 1.6, 1.7, 1.8）与 cap:library.finalize（2.4, 2.5）按计划顺序排列
+                    clickAndSettle(tracker, page.locator("#wb-tree-container button[data-key='cap:check.design']"));
+                    assertThat(page.locator("#wb-cap-origins").isVisible()).isTrue();
+                    Locator checkOriginBtns = page.locator(
+                            "#wb-cap-origins button[data-action='jump-progress-step']");
+                    assertThat(checkOriginBtns.count()).isEqualTo(4);
+                    List<String> checkKeys = new ArrayList<>();
+                    for (int i = 0; i < 4; i++) {
+                        checkKeys.add(checkOriginBtns.nth(i).getAttribute("data-key"));
+                    }
+                    assertThat(checkKeys).containsExactly("1.5:F1", "1.6:F1", "1.7:F1", "1.8:F1");
+
+                    clickAndSettle(tracker, page.locator("#wb-tree-container button[data-key='cap:library.finalize']"));
+                    assertThat(page.locator("#wb-cap-origins").isVisible()).isTrue();
+                    Locator finalizeOriginBtns = page.locator(
+                            "#wb-cap-origins button[data-action='jump-progress-step']");
+                    assertThat(finalizeOriginBtns.count()).isEqualTo(2);
+                    List<String> finalizeKeys = new ArrayList<>();
+                    for (int i = 0; i < 2; i++) {
+                        finalizeKeys.add(finalizeOriginBtns.nth(i).getAttribute("data-key"));
+                    }
+                    assertThat(finalizeKeys).containsExactly("2.4:F1", "2.5:F1");
+
+                    // 4. 点击 cap:check.design 中的 1.7 · F1 跳回 #tab-progress 展示 1.7 的 B4 详情
+                    clickAndSettle(tracker, page.locator("#wb-tree-container button[data-key='cap:check.design']"));
+                    clickAndSettle(tracker, page.locator(
+                            "#wb-cap-origins button[data-action='jump-progress-step'][data-key='1.7:F1']"));
+                    assertThat(page.locator("#tab-progress").isVisible()).isTrue();
+                    assertThat(page.locator("#tab-workbench").isVisible()).isFalse();
+                    assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#progress/1.7");
+                    assertThat(page.locator("#prog-detail-view").isVisible()).isTrue();
+                    assertThat(page.locator("#prog-overview-view").isVisible()).isFalse();
+                    assertThat(page.locator("#prog-detail-title").innerText()).startsWith("1.7 · ");
+                    assertThat(page.locator("#prog-b5-features-list .prog-feature-card[data-feature-id='F1']")
+                            .isVisible()).isTrue();
+
+                    tracker.assertHealthy();
+                } catch (Throwable t) {
+                    throw failWithScreenshot(page, tracker, "step-p3-workbench-origins-g4", t);
+                }
+            }
+        } finally {
+            progressProperties.setRepoRoot(origRepoRoot);
+            workbenchProperties.setCasesDir(origCasesDir);
+            workbenchService.clearRunResults();
+            resetTypeTablesToBuiltinsOnly();
+        }
+    }
+
+    @Test
+    @Order(25)
+    void stepP3BuildProgressErrorStates404AllCompletedAndFailureSyncNegativeProofs(
+            @TempDir Path tempDir) throws Exception {
+        String origRepoRoot = progressProperties.getRepoRoot();
+        String origCasesDir = workbenchProperties.getCasesDir();
+        workbenchService.clearRunResults();
+        try {
+            Path realRepoRoot = progressService.resolveRepoRoot();
+            CapabilityRegistry registry = DefaultCapabilities.registry();
+            Set<String> registeredCapNames = DeliveryChecker.capabilityNamesOf(registry);
+            ImplementationPlan plan = readCurrentImplementationPlan();
+
+            String baseUrl = "http://127.0.0.1:" + port;
+            HttpClient http = HttpClient.newHttpClient();
+            JsonNode wbTree = httpGetJson200(http, baseUrl, "/api/workbench/tree");
+            int layer5Total = 0;
+            for (JsonNode l : wbTree.path("root").path("layers")) {
+                if ("link".equals(l.path("layerKey").asText())) {
+                    layer5Total = l.path("totalCases").asInt();
+                }
+            }
+            assertThat(layer5Total).isGreaterThanOrEqualTo(38);
+
+            // 构造含 R6 + R7 + R8 三处违规的损坏快照
+            Path brokenSnap = tempDir.resolve("broken-r6-r7-r8");
+            copyProgressRepositorySnapshotForSmoke(realRepoRoot, brokenSnap, registeredCapNames);
+            Files.delete(brokenSnap.resolve("docs/delivery/3.2.json"));
+            replaceDocumentFeatureFilesForSmoke(
+                    brokenSnap.resolve("docs/delivery/0.2.json"),
+                    "F1",
+                    List.of("docs/design/non-existent-r7-target.md")
+            );
+            removeFileFromDocumentFeatureForSmoke(
+                    brokenSnap.resolve("docs/delivery/3.0.json"),
+                    "F1",
+                    "server/src/test/resources/lang/TC-LINK.json"
+            );
+
+            try (BrowserContext context = browser.newContext()) {
+                // ==================== 反例 1：500 PROGRESS_SOURCE_INVALID 整页错误态、零部分数据与恢复 ====================
+                try (Page page = context.newPage()) {
+                    SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+                    try {
+                        page.navigate(baseUrl + "/index.html#progress");
+                        tracker.waitForSettled();
+                        tracker.assertHealthy();
+                        assertThat(page.locator("#prog-overview-view").isVisible()).isTrue();
+                        assertThat(page.locator("#prog-stages-tbody tr").count()).isEqualTo(11);
+                        assertThat((String) page.locator("#prog-next-step-card").evaluate("el => el.innerHTML"))
+                                .isNotEmpty();
+
+                        progressProperties.setRepoRoot(brokenSnap.toString());
+                        tracker.setSuppressNon2xxRecording(true);
+                        try {
+                            page.locator("#btn-refresh").click();
+                            tracker.waitForSettled();
+                        } finally {
+                            tracker.setSuppressNon2xxRecording(false);
+                        }
+                        tracker.assertHealthy();
+
+                        assertProgressSourceErrorThreeIssuesAndEmptyDynamicDom(page);
+
+                        // 以新 Page 直接打开 #progress/3.2 与 #progress/99.9（500 优先于 404）
+                        for (String hash : List.of("#progress/3.2", "#progress/99.9")) {
+                            try (Page directPage = context.newPage()) {
+                                SmokeTracker directTracker = new SmokeTracker(directPage, baseUrl);
+                                directTracker.setSuppressNon2xxRecording(true);
+                                try {
+                                    directPage.navigate(baseUrl + "/index.html" + hash);
+                                    directTracker.waitForSettled();
+                                } finally {
+                                    directTracker.setSuppressNon2xxRecording(false);
+                                }
+                                directTracker.assertHealthy();
+                                assertProgressSourceErrorThreeIssuesAndEmptyDynamicDom(directPage);
+                            }
+                        }
+
+                        // 恢复正常 repoRoot 后点击“重新核对”恢复正常视图
+                        progressProperties.setRepoRoot(origRepoRoot);
+                        clickAndSettle(tracker, page.locator("#btn-prog-error-retry"));
+                        assertThat(page.locator("#prog-source-error-panel").isVisible()).isFalse();
+                        assertThat(page.locator("#prog-overview-view").isVisible()).isTrue();
+                        assertThat(page.locator("#prog-stages-tbody tr").count()).isEqualTo(11);
+                        tracker.assertHealthy();
+                    } catch (Throwable t) {
+                        throw failWithScreenshot(page, tracker, "step-p3-neg1-500-error", t);
+                    }
+                }
+
+                // ==================== 反例 2：500 损坏快照下验证台故障隔离与 B6 局部错误提示 ====================
+                progressProperties.setRepoRoot(brokenSnap.toString());
+                try (Page wbPage = context.newPage()) {
+                    SmokeTracker wbTracker = new SmokeTracker(wbPage, baseUrl);
+                    try {
+                        wbTracker.setSuppressNon2xxRecording(true);
+                        try {
+                            wbPage.navigate(baseUrl + "/index.html#workbench");
+                            wbTracker.waitForSettled();
+                        } finally {
+                            wbTracker.setSuppressNon2xxRecording(false);
+                        }
+                        wbTracker.assertHealthy();
+
+                        assertThat(wbPage.locator("#wb-repo-error").isVisible()).isFalse();
+                        assertThat(wbPage.locator("#global-alert").isVisible()).isFalse();
+                        assertThat(wbPage.locator("#wb-cases-tbody tr[data-case-id]").count()).isGreaterThan(0);
+
+                        clickAndSettle(wbTracker, wbPage.locator("#wb-tree-container button[data-key='root']"));
+                        assertThat(wbPage.locator("#wb-cap-origins").isVisible()).isFalse();
+
+                        clickAndSettle(wbTracker, wbPage.locator("#wb-tree-container button[data-key='layer:lex']"));
+                        assertThat(wbPage.locator("#wb-cap-origins").isVisible()).isFalse();
+
+                        clickAndSettle(wbTracker,
+                                wbPage.locator("#wb-tree-container button[data-key='cap:lex.identifier']"));
+                        assertThat(wbPage.locator("#wb-cap-origins").isVisible()).isTrue();
+                        assertThat(wbPage.locator("#wb-cap-origins-error").isVisible()).isTrue();
+                        assertThat(wbPage.locator("#wb-cap-origins-error").innerText().trim())
+                                .isEqualTo("构建进度数据有误");
+
+                        wbPage.locator("#wb-trial-text-input").fill("valid_ident");
+                        clickAndSettle(wbTracker, wbPage.locator("#btn-wb-trial-run"));
+                        assertThat(wbPage.locator("#wb-trial-result-box").isVisible()).isTrue();
+                        assertThat(wbPage.locator("#wb-trial-result-box").innerText()).contains("能力返回 ok");
+                        wbTracker.assertHealthy();
+                    } catch (Throwable t) {
+                        throw failWithScreenshot(wbPage, wbTracker, "step-p3-neg2-wb-isolation", t);
+                    }
+                }
+
+                // ==================== 反例 3：正常 repoRoot 下 404 STEP_NOT_FOUND 与返回总览 ====================
+                progressProperties.setRepoRoot(origRepoRoot);
+                try (Page nfPage = context.newPage()) {
+                    SmokeTracker nfTracker = new SmokeTracker(nfPage, baseUrl);
+                    try {
+                        nfTracker.setSuppressNon2xxRecording(true);
+                        try {
+                            nfPage.navigate(baseUrl + "/index.html#progress/99.9");
+                            nfTracker.waitForSettled();
+                        } finally {
+                            nfTracker.setSuppressNon2xxRecording(false);
+                        }
+                        nfTracker.assertHealthy();
+
+                        assertThat(nfPage.locator("#global-alert").isVisible()).isFalse();
+                        assertThat(nfPage.locator("#prog-step-not-found-panel").isVisible()).isTrue();
+                        assertThat(nfPage.locator("#prog-step-not-found-msg").innerText().trim())
+                                .isEqualTo("计划步骤不存在：99.9");
+                        assertThat(nfPage.locator("#prog-source-error-panel").isVisible()).isFalse();
+                        assertThat(nfPage.locator("#prog-overview-view").isVisible()).isFalse();
+                        assertThat(nfPage.locator("#prog-detail-view").isVisible()).isFalse();
+
+                        clickAndSettle(nfTracker, nfPage.locator("#btn-prog-not-found-back"));
+                        assertThat(nfPage.locator("#prog-step-not-found-panel").isVisible()).isFalse();
+                        assertThat(nfPage.locator("#prog-overview-view").isVisible()).isTrue();
+                        assertThat(nfPage.evaluate("() => window.location.hash")).isEqualTo("#progress");
+                        assertThat(nfPage.locator("#prog-stages-tbody tr").count()).isEqualTo(11);
+                        nfTracker.assertHealthy();
+                    } catch (Throwable t) {
+                        throw failWithScreenshot(nfPage, nfTracker, "step-p3-neg3-404-step", t);
+                    }
+                }
+
+                // ==================== 反例与边界 4：全部步骤已完成空态 + 用例运行失败原因同步展示 ====================
+                Path allDoneSnap = tempDir.resolve("all-completed-snap");
+                copyProgressRepositorySnapshotForSmoke(realRepoRoot, allDoneSnap, registeredCapNames);
+                DeliveryChecker.DetailedCheckReport snapReport =
+                        DeliveryChecker.checkDetailed(allDoneSnap, registeredCapNames);
+                assertThat(snapReport.isValid()).isTrue();
+                String sampleFilledDocStep = null;
+                for (ImplementationPlan.PlanStep step : plan.stepsInOrder()) {
+                    if (!snapReport.validNotesByStep().containsKey(step.step())) {
+                        writeMinimalDocumentDeliveryNoteForSmoke(
+                                allDoneSnap.resolve("docs/delivery/" + step.step() + ".json"),
+                                step.step(),
+                                "AGENTS.md"
+                        );
+                        sampleFilledDocStep = step.step();
+                    }
+                }
+                progressProperties.setRepoRoot(allDoneSnap.toString());
+
+                try (Page allDonePage = context.newPage()) {
+                    SmokeTracker allDoneTracker = new SmokeTracker(allDonePage, baseUrl);
+                    try {
+                        allDonePage.navigate(baseUrl + "/index.html#progress");
+                        allDoneTracker.waitForSettled();
+                        allDoneTracker.assertHealthy();
+
+                        int totalSteps = plan.stepsInOrder().size();
+                        assertThat(allDonePage.locator("#prog-overall-steps").innerText().trim())
+                                .isEqualTo("已完成 " + totalSteps + " / " + totalSteps + " 步");
+                        assertThat(allDonePage.locator("#prog-next-step-card").innerText())
+                                .contains("全部计划步骤均已完成")
+                                .contains("共 " + totalSteps + " / " + totalSteps + " 步已完成");
+                        assertThat(allDonePage.locator("#btn-prog-next-step").count()).isZero();
+                        List<String> stageRowTexts = allDonePage.locator("#prog-stages-tbody tr").allInnerTexts();
+                        assertThat(stageRowTexts).hasSize(11);
+                        for (String rowTxt : stageRowTexts) {
+                            assertThat(rowTxt).contains("已完成");
+                        }
+
+                        if (sampleFilledDocStep != null) {
+                            try (Page docStepPage = context.newPage()) {
+                                SmokeTracker docStepTracker = new SmokeTracker(docStepPage, baseUrl);
+                                docStepPage.navigate(baseUrl + "/index.html#progress/" + sampleFilledDocStep);
+                                docStepTracker.waitForSettled();
+                                docStepTracker.assertHealthy();
+                                assertThat(docStepPage.locator("#prog-detail-not-included-box").innerText().trim())
+                                        .isEqualTo("无单独列出的排除事项。");
+                            }
+                        }
+                    } catch (Throwable t) {
+                        throw failWithScreenshot(allDonePage, allDoneTracker, "step-p3-neg4a-all-completed", t);
+                    }
+                }
+
+                // 单点篡改 TC-LINK-002 期望后在 3.2 点击“运行这一步的全部用例”验证失败计数与失败原因同步
+                workbenchService.clearRunResults();
+                Path failSnap = tempDir.resolve("mutated-failure-snap");
+                copyProgressRepositorySnapshotForSmoke(realRepoRoot, failSnap, registeredCapNames);
+                Path tcLinkPath = failSnap.resolve("server/src/test/resources/lang/TC-LINK.json");
+                ObjectNode tcLinkRoot = (ObjectNode) JSON.readTree(
+                        Files.readString(tcLinkPath, StandardCharsets.UTF_8));
+                boolean mutated = false;
+                for (JsonNode caseNode : tcLinkRoot.withArray("cases")) {
+                    if ("TC-LINK-002".equals(caseNode.path("id").asText())) {
+                        ObjectNode expectOk = (ObjectNode) caseNode.path("expect").path("ok");
+                        assertThat(expectOk.path("linked").asBoolean()).isTrue();
+                        expectOk.put("linked", false);
+                        mutated = true;
+                        break;
+                    }
+                }
+                assertThat(mutated).isTrue();
+                Files.writeString(
+                        tcLinkPath,
+                        JSON.writerWithDefaultPrettyPrinter().writeValueAsString(tcLinkRoot) + "\n",
+                        StandardCharsets.UTF_8
+                );
+
+                progressProperties.setRepoRoot(failSnap.toString());
+                workbenchProperties.setCasesDir(failSnap.resolve("server/src/test/resources/lang").toString());
+
+                try (Page failPage = context.newPage()) {
+                    SmokeTracker failTracker = new SmokeTracker(failPage, baseUrl);
+                    try {
+                        failPage.navigate(baseUrl + "/index.html#progress/3.2");
+                        failTracker.waitForSettled();
+                        failTracker.assertHealthy();
+
+                        clickAndSettle(failTracker, failPage.locator("#btn-prog-run-step-cases"));
+                        assertThat(failPage.locator("#prog-run-banner").isVisible()).isTrue();
+                        assertThat(failPage.locator("#prog-run-banner").innerText().trim())
+                                .isEqualTo("已完成本步全部用例运行（共 1 个用例组，38 个用例：37 个通过，1 个失败）。");
+                        assertThat(failPage.locator("#prog-detail-case-summary").innerText().trim())
+                                .isEqualTo("通过 37/38 · 失败 1");
+                        assertThat(failPage.locator("#prog-detail-case-groups-box tr[data-case-group='TC-LINK']")
+                                .innerText()).contains("通过 37/38 · 失败 1");
+
+                        Locator failedTryout = failPage.locator(
+                                "#prog-b5-features-list .prog-tryout-item[data-tryout-case='TC-LINK-002']");
+                        assertThat(failedTryout.innerText()).contains("失败");
+                        assertThat(failedTryout.locator(".prog-tryout-fail-reason").innerText().trim())
+                                .isEqualTo("失败原因：结果与期望不一致");
+                        for (String passCid : List.of("TC-LINK-009", "TC-LINK-018")) {
+                            Locator passTryout = failPage.locator(
+                                    "#prog-b5-features-list .prog-tryout-item[data-tryout-case='" + passCid + "']");
+                            assertThat(passTryout.innerText()).contains("通过");
+                            assertThat(passTryout.locator(".prog-tryout-fail-reason").count()).isZero();
+                        }
+
+                        clickAndSettle(failTracker, failPage.locator("#btn-prog-back"));
+                        assertThat(failPage.locator("#prog-overview-view").isVisible()).isTrue();
+                        String expectedLayer5FailBadge = layer5Total == 38
+                                ? "通过 37/38 · 失败 1"
+                                : ("通过 37/" + layer5Total + " · 失败 1 · 未运行 " + (layer5Total - 38));
+                        assertThat(failPage.locator("#prog-layers-tbody tr[data-layer-number='5']").innerText())
+                                .contains(expectedLayer5FailBadge);
+
+                        Locator stage3Details = failPage.locator(
+                                "#prog-b3-stages-container details.prog-stage-details[data-stage-key='3']");
+                        if (!Boolean.TRUE.equals(stage3Details.evaluate("el => el.open"))) {
+                            clickAndSettle(failTracker, failPage.locator(
+                                    "#prog-stages-tbody button[data-action='toggle-stage'][data-key='stage:3']"));
+                        }
+                        assertThat(failPage.locator("#prog-b3-stages-container tr[data-step='3.2']").innerText())
+                                .contains("通过 37/38 · 失败 1");
+                        failTracker.assertHealthy();
+                    } catch (Throwable t) {
+                        throw failWithScreenshot(failPage, failTracker, "step-p3-neg4b-failure-sync", t);
+                    }
+                }
+            }
+        } finally {
+            progressProperties.setRepoRoot(origRepoRoot);
+            workbenchProperties.setCasesDir(origCasesDir);
+            workbenchService.clearRunResults();
+            resetTypeTablesToBuiltinsOnly();
+        }
+    }
+
+    private ImplementationPlan readCurrentImplementationPlan() {
+        PlanReader.PlanReadResult planRes = PlanReader.read(progressService.resolveRepoRoot());
+        assertThat(planRes).isInstanceOf(PlanReader.PlanReadResult.Ok.class);
+        return ((PlanReader.PlanReadResult.Ok) planRes).plan();
+    }
+
+    private static void assertProgressSourceErrorThreeIssuesAndEmptyDynamicDom(Page page) {
+        assertThat(page.locator("#global-alert").isVisible())
+                .as("核对不通过错误态只渲染在 #tab-progress 内，不污染 #global-alert")
+                .isFalse();
+        assertThat(page.locator("#prog-source-error-panel").isVisible()).isTrue();
+        assertThat(page.locator("#prog-overview-view").isVisible()).isFalse();
+        assertThat(page.locator("#prog-detail-view").isVisible()).isFalse();
+        assertThat(page.locator("#prog-step-not-found-panel").isVisible()).isFalse();
+
+        assertThat(page.locator("#prog-error-headline").innerText().trim())
+                .isEqualTo("构建进度与交付说明核对未通过（共 3 处问题）");
+
+        Locator rows = page.locator("#prog-issues-tbody tr");
+        assertThat(rows.count()).isEqualTo(3);
+        assertThat(rows.nth(0).locator("td").nth(0).innerText().trim()).isEqualTo("docs/delivery/");
+        assertThat(rows.nth(0).locator("td").nth(1).innerText().trim()).isEqualTo("R6");
+        assertThat(rows.nth(0).locator("td").nth(2).innerText()).contains("link.check");
+
+        assertThat(rows.nth(1).locator("td").nth(0).innerText().trim()).isEqualTo("docs/delivery/0.2.json");
+        assertThat(rows.nth(1).locator("td").nth(1).innerText().trim()).isEqualTo("R7");
+        assertThat(rows.nth(1).locator("td").nth(2).innerText()).contains("docs/design/non-existent-r7-target.md");
+
+        assertThat(rows.nth(2).locator("td").nth(0).innerText().trim())
+                .isEqualTo("server/src/test/resources/lang/TC-LINK.json");
+        assertThat(rows.nth(2).locator("td").nth(1).innerText().trim()).isEqualTo("R8");
+        assertThat(rows.nth(2).locator("td").nth(2).innerText()).contains("TC-LINK");
+
+        for (String dynamicId : List.of(
+                "prog-plan-file",
+                "prog-overall-steps",
+                "prog-next-step-card",
+                "prog-stages-tbody",
+                "prog-layers-tbody",
+                "prog-b3-stages-container",
+                "prog-detail-title",
+                "prog-detail-badges",
+                "prog-detail-case-summary",
+                "prog-run-banner",
+                "prog-detail-summary-box",
+                "prog-plan-what",
+                "prog-plan-acceptance",
+                "prog-plan-spec",
+                "prog-detail-case-groups-box",
+                "prog-b5-features-list",
+                "prog-detail-not-included-box",
+                "prog-step-not-found-msg"
+        )) {
+            String html = (String) page.locator("#" + dynamicId).evaluate("el => el.innerHTML");
+            assertThat(html)
+                    .as("500 错误态下动态容器 #" + dynamicId + " 的 innerHTML 必须被彻底清空")
+                    .isEmpty();
+        }
+    }
+
+    private static void copyProgressRepositorySnapshotForSmoke(
+            Path repoRoot,
+            Path snapshotDir,
+            Set<String> registeredCapabilities
+    ) throws IOException {
+        Files.createDirectories(snapshotDir);
+
+        List<Path> planFiles = new ArrayList<>();
+        try (Stream<Path> docsStream = Files.list(repoRoot.resolve("docs"))) {
+            docsStream.forEach(entry -> {
+                String name = entry.getFileName().toString();
+                if (name.startsWith("implementation-plan-v")
+                        && name.endsWith(".md")
+                        && Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)) {
+                    planFiles.add(entry);
+                }
+            });
+        }
+        assertThat(planFiles).hasSize(1);
+        copyRegularFileForSmoke(planFiles.get(0), snapshotDir.resolve("docs").resolve(planFiles.get(0).getFileName()));
+
+        Path srcMilestonesDir = repoRoot.resolve("docs/milestones");
+        if (Files.isDirectory(srcMilestonesDir, LinkOption.NOFOLLOW_LINKS)) {
+            Path dstMilestonesDir = snapshotDir.resolve("docs/milestones");
+            Files.createDirectories(dstMilestonesDir);
+            try (Stream<Path> msStream = Files.list(srcMilestonesDir)) {
+                for (Path entry : msStream.toList()) {
+                    if (Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS) && !Files.isSymbolicLink(entry)) {
+                        copyRegularFileForSmoke(entry, dstMilestonesDir.resolve(entry.getFileName()));
+                    }
+                }
+            }
+        }
+
+        Path srcDeliveryDir = repoRoot.resolve("docs/delivery");
+        Path dstDeliveryDir = snapshotDir.resolve("docs/delivery");
+        Files.createDirectories(dstDeliveryDir);
+        try (Stream<Path> deliveryStream = Files.list(srcDeliveryDir)) {
+            for (Path entry : deliveryStream.toList()) {
+                String name = entry.getFileName().toString();
+                if (name.endsWith(".json") && Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)) {
+                    copyRegularFileForSmoke(entry, dstDeliveryDir.resolve(name));
+                }
+            }
+        }
+
+        DeliveryChecker.CheckReport sourceReport = DeliveryChecker.check(repoRoot, registeredCapabilities);
+        assertThat(sourceReport.isValid())
+                .withFailMessage(() -> "源仓库 R1–R8 必须通过：" + sourceReport.issues())
+                .isTrue();
+        for (DeliveryNote note : sourceReport.validNotesByStep().values()) {
+            for (DeliveryNote.Feature feature : note.features()) {
+                if (feature.kind() == DeliveryNote.FeatureKind.DOCUMENT) {
+                    for (String relPath : feature.files()) {
+                        if (relPath.endsWith("/")) {
+                            String stripped = relPath.substring(0, relPath.length() - 1);
+                            Files.createDirectories(snapshotDir.resolve(stripped));
+                        } else {
+                            copyRegularFileForSmoke(repoRoot.resolve(relPath), snapshotDir.resolve(relPath));
+                        }
+                    }
+                }
+            }
+        }
+
+        copyRegularFileForSmoke(repoRoot.resolve("AGENTS.md"), snapshotDir.resolve("AGENTS.md"));
+
+        Path srcCaseDir = repoRoot.resolve("server/src/test/resources/lang");
+        Path dstCaseDir = snapshotDir.resolve("server/src/test/resources/lang");
+        Files.createDirectories(dstCaseDir);
+        try (Stream<Path> caseStream = Files.list(srcCaseDir)) {
+            for (Path entry : caseStream.toList()) {
+                String name = entry.getFileName().toString();
+                if (name.startsWith("TC-")
+                        && name.endsWith(".json")
+                        && Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)) {
+                    copyRegularFileForSmoke(entry, dstCaseDir.resolve(name));
+                }
+            }
+        }
+    }
+
+    private static void copyRegularFileForSmoke(Path srcFile, Path dstFile) throws IOException {
+        assertThat(Files.isRegularFile(srcFile, LinkOption.NOFOLLOW_LINKS) && !Files.isSymbolicLink(srcFile))
+                .as("源文件应为非符号链接的普通文件: %s", srcFile)
+                .isTrue();
+        Files.createDirectories(dstFile.getParent());
+        Files.copy(srcFile, dstFile, StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    private static void writeMinimalDocumentDeliveryNoteForSmoke(
+            Path targetNoteFile,
+            String stepId,
+            String docRelFile
+    ) throws IOException {
+        ObjectNode note = JSON.createObjectNode();
+        note.put("format", "baton-delivery/1");
+        note.put("step", stepId);
+        note.put("summary", "受控快照补齐步骤 " + stepId + " 最小合法交付说明");
+        note.putArray("case_groups");
+        ArrayNode features = note.putArray("features");
+        ObjectNode f1 = features.addObject();
+        f1.put("id", "F1");
+        f1.put("kind", "document");
+        f1.put("title", "受控快照最小交付文件");
+        f1.put("description", "用于受控快照测试全步骤完成态的最小文档交付项。");
+        f1.putArray("files").add(docRelFile);
+        note.putArray("not_included");
+
+        Files.writeString(
+                targetNoteFile,
+                JSON.writerWithDefaultPrettyPrinter().writeValueAsString(note) + "\n",
+                StandardCharsets.UTF_8
+        );
+    }
+
+    private static void writeMinimalProgressPageDeliveryNoteForSmoke(Path targetNoteFile) throws IOException {
+        ObjectNode note = JSON.createObjectNode();
+        note.put("format", "baton-delivery/1");
+        note.put("step", "P.3");
+        note.put("summary", "受控快照用于测试构建进度自反页面跳转的最小合法交付说明");
+        note.putArray("case_groups");
+        ArrayNode features = note.putArray("features");
+        ObjectNode f1 = features.addObject();
+        f1.put("id", "F1");
+        f1.put("kind", "page");
+        f1.put("title", "构建进度总览与步骤详情页面");
+        f1.put("description", "在构建进度页签查看总览与步骤详情并支持回到总览。");
+        ObjectNode pageObj = f1.putObject("page");
+        pageObj.put("tab", "progress");
+        pageObj.put("location", "“构建进度”页签总览与步骤详情");
+        ArrayNode tryouts = f1.putArray("tryouts");
+        ObjectNode t1 = tryouts.addObject();
+        t1.putArray("steps").add("在步骤详情点击去试回到构建进度总览");
+        t1.put("look_for", "页面从步骤详情切回构建进度总览视图并刷新");
+        t1.put("test", "me.mzj.baton.web.ConsoleSmokeTest#stepP3BuildProgressTryoutJumpsCoverMultiCapabilityCrossPageFilterResetAndLeaveGuardG3");
+        note.putArray("not_included");
+
+        Files.writeString(
+                targetNoteFile,
+                JSON.writerWithDefaultPrettyPrinter().writeValueAsString(note) + "\n",
+                StandardCharsets.UTF_8
+        );
+    }
+
+    private static void replaceDocumentFeatureFilesForSmoke(
+            Path deliveryNotePath,
+            String featureId,
+            List<String> newFiles
+    ) throws IOException {
+        ObjectNode root = (ObjectNode) JSON.readTree(
+                Files.readString(deliveryNotePath, StandardCharsets.UTF_8)
+        );
+        boolean updated = false;
+        for (JsonNode featureNode : root.withArray("features")) {
+            if (featureId.equals(featureNode.path("id").asText())) {
+                ArrayNode filesNode = ((ObjectNode) featureNode).putArray("files");
+                newFiles.forEach(filesNode::add);
+                updated = true;
+                break;
+            }
+        }
+        assertThat(updated).isTrue();
+        Files.writeString(
+                deliveryNotePath,
+                JSON.writerWithDefaultPrettyPrinter().writeValueAsString(root) + "\n",
+                StandardCharsets.UTF_8
+        );
+    }
+
+    private static void removeFileFromDocumentFeatureForSmoke(
+            Path deliveryNotePath,
+            String featureId,
+            String targetFilePath
+    ) throws IOException {
+        ObjectNode root = (ObjectNode) JSON.readTree(
+                Files.readString(deliveryNotePath, StandardCharsets.UTF_8)
+        );
+        boolean removed = false;
+        for (JsonNode featureNode : root.withArray("features")) {
+            if (featureId.equals(featureNode.path("id").asText())) {
+                ArrayNode files = (ArrayNode) featureNode.get("files");
+                for (int i = 0; i < files.size(); i++) {
+                    if (targetFilePath.equals(files.get(i).asText())) {
+                        files.remove(i);
+                        removed = true;
+                        break;
+                    }
+                }
+                break;
+            }
+        }
+        assertThat(removed).isTrue();
+        Files.writeString(
+                deliveryNotePath,
+                JSON.writerWithDefaultPrettyPrinter().writeValueAsString(root) + "\n",
+                StandardCharsets.UTF_8
+        );
+    }
+
     @SuppressWarnings("unchecked")
     private static void softAssertSingleVisibleExecToastInViewport(
             Page page,
@@ -5067,12 +6532,14 @@ class ConsoleSmokeTest {
                     '#tl-designs-list-panel, #tl-design-workspace-panel, #tl-draft-verify-panel, ' +
                     '#tl-section-check, #exec-main-view, #exec-detail-panel, #exec-preview-result-box, ' +
                     '#exec-link-problems-wrap, #exec-prepare-bar, #exec-preview-plan-box, #exec-detail-plan-box, ' +
-                    '#exec-main-toast, #exec-detail-toast, #global-alert, #call-result-box'
+                    '#exec-main-toast, #exec-detail-toast, #prog-overview-view, #prog-detail-view, ' +
+                    '#prog-step-not-found-panel, #prog-source-error-panel, #prog-run-banner, #wb-cap-origins, ' +
+                    '#global-alert, #call-result-box'
                   ).forEach(el => {
                     parts.push('vis:' + (el.id || el.className) + '=' + !el.classList.contains('hidden'));
                   });
                   document.querySelectorAll('details').forEach((d, idx) => {
-                    parts.push('det:' + (d.getAttribute('data-log-id') || idx) + '=' + d.open);
+                    parts.push('det:' + (d.getAttribute('data-log-id') || d.getAttribute('data-stage-key') || idx) + '=' + d.open);
                   });
                   const main = document.querySelector('main');
                   if (main) {
@@ -5224,13 +6691,15 @@ class ConsoleSmokeTest {
             ));
             page.onConsoleMessage(msg -> {
                 if ("error".equalsIgnoreCase(msg.type())) {
+                    String text = msg.text();
                     if (suppressNon2xxRecording
-                            && msg.text() != null
-                            && msg.text().startsWith("Failed to load resource: the server responded with a status of 4")) {
+                            && text != null
+                            && (text.startsWith("Failed to load resource: the server responded with a status of 4")
+                            || text.startsWith("Failed to load resource: the server responded with a status of 500"))) {
                         return;
                     }
                     jsErrors.add(
-                            "[" + currentSection + " | " + currentElement + "] console.error: " + msg.text()
+                            "[" + currentSection + " | " + currentElement + "] console.error: " + text
                     );
                 }
             });
@@ -5292,11 +6761,17 @@ class ConsoleSmokeTest {
 
         void waitForSettled() {
             page.waitForTimeout(60);
-            long deadline = System.currentTimeMillis() + 5_000L;
-            while (inFlightApiCount.get() > 0 && System.currentTimeMillis() < deadline) {
-                page.waitForTimeout(25);
+            long deadline = System.currentTimeMillis() + 10_000L;
+            while (System.currentTimeMillis() < deadline) {
+                while (inFlightApiCount.get() > 0 && System.currentTimeMillis() < deadline) {
+                    page.waitForTimeout(25);
+                }
+                int countSnapshot = apiRequestCount.get();
+                page.waitForTimeout(40);
+                if (inFlightApiCount.get() == 0 && apiRequestCount.get() == countSnapshot) {
+                    break;
+                }
             }
-            page.waitForTimeout(40);
         }
 
         void setSuppressNon2xxRecording(boolean suppress) {
