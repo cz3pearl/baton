@@ -328,8 +328,8 @@ public final class TopbarTabExtractor {
         String tagName = s.substring(start, i).toLowerCase(Locale.ROOT);
         Map<String, String> attrs = new LinkedHashMap<>();
 
+        boolean sawWs = false;
         while (i < len) {
-            boolean sawWs = false;
             while (i < len && Character.isWhitespace(s.charAt(i))) {
                 i++;
                 sawWs = true;
@@ -363,8 +363,10 @@ public final class TopbarTabExtractor {
                 return null;
             }
 
+            boolean wsAfterName = false;
             while (i < len && Character.isWhitespace(s.charAt(i))) {
                 i++;
+                wsAfterName = true;
             }
             if (i < len && s.charAt(i) == '=') {
                 i++;
@@ -387,8 +389,10 @@ public final class TopbarTabExtractor {
                 String attrVal = s.substring(valStart, closeQuote);
                 attrs.put(attrName, attrVal);
                 i = closeQuote + 1;
+                sawWs = false;
             } else {
                 attrs.put(attrName, "");
+                sawWs = wsAfterName;
             }
         }
         return null;

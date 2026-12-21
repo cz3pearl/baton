@@ -199,6 +199,131 @@ class PlanAndExtractorUnitTest {
                 """);
     }
 
+    @Test
+    void topbarExtractorHandlesValuelessAttributesAndRejectsMalformedOpenTags(
+            @TempDir Path tempRepo
+    ) throws IOException {
+        // 1. 顶栏外有 <input required placeholder="p">、<textarea rows="4" required placeholder="x"></textarea>
+        TopbarTabExtractor.ExtractResult outsideValueless = TopbarTabExtractor.extractFromHtml("""
+                <!DOCTYPE html>
+                <html>
+                <body>
+                  <header class="topbar">
+                    <nav class="tab-nav">
+                      <button type="button" class="tab-btn active" data-tab="alpha">Alpha</button>
+                      <button type="button" class="tab-btn" data-tab="beta">Beta</button>
+                    </nav>
+                  </header>
+                  <main>
+                    <input required placeholder="p">
+                    <textarea rows="4" required placeholder="x"></textarea>
+                  </main>
+                </body>
+                </html>
+                """, "web/index.html");
+        assertThat(outsideValueless).isInstanceOf(TopbarTabExtractor.ExtractResult.Ok.class);
+        assertThat(((TopbarTabExtractor.ExtractResult.Ok) outsideValueless).tabs())
+                .containsExactly("alpha", "beta");
+
+        // 2. nav.tab-nav 内的 <button type="button" disabled class="tab-btn" data-tab="t">T</button> 能提取出 t
+        TopbarTabExtractor.ExtractResult disabledTabBtn = TopbarTabExtractor.extractFromHtml("""
+                <!DOCTYPE html>
+                <html>
+                <body>
+                  <header class="topbar">
+                    <nav class="tab-nav">
+                      <button type="button" disabled class="tab-btn" data-tab="t">T</button>
+                    </nav>
+                  </header>
+                </body>
+                </html>
+                """, "web/index.html");
+        assertThat(disabledTabBtn).isInstanceOf(TopbarTabExtractor.ExtractResult.Ok.class);
+        assertThat(((TopbarTabExtractor.ExtractResult.Ok) disabledTabBtn).tabs())
+                .containsExactly("t");
+
+        // 3. 无值属性在标签末尾、后面紧跟 > 或  /> 时都能通过
+        TopbarTabExtractor.ExtractResult trailingValueless = TopbarTabExtractor.extractFromHtml("""
+                <!DOCTYPE html>
+                <html>
+                <body>
+                  <header class="topbar">
+                    <nav class="tab-nav">
+                      <button type="button" class="tab-btn" data-tab="trailing-gt" disabled>TrailingGt</button>
+                    </nav>
+                  </header>
+                  <main>
+                    <select id="sel" required><option value="1" selected>1</option></select>
+                    <input type="checkbox" checked />
+                    <textarea rows="2" readonly></textarea>
+                  </main>
+                </body>
+                </html>
+                """, "web/index.html");
+        assertThat(trailingValueless).isInstanceOf(TopbarTabExtractor.ExtractResult.Ok.class);
+        assertThat(((TopbarTabExtractor.ExtractResult.Ok) trailingValueless).tabs())
+                .containsExactly("trailing-gt");
+
+        // 4. <button class="tab-btn"data-tab="x">（属性之间无空白）仍精确返回 1 条归属 web/index.html 的 T2
+        String noSpaceAttrHtml = """
+                <!DOCTYPE html>
+                <html>
+                <body>
+                  <header class="topbar">
+                    <nav class="tab-nav">
+                      <button class="tab-btn"data-tab="x">X</button>
+                    </nav>
+                  </header>
+                </body>
+                </html>
+                """;
+        ProgressIssue expectedOpenTagIssue = new ProgressIssue(
+                "web/index.html",
+                "T2",
+                "web/index.html 顶栏页签结构无法识别：存在语法不合法、属性重复或未闭合的开始标签"
+        );
+        TopbarTabExtractor.ExtractResult noSpaceRes =
+                TopbarTabExtractor.extractFromHtml(noSpaceAttrHtml, "web/index.html");
+        assertThat(noSpaceRes).isEqualTo(new TopbarTabExtractor.ExtractResult.Failed(expectedOpenTagIssue));
+
+        DeliveryBaselineFixture.create(tempRepo);
+        Files.writeString(tempRepo.resolve("web/index.html"), noSpaceAttrHtml, StandardCharsets.UTF_8);
+        List<ProgressIssue> verifierIssues = DeliveryRepositoryVerifier.verifyWithExplicitControllers(
+                tempRepo,
+                DeliveryBaselineFixture.BASELINE_CAPABILITIES,
+                List.of(DeliveryCheckStubs.ApiRoutesStub.class),
+                getClass().getClassLoader()
+        );
+        assertThat(verifierIssues).containsExactly(expectedOpenTagIssue);
+
+        // 其余开始标签白名单拒绝口径保持不变：属性重复、未加引号的属性值、引号或标签未闭合
+        for (String malformedTagHtml : List.of(
+                """
+                <html><body><header class="topbar"><nav class="tab-nav">
+                  <button disabled disabled class="tab-btn" data-tab="t">T</button>
+                </nav></header></body></html>
+                """,
+                """
+                <html><body><header class="topbar"><nav class="tab-nav">
+                  <button class="tab-btn" data-tab="t">T</button>
+                </nav></header><textarea rows=4 required></textarea></body></html>
+                """,
+                """
+                <html><body><header class="topbar"><nav class="tab-nav">
+                  <button class="tab-btn" data-tab="t">T</button>
+                </nav></header><input required placeholder="unclosed></body></html>
+                """,
+                """
+                <html><body><header class="topbar"><nav class="tab-nav">
+                  <button class="tab-btn" data-tab="t">T</button>
+                </nav></header><input required
+                """
+        )) {
+            assertThat(TopbarTabExtractor.extractFromHtml(malformedTagHtml, "web/index.html"))
+                    .isEqualTo(new TopbarTabExtractor.ExtractResult.Failed(expectedOpenTagIssue));
+        }
+    }
+
     // --- 3. T3 无静态初始化证明与边界测试 ---
 
     @Test
