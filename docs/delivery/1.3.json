@@ -1,0 +1,68 @@
+{
+  "format": "baton-delivery/1",
+  "step": "1.3",
+  "summary": "实现复合类型与值类型定义的内存模型、内置类型目录、内存版类型查找接口以及 baton-types/2 交换格式无损互转",
+  "case_groups": [
+    "TC-MODEL"
+  ],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "capability",
+      "title": "定义模型与交换格式读写往返",
+      "description": "严格校验 baton-types/2 顶层字段、语言版本、类型条目与全部构件（参数、字段、列表规格、传参、字段校验、类型校验），读入为不可变内存模型后再按规范键序与格式写出，确保与输入原文完全一致。",
+      "capabilities": [
+        "model.roundtrip"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-MODEL-002",
+          "look_for": "读入样例设计包 samples.json 并重新写出为规范 JSON 文本，与原文件内容逐字一致"
+        },
+        {
+          "case": "TC-MODEL-007",
+          "look_for": "format 为旧版本 \"baton-types/1\" 的包被拒绝，返回错误码 FORMAT_UNSUPPORTED"
+        },
+        {
+          "case": "TC-MODEL-158",
+          "look_for": "列表规格 min_items 与 max_items 取非负整数上限 2147483647 的设计包顺利读入并按规范写出，文本往返不变"
+        },
+        {
+          "case": "TC-MODEL-163",
+          "look_for": "列表规格 min_items 写成 -0 不符合非负整数写法时被拦截，返回错误码 FORMAT_VALUE_INVALID"
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "kind": "capability",
+      "title": "内存类型目录与内置类型查找",
+      "description": "加载内置类型包（14 个 def/core/* 内置类型）与设计包草稿到内存类型目录，支持按不带版本的类型全名查找类型状态（内置 / 草稿）；内存目录不含已定稿版本，带版本号查询返回 TYPE_NOT_FOUND，非法或动态类型名返回 TYPE_INVALID。",
+      "capabilities": [
+        "model.catalog_lookup"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-MODEL-054",
+          "look_for": "加载 builtin.json 与 samples.json 后查找 \"def/core/field\"，返回 status 为 \"内置\""
+        },
+        {
+          "case": "TC-MODEL-056",
+          "look_for": "查找设计包中的 \"def/sample/basic/person\"，返回 status 为 \"草稿\""
+        },
+        {
+          "case": "TC-MODEL-057",
+          "look_for": "对草稿类型按带版本名 \"def/sample/basic/person@1\" 查找，返回错误码 TYPE_NOT_FOUND"
+        },
+        {
+          "case": "TC-MODEL-126",
+          "look_for": "传入动态类型名 \"dyn/goal[r01]/scene_structure\" 查找被拒绝，返回错误码 TYPE_INVALID"
+        }
+      ]
+    }
+  ],
+  "not_included": [
+    "不解析表达式、定义句与传参值的内部语法树（1.4）",
+    "不连数据库持久化存储类型定义（2.1、2.2）"
+  ]
+}

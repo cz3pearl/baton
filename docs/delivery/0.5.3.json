@@ -1,0 +1,32 @@
+{
+  "format": "baton-delivery/1",
+  "step": "0.5.3",
+  "summary": "确立静态检查报错清单与报告位置约定，完成结构规则（TC-S-STRUCT）和传参规则（TC-S-ARG）用例及参考实现",
+  "case_groups": [],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "document",
+      "title": "结构与传参静态检查用例及参考实现",
+      "description": "规定静态检查报错清单结构与各规则报告位置，交付 TC-S-STRUCT、TC-S-ARG 用例集及静态检查参考实现 reference_check.py（连同词法、模型参考实现与审查记录），并同步更新交换格式文档与样例核对脚本。",
+      "files": [
+        "docs/tests/README.md",
+        "docs/tests/coverage.md",
+        "docs/tests/tools/casecheck.py",
+        "docs/tests/tools/reference_check.py",
+        "docs/tests/tools/reference_lex.py",
+        "docs/tests/tools/reference_model.py",
+        "server/src/test/resources/lang/TC-S-STRUCT.json",
+        "server/src/test/resources/lang/TC-S-ARG.json",
+        "docs/tests/reviews/0.5.3.md",
+        "docs/design/exchange-format.md",
+        "docs/design/types/tools/mutate.py",
+        "docs/design/types/tools/selfcheck.py"
+      ]
+    }
+  ],
+  "not_included": [
+    "不覆盖表达式、可见性与跨类型静态检查用例（0.5.4）",
+    "不在 Java 服务端实现静态检查器（1.5–1.8）"
+  ]
+}

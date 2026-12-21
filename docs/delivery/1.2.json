@@ -1,0 +1,68 @@
+{
+  "format": "baton-delivery/1",
+  "step": "1.2",
+  "summary": "搭建验证台能力注册表、分层回归与手动试验接口及前端页面，并接入第一层词法能力与调用链追踪",
+  "case_groups": [],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "page",
+      "title": "验证台能力树、回归与手动试验页面",
+      "description": "在顶栏“验证台”页签按“层 → 能力”展示当前已注册能力的激活层级树，支持一键运行根节点、单层、单能力或单条用例并比对期望与实际，支持手动试验、查看下层能力调用链，以及在报错清单中点击定位高亮输入 JSON 树中的目标节点。",
+      "page": {
+        "tab": "workbench",
+        "location": "左栏能力树 + 右栏节点回归汇总、手动试验面板与用例列表"
+      },
+      "tryouts": [
+        {
+          "steps": [
+            "点击顶栏“验证台”页签打开验证台面板",
+            "点击左栏能力树顶部的“全部运行”按钮等待批量回归完成"
+          ],
+          "look_for": "节点统计栏、批量运行横幅与能力树根节点徽章均显示全部已注册用例通过、0 个失败",
+          "test": "me.mzj.baton.web.ConsoleSmokeTest#workbenchRootRegressionRunsAllCasesFromFilesWithZeroFailures"
+        },
+        {
+          "steps": [
+            "在顶栏“验证台”左栏能力树中点击第 3 层的 check.design 能力节点",
+            "在手动试验区填入含多处静态规则错误的设计包 JSON 并点击“运行试验”",
+            "在试验结果的报错清单中点击具体报错项"
+          ],
+          "look_for": "结果区列出各条规则报错及定义位置，点击报错项自动展开并高亮输入 JSON 树中对应的构件节点",
+          "test": "me.mzj.baton.web.ConsoleSmokeTest#workbenchManualTrialDisplaysErrorListAndHighlightsTargetNodeInInputJsonTree"
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "kind": "api",
+      "title": "验证台能力树查询与用例运行接口",
+      "description": "提供与自动测试同源读取注册表和用例文件的 HTTP 接口，支持读取已注册能力的激活层级树与用例列表、执行手动试验（含输入 JSON 树错误定位路径且区分用户请求格式错误与下层能力报错）、运行单条或整节点用例。",
+      "endpoints": [
+        "GET /api/workbench/tree",
+        "GET /api/workbench/cases",
+        "POST /api/workbench/try",
+        "POST /api/workbench/cases/{caseId}/run",
+        "POST /api/workbench/run"
+      ],
+      "tryouts": [
+        {
+          "test": "me.mzj.baton.web.WorkbenchControllerTests#rootRegressionRunsAllRegisteredCasesWithExactIdParityAndZeroFailures",
+          "look_for": "对根节点运行回归返回的用例编号集合与注册表用例文件逐一吻合，全部通过且 0 失败"
+        },
+        {
+          "test": "me.mzj.baton.web.WorkbenchControllerTests#manualTrialExercisesAllSixLexCapabilitiesAndDistinguishesInvalidInputFromCapabilityError",
+          "look_for": "手动试验接口正确调用已注册能力，并将用户请求体格式不合法与能力自身返回的业务错误码清晰区分"
+        },
+        {
+          "test": "me.mzj.baton.web.WorkbenchControllerTests#manualTrialDiagnosticsHookReturnsInputTreeAndExactTargetPathsWithoutAlteringCapabilityOutput",
+          "look_for": "手动试验返回输入 JSON 树与精确目标定位路径，同时不改变能力原有的输出结构"
+        }
+      ]
+    }
+  ],
+  "not_included": [
+    "不支持按用例组节点运行单个用例组（P.2）",
+    "不在节点概览展示能力来自哪一步构建进度的反向标注（P.3）"
+  ]
+}

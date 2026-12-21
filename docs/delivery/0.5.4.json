@@ -1,0 +1,39 @@
+{
+  "format": "baton-delivery/1",
+  "step": "0.5.4",
+  "summary": "完成表达式与可见性规则（TC-S-EXPR）和跨类型规则（TC-X）用例，补全静态检查参考实现的全部规则",
+  "case_groups": [],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "document",
+      "title": "表达式与跨类型静态检查用例及参考实现补全",
+      "description": "补齐 S3、S10、S11、S12、S16、V6 报告约定，交付 TC-S-EXPR 与 TC-X 用例集，补全 reference_check.py 并验证两份样例设计包零报错，同步更新复核记录、交换格式样例包与库表设计文档。",
+      "files": [
+        "docs/tests/README.md",
+        "docs/tests/coverage.md",
+        "docs/tests/tools/reference_check.py",
+        "docs/tests/tools/reference_model.py",
+        "server/src/test/resources/lang/TC-S-EXPR.json",
+        "server/src/test/resources/lang/TC-X.json",
+        "docs/tests/reviews/0.5.4.md",
+        "docs/tests/reviews/0.5.4-recheck.md",
+        "docs/tests/reviews/0.5.1-0.5.3-recheck.md",
+        "docs/design/exchange-format.md",
+        "docs/design/db-schema.md",
+        "docs/design/db/type-library.sql",
+        "docs/design/db/tools/roundtrip.py",
+        "docs/design/types/builtin.json",
+        "docs/design/types/samples.json",
+        "docs/design/types/goal.json",
+        "docs/design/types/tools/convert.py",
+        "docs/design/types/tools/mutate.py",
+        "docs/design/types/tools/selfcheck.py"
+      ]
+    }
+  ],
+  "not_included": [
+    "不设计数据库存储与版本演进用例（0.5.5）",
+    "不在 Java 服务端实现静态检查器（1.5–1.8）"
+  ]
+}

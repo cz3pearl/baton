@@ -1,0 +1,44 @@
+{
+  "format": "baton-delivery/1",
+  "step": "1.5",
+  "summary": "实现静态检查器的单类型结构规则（S1、S5、S6、S9、S15、S17、S18、S19、S20）与类型名解析规则（V3）",
+  "case_groups": [
+    "TC-S-STRUCT"
+  ],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "capability",
+      "title": "单类型结构规则与 V3 类型解析检查",
+      "description": "对设计包或无标识动态定义数据检查定义句槽位覆盖（S1）、非静态复合字段必填描述（S5：内置值类型、动态类型、定义字段与引用字段）、列表项数上下限（S6）、引用目标必须为列表（S9）、依据参数必须被使用（S15）、内置定义构件约束（S17–S19）、标识符与名称唯一（S20）及类型名与版本解析规则（V3）。",
+      "capabilities": [
+        "check.design"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-S-STRUCT-001",
+          "look_for": "检查完整构件样例包 samples.json，errors 为空数组 []"
+        },
+        {
+          "case": "TC-S-STRUCT-007",
+          "look_for": "字段 b 未出现在定义句中，精确报出一条规则 S1，位置为 def/t/a#b"
+        },
+        {
+          "case": "TC-S-STRUCT-022",
+          "look_for": "列表规格最多项数小于至少项数，精确报出一条规则 S6，位置为 def/t/a#a"
+        },
+        {
+          "case": "TC-S-STRUCT-025",
+          "look_for": "引用字段指向必填单值字段而非列表，精确报出一条规则 S9，位置为 def/t/a#pick"
+        },
+        {
+          "case": "TC-S-STRUCT-110",
+          "look_for": "第二个依据参数的标识符 x 与名称“甲”同时与第一个参数重复，按标识符和名称各报一条规则 S20，位置均为 def/t/a#$x"
+        }
+      ]
+    }
+  ],
+  "not_included": [
+    "在本步用例组范围外另有传参规则（1.6）、表达式与可见性规则（1.7）和跨类型规则（1.8）专项验收"
+  ]
+}

@@ -1,0 +1,103 @@
+{
+  "format": "baton-delivery/1",
+  "step": "1.4",
+  "summary": "实现表达式、字段校验简写展开、定义句模板、定义句按字段名显示及传参的值的解析器与规范生成（含并入的 1.9）",
+  "case_groups": [
+    "TC-EXPR",
+    "TC-TMPL",
+    "TC-ARG"
+  ],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "capability",
+      "title": "表达式解析与字段校验简写展开",
+      "description": "将含比较运算、为空判断、且或非逻辑组合与括号优先级的表达式解析为语法树并支持往返写出；将省去左操作数的字段校验简写展开为完整表达式，拦截对已完整表达式或非法简写的误展开。",
+      "capabilities": [
+        "syntax.expression",
+        "syntax.expand_shorthand"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-EXPR-001",
+          "look_for": "表达式 '{phase} 属于 {\"立项\", \"执行\"}' 解析为 op: \"属于\"，左为路径 [\"phase\"]，右为两个元素的文本集合"
+        },
+        {
+          "case": "TC-EXPR-136",
+          "look_for": "带括号分组的 '{a} 为空 或 ({b} 为空 或 {c} 为空)' 保留显式 group 结构并往返一致"
+        },
+        {
+          "case": "TC-EXPR-007",
+          "look_for": "缺少左操作数的 \"等于 1\" 解析失败，返回错误码 EXPRESSION_INVALID"
+        },
+        {
+          "case": "TC-EXPR-108",
+          "look_for": "字段 \"due\" 上的简写 \"不高于 {$deadline}\" 展开为 \"{due} 不高于 {$deadline}\""
+        },
+        {
+          "case": "TC-EXPR-111",
+          "look_for": "字段校验简写不允许单独写 \"为空\"，返回错误码 SHORTHAND_INVALID"
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "kind": "capability",
+      "title": "定义句模板解析与按字段名显示",
+      "description": "解析由纯文字、字段槽位 {field} 与可选片段 [有值写法 | 为空写法] 组成的定义句模板并往返生成；结合字段标识符到中文名称的映射生成页面可读的定义句展示文本（并入 1.9）。",
+      "capabilities": [
+        "syntax.template",
+        "syntax.template_display"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-TMPL-002",
+          "look_for": "定义句 \"{subject}以{value_form}衡量\" 解析为 4 段交替的 slot 与 text 节点且往返不变"
+        },
+        {
+          "case": "TC-TMPL-059",
+          "look_for": "方括号嵌套未闭合的 \"[{a}[注 | 无]\" 解析失败，返回错误码 TEMPLATE_INVALID"
+        },
+        {
+          "case": "TC-TMPL-036",
+          "look_for": "带可选片段的定义句按映射表替换为 \"里程碑{名称}，于{到期日}到期[，成本{成本}万元 | ，成本未定]\""
+        },
+        {
+          "case": "TC-TMPL-038",
+          "look_for": "映射表缺少槽位 b 的中文名时，按字段名显示返回错误码 SLOT_UNKNOWN"
+        }
+      ]
+    },
+    {
+      "id": "F3",
+      "kind": "capability",
+      "title": "传参的值解析与往返",
+      "description": "解析字段传参右侧允许的四种值写法（字段或参数路径、六类单值字面量、集合字面量、静态或内置类型字面量）并按规范格式写出，拒绝完整比较表达式或含重复元素的非法集合字面量。",
+      "capabilities": [
+        "syntax.arg_value"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-ARG-002",
+          "look_for": "多段路径 \"{team.members}\" 解析为 name: [\"team\", \"members\"]"
+        },
+        {
+          "case": "TC-ARG-023",
+          "look_for": "类型名 \"def/sample/basic/person\" 解析为 type: {kind: \"static\", name: \"def/sample/basic/person\"}"
+        },
+        {
+          "case": "TC-ARG-012",
+          "look_for": "把比较表达式 \"{a} 等于 1\" 当作传参值传入时被拒绝，返回错误码 ARG_VALUE_INVALID"
+        },
+        {
+          "case": "TC-ARG-028",
+          "look_for": "含重复元素的集合字面量 \"{1, 1}\" 被拒绝，返回错误码 ARG_VALUE_INVALID"
+        }
+      ]
+    }
+  ],
+  "not_included": [
+    "不执行字段与参数的类型兼容及可见性静态检查（1.5–1.8）",
+    "不在运行期对表达式求值（4.3）"
+  ]
+}

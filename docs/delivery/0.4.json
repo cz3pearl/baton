@@ -1,0 +1,23 @@
+{
+  "format": "baton-delivery/1",
+  "step": "0.4",
+  "summary": "完成类型库与运行期库表设计，给出可直接执行的类型库 DDL 与无损存取往返验证脚本",
+  "case_groups": [],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "document",
+      "title": "库表设计文档、类型库 DDL 与往返验证脚本",
+      "description": "明确类型库结构化外键表设计与运行期表划分、执行计划保存方式，提供可直接执行的 type-library.sql 建表语句，并用 roundtrip.py 验证全部内置类型和两份样例设计包存入再读出完全一致。",
+      "files": [
+        "docs/design/db-schema.md",
+        "docs/design/db/type-library.sql",
+        "docs/design/db/tools/roundtrip.py"
+      ]
+    }
+  ],
+  "not_included": [
+    "不编写运行期各表的完整建表迁移（留待建表步骤 3.1、3.3 等）",
+    "不在服务端接入 Flyway 迁移与数据库目录（2.1、2.2）"
+  ]
+}

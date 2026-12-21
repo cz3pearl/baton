@@ -1,0 +1,33 @@
+{
+  "format": "baton-delivery/1",
+  "step": "0.5.1",
+  "summary": "建立测试用例体系与全量核对工具，完成名字与位置（TC-NAME）和字面量（TC-LIT）用例及词法参考实现",
+  "case_groups": [],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "document",
+      "title": "测试体系、词法用例与参考实现",
+      "description": "规定用例 JSON 格式、能力输入输出契约与覆盖矩阵规则，编写核对脚本 casecheck.py 与词法参考实现 reference_lex.py，交付 TC-NAME、TC-LIT 用例集与审查记录，并同步校准交换格式及样例包。",
+      "files": [
+        "docs/tests/README.md",
+        "docs/tests/coverage.md",
+        "docs/tests/tools/casecheck.py",
+        "docs/tests/tools/reference_lex.py",
+        "server/src/test/resources/lang/TC-NAME.json",
+        "server/src/test/resources/lang/TC-LIT.json",
+        "docs/tests/reviews/0.5.1-0.5.2.md",
+        "docs/design/exchange-format.md",
+        "docs/design/types/builtin.json",
+        "docs/design/types/samples.json",
+        "docs/design/types/goal.json",
+        "docs/design/types/tools/convert.py",
+        "docs/design/types/tools/selfcheck.py"
+      ]
+    }
+  ],
+  "not_included": [
+    "不设计句法与定义模型用例（0.5.2）",
+    "不在 Java 服务端实现词法解析能力（1.1）"
+  ]
+}

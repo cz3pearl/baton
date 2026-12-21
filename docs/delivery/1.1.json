@@ -1,0 +1,111 @@
+{
+  "format": "baton-delivery/1",
+  "step": "1.1",
+  "summary": "实现标识符、类型名、三种位置的解析与生成，以及七类字面量的解析和规范写法",
+  "case_groups": [
+    "TC-NAME",
+    "TC-LIT"
+  ],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "capability",
+      "title": "标识符与类型名解析及规范写出",
+      "description": "校验小写字母开头的标识符，解析并格式化内置类型（def/core/…）与静态类型名（带正整数版本号或同一设计内不带版本的写法），拦截内置类型带版本、版本号越界等非法输入。",
+      "capabilities": [
+        "lex.identifier",
+        "lex.type"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-NAME-002",
+          "look_for": "合法标识符 value_form_2 解析通过，返回 identifier 为 \"value_form_2\"，往返文本不变"
+        },
+        {
+          "case": "TC-NAME-003",
+          "look_for": "数字开头的 \"2nd_item\" 被拒绝，返回错误码 IDENTIFIER_INVALID"
+        },
+        {
+          "case": "TC-NAME-011",
+          "look_for": "内置类型 \"def/core/text\" 解析为 kind: \"builtin\"，name 为 \"def/core/text\""
+        },
+        {
+          "case": "TC-NAME-013",
+          "look_for": "给内置类型加版本号 \"def/core/text@1\" 被拒绝，返回错误码 TYPE_INVALID"
+        },
+        {
+          "case": "TC-NAME-156",
+          "look_for": "静态类型最大 32 位正整数版本号 \"def/goal/effect@2147483647\" 解析通过，version 为 2147483647"
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "kind": "capability",
+      "title": "定义位置、实例位置与素材位置解析生成",
+      "description": "解析并原样生成指向类型、字段、参数、传参或校验的定义位置（def/…），指向环节根实例与字段路径的实例位置（inst/…），以及指向原始文档与字符区间的素材位置（src/dN…）。",
+      "capabilities": [
+        "lex.def_position",
+        "lex.instance_position",
+        "lex.material_position"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-NAME-161",
+          "look_for": "定义位置 \"def/goal/effect@1#due/字段校验2147483647\" 解析出静态类型版本 1、字段 due 与字段校验序号 2147483647"
+        },
+        {
+          "case": "TC-NAME-053",
+          "look_for": "参数名缺失的 \"def/goal/effect@3#$\" 被拒绝，返回错误码 DEF_POSITION_INVALID"
+        },
+        {
+          "case": "TC-NAME-086",
+          "look_for": "实例位置 \"inst/goal[r01]/restrictions\" 解析出 stage 为 \"goal\"、root 为 \"r01\"、path 含字段 \"restrictions\""
+        },
+        {
+          "case": "TC-NAME-080",
+          "look_for": "环节标识含大写字母的 \"inst/Goal[r01]\" 被拒绝，返回错误码 INSTANCE_POSITION_INVALID"
+        },
+        {
+          "case": "TC-NAME-097",
+          "look_for": "素材位置 \"src/d1/120~168\" 解析出 doc 为 1、start 为 120、end 为 168"
+        }
+      ]
+    },
+    {
+      "id": "F3",
+      "kind": "capability",
+      "title": "七类字面量解析与规范写法",
+      "description": "支持时点、时间段、相对时间、数值、布尔、文本、集合共七类字面量的严格词法解析与规范字符串生成，校验公历闰年日期、起止先后、前导零与非空集合元素类型一致性。",
+      "capabilities": [
+        "lex.literal"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-LIT-002",
+          "look_for": "闰年时点 \"2024-02-29\" 解析通过，返回 date 为 \"2024-02-29\""
+        },
+        {
+          "case": "TC-LIT-006",
+          "look_for": "平年不存在的日期 \"2026-02-29\" 被拒绝，返回错误码 TIME_POINT_INVALID"
+        },
+        {
+          "case": "TC-LIT-149",
+          "look_for": "相对时间最大正整数跨度 '\"上线\" 后 2147483647 天' 解析通过，event 为 \"上线\"、direction 为 \"后\"、amount 为 2147483647、unit 为 \"天\""
+        },
+        {
+          "case": "TC-LIT-064",
+          "look_for": "带多余前导零的数值 \"007\" 被拒绝，返回错误码 NUMBER_INVALID"
+        },
+        {
+          "case": "TC-LIT-092",
+          "look_for": "文本集合 '{\"可商量\", \"不可商量\"}' 解析为 element_kind: \"text\"，含两个元素且规范写法一致"
+        }
+      ]
+    }
+  ],
+  "not_included": [
+    "不提供验证台页面与接口（1.2）",
+    "不解析表达式、定义句或传参的值（1.4）"
+  ]
+}

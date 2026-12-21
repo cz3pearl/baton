@@ -1,0 +1,43 @@
+{
+  "format": "baton-delivery/1",
+  "step": "0.5.5",
+  "summary": "设计存储往返（TC-DB）与类型库版本管理用例集（后按步骤拆为三组），并编写存储、类型库参考实现与随机推演脚本",
+  "case_groups": [],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "document",
+      "title": "存储与版本管理用例、参考实现及随机推演工具",
+      "description": "交付 TC-DB 与版本演进用例（2.3 前按步骤拆为 TC-V-DRAFT、TC-V-FINAL、TC-V-CASCADE，对照表见 tc-ver-split.tsv），编写 reference_db.py、reference_library.py 与随机推演脚本 library_fuzz.py，同步校准 reference_check.py、reference_lex.py 与 reference_model.py，并修订库表与交换格式设计。",
+      "files": [
+        "docs/tests/README.md",
+        "docs/tests/coverage.md",
+        "docs/tests/tc-ver-split.tsv",
+        "docs/tests/tools/casecheck.py",
+        "docs/tests/tools/reference_db.py",
+        "docs/tests/tools/reference_library.py",
+        "docs/tests/tools/reference_check.py",
+        "docs/tests/tools/reference_lex.py",
+        "docs/tests/tools/reference_model.py",
+        "docs/tests/tools/library_fuzz.py",
+        "server/src/test/resources/lang/TC-DB.json",
+        "server/src/test/resources/lang/TC-V-DRAFT.json",
+        "server/src/test/resources/lang/TC-V-FINAL.json",
+        "server/src/test/resources/lang/TC-V-CASCADE.json",
+        "docs/tests/reviews/0.5.5.md",
+        "docs/tests/reviews/0.5.5-review.md",
+        "docs/tests/reviews/0.5.5-recheck.md",
+        "docs/tests/reviews/0.5.5-final.md",
+        "docs/design/db-schema.md",
+        "docs/design/db/type-library.sql",
+        "docs/design/db/tools/roundtrip.py",
+        "docs/design/exchange-format.md",
+        "docs/design/types/tools/selfcheck.py"
+      ]
+    }
+  ],
+  "not_included": [
+    "不包含类型库导入导出用例 TC-V-IO（2.7）",
+    "不在 Java 服务端实现数据库目录与版本状态流转（2.2–2.5）"
+  ]
+}

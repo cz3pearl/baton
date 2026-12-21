@@ -1,0 +1,44 @@
+{
+  "format": "baton-delivery/1",
+  "step": "1.8",
+  "summary": "实现静态检查器的类型依赖图环检测（S3）、按引用传递参数约束（S10）与草稿整棵依赖树版本一致性检查（V6）",
+  "case_groups": [
+    "TC-X"
+  ],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "capability",
+      "title": "跨类型规则 S3、S10 与 V6 静态检查",
+      "description": "在由字段类型、依据参数类型与校验表达式中类型字面量构成的类型依赖关系图上检测经过本设计草稿的环（经过动态类型不算边，环外边与已定稿内部边不报，S3）；识别按引用传递的参数并拦截传入集合字面量（S10）；检查每份草稿整棵多级依赖树中同一类型不得出现多个版本（V6）。",
+      "capabilities": [
+        "check.design"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-X-001",
+          "look_for": "无环多层静态复合引用通过检查，errors 为 []"
+        },
+        {
+          "case": "TC-X-003",
+          "look_for": "经过动态类型字段形成的递归扩展不计入静态复合环，errors 为 []"
+        },
+        {
+          "case": "TC-X-002",
+          "look_for": "a 与 b 互相作为静态复合字段成环且另有环外引用边，只报环上的两条 S3（def/t/a#b 与 def/t/b#a）"
+        },
+        {
+          "case": "TC-X-013",
+          "look_for": "把集合字面量传给下层用作引用目标的按引用参数 $tags，报出规则 S10，位置为 def/t/top#child/传参$tags"
+        },
+        {
+          "case": "TC-X-016",
+          "look_for": "草稿 def/t/a 的两个字段分别引用 def/x/m1@1 与 def/x/m2@1，进而跨层引入 def/x/e@1 与 def/x/e@2，报出规则 V6，位置为 def/t/a"
+        }
+      ]
+    }
+  ],
+  "not_included": [
+    "不检查整棵依赖树跨不同已定稿静态类型的 L2 版本冲突（3.2）"
+  ]
+}

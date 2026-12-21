@@ -1,0 +1,9 @@
+{
+  "format": "baton-delivery/1",
+  "step": "1.9",
+  "summary": "定义句按字段名显示（syntax.template_display）已在步骤 1.4 一并实现并交付",
+  "merged_into": "1.4",
+  "case_groups": [],
+  "features": [],
+  "not_included": []
+}

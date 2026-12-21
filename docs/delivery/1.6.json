@@ -1,0 +1,40 @@
+{
+  "format": "baton-delivery/1",
+  "step": "1.6",
+  "summary": "实现静态检查器的传参完整性与类型数量相容规则（S7）及传参来源规则（S8）",
+  "case_groups": [
+    "TC-S-ARG"
+  ],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "capability",
+      "title": "传参规则 S7 与 S8 静态检查",
+      "description": "检查静态复合字段的依据参数是否传齐、无未知或重复传参且传入值的类型与数量相容，并对动态复合类型使用处检查同一参数是否重复传参（其余留待运行期 D2，S7）；同时检查所有复合字段的传参来源合法（只能传字面量、集合、本类型参数或排在前面的字段且不跨列表，禁止传类型本身或动态类型的值，S8）。",
+      "capabilities": [
+        "check.design"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-S-ARG-001",
+          "look_for": "参数全部传齐且可选参数接收可选字段，静态检查通过，errors 为 []"
+        },
+        {
+          "case": "TC-S-ARG-008",
+          "look_for": "调用子类型时漏传参数 $cap，报出规则 S7，位置精确到字段传参处 def/t/parent#child/传参$cap"
+        },
+        {
+          "case": "TC-S-ARG-023",
+          "look_for": "向静态复合字段 child 的参数 $owner 传入内置类型字面量 def/core/text（不能传类型本身），报出规则 S8，位置为 def/t/parent#child/传参$owner"
+        },
+        {
+          "case": "TC-S-ARG-074",
+          "look_for": "引用目标字段本身已违反 S9 时不重复衍生 S7 类型不匹配报错，只报一条 S9 在 def/t/parent#pick"
+        }
+      ]
+    }
+  ],
+  "not_included": [
+    "不执行运行期 D2 动态复合类型实际参数匹配（7.2）"
+  ]
+}

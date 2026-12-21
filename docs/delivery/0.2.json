@@ -1,0 +1,21 @@
+{
+  "format": "baton-delivery/1",
+  "step": "0.2",
+  "summary": "编写覆盖全部语言构件的正例样例集与目标拆解试验样例，并附上语言构件覆盖表",
+  "case_groups": [],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "document",
+      "title": "语言样例集与构件覆盖表",
+      "description": "按规范附录写法设计覆盖全部语言构件的正例定义（def/sample/…）以及目标拆解试验样例（def/goal/…），附上每个语言构件由哪个样例覆盖的对照表（该文件在 0.3 升级为 v3）。",
+      "files": [
+        "docs/design/language-samples-v3.md"
+      ]
+    }
+  ],
+  "not_included": [
+    "不定义 JSON 交换格式及样例 JSON 文件（0.3）",
+    "不设计数据库表结构（0.4）"
+  ]
+}
