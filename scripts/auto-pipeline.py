@@ -1420,7 +1420,7 @@ class PipelineEngine:
             plan_prompt_path = step_dir / "01-plan-prompt.md"
 
             if state["phase"] == "DRAFT_PLAN":
-                max_plan_num, _ = _max_numbered_step_file(step_dir, "02-plan-r", ".md")
+                max_plan_num, prev_plan_path_opt = _max_numbered_step_file(step_dir, "02-plan-r", ".md")
                 p_round = max_plan_num + 1
                 draft_plan_path = step_dir / f"02-plan-r{p_round}.md"
                 if draft_plan_path.exists():
@@ -1450,6 +1450,8 @@ class PipelineEngine:
                     prev_review_md=prev_rev,
                     prev_review_round=prev_rev_round,
                     gen_impl_escalation_reason=gen_impl_esc_reason,
+                    prev_plan_path=prev_plan_path_opt if max_plan_num >= 1 else None,
+                    prev_plan_round=max_plan_num if max_plan_num >= 1 else None,
                     allow_paths=item.allow_paths,
                     dry_run=False,
                     port_8080=self.cfg.port_8080,
@@ -1483,6 +1485,18 @@ class PipelineEngine:
                         "REVIEW_PLAN_FILE_ALREADY_EXISTS",
                         f"审查文件已存在，拒绝覆盖: {review_plan_path}",
                     )
+                prev_plan_for_review = None
+                prev_review_for_review = None
+                if p_round >= 2:
+                    prev_plan_for_review = step_dir / f"02-plan-r{p_round - 1}.md"
+                    prev_review_for_review = step_dir / f"03-review-plan-r{p_round - 1}.md"
+                    for must in (prev_plan_for_review, prev_review_for_review):
+                        if not must.is_file():
+                            raise PipelineHaltError(
+                                7,
+                                "REVIEW_PLAN_MISSING_PREVIOUS",
+                                f"第 {p_round} 轮复审缺少上一轮材料: {must}",
+                            )
                 review_wt = prepare_detached_worktree(self.cfg.repo_root, "review-ro", base_sha)
                 p3_text = build_review_plan_prompt(
                     repo_root=self.cfg.repo_root,
@@ -1496,6 +1510,9 @@ class PipelineEngine:
                     plan_round=p_round,
                     allow_paths=item.allow_paths,
                     base_main_sha=base_sha,
+                    prev_plan_path=prev_plan_for_review,
+                    prev_review_path=prev_review_for_review,
+                    prev_round=p_round - 1 if p_round >= 2 else None,
                     port_8080=self.cfg.port_8080,
                 )
                 r3 = self._call_readonly_role(

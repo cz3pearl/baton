@@ -96,11 +96,24 @@ def build_draft_plan_prompt(
     prev_review_md: Optional[str],
     prev_review_round: Optional[int] = None,
     gen_impl_escalation_reason: Optional[str] = None,
+    prev_plan_path: Optional[pathlib.Path] = None,
+    prev_plan_round: Optional[int] = None,
     allow_paths: Sequence[str],
     dry_run: bool,
     port_8080: int = 8080,
 ) -> str:
     allow_json = json.dumps(list(allow_paths), ensure_ascii=False)
+    prev_plan_block = ""
+    if prev_plan_path is not None:
+        pp_label = prev_plan_round if prev_plan_round is not None else max(1, plan_round - 1)
+        prev_plan_block = (
+            f"\n## 上一版方案（第 {pp_label} 版）：`{prev_plan_path}`\n\n"
+            "本轮在上一版上修订，不重写（审查者会逐段对照两版）：\n"
+            "1. 先完整读取上一版方案，以它为底稿。\n"
+            "2. 只修改下方审查意见（或上报原因）要求修改的地方，以及因此必须连带修改的地方；其余章节、表格和条目一律原样保留，不删减、不改写、不调整顺序。\n"
+            f"3. 输出修订后的**完整**方案：调度脚本把你的输出原样存为第 {plan_round} 版，没有改动的部分也必须完整写出。\n"
+            "4. 方案开头增加 `## 本版改动清单` 一节：逐条列出每一处改动的位置、改了什么、对应哪一条审查意见（写明意见标题）；连带修改也要列出，并写明由哪条意见引起。清单之外不得有任何改动。\n"
+        )
     rev_block = ""
     if prev_review_md:
         rev_label = prev_review_round if prev_review_round is not None else max(1, plan_round - 1)
@@ -128,6 +141,7 @@ def build_draft_plan_prompt(
         + "\n## 本步方案任务说明\n\n"
         + plan_prompt_md
         + "\n"
+        + prev_plan_block
         + rev_block
         + gen_impl_esc_block
     )
@@ -146,9 +160,26 @@ def build_review_plan_prompt(
     plan_round: int,
     allow_paths: Sequence[str],
     base_main_sha: Optional[str] = None,
+    prev_plan_path: Optional[pathlib.Path] = None,
+    prev_review_path: Optional[pathlib.Path] = None,
+    prev_round: Optional[int] = None,
     port_8080: int = 8080,
 ) -> str:
     allow_json = json.dumps(list(allow_paths), ensure_ascii=False)
+    prev_materials = ""
+    recheck_block = ""
+    if prev_plan_path is not None and prev_review_path is not None:
+        k = prev_round if prev_round is not None else max(1, plan_round - 1)
+        prev_materials = (
+            f"- 上一版方案（第 `{k}` 版）：`{prev_plan_path}`\n"
+            f"- 上一轮审查意见（第 `{k}` 轮）：`{prev_review_path}`\n"
+        )
+        recheck_block = (
+            f"\n## 复审（第 `{plan_round}` 轮；先做这三项，再按下一节全面审查）\n"
+            "1. **上轮阻塞项落实情况**：逐条核对上一轮审查意见中的每个阻塞项。`review_markdown` 中单列一节“上轮阻塞项落实情况”，逐条写明已落实或未落实及依据；未落实的列为 `BLOCKING`。\n"
+            f"2. **对照两版**：用 `diff -u` 比较上一版与本版。本版开头的“本版改动清单”必须完整列出全部改动；清单之外的改动，以及把上一版原本正确的内容改错或删掉的，列为 `BLOCKING`。核对用的临时文件只能写在 `/tmp/baton-review-{run_id}-{step_slug_val}/` 下。\n"
+            "3. **全面审查**：然后照常审查整份方案，没有改动的部分也不放过。\n"
+        )
     baseline_block = ""
     if base_main_sha:
         baseline_block = (
@@ -163,8 +194,10 @@ def build_review_plan_prompt(
         + "\n## 待审材料\n"
         f"- 方案提示词：`{plan_prompt_path}`\n"
         f"- 实施者提交的第 `{plan_round}` 轮方案：`{draft_plan_path}`\n"
-        f"- 本步受保护路径放行白名单 `allow_paths`：`{allow_json}`\n"
+        + prev_materials
+        + f"- 本步受保护路径放行白名单 `allow_paths`：`{allow_json}`\n"
         + baseline_block
+        + recheck_block
         + "\n"
         "## 审查与结构化输出要求（严守 R9、R12，不粉饰太平）\n"
         "1. 对照规范、`review-checklist.md`（若为 `x.0` 步须重点对照第二章“用例设计步骤（x.0）”全部 6 项）及现有代码，逐项核查方案边界、分层同源、并发/事务安全、受保护路径合规性与反例测试覆盖。\n"

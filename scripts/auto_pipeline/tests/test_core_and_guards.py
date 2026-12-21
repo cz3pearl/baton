@@ -64,6 +64,7 @@ from auto_pipeline.notifier import (
 from auto_pipeline.prompts import (
     build_gen_impl_prompt,
     build_gen_plan_prompt,
+    build_draft_plan_prompt,
     build_review_plan_prompt,
     build_verify_impl_prompt,
 )
@@ -999,6 +1000,82 @@ class TestAgyRunnerAndSchemaValidation(unittest.TestCase):
         self.assertIn(base_sha, p_rev)
         self.assertIn("git merge-base --is-ancestor", p_rev)
         self.assertIn("不得仅因方案记录的旧基线 SHA 与当前 `HEAD` 不同", p_rev)
+        # 不给上一轮材料时（第 1 轮），没有复审一节
+        self.assertNotIn("上轮阻塞项落实情况", p_rev)
+
+    def test_review_round2_prompt_requires_recheck_of_previous_blockers_and_diff(self):
+        step_info = PlanStepInfo(
+            step_id="P.1a",
+            raw_row="| P.1a | 交付说明核对程序 | mvn test 通过 | — |",
+            what_to_do="交付说明核对程序",
+            acceptance="mvn test 通过",
+            spec_section="—",
+            case_groups=(),
+        )
+        prev_plan = self.tmp_root / "02-plan-r1.md"
+        prev_review = self.tmp_root / "03-review-plan-r1.md"
+        p_rev = build_review_plan_prompt(
+            repo_root=self.repo_root,
+            run_id="20261221-090000",
+            step_slug_val="P.1a",
+            spec_rel="docs/spec.md",
+            plan_rel="docs/plan.md",
+            step_info=step_info,
+            plan_prompt_path=self.tmp_root / "01-plan-prompt.md",
+            draft_plan_path=self.tmp_root / "02-plan-r2.md",
+            plan_round=2,
+            allow_paths=(),
+            base_main_sha="e" * 64,
+            prev_plan_path=prev_plan,
+            prev_review_path=prev_review,
+            prev_round=1,
+        )
+        self.assertIn(f"- 上一版方案（第 `1` 版）：`{prev_plan}`", p_rev)
+        self.assertIn(f"- 上一轮审查意见（第 `1` 轮）：`{prev_review}`", p_rev)
+        self.assertIn("上轮阻塞项落实情况", p_rev)
+        self.assertIn("diff -u", p_rev)
+        self.assertIn("没有改动的部分也不放过", p_rev)
+        self.assertIn("/tmp/baton-review-20261221-090000-P.1a/", p_rev)
+        # 复审一节排在通用审查要求之前
+        self.assertLess(p_rev.index("上轮阻塞项落实情况"), p_rev.index("## 审查与结构化输出要求"))
+
+    def test_draft_round2_prompt_revises_previous_plan_with_change_list(self):
+        step_info = PlanStepInfo(
+            step_id="P.1a",
+            raw_row="| P.1a | 交付说明核对程序 | mvn test 通过 | — |",
+            what_to_do="交付说明核对程序",
+            acceptance="mvn test 通过",
+            spec_section="—",
+            case_groups=(),
+        )
+        common = dict(
+            repo_root=self.repo_root,
+            worktree_dir=self.tmp_root,
+            spec_rel="docs/spec.md",
+            plan_rel="docs/plan.md",
+            step_info=step_info,
+            plan_prompt_md="方案任务",
+            allow_paths=(),
+            dry_run=False,
+        )
+        p1 = build_draft_plan_prompt(plan_round=1, prev_review_md=None, **common)
+        self.assertNotIn("上一版方案", p1)
+        self.assertNotIn("本版改动清单", p1)
+        prev_plan = self.tmp_root / "02-plan-r1.md"
+        p2 = build_draft_plan_prompt(
+            plan_round=2,
+            prev_review_md="REVIEW_R1_TEXT",
+            prev_review_round=1,
+            prev_plan_path=prev_plan,
+            prev_plan_round=1,
+            **common,
+        )
+        self.assertIn(f"## 上一版方案（第 1 版）：`{prev_plan}`", p2)
+        self.assertIn("原样保留", p2)
+        self.assertIn("## 本版改动清单", p2)
+        self.assertIn("存为第 2 版", p2)
+        self.assertIn("REVIEW_R1_TEXT", p2)
+        self.assertLess(p2.index("上一版方案"), p2.index("REVIEW_R1_TEXT"))
 
 
 class TestGitGuardsWithLocalBareRemote(unittest.TestCase):

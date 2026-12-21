@@ -1465,6 +1465,18 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
         review_r2_in = (step_dir / "03-review-plan-r2.in.md").read_text(encoding="utf-8")
         self.assertIn("02-plan-r2.md", review_r2_in)
         self.assertIn("`docs/process/decisions.md` 中凡是针对本步的决定，必须照办；审查时，凡违反这些决定的，判为阻塞项。", review_r2_in)
+        # 第 2 版起在上一版上修订：实施者拿到上一版方案；复审拿到上一版方案与上一轮审查意见
+        self.assertIn(f"## 上一版方案（第 1 版）：`{step_dir / '02-plan-r1.md'}`", draft_r2_in)
+        self.assertIn("## 本版改动清单", draft_r2_in)
+        self.assertIn(f"- 上一版方案（第 `1` 版）：`{step_dir / '02-plan-r1.md'}`", review_r2_in)
+        self.assertIn(f"- 上一轮审查意见（第 `1` 轮）：`{step_dir / '03-review-plan-r1.md'}`", review_r2_in)
+        self.assertIn("上轮阻塞项落实情况", review_r2_in)
+        self.assertIn("diff -u", review_r2_in)
+        draft_r1_in = (step_dir / "02-draft-plan-r1.in.md").read_text(encoding="utf-8")
+        review_r1_in = (step_dir / "03-review-plan-r1.in.md").read_text(encoding="utf-8")
+        self.assertNotIn("上一版方案", draft_r1_in)
+        self.assertNotIn("上一版方案", review_r1_in)
+        self.assertNotIn("上轮阻塞项落实情况", review_r1_in)
         gen_impl_in = (step_dir / "04-gen-impl-prompt.in.md").read_text(encoding="utf-8")
         self.assertIn("02-plan-r2.md", gen_impl_in)
         self.assertIn("03-review-plan-r2.md", gen_impl_in)
@@ -2815,6 +2827,58 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
             self.assertIn("RESUME_ESCALATION_UNEXPECTED_PRE_IMPL_PHASE", err_buf.getvalue())
             self.assertIn("类别7", err_buf.getvalue())
             self.assertEqual((run_dir / "state.json").read_bytes(), orig_bytes)
+
+    def test_review_round2_or_later_halts_when_previous_round_material_is_missing(self):
+        """第 2 轮起的复审必须拿到上一版方案与上一轮审查意见；缺任何一份都按第 7 类停下，不调用 agy。"""
+        base_sha = self._prepare_resolved_gate_for_3_1()
+        prepare_detached_worktree(self.repo, "review-ro", base_sha)
+        prepare_step_worktree(self.repo, "3.1", base_sha)
+        run_dir = self.runs_root / "20261221-090000-missing-prev"
+        step_dir = run_dir / "steps" / "3.1"
+        step_dir.mkdir(parents=True)
+        os.symlink(run_dir.name, self.runs_root / "latest")
+        (step_dir / "01-plan-prompt.md").write_text("请只读出 3.1 方案。\n", encoding="utf-8")
+        for r in (1, 2):
+            (step_dir / f"02-plan-r{r}.md").write_text(f"# 3.1 方案 r{r}\n\n## 与提示不一致之处\n无\n", encoding="utf-8")
+        # 只缺第 1 轮审查意见
+        st = {
+            "schema_version": 1,
+            "run_id": run_dir.name,
+            "mode": "step",
+            "status": "HALTED_FOR_USER",
+            "step_id": "3.1",
+            "phase": "REVIEW_PLAN",
+            "plan_fix_round": 1,
+            "impl_fix_round": 0,
+            "subgoal_index": 0,
+            "subgoal_total": 0,
+            "req_code": "REQ-SIM-PREV",
+            "base_main_sha": base_sha,
+            "prev_branch_anchor_sha": base_sha,
+            "suite_sha": None,
+            "verified_sha": None,
+            "pre_restart_pid": None,
+            "declared_db_delta": None,
+            "completed_steps": [],
+            "halt_category": 5,
+            "halt_code": "AGY_CALL_FAILED_AFTER_RETRY",
+            "halt_reason": "agy 调用重试 1 次后仍失败 (exit=3)",
+            "updated_at": "2026-12-21T09:00:00",
+        }
+        save_validated_state(run_dir / "state.json", st)
+        self._write_fake_calls([])
+        engine = PipelineEngine(self.cfg, self._make_deps())
+        err_buf = io.StringIO()
+        with contextlib.redirect_stderr(err_buf):
+            rc = engine.resume("latest")
+        self.assertEqual(rc, EXIT_CODE_HALT)
+        st_after = load_validated_state(run_dir / "state.json")
+        self.assertEqual(st_after["halt_category"], 7)
+        self.assertEqual(st_after["halt_code"], "REVIEW_PLAN_MISSING_PREVIOUS")
+        self.assertIn("03-review-plan-r1.md", st_after["halt_reason"])
+        self.assertFalse((step_dir / "03-review-plan-r2.in.md").exists())
+        recorded = json.loads(self.fake_state_path.read_text(encoding="utf-8")).get("recorded_invocations", [])
+        self.assertEqual(recorded, [])
 
     def test_resume_from_halted_review_plan_r3_after_main_ff_with_opus_quota_fallback_and_direct_memory(self):
         """端到端模拟 20261216-225324 从 REVIEW_PLAN(r3) 停机点在 main 快进合入框架提交后续跑：
