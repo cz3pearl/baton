@@ -1,0 +1,68 @@
+{
+  "format": "baton-delivery/1",
+  "step": "2.4",
+  "summary": "实现以设计为单位的原子定稿（静态检查、V3 校验与 V2 版本锁定）、已定稿版本标为不再推荐与拒绝删除已定稿版本（V9）",
+  "case_groups": [
+    "TC-V-FINAL"
+  ],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "capability",
+      "title": "以设计为单位定稿与 V2 版本锁定",
+      "description": "对进行中的非空设计先整体执行静态检查与 V3 检查，任一草稿有问题则整设计不定稿并返回错误清单；全部通过后在同一事务内锁定所引用的最新定稿版本号（V2）、按递增版本号生成新版本（升级原因“自身修改”）并清空原草稿。",
+      "capabilities": [
+        "library.finalize"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-V-FINAL-001",
+          "look_for": "“设计一”定稿通过：finalized 为 true，生成 def/a/item@1（upgrade_reason 为 \"自身修改\"），cascade 为 []"
+        },
+        {
+          "case": "TC-V-FINAL-015",
+          "look_for": "草稿引用了另一进行中设计的未定稿草稿 def/b/secret：finalized 为 false，报出 V3（位置 def/a/caller#other），整设计不定稿"
+        },
+        {
+          "case": "TC-V-FINAL-009",
+          "look_for": "对没有任何草稿的空设计执行定稿被拒绝，返回错误码 DESIGN_EMPTY"
+        },
+        {
+          "case": "TC-V-FINAL-057",
+          "look_for": "草稿静态检查通过但 V2 补上 @1 版本号后校验原文超出 2000 字符列宽，定稿事务回滚并返回 STORAGE_CONFLICT"
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "kind": "capability",
+      "title": "版本标为不再推荐与禁止删除版本",
+      "description": "支持将任意已定稿静态类型版本幂等标记为“不再推荐”（deprecated: true），同时严格落实 V9 版本保留规则：任何删除已定稿版本的操作一律拒绝，内置类型与未定稿类型按精确错误码拦截。",
+      "capabilities": [
+        "library.deprecate",
+        "library.delete_version"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-V-FINAL-023",
+          "look_for": "将已定稿版本 \"def/a/item@1\" 标为不再推荐成功，返回 name: \"def/a/item@1\"、deprecated: true"
+        },
+        {
+          "case": "TC-V-FINAL-025",
+          "look_for": "对仅有草稿未带版本号的 \"def/a/item\" 标为不再推荐被拒绝，返回错误码 NOT_FINALIZED"
+        },
+        {
+          "case": "TC-V-FINAL-027",
+          "look_for": "尝试删除已定稿版本 \"def/a/item@1\" 被拒绝，返回错误码 VERSION_CANNOT_DELETE"
+        },
+        {
+          "case": "TC-V-FINAL-038",
+          "look_for": "尝试对内置类型 \"def/core/value_type_def\" 调用删除版本被拒绝，返回错误码 TYPE_BUILTIN"
+        }
+      ]
+    }
+  ],
+  "not_included": [
+    "在本步用例组范围外另有外部依赖类型的自动级联升版与预演专项验收（2.5）"
+  ]
+}

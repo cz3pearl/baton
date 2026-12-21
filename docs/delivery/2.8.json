@@ -1,0 +1,63 @@
+{
+  "format": "baton-delivery/1",
+  "step": "2.8",
+  "summary": "实现类型库只读浏览页面（类型总表筛选、单类型详情九大区块、草稿静态检查与版本历史）及配套只读列表详情接口",
+  "case_groups": [],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "page",
+      "title": "类型浏览总表与单类型详情只读视图",
+      "description": "在“概念定义 → 类型浏览”子页签展示类型总表（类别与关键词筛选、最新版本、草稿所在设计、不再推荐与落后状态）及单类型详情（B2 版本/草稿切换器、B3 草稿静态检查与存储边界提示、B4 定义句、B5 参数、B6 字段、B7 类型校验、B8 依赖与被依赖双向跳转、B9 版本历史）。",
+      "page": {
+        "tab": "concepts",
+        "location": "子页签“类型浏览”：类型总表（B1）与单类型详情视图（B2–B9）"
+      },
+      "tryouts": [
+        {
+          "steps": [
+            "切换到顶栏“概念定义”页签下的“类型浏览”子页签",
+            "按类别或关键词筛选类型总表并点击类型行进入详情",
+            "在详情顶栏切换草稿与历史定稿版本，查看静态检查、定义句、成员表、依赖关系与版本历史"
+          ],
+          "look_for": "总表与详情 B1–B9 各区块完整显示内置类型、已定稿版本（含级联原因）与草稿（明确注明“不含定稿时才会发现的存储问题（如文字超过列宽）”），上下游跳转准确",
+          "test": "me.mzj.baton.web.ConsoleSmokeTest#typeLibraryReadOnlyTabCoversAllDocumentedBlocksG1ToG5"
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "kind": "api",
+      "title": "类型总表与单类型详情聚合查询接口",
+      "description": "提供供只读页面直接渲染的类型总表查询（排除无版本且无草稿的空壳记录，计算类别、草稿归属、不再推荐与落后标记）及单类型详情聚合查询（含定义句按字段名展示、直接依赖与被依赖分栏、草稿静态检查本草稿与同设计其他草稿问题拆分）。",
+      "endpoints": [
+        "GET /api/type-library/types",
+        "GET /api/type-library/types/detail"
+      ],
+      "tryouts": [
+        {
+          "test": "me.mzj.baton.web.TypeLibraryControllerCaseTest#typesListExcludesEmptyShellTypeDefsAndComputesCategoriesDraftsDeprecatedAndOutdated",
+          "look_for": "类型总表接口排除空壳占位行，准确计算内置、已定稿、只有草稿三类状态及不再推荐与落后标记"
+        },
+        {
+          "test": "me.mzj.baton.web.TypeLibraryControllerCaseTest#typeDetailDependenciesDependentsDraftCheckSplitAndVerbatimFinalizedAtMatchContract",
+          "look_for": "类型详情接口准确返回直接依赖、已定稿与草稿两类被依赖、草稿静态检查问题拆分以及原样定稿时间"
+        }
+      ]
+    },
+    {
+      "id": "F3",
+      "kind": "document",
+      "title": "类型库只读页面与查询接口设计文档",
+      "description": "编写类型库页面设计文档（目标 G1–G5、区块 B1–B9 字段映射与草稿静态检查边界说明），并在接口设计文档补齐总表与详情接口定义。",
+      "files": [
+        "docs/design/type-library-pages.md",
+        "docs/design/type-library-api.md"
+      ]
+    }
+  ],
+  "not_included": [
+    "不提供新建设计与草稿结构化编辑功能（2.9a）",
+    "不提供页面定稿、导入导出与标为不再推荐操作（2.9b）"
+  ]
+}

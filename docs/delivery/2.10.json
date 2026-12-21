@@ -1,0 +1,78 @@
+{
+  "format": "baton-delivery/1",
+  "step": "2.10",
+  "summary": "将顶栏“概念定义”主入口切换至新类型库，原概念模块退至顶栏末尾“旧概念（只读）”并以 HTTP 410 关闭旧概念写接口与 AI 提示包接口",
+  "case_groups": [],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "page",
+      "title": "概念定义主入口切换与初次加载地址兼容",
+      "description": "顶栏“概念定义”页签直接打开新类型库，移除过渡期独立类型库页签；仅在页面初次加载时解析 #concepts* 与历史 #type-library* 地址定位到“类型浏览”或“设计与草稿”子页签，加载后不监听地址锚点变化以免破坏未保存草稿离开保护（B21）。",
+      "page": {
+        "tab": "concepts",
+        "location": "顶栏“概念定义”页签及初次加载 #concepts* / #type-library* 地址路由（B21）"
+      },
+      "tryouts": [
+        {
+          "steps": [
+            "以 #concepts、#type-library、#concepts/designs 等地址初次加载页面",
+            "页面加载完成后修改浏览器地址锚点，确认不会误触发跨页签切换"
+          ],
+          "look_for": "初次加载准确激活顶栏“概念定义”及对应“类型浏览”或“设计与草稿”子页签；加载后仅改地址锚点不触发跨页签跳转",
+          "test": "me.mzj.baton.web.ConsoleSmokeTest#entrySwitchInitialHashRoutesAndLegacyWriteEndpointsReturn410WithoutMutatingConceptTables"
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "kind": "page",
+      "title": "旧概念（只读）浏览、拆解树与导出",
+      "description": "原概念模块移至顶栏末尾“旧概念（只读）”页签（地址 #legacy-concepts*），顶部固定展示“旧模块只读，新定义请在“概念定义”中进行。”横幅，彻底移除页面导入与复制给 AI 按钮及导入弹窗，保留概念列表、版本详情、拆解树与导出（B22）。",
+      "page": {
+        "tab": "legacy-concepts",
+        "location": "顶栏末尾“旧概念（只读）”页签：只读横幅、概念列表、版本详情与拆解树（B22）"
+      },
+      "tryouts": [
+        {
+          "steps": [
+            "点击顶栏末尾“旧概念（只读）”或以 #legacy-concepts 初次加载打开旧概念面板",
+            "查看顶部只读提示横幅，依次浏览概念列表、单概念详情、拆解树及导出按钮，确认页面无导入或复制给 AI 入口"
+          ],
+          "look_for": "顶部始终显示“旧模块只读，新定义请在“概念定义”中进行。”，概念详情与拆解树只读浏览及导出正常，无任何写操作控件",
+          "test": "me.mzj.baton.web.ConsoleSmokeTest#criticalConceptFlowNavigatesDetailAndDecompositionTree"
+        }
+      ]
+    },
+    {
+      "id": "F3",
+      "kind": "api",
+      "title": "旧概念导入与 AI 提示包接口 410 关闭",
+      "description": "服务端将旧概念模块的 AI 提示包、导入预览与导入确认 3 个接口固定关闭为 HTTP 410 Gone（错误码 LEGACY_CONCEPT_READ_ONLY），确保旧概念三张表零写入；保留旧概念只读查询与导出接口。",
+      "endpoints": [
+        "GET /api/concept-io/ai-pack",
+        "POST /api/concept-io/import/preview",
+        "POST /api/concept-io/import"
+      ],
+      "tryouts": [
+        {
+          "test": "me.mzj.baton.web.ConceptIoControllerTest#disabledAiPackAndImportEndpointsReturn410GoneAndKeepConceptTablesUnchanged",
+          "look_for": "调用三个已关闭旧接口均返回 HTTP 410 与错误码 LEGACY_CONCEPT_READ_ONLY，且旧概念三张数据库表行数完全不变"
+        }
+      ]
+    },
+    {
+      "id": "F4",
+      "kind": "document",
+      "title": "入口切换与旧概念只读收口设计文档",
+      "description": "在类型库页面设计与接口设计文档中补齐第十节（目标 G11、区块 B21–B22 路由表及旧接口 410 关闭约定）。",
+      "files": [
+        "docs/design/type-library-pages.md",
+        "docs/design/type-library-api.md"
+      ]
+    }
+  ],
+  "not_included": [
+    "不把旧概念表的数据迁移到新类型库，也不删除旧概念代码和数据库表（9.1）"
+  ]
+}

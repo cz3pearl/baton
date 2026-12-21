@@ -1,0 +1,60 @@
+{
+  "format": "baton-delivery/1",
+  "step": "2.6",
+  "summary": "提供类型库查询、设计与草稿管理、定稿、级联预演与版本维护的 HTTP 接口，严格校验 JSON 请求体并配套接口设计文档",
+  "case_groups": [],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "api",
+      "title": "类型库查询、设计与定稿 HTTP 接口",
+      "description": "暴露类型按名查找、版本历史、设计列表与详情、新建与放弃设计、新建保存与删除草稿、定稿、级联预演、版本标为不再推荐与删除拦截共 13 个接口，使用公平锁保障并发一致性，严格拦截重复键、字节序标记、未知字段与错误状态码映射。",
+      "endpoints": [
+        "GET /api/type-library/lookup",
+        "GET /api/type-library/versions",
+        "GET /api/type-library/designs",
+        "GET /api/type-library/designs/detail",
+        "POST /api/type-library/designs",
+        "POST /api/type-library/designs/abandon",
+        "POST /api/type-library/designs/finalize",
+        "POST /api/type-library/designs/preview",
+        "POST /api/type-library/drafts",
+        "PUT /api/type-library/drafts",
+        "POST /api/type-library/drafts/delete",
+        "POST /api/type-library/versions/deprecate",
+        "POST /api/type-library/versions/delete"
+      ],
+      "tryouts": [
+        {
+          "test": "me.mzj.baton.web.TypeLibraryControllerCaseTest#allDbLookupCasesInTcDbPassThroughHttpApi",
+          "look_for": "TC-DB 中的全部类型查找用例经按名查找接口调用，返回状态码与响应结构均与期望精确一致"
+        },
+        {
+          "test": "me.mzj.baton.web.TypeLibraryControllerCaseTest#queryEndpointsHandleSlashesVersionHistoryDesignFiltersAndCascadeDetails",
+          "look_for": "查询接口正确处理含斜杠的类型全名、版本历史升级原因与级联原因、设计状态过滤及设计详情"
+        },
+        {
+          "test": "me.mzj.baton.web.TypeLibraryControllerCaseTest#nonObjectDuplicateKeyBomExtraKeyAndExponentOverflowPayloadsFollowExactSemantics",
+          "look_for": "非对象请求体、重复键与字节序标记返回 400 FORMAT_STRUCTURE_INVALID，多余未知字段返回 400 FORMAT_KEY_UNKNOWN，超大指数数值 1e400 按各接口业务语义返回（如定稿返回 404 DESIGN_NOT_FOUND、不再推荐返回 400 TYPE_INVALID）"
+        },
+        {
+          "test": "me.mzj.baton.typelibrary.TypeLibraryConcurrencyTest#twoThreadsConcurrentlyFinalizingDesignsCascadingSameExternalTypeMatchSequentialExecution",
+          "look_for": "双线程并发定稿并触发同一外部上层类型级联升级时，落库结果与串行顺序执行完全一致、无撕裂或丢版"
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "kind": "document",
+      "title": "类型库 HTTP 接口设计文档",
+      "description": "编写类型库接口设计文档，完整规定请求参数、响应 JSON 字段、严格解析规则以及全部业务错误码到 HTTP 状态码的映射表。",
+      "files": [
+        "docs/design/type-library-api.md"
+      ]
+    }
+  ],
+  "not_included": [
+    "不包含设计包导入导出与外部模型提示包接口（2.7）",
+    "不提供类型库前端浏览与编辑页面（2.8、2.9a、2.9b）"
+  ]
+}

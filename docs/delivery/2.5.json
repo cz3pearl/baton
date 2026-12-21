@@ -1,0 +1,60 @@
+{
+  "format": "baton-delivery/1",
+  "step": "2.5",
+  "summary": "实现定稿后外部上层类型的一律级联升级（V4、V5、V7：自动升版、检查不通过转入级联设计草稿、已有草稿或等待分流）及无副作用级联预演",
+  "case_groups": [
+    "TC-V-CASCADE"
+  ],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "capability",
+      "title": "定稿一律级联升级与失败转草稿",
+      "description": "设计定稿后按拓扑层次扫描直接或间接引用本设计类型的外部最新定稿类型：已有草稿的标“已有草稿”，上游未升版的标“等待”，其余替换为新版本并重跑静态检查——通过的自动定稿新版本（升级原因“级联”并记录 causes），不通过的集中写入“级联：<设计名>”草稿。",
+      "capabilities": [
+        "library.finalize"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-V-CASCADE-001",
+          "look_for": "底层 def/a/low 升为 @2 后，引用它的上层 def/a/upper 自动级联升为 @2，upgrade_reason 为 \"级联\"，causes 为 [\"def/a/low@2\"]"
+        },
+        {
+          "case": "TC-V-CASCADE-005",
+          "look_for": "本设计将 def/a/low 升为 @2 时，上层 def/a/top@1 连同此前落后的旁支依赖 def/a/other@1 一并换为最新版并升为 @2，causes 为 [\"def/a/low@2\", \"def/a/other@2\"]"
+        },
+        {
+          "case": "TC-V-CASCADE-029",
+          "look_for": "触发设计名过长导致需创建“级联：<设计名>”时超出 128 字符列宽上限，整次定稿与级联原子回滚并返回 STORAGE_CONFLICT"
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "kind": "capability",
+      "title": "定稿与级联结果无副作用预演",
+      "description": "在回滚事务内真实执行定稿及全链路级联推演，返回与实际定稿完全一致的新版本清单、每个受影响外部类型的级联结局及潜在级联设计名，结束后完整回滚，不改动数据库任何表。",
+      "capabilities": [
+        "library.preview"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-V-CASCADE-014",
+          "look_for": "三层依赖链预演返回底层 @2 与两层“已升级”级联结果，且预演后库状态不落库"
+        },
+        {
+          "case": "TC-V-CASCADE-015",
+          "look_for": "底层字段由数值改为文本时，预演准确列出已有草稿（\"已有草稿\"）、中层违反 S12（\"检查不通过\"，将进 \"级联：底层改类型\"）及顶层（\"等待\"）"
+        },
+        {
+          "case": "TC-V-CASCADE-025",
+          "look_for": "本设计自身草稿违反 V3 时，预演返回 finalized: false 与 errors: [{\"rule\": \"V3\", \"at\": \"def/a/up#l\"}]"
+        }
+      ]
+    }
+  ],
+  "not_included": [
+    "不暴露类型库 HTTP 接口（2.6）",
+    "不提供预演定稿前端交互页面（2.9b）"
+  ]
+}

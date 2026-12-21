@@ -1,0 +1,24 @@
+{
+  "format": "baton-delivery/1",
+  "step": "2.1",
+  "summary": "新增类型库结构化库表的 Flyway 迁移与内置类型种子数据迁移，确保在 MySQL 与 H2 上均可执行且与 builtin.json 一致",
+  "case_groups": [],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "document",
+      "title": "类型库建表迁移与内置类型种子迁移",
+      "description": "将类型库 DDL 作为 V5__type_library_schema.sql 迁入服务端，由 builtin.json 机械生成 14 个内置类型及其成员的外键种子数据迁移 V6__type_library_builtin_seed.sql，并同步校准库表设计文档与往返脚本。",
+      "files": [
+        "server/src/main/resources/db/migration/V5__type_library_schema.sql",
+        "server/src/main/resources/db/migration/V6__type_library_builtin_seed.sql",
+        "docs/design/db-schema.md",
+        "docs/design/db/tools/roundtrip.py"
+      ]
+    }
+  ],
+  "not_included": [
+    "不修改或删除旧概念模块的既有库表（9.1）",
+    "不实现数据库版类型目录读写代码（2.2）"
+  ]
+}

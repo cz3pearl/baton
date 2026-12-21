@@ -1,0 +1,75 @@
+{
+  "format": "baton-delivery/1",
+  "step": "2.3",
+  "summary": "实现类型库的设计管理（新建、放弃）与设计内草稿管理（新建、保存、删除），保障同类型单草稿约束与同设计互相引用",
+  "case_groups": [
+    "TC-V-DRAFT"
+  ],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "capability",
+      "title": "新建与放弃设计",
+      "description": "支持创建状态为“进行中”的设计（禁止使用系统保留前缀“级联：”或重名），支持放弃进行中的设计并按名称排序返回一并清理的全部草稿清单，拒绝放弃已定稿或已放弃的设计。",
+      "capabilities": [
+        "library.create_design",
+        "library.abandon_design"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-V-DRAFT-001",
+          "look_for": "新建“订单设计”（说明“初版草稿”）成功，返回 status 为 \"进行中\""
+        },
+        {
+          "case": "TC-V-DRAFT-069",
+          "look_for": "设计说明超过列宽上限时拒绝新建，返回错误码 STORAGE_CONFLICT"
+        },
+        {
+          "case": "TC-V-DRAFT-004",
+          "look_for": "放弃含两份草稿的“待弃设计”，status 变为 \"已放弃\"，deleted_drafts 返回 [\"def/a/one\", \"def/a/two\"]"
+        },
+        {
+          "case": "TC-V-DRAFT-013",
+          "look_for": "尝试放弃状态为“已定稿”的设计被拒绝，返回错误码 DESIGN_NOT_OPEN"
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "kind": "capability",
+      "title": "设计内新建、保存与删除草稿",
+      "description": "支持在进行中设计内新建全新草稿或基于最新已定稿版本建立底稿、修改保存已有草稿（含同设计内互相引用、自上而下先引用后补建下层草稿、后向与自指引用字段）及删除草稿，严格执行同一类型全局同时最多一份草稿（V1）。",
+      "capabilities": [
+        "library.create_draft",
+        "library.save_draft",
+        "library.delete_draft"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-V-DRAFT-046",
+          "look_for": "上层草稿先引用尚未建立的同设计类型 def/a/sub，随后在同一设计补建 def/a/sub 草稿成功"
+        },
+        {
+          "case": "TC-V-DRAFT-025",
+          "look_for": "def/a/item 在“设计甲”已有进行中草稿时，“设计乙”再建该类型草稿被拒绝，返回 DRAFT_ALREADY_EXISTS"
+        },
+        {
+          "case": "TC-V-DRAFT-021",
+          "look_for": "保存草稿使同一设计内 def/a/a 与 def/a/b 互相引用成功落库（环检查留待静态检查与定稿阶段拦截）"
+        },
+        {
+          "case": "TC-V-DRAFT-065",
+          "look_for": "保存含后向引用与自指引用字段的草稿 def/a/ref_holder 成功并原样读回"
+        },
+        {
+          "case": "TC-V-DRAFT-018",
+          "look_for": "删除“设计一”中的草稿 def/a/item 成功，返回 deleted: \"def/a/item\""
+        }
+      ]
+    }
+  ],
+  "not_included": [
+    "不执行设计定稿、版本锁定与版本不可删保护（2.4）",
+    "不暴露 HTTP 接口与管理页面（2.6、2.9a）"
+  ]
+}

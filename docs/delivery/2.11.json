@@ -1,0 +1,134 @@
+{
+  "format": "baton-delivery/1",
+  "step": "2.11",
+  "summary": "落实阶段 2 里程碑复盘的 11 项概念定义页面体验修正（写操作完成提示、弹窗焦点循环与固定底栏、核验免折返、差异计行、空态与长描述展开）",
+  "case_groups": [],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "page",
+      "title": "写操作视野内完成提示、空态引导与定稿报告项数",
+      "description": "为“概念定义”页全部 10 项写操作提供单条互斥且自动滚入视野的成功提示条（直接定稿未通过时不误报成功）；设计列表无匹配空态同时引导“+ 新建设计”与“导入设计包”；单设计无草稿两处空态统一引导点击顶栏“+ 新建草稿”（按钮折行时仍一致）；定稿报告双栏标题动态显示项数。",
+      "page": {
+        "tab": "concepts",
+        "location": "详情顶栏、设计列表、单设计工作台与草稿编辑区的完成提示条、空态卡片及定稿报告面板"
+      },
+      "tryouts": [
+        {
+          "steps": [
+            "在“概念定义”页依次执行新建设计、两种方式新建草稿、保存草稿、删除草稿、放弃设计、预演定稿、直接定稿、确认导入与标为不再推荐共 10 项写操作"
+          ],
+          "look_for": "每次写操作落库后在当前视野内出现唯一一条绿色完成提示条，文案精确对应所操作对象；直接定稿失败时不显示成功提示",
+          "test": "me.mzj.baton.web.ConsoleSmokeTest#ux211Item01AllWriteOperationsShowVisibleCompletionToast"
+        },
+        {
+          "steps": [
+            "创建带 90 字以上长说明的空进行中设计使工作台顶栏操作按钮自然折行至第二行，查看左侧草稿栏与右侧编辑区空态文案"
+          ],
+          "look_for": "两处无草稿空态均统一引导点击顶栏“+ 新建草稿”（不写错方位，也不提及“导入设计包”）",
+          "test": "me.mzj.baton.web.ConsoleSmokeTest#ux211Item08WrappedWorkspaceActionButtonsMatchEmptyStatePrompt"
+        },
+        {
+          "steps": [
+            "在无设计或筛选无匹配状态时查看“设计与草稿”设计列表空态提示"
+          ],
+          "look_for": "空态提示明确写出：当前没有匹配的设计，可点击右上角“+ 新建设计”创建，或点击“导入设计包”导入。",
+          "test": "me.mzj.baton.web.ConsoleSmokeTest#ux211Item09DesignsEmptyStateMentionsBothCreateAndImport"
+        },
+        {
+          "steps": [
+            "将含多份草稿的设计定稿后查看工作台定稿结果报告双栏小标题"
+          ],
+          "look_for": "左栏标题显示“本设计新定稿版本（共 X 项）”，右栏标题显示“级联记录（共 Y 项）”，数字与实际项数严格相等",
+          "test": "me.mzj.baton.web.ConsoleSmokeTest#ux211Item10FinalizeReportHeadingsDisplayExactVersionAndCascadeCounts"
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "kind": "page",
+      "title": "概念定义弹窗焦点循环、固定底栏与预演滚动复位",
+      "description": "对“概念定义”页全部 10 个白名单弹窗启用打开自动聚焦与键盘焦点循环拦截（不影响其他页签弹窗）；对其中 7 个长内容弹窗启用固定底栏与 8 个独立纵向滚动容器（解除新建底稿核验内层 400px 嵌套滚动上限）；预演定稿弹窗再次打开时滚动位置自动回到顶部。",
+      "page": {
+        "tab": "concepts",
+        "location": "“概念定义”页下的 10 个操作与确认弹窗（B10、B12、B15–B17、B19、B20）"
+      },
+      "tryouts": [
+        {
+          "steps": [
+            "打开多概念设计的“预演并定稿”弹窗并将内容区向下滚动，关闭弹窗后再次点击“预演并定稿”"
+          ],
+          "look_for": "再次打开时弹窗内容区的滚动位置自动回到顶部首项概念",
+          "test": "me.mzj.baton.web.ConsoleSmokeTest#ux211Item02FinalizePreviewModalResetsScrollTopOnReopen"
+        },
+        {
+          "steps": [
+            "依次打开“概念定义”页的 10 个弹窗，连续按 Tab 与 Shift+Tab，并在点击标题或遮罩失焦后再按 Tab"
+          ],
+          "look_for": "打开即聚焦首个可用控件，跳过禁用与隐藏控件，键盘焦点始终在当前弹窗内闭环循环，绝不落到遮罩后方页面控件",
+          "test": "me.mzj.baton.web.ConsoleSmokeTest#ux211Item03ConceptModalsTrapKeyboardFocusAndNeverEscapeBehindBackdrop"
+        },
+        {
+          "steps": [
+            "在 7 个长内容弹窗中加载超出一屏的内容并纵向滚动中间内容区"
+          ],
+          "look_for": "8 个中间内容滚动区各自独立滚动，底部操作按钮栏始终固定在弹窗底栏且首屏可见",
+          "test": "me.mzj.baton.web.ConsoleSmokeTest#ux211Item04LongModalContentScrollsIndependentlyWithStickyBottomActions"
+        }
+      ]
+    },
+    {
+      "id": "F3",
+      "kind": "page",
+      "title": "草稿核验吸底免折返、差异行数摘要与长文本展示",
+      "description": "点击草稿“核验新草稿”或“核验修改”自动将核验面板滚入视口并将底部确认栏吸底固定，保存后成功提示条滚入视野；B14 逐行差异顶部同源展示“新增 X 行 / 删除 Y 行 / 新文本共 Z 行”；字段校验与类型校验内容框扩为 3 行高且占满整行宽；B1 类型总表长描述提供悬停全文与“展开全文 / 收起全文”按钮。",
+      "page": {
+        "tab": "concepts",
+        "location": "“类型浏览”类型总表描述列（B1）与“设计与草稿”草稿编辑器及核验面板（B13–B14）"
+      },
+      "tryouts": [
+        {
+          "steps": [
+            "在编辑已有长表单草稿底部点击“核验修改”，不手动滚屏查看核验结果与吸底确认栏，点击“确认保存草稿”"
+          ],
+          "look_for": "核验面板自动滚入视口且“确认保存草稿”按钮吸底可见，点击保存后成功提示条立即出现在当前视口内",
+          "test": "me.mzj.baton.web.ConsoleSmokeTest#ux211Item05VerifyAndSaveDraftKeepConfirmBarAndSuccessToastInViewport"
+        },
+        {
+          "steps": [
+            "在编辑草稿下依次对无改动、新增参数与类型校验（纯新增）、重置后改描述并删原校验三种场景点击“核验修改”"
+          ],
+          "look_for": "顶部显示“新增 X 行 / 删除 Y 行 / 新文本共 Z 行”，X、Y、Z 与下方渲染差异行及规范文本行数严格相等",
+          "test": "me.mzj.baton.web.ConsoleSmokeTest#ux211Item06LineDiffSummaryMatchesRenderedDiffRowsAndCanonicalLineRule"
+        },
+        {
+          "steps": [
+            "在草稿表单中填入两行字段校验与类型校验内容，检查输入框行数、宽度与可见高度"
+          ],
+          "look_for": "字段校验与类型校验内容输入框均为 3 行高且占满整行宽度，两行校验文本完整显示不裁切",
+          "test": "me.mzj.baton.web.ConsoleSmokeTest#ux211Item07CheckContentTextareasFitTwoLinesWithoutClipping"
+        },
+        {
+          "steps": [
+            "在“类型浏览”总表查看单行截断的长描述行（如 def/core/type_ref），悬停查看全文并点击“展开全文”与“收起全文”"
+          ],
+          "look_for": "悬停提示包含完整描述；截断行显示“展开全文”按钮，点击在行内原地展开完整文字且不误跳详情，再点收起恢复截断",
+          "test": "me.mzj.baton.web.ConsoleSmokeTest#ux211Item11TypeListRowDescriptionExposesFullTextViaTitleAndInlineExpand"
+        }
+      ]
+    },
+    {
+      "id": "F4",
+      "kind": "document",
+      "title": "类型库页面交互反馈与体验约定设计文档",
+      "description": "在类型库页面设计文档补齐第十一节（目标 G12、10 项写操作提示映射、10 个焦点循环白名单弹窗、7 个固定底栏弹窗及 B14 差异计行规则），同步更新关联区块说明。",
+      "files": [
+        "docs/design/type-library-pages.md"
+      ]
+    }
+  ],
+  "not_included": [
+    "不改动需求管理与 AI 模型页签的既有弹窗行为",
+    "不新增任何后端 HTTP 接口或数据库迁移"
+  ]
+}

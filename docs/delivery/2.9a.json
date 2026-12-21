@@ -1,0 +1,75 @@
+{
+  "format": "baton-delivery/1",
+  "step": "2.9a",
+  "summary": "实现设计与草稿结构化编辑页面（先回滚核验后保存、保存后服务端读回逐字比对、携带确认依据防并发覆盖及未保存离开保护）",
+  "case_groups": [],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "page",
+      "title": "设计管理与草稿结构化编辑工作台",
+      "description": "在“概念定义 → 设计与草稿”子页签提供设计列表与新建/放弃设计、单设计草稿栏、新建全新类型或基于最新定稿版本建底稿、结构化表单与旁侧规范 JSON、保存前服务端核验（逐行差异、结构化视图、静态检查、规范文本）、保存后读回逐字比对，以及删除草稿、放弃设计与未保存修改离开保护弹窗（B10–B15）。",
+      "page": {
+        "tab": "concepts",
+        "location": "子页签“设计与草稿”：设计列表（B10）与单设计草稿编辑工作台（B11–B15）"
+      },
+      "tryouts": [
+        {
+          "steps": [
+            "切换到“概念定义 → 设计与草稿”，点击“+ 新建设计”进入单设计工作台",
+            "点击“+ 新建草稿”，测试“核验底稿”建立底稿，以及新建全新类型点“核验新草稿”与“确认新建草稿”",
+            "修改草稿后点击“核验修改”查看差异与检查，再点“确认保存草稿”，并试删除草稿、放弃设计与离开提醒"
+          ],
+          "look_for": "未核验前“确认新建草稿”与“确认保存草稿”按钮禁用；核验并保存后与服务端读回规范文本逐字一致；删除草稿与放弃设计弹窗列出受影响对象并携带确认依据防并发覆盖",
+          "test": "me.mzj.baton.web.ConsoleSmokeTest#typeLibraryDesignAndDraftEditorCoversBlocksB10ToB15AndConfirmationBasis"
+        },
+        {
+          "steps": [
+            "在浏览器中对全部样例设计包与测试用例中的类型条目执行“JSON → 表单状态 → JSON”往返转换"
+          ],
+          "look_for": "前端纯表单模型不做静默裁剪或篡改，全部合法类型条目往返转换后与原条目语义及结构严格一致",
+          "test": "me.mzj.baton.web.ConsoleSmokeTest#typeFormModelRoundtripsAllSampleAndTestCaseEntriesInBrowser"
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "kind": "api",
+      "title": "草稿回滚核验接口与乐观并发确认依据",
+      "description": "新增草稿保存前核验接口在回滚事务内完成落库校验、规范 JSON 生成与整设计静态检查；在保存草稿、删除草稿与放弃设计接口上增加确认依据比对，并发变更时返回 409 DRAFT_CHANGED 或 DESIGN_CHANGED。",
+      "endpoints": [
+        "POST /api/type-library/drafts/verify",
+        "PUT /api/type-library/drafts",
+        "POST /api/type-library/drafts/delete",
+        "POST /api/type-library/designs/abandon"
+      ],
+      "tryouts": [
+        {
+          "test": "me.mzj.baton.web.TypeLibraryControllerCaseTest#verifyDraftSaveReturnsSavedCanonicalNewCanonicalAndCrossDraftCheckResultAndRollsBack",
+          "look_for": "草稿保存前核验接口返回已保存规范文本、新规范文本与跨草稿静态检查结果，且事务回滚零落库副作用"
+        },
+        {
+          "test": "me.mzj.baton.web.TypeLibraryControllerCaseTest#saveDraftExpectedTextEnforcesOptimisticConcurrencyAndReadBackMatchesVerbatim",
+          "look_for": "保存草稿携带过期确认依据时被 409 DRAFT_CHANGED 拦截，匹配时成功落库且读回规范文本逐字一致"
+        },
+        {
+          "test": "me.mzj.baton.web.TypeLibraryControllerCaseTest#deleteDraftExpectedTextAndAbandonDesignExpectedDraftsEnforceOptimisticConcurrency",
+          "look_for": "删除草稿与放弃设计在库内草稿已被并发修改时分别返回 409 DRAFT_CHANGED 与 409 DESIGN_CHANGED"
+        }
+      ]
+    },
+    {
+      "id": "F3",
+      "kind": "document",
+      "title": "设计与草稿编辑页面及核验接口设计文档",
+      "description": "在页面设计文档补齐目标 G6–G7、区块 B10–B15 与防覆盖闭环说明，并在接口设计文档补齐草稿回滚核验接口及乐观并发确认依据字段。",
+      "files": [
+        "docs/design/type-library-pages.md",
+        "docs/design/type-library-api.md"
+      ]
+    }
+  ],
+  "not_included": [
+    "不提供页面上的定稿、导出/ai-pack/导入与版本标为不再推荐交互（2.9b）"
+  ]
+}

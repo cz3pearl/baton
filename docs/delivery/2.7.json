@@ -1,0 +1,83 @@
+{
+  "format": "baton-delivery/1",
+  "step": "2.7",
+  "summary": "实现 baton-types/2 设计包导出、先预览后确认导入及外部模型协作包（ai-pack）接口，并重写给外部模型的语言说明文字",
+  "case_groups": [
+    "TC-V-IO"
+  ],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "capability",
+      "title": "设计包导出、导入预览与带依据确认导入",
+      "description": "将进行中的非空设计导出为 baton-types/2 设计包并附所引用的外部最新定稿类型快照；导入采用“先预览、后携带预览结果确认”两步闭环，支持新建或整包替换进行中设计，静态检查不通过返回错误清单，库状态变化时以 IMPORT_PREVIEW_STALE 拒绝盲目覆盖。",
+      "capabilities": [
+        "library.export",
+        "library.import_preview",
+        "library.import"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-V-IO-003",
+          "look_for": "导出级联设计“级联：底座改类型”返回完整设计包 package，并在 references 中附上所引用的外部已定稿类型 def/a/base@2"
+        },
+        {
+          "case": "TC-V-IO-008",
+          "look_for": "导出不含草稿的空设计被拒绝，返回错误码 DESIGN_EMPTY"
+        },
+        {
+          "case": "TC-V-IO-016",
+          "look_for": "导入预览返回 valid: true、design_action: \"新建\"、description_action: \"新增\" 及各类型 action: \"新增\""
+        },
+        {
+          "case": "TC-V-IO-032",
+          "look_for": "导入包引用落后旧版本违反 V3 时，预览返回 valid: false 与 errors: [{\"rule\": \"V3\", \"at\": \"def/a/use_old#it\"}]"
+        },
+        {
+          "case": "TC-V-IO-062",
+          "look_for": "确认导入传入的 preview 与当前重算预览不一致时拒绝落库，返回错误码 IMPORT_PREVIEW_STALE"
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "kind": "api",
+      "title": "设计包下载、ai-pack 与导入接口",
+      "description": "提供进行中设计包文件下载、拼装外部模型说明文字与设计包及参考类型的纯文本 ai-pack 接口，以及导入预览与确认导入 HTTP 接口。",
+      "endpoints": [
+        "GET /api/type-library/designs/export",
+        "GET /api/type-library/designs/ai-pack",
+        "POST /api/type-library/designs/import/preview",
+        "POST /api/type-library/designs/import"
+      ],
+      "tryouts": [
+        {
+          "test": "me.mzj.baton.web.TypeLibraryControllerCaseTest#a2SamplesAndGoalRoundtripThroughHttpImportAndExportDownload",
+          "look_for": "samples.json 与 goal.json 首次经 HTTP 导入并导出下载后仅将 language_version 由 9.10 升为 9.15，对导出的 9.15 包再次导入导出则逐字节完全一致"
+        },
+        {
+          "test": "me.mzj.baton.web.TypeLibraryControllerCaseTest#aiPackEndpointAndIncludeReferencesValidationFollowHttpContract",
+          "look_for": "ai-pack 接口按设计返回说明文字、当前设计包与外部参考类型的纯文本（设计不存在、为空或已放弃时返回 404 或 409 JSON 错误），且导出接口的非法 include_references 参数返回 400 FORMAT_VALUE_INVALID"
+        }
+      ]
+    },
+    {
+      "id": "F3",
+      "kind": "document",
+      "title": "导入导出设计、外部模型说明文字与用例文件",
+      "description": "编写导入导出设计文档与接口说明，提供从当前规范机械生成外部模型说明文字 ai-instructions.txt 的脚本 ai_instructions.py，并交付 TC-V-IO 用例与回放语料。",
+      "files": [
+        "docs/design/import-export.md",
+        "docs/design/exchange-format.md",
+        "docs/design/type-library-api.md",
+        "docs/design/types/ai-instructions.txt",
+        "docs/design/types/tools/ai_instructions.py",
+        "server/src/test/resources/lang/TC-V-IO.json",
+        "server/src/test/resources/lang/library-io-replay.jsonl"
+      ]
+    }
+  ],
+  "not_included": [
+    "不提供页面上的复制 ai-pack 与粘贴代码块导入交互界面（2.9b）"
+  ]
+}

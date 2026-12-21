@@ -1,0 +1,68 @@
+{
+  "format": "baton-delivery/1",
+  "step": "2.2",
+  "summary": "实现基于结构化外键库表的数据库版类型目录，支持内置包、设计草稿与已定稿版本的无损存取往返与按名查找",
+  "case_groups": [
+    "TC-DB"
+  ],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "capability",
+      "title": "类型定义结构化落库与原样还原往返",
+      "description": "将内置包、设计包草稿与已定稿版本按外键关系拆解写入类型库 10 张结构化表（含版本、升级原因、参数、字段及列表规格、传参、类型校验、字段校验与类型字面量引用，定义句原样存于版本表），再按外键完整还原为规范 JSON，拦截无法解析的外键引用与违反表约束或超出列宽的存储冲突。",
+      "capabilities": [
+        "db.roundtrip"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-DB-001",
+          "look_for": "内置类型包 builtin.json 经数据库表读取还原后与原文件规范文本逐字一致"
+        },
+        {
+          "case": "TC-DB-002",
+          "look_for": "构件样例包 samples.json 存入数据库再读出，规范文本与输入逐字一致"
+        },
+        {
+          "case": "TC-DB-012",
+          "look_for": "字段引用库中不存在的目标类型时落库被拒绝，返回错误码 REFERENCE_UNRESOLVED"
+        },
+        {
+          "case": "TC-DB-078",
+          "look_for": "类型字面量超过数据库列宽上限时拒绝写入，返回错误码 STORAGE_CONFLICT"
+        },
+        {
+          "case": "TC-DB-079",
+          "look_for": "设计名与各项文本恰好贴齐数据库列宽上限时成功无损往返"
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "kind": "capability",
+      "title": "数据库版类型目录查找",
+      "description": "在数据库上实现 1.3 定义的类型目录查找接口，按指定设计视角或全局已定稿视角查找内置类型、本设计草稿与已定稿版本（含版本号、中文名称与不再推荐标记），隔离其他设计的草稿与无草稿占位行。",
+      "capabilities": [
+        "db.lookup"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-DB-019",
+          "look_for": "查找内置类型 \"def/core/number\"，返回 status: \"内置\"、name: \"数值\""
+        },
+        {
+          "case": "TC-DB-048",
+          "look_for": "查找已定稿版本 \"def/a/item@1\"，返回 status: \"已定稿\"、version: 1、name: \"条目一版\"、deprecated: false"
+        },
+        {
+          "case": "TC-DB-026",
+          "look_for": "从“设计乙”视角查找仅在“设计甲”中建有草稿的 \"def/a/draft_only\"，返回错误码 TYPE_NOT_FOUND"
+        }
+      ]
+    }
+  ],
+  "not_included": [
+    "不实现设计与草稿的增删改业务操作（2.3）",
+    "不实现设计定稿与级联升级（2.4、2.5）"
+  ]
+}

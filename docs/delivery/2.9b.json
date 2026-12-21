@@ -1,0 +1,66 @@
+{
+  "format": "baton-delivery/1",
+  "step": "2.9b",
+  "summary": "实现按概念预演后确认定稿、不预演直接定稿二次确认、导出与 ai-pack 复制、代码块提取导入界面及版本标为不再推荐弹窗",
+  "case_groups": [],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "page",
+      "title": "预演定稿、外部模型导入导出与版本不再推荐界面",
+      "description": "在“概念定义”页提供按概念审阅的“预演并定稿”弹窗（携带确认依据提交定稿）、标明“未预演，结果以实际定稿为准”的直接定稿确认弹窗、定稿结果报告、导出设计包与复制 ai-pack、单代码块自动提取与问题清单复制的导入弹窗，以及类型详情“标为不再推荐”影响确认弹窗（B16–B20）。",
+      "page": {
+        "tab": "concepts",
+        "location": "“设计与草稿”工作台定稿/导入导出弹窗及报告（B16–B19）与“类型浏览”详情顶栏（B20）"
+      },
+      "tryouts": [
+        {
+          "steps": [
+            "在“概念定义 → 设计与草稿”打开进行中设计，体验复制 ai-pack、粘贴带单个代码块的回复预览并确认导入",
+            "点击“预演并定稿”按概念核对目标版本号、结构与动态字段“运行时核验”标记后确认定稿，查看定稿结果报告",
+            "在“类型浏览”打开已定稿版本详情，点击“标为不再推荐”，核对受影响上层类型与草稿列表后确认标定"
+          ],
+          "look_for": "单代码块回复自动提取并提示“已从回复中提取 JSON 代码块”，定稿报告如实展示新定稿版本与级联记录，标为不再推荐后徽章生效且按钮隐藏",
+          "test": "me.mzj.baton.web.ConsoleSmokeTest#typeLibraryFinalizeCollaborationAndDeprecateFlow"
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "kind": "api",
+      "title": "按概念级联预演扩展与定稿确认依据校验",
+      "description": "扩展预演接口支持按概念返回本设计各概念的目标版本、结构化定义、引用外部类型与动态字段运行时核验信息；扩展定稿接口支持携带概念确认依据，本设计概念变动时返回 409 FINALIZE_PREVIEW_STALE。",
+      "endpoints": [
+        "POST /api/type-library/designs/preview",
+        "POST /api/type-library/designs/finalize"
+      ],
+      "tryouts": [
+        {
+          "test": "me.mzj.baton.web.TypeLibraryControllerCaseTest#previewWithIncludeConceptsReturnsStructuredConceptDetailsAndRuntimeDynamicFields",
+          "look_for": "开启按概念展开的预演接口返回本设计各概念的目标版本、引用类型与动态字段运行时核验详情"
+        },
+        {
+          "test": "me.mzj.baton.web.TypeLibraryControllerCaseTest#finalizeWithExpectedSucceedsAndRejectsStaleStatesInSingleTransaction",
+          "look_for": "携带匹配确认依据时定稿成功；当设计内草稿或目标版本已变化时在同一事务内拒绝并返回 409 FINALIZE_PREVIEW_STALE"
+        },
+        {
+          "test": "me.mzj.baton.web.TypeLibraryControllerCaseTest#finalizeWithExpectedSucceedsWhenOnlyCascadeOutcomeChanges",
+          "look_for": "分层职责边界：本设计概念预期未变、仅外部上层级联结果变化时，携带确认依据的定稿仍正常通过"
+        }
+      ]
+    },
+    {
+      "id": "F3",
+      "kind": "document",
+      "title": "定稿、外部模型协作与版本维护页面及接口设计文档",
+      "description": "在页面设计文档新增第七至九节（分层职责原则、目标 G8–G10、区块 B16–B20、导入代码块提取与问题清单格式），并在接口设计文档补齐按概念预演与定稿确认依据约定。",
+      "files": [
+        "docs/design/type-library-pages.md",
+        "docs/design/type-library-api.md"
+      ]
+    }
+  ],
+  "not_included": [
+    "不切换顶栏“概念定义”主入口或将旧概念模块改为只读（2.10）"
+  ]
+}
