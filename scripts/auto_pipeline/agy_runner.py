@@ -363,8 +363,11 @@ def _is_quota_exhausted_by_whitelist(
     agy_errors: List[Dict[str, Any]],
 ) -> bool:
     """R17 额度耗尽严格白名单判定：
-    ① AGY_ERROR 中 status == "RESOURCE_EXHAUSTED"（或 error_code == 429）且 short_error（不分大小写）含 "third-party quota reached" 或 "quota"；
-    ② out_path JSON 中 status == "ERROR" 且 error（不分大小写）含 "third-party quota reached"（或同时含 "resource_exhausted" 与 "quota"）。
+    ① AGY_ERROR 中 status == "RESOURCE_EXHAUSTED"（或 error_code == 429）且 short_error（不分大小写）含 "third-party quota reached"、"third-party usage limit reached" 或 "quota"；
+    ② out_path JSON 中 status == "ERROR" 且 error（不分大小写）含 "third-party quota reached"、"third-party usage limit reached"（或同时含 "resource_exhausted" 与 "quota"）。
+
+    "third-party usage limit reached" 是 agy 1.6.1 在 Opus 5 小时用量上限时的报错说法（2026-12-20 运行 20261220-214440 实测），
+    例如 "5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset."
     """
     for ae in agy_errors:
         ae_status = ae.get("status")
@@ -376,15 +379,21 @@ def _is_quota_exhausted_by_whitelist(
         short_err = ae.get("short_error")
         if is_429_or_res and isinstance(short_err, str):
             short_lower = short_err.lower()
-            if "third-party quota reached" in short_lower or "quota" in short_lower:
+            if (
+                "third-party quota reached" in short_lower
+                or "third-party usage limit reached" in short_lower
+                or "quota" in short_lower
+            ):
                 return True
 
     if envelope is not None and envelope.get("status") == "ERROR":
         env_err = envelope.get("error")
         if isinstance(env_err, str):
             err_lower = env_err.lower()
-            if "third-party quota reached" in err_lower or (
-                "resource_exhausted" in err_lower and "quota" in err_lower
+            if (
+                "third-party quota reached" in err_lower
+                or "third-party usage limit reached" in err_lower
+                or ("resource_exhausted" in err_lower and "quota" in err_lower)
             ):
                 return True
 

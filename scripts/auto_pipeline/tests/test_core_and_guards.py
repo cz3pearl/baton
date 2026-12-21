@@ -15,6 +15,8 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from auto_pipeline.agy_runner import (
     AgyRunner,
+    _is_quota_exhausted_by_whitelist,
+    _parse_agy_error_objects,
     validate_against_schema,
     validate_structured_semantics,
 )
@@ -695,6 +697,68 @@ class TestAgyRunnerAndSchemaValidation(unittest.TestCase):
         )
         self.assertEqual(res3.actual_model, "claude-opus-5-5-high")
         self.assertIsNone(res3.fallback_from)
+
+    def test_real_5h_usage_limit_falls_back_to_carbon(self):
+        # 2026-12-20 运行 20261220-214440 实测：agy 1.6.1 在 Opus 5 小时用量上限时改用 "usage limit" 的说法，不含 "quota"
+        limit_text = (
+            "5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 41m23s."
+        )
+        limit_err = (
+            f"error: {limit_text}\n"
+            'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): ' + limit_text
+            + '","status":"RESOURCE_EXHAUSTED","error_code":429,"code_kind":"http","retryable":true}\n'
+        )
+        limit_out = {
+            "conversation_id": "usage-limit-1",
+            "status": "ERROR",
+            "response": "",
+            "error": limit_text,
+            "duration_seconds": 0,
+            "num_turns": 1,
+            "finished_reason": "error",
+        }
+        runner = AgyRunner(self.cfg)
+        self._write_fake_calls([
+            {"mode": "custom", "exit_code": 3, "envelope": limit_out, "stderr": limit_err},
+            {
+                "mode": "ok",
+                "envelope": {"conversation_id": "carbon-after-limit", "status": "SUCCESS", "response": "carbon ok"},
+            },
+        ])
+        res = runner.run(
+            prompt_text="review plan r3",
+            model="claude-opus-5-5-high",
+            fallback_model="gemini-4-carbon-high",
+            cwd=self.tmp_root,
+            artifact_prefix=self.tmp_root / "out" / "limit5h",
+            timeout_sec=30,
+            can_retry_fn=lambda: True,
+        )
+        self.assertEqual(res.actual_model, "gemini-4-carbon-high")
+        self.assertEqual(res.fallback_from, "claude-opus-5-5-high")
+        self.assertIn("claude-opus-5-5-high", runner._quota_exhausted_models)
+        meta = json.loads((self.tmp_root / "out" / "limit5h.quota-primary.meta.json").read_text(encoding="utf-8"))
+        self.assertTrue(meta["quota_exhausted"])
+        self.assertFalse(meta["timed_out"])
+
+    def test_usage_limit_whitelist_each_source_alone_and_near_misses(self):
+        limit_text = "5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset."
+        agy_only = _parse_agy_error_objects(
+            'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): ' + limit_text
+            + '","status":"RESOURCE_EXHAUSTED","error_code":429}\n'
+        )
+        self.assertTrue(_is_quota_exhausted_by_whitelist(None, agy_only))
+        self.assertTrue(_is_quota_exhausted_by_whitelist({"status": "ERROR", "error": limit_text}, []))
+        # 认不出的一律不算额度耗尽：同一说法但不是 429/RESOURCE_EXHAUSTED、信封不是 ERROR、或只说 "limit reached"
+        not_429 = _parse_agy_error_objects(
+            'AGY_ERROR: {"short_error":"' + limit_text + '","status":"UNAVAILABLE","error_code":503}\n'
+        )
+        self.assertFalse(_is_quota_exhausted_by_whitelist(None, not_429))
+        self.assertFalse(_is_quota_exhausted_by_whitelist({"status": "SUCCESS", "error": limit_text}, []))
+        rate_only = _parse_agy_error_objects(
+            'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Rate limit reached","status":"RESOURCE_EXHAUSTED","error_code":429}\n'
+        )
+        self.assertFalse(_is_quota_exhausted_by_whitelist({"status": "ERROR", "error": "Rate limit reached"}, rate_only))
 
     def test_quota_primary_archiving_never_overwrites_existing_files_and_envelope_only_quota(self):
         # 预置 .quota-primary.out.json，且测试仅 out_path JSON 命中额度白名单（无 AGY_ERROR 行）时递增保存为 .quota-primary2.*
