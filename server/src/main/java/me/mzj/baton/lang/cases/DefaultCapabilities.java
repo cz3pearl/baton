@@ -27,6 +27,7 @@ public final class DefaultCapabilities {
         LinkCapabilities.registerAll(builder);
         SrcCapabilities.registerAll(builder);
         InstCapabilities.registerAll(builder);
+        EvalCapabilities.registerAll(builder);
         return builder.build();
     }
 }

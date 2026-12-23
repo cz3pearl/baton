@@ -64,7 +64,8 @@ class WorkbenchCoreTest {
                 "TC-LINK",
                 "TC-PLAN",
                 "TC-SRC",
-                "TC-INST"
+                "TC-INST",
+                "TC-EVAL"
         );
         assertThat(reg.all())
                 .extracting(RegisteredCapability::name)
@@ -115,7 +116,8 @@ class WorkbenchCoreTest {
                         "inst.put_field",
                         "inst.complete",
                         "inst.void_subtree",
-                        "inst.get"
+                        "inst.get",
+                        "eval.expression"
                 );
         // 确认产品默认注册表中不含任何测试假能力
         assertThat(reg.all()).noneMatch(c -> c.name().startsWith("fake."));
