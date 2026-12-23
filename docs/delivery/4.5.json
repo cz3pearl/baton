@@ -1,0 +1,137 @@
+{
+  "format": "baton-delivery/1",
+  "step": "4.5",
+  "summary": "实现可扩展的 AI 调用契约框架、假 AI 脚本校验与消费引擎、示例调用“抽取”固定输入输出白名单校验、去实例标识缓存复用及五分支调用留痕",
+  "case_groups": [
+    "TC-AI"
+  ],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "capability",
+      "title": "假 AI 脚本格式校验与规范化",
+      "description": "按 baton-fake-ai/1 格式校验通过 script 对象或 text 原文传入的假 AI 脚本：严格拦截语法错误与重复键，校验规范第六部分全部 17 种合法 AI 调用种类、可选匹配条件（字段名、是否重试、输入包含子串）、调用次数上限（1–1000，省略时补齐为 1）以及响应动作三选一（JSON 回复、原始文本回复或模拟抛错），输出键序规范化的脚本并统计步骤数与总消费槽位数。",
+      "capabilities": [
+        "ai.validate_script"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-AI-001",
+          "look_for": "传入 steps 为空数组 [] 的合法假 AI 脚本对象，校验通过并返回 step_count 为 0、total_slots 为 0、steps 为 []"
+        },
+        {
+          "case": "TC-AI-002",
+          "look_for": "以 text 原文传入覆盖规范全部 17 种调用名称、三种响应动作与 times 上限 1000 的脚本，返回 step_count 为 17、total_slots 为 1016，省略的 times 自动补为 1 且 match 按固定键序重排"
+        },
+        {
+          "case": "TC-AI-008",
+          "look_for": "传入语法损坏的 JSON 原文 \"{bad json\" 时被严格解析器拦截，返回错误码 FORMAT_STRUCTURE_INVALID"
+        },
+        {
+          "case": "TC-AI-016",
+          "look_for": "脚本步骤的 call_kind 写成不在规范 17 种调用清单内的 \"自由聊天\" 时被拒绝，返回错误码 FORMAT_VALUE_INVALID"
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "kind": "capability",
+      "title": "示例调用“抽取”输入输出校验与留痕",
+      "description": "按可扩展调用契约框架校验示例调用“抽取”的固定输入（素材原文、字段名称与描述、内置基础值类型及可选值或上下界限定、依据参数、前序字段值及可选上次问题记录）与固定 JSON 输出（找到值仅含 found、value、quote，找不到仅含 found: false 与 result: \"没有\"）：输出合格时写入缓存与成功留痕，输出格式不合格时拒绝写入缓存、记录失败留痕并返回错误码。",
+      "capabilities": [
+        "ai.call"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-AI-023",
+          "look_for": "指定启用模型实例 gpt-prod 与提示词版本 v1.2 发起带参数、前序字段及数值上下界 0~24 的抽取调用，返回 cache_hit 为 false，output 按规范键序输出 found: true、value: \"0.5\"、quote: \"0.5小时\"，并写入缓存与成功调用日志"
+        },
+        {
+          "case": "TC-AI-024",
+          "look_for": "素材中未提及目标字段时，模型明确返回找不到分支，使用默认模型 fake-default 与默认版本 v1 通过校验，返回 cache_hit 为 false、output 为 {\"found\": false, \"result\": \"没有\"}，并写入缓存与成功日志"
+        },
+        {
+          "case": "TC-AI-038",
+          "look_for": "模型返回 found: true 但 value 为纯空白字符串 \"   \" 时判定输出格式不合格，返回错误码 AI_OUTPUT_INVALID，不写入缓存并记录一条 FAILED 调用日志"
+        },
+        {
+          "case": "TC-AI-040",
+          "look_for": "模型返回 found: false 但 result 写成 \"未找到\" 而非规范约定的 \"没有\" 时被白名单拒绝，返回错误码 AI_OUTPUT_INVALID，不写入缓存并记录 FAILED 调用日志"
+        },
+        {
+          "case": "TC-AI-056",
+          "look_for": "调用请求顶层夹带未声明的多余参数 temperature 时在第 1 层前置拦截，返回错误码 FORMAT_KEY_UNKNOWN，缓存与调用日志均不新增记录"
+        }
+      ]
+    },
+    {
+      "id": "F3",
+      "kind": "capability",
+      "title": "去实例标识缓存复用与带问题记录重试",
+      "description": "对规范化固定输入剥离实例位置与动态定义位置中的实例标识后计算 SHA-256 缓存指纹：同一种调用在提示词版本、模型实例与去标识固定输入相同时直接复用缓存输出（不消费假 AI 脚本并记录 cache_hit 为 true 的复用日志）；重试时将上次的问题记录纳入固定输入产生新指纹并按 is_retry 匹配脚本；序列调用逐笔独立落库，中途调用失败时完整保留前序缓存与全部已发生留痕。",
+      "capabilities": [
+        "ai.call",
+        "ai.call_sequence"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-AI-052",
+          "look_for": "在预置缓存且假 AI 脚本 steps 为空数组 [] 时发起单次抽取调用，直接命中预置缓存返回 cache_hit 为 true 与缓存的 output，不报脚本无匹配并追加一条复用成功日志"
+        },
+        {
+          "case": "TC-AI-044",
+          "look_for": "序列中第 1 笔首次抽取返回 \"30分钟\"，第 2 笔携带上次“不清楚”问题记录重试并按 is_retry: true 命中重试脚本返回 \"0.5\"；两笔调用生成不同指纹，cache_hit 均为 false 且各自写入缓存与日志"
+        },
+        {
+          "case": "TC-AI-048",
+          "look_for": "序列第 1 笔调用成功入缓存后，第 2 笔因模型返回非 JSON 文本在调用期中止并返回错误码 AI_OUTPUT_INVALID；数据库完整保留第 1 笔缓存记录以及 1 条成功、1 条失败共两笔调用日志"
+        },
+        {
+          "case": "TC-AI-051",
+          "look_for": "仅配 1 次脚本槽位连续发起两次相同输入的抽取调用：results 第 1 笔 cache_hit 为 false（消费脚本写入缓存），第 2 笔直接命中缓存返回相同 fingerprint、cache_hit 为 true，并记录两条成功调用日志"
+        },
+        {
+          "case": "TC-AI-053",
+          "look_for": "跨执行 r01 与 r02 发起两次调用，尽管参数、前序字段及上次问题记录中的实例位置与 dyn/ 动态校验位置带有不同实例标识，剥离标识后两笔计算出相同 fingerprint，第 2 笔直接命中缓存（cache_hit 为 true）"
+        }
+      ]
+    },
+    {
+      "id": "F4",
+      "kind": "capability",
+      "title": "模型状态前置核对、调用异常与历史留痕保护",
+      "description": "在实际消费脚本或发起调用前，统一核对输入参数、关联执行存在性以及非默认模型实例与所属通道的启用状态（前置拦截不产生任何缓存或日志脏数据）；调用期遇到底层网关异常或脚本无匹配时拒绝入缓存并如实记录失败日志；严格遵守运行日志只增不删原则（R7），新调用日志始终追加在历史直调日志与历史框架日志之后。",
+      "capabilities": [
+        "ai.call",
+        "ai.call_sequence"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-AI-080",
+          "look_for": "库中预置历史直调日志与历史失败框架日志时发起新抽取调用，成功返回 output（value 为 \"0.5\"），原有两条历史日志一字不改保留在前，新调用留痕按只增不删原则（R7）追加在末尾"
+        },
+        {
+          "case": "TC-AI-047",
+          "look_for": "假 AI 脚本以 throw_error 模拟 \"上游模型网关 HTTP 503\" 调用异常时，返回错误码 AI_INVOCATION_FAILED，不写入缓存并在调用日志中记录一条携带该异常消息的 FAILED 留痕"
+        },
+        {
+          "case": "TC-AI-064",
+          "look_for": "调用关联的执行标识 r99 在数据库中不存在时于调用前直接拦截，返回错误码 EXECUTION_NOT_FOUND，不消费脚本且不新增任何缓存或调用日志"
+        },
+        {
+          "case": "TC-AI-077",
+          "look_for": "序列调用指定的模型实例 prov-off-m 所属模型通道处于停用状态（provider_enabled 为 false）时前置拦截，返回错误码 MODEL_INSTANCE_DISABLED 且零日志新增"
+        },
+        {
+          "case": "TC-AI-079",
+          "look_for": "序列中单笔调用的固定输入缺少必填项 prior_fields 且外层假 AI 脚本格式也损坏时，按第 2 层检查先后顺序优先返回错误码 FORMAT_VALUE_INVALID"
+        }
+      ]
+    }
+  ],
+  "not_included": [
+    "不在本步实现除示例调用“抽取”之外其余 16 种具体 AI 调用的输入输出契约（随阶段 5–7 用到它的步骤逐个注册）",
+    "不实现原文引文在素材范围内的机械查找与出处位置生成能力 src.locate_quote（4.6）",
+    "不新增业务 HTTP 控制器接口或修改前端页面，也不在自动化测试期间发起外部真实模型调用"
+  ]
+}
