@@ -21,6 +21,11 @@ public final class TypeLibraryTestCleaner {
     public static void clearRunTablesIfPresent(Connection conn) throws SQLException {
         Set<String> tables = queryExistingTableNamesLower(conn);
         try (Statement stmt = conn.createStatement()) {
+            if (tables.contains("run_material_doc")) {
+                stmt.executeUpdate("UPDATE run_material_doc SET replaces_doc_id = NULL "
+                        + "WHERE replaces_doc_id IS NOT NULL");
+                stmt.executeUpdate("DELETE FROM run_material_doc");
+            }
             if (tables.contains("run_plan")) {
                 stmt.executeUpdate("DELETE FROM run_plan");
             }
