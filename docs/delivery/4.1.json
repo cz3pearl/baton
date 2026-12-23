@@ -1,0 +1,128 @@
+{
+  "format": "baton-delivery/1",
+  "step": "4.1",
+  "summary": "实现单环节执行的素材文档存储，支持按序登记原始数据与用户补充文档（src/dN）、按 Unicode 码点字符位置读取与切片、查询文档清单及不可变保护（R4、R7）",
+  "case_groups": [
+    "TC-SRC"
+  ],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "capability",
+      "title": "素材文档按序登记与原始数据替换链",
+      "description": "在指定执行内按进入顺序将原始数据或用户补充登记为不可变素材文档 src/d1、src/d2…，按 Unicode 码点准确统计字符总数并原样保留换行符、制表符与双引号；原始数据变更时支持以新文档记录 replaces_doc 替换旧文档，保留完整历史替换链（R4）。",
+      "capabilities": [
+        "src.register_doc"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-SRC-001",
+          "look_for": "首次为执行 r01 登记原始数据，分配文档标识 src/d1（doc_no 为 1），按码点计 char_count 为 15 并原样返回正文"
+        },
+        {
+          "case": "TC-SRC-005",
+          "look_for": "在已有 d1 <- d2 替换链的执行 r01 中继续登记替换 src/d2 的新原始数据，成功生成 src/d3（doc_no 为 3，char_count 为 12，replaces_doc 为 \"src/d2\"）"
+        },
+        {
+          "case": "TC-SRC-007",
+          "look_for": "登记含四字节表情符号与扩展汉字的原文 \"A😀𠀀中🚀Z\"，char_count 按 Unicode 码点精确计为 6（而非 UTF-16 代码单元数 9）"
+        },
+        {
+          "case": "TC-SRC-018",
+          "look_for": "正文仅包含空格、制表符、换行与全角空格等空白字符时拒绝登记，返回错误码 MATERIAL_CONTENT_EMPTY"
+        },
+        {
+          "case": "TC-SRC-024",
+          "look_for": "尝试再次替换已被 src/d2 替换过的旧原始数据文档 src/d1 被拒绝，返回错误码 MATERIAL_REPLACE_INVALID"
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "kind": "capability",
+      "title": "整份文档读取与 Unicode 码点闭区间切片",
+      "description": "支持按整份文档位置 src/dN 或从 1 开始的 Unicode 码点闭区间位置 src/dN/起~止 读取原文、字符总数及替换链双向关联字段；已被新文档替换的旧文档仍可按原素材位置无损读取用于追溯（R4）。",
+      "capabilities": [
+        "src.read_doc"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-SRC-027",
+          "look_for": "读取整份文档 src/d1，返回完整原文、source 为 \"原始数据\"、char_count 为 18，且不输出切片专用的 start、end、slice_length 字段"
+        },
+        {
+          "case": "TC-SRC-029",
+          "look_for": "读取连续替换链中间旧文档切片 src/d2/5~7，仍准确返回原切片 \"95分\"（slice_length 为 3），并同时携带 replaces_doc: \"src/d1\" 与 replaced_by: \"src/d3\""
+        },
+        {
+          "case": "TC-SRC-033",
+          "look_for": "跨四字节增补平面字符读取切片 src/d1/3~5，精确截取第 3 至第 5 个 Unicode 码点 \"𠀀中🚀\"（slice_length 为 3）"
+        },
+        {
+          "case": "TC-SRC-046",
+          "look_for": "读取 src/d1/1~7 时因切片终点 7 超过文档码点总数 6 被拒绝，返回错误码 MATERIAL_RANGE_OUT_OF_BOUNDS"
+        }
+      ]
+    },
+    {
+      "id": "F3",
+      "kind": "capability",
+      "title": "单次执行的素材文档有序清单查询",
+      "description": "按文档序号升序列出指定执行内已登记的全部素材文档摘要（含文档位置、序号、来源、码点字符数及替换链双向关联字段），严格隔离不同执行的素材文档。",
+      "capabilities": [
+        "src.list_docs"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-SRC-050",
+          "look_for": "查询执行 r01 的文档清单，按 doc_no 升序返回本执行 3 份文档摘要（d1 附 replaced_by: \"src/d3\"，d3 附 replaces_doc: \"src/d1\"），不混入 r02 的文档"
+        },
+        {
+          "case": "TC-SRC-049",
+          "look_for": "查询尚未登记任何素材文档的执行 r01，返回 execution_id 为 \"r01\"、docs 为空数组 []"
+        },
+        {
+          "case": "TC-SRC-055",
+          "look_for": "查询不存在的执行 r77，返回错误码 EXECUTION_NOT_FOUND"
+        }
+      ]
+    },
+    {
+      "id": "F4",
+      "kind": "capability",
+      "title": "已登记素材文档不可修改与不可删除保证",
+      "description": "落实素材文档一旦进入执行即永不修改、只增不删原则（R4、R7）：在完成输入格式、词法及执行与文档存在性校验后，对任何已登记文档（含当前原始数据、已被替换旧文档与用户补充）的修改或删除请求一律拒绝，数据库状态保持不变。",
+      "capabilities": [
+        "src.update_doc",
+        "src.delete_doc"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-SRC-057",
+          "look_for": "尝试调用 src.update_doc 修改已登记的原始数据文档 src/d2 被拒绝，返回错误码 MATERIAL_DOC_IMMUTABLE 且数据库状态不变"
+        },
+        {
+          "case": "TC-SRC-060",
+          "look_for": "尝试调用 src.delete_doc 删除已被替换的旧原始数据文档 src/d1 被拒绝，返回错误码 MATERIAL_DOC_IMMUTABLE 且历史文档完整保留"
+        },
+        {
+          "case": "TC-SRC-061",
+          "look_for": "尝试调用 src.update_doc 修改已登记的用户补充文档 src/d3 被拒绝，返回错误码 MATERIAL_DOC_IMMUTABLE"
+        },
+        {
+          "case": "TC-SRC-072",
+          "look_for": "对尚未登记的文档 src/d9 调用 src.update_doc 时先完成存在性核对，返回错误码 MATERIAL_DOC_NOT_FOUND（先于 MATERIAL_DOC_IMMUTABLE）"
+        },
+        {
+          "case": "TC-SRC-077",
+          "look_for": "调用 src.delete_doc 时将 doc 写成带范围片段 src/d1/1~3，按词法检查拦截返回错误码 MATERIAL_POSITION_INVALID"
+        }
+      ]
+    }
+  ],
+  "not_included": [
+    "不实现原文引文在素材范围内的机械查找与出处位置生成能力 src.locate_quote（4.6）",
+    "不建立运行期实例、实例关联素材与字段提取结果存储表（4.2）",
+    "不提供业务层素材管理 HTTP 接口或前端执行查看页面（阶段 5–8）"
+  ]
+}
