@@ -99,7 +99,7 @@ public class MySqlTypeCatalogTest {
                 }
             }
             dropExistingTypeAndRunTablesIfPresent(conn);
-            TypeLibrarySchemaRunner.executeV5V7V8V9AndV10Schema(conn);
+            TypeLibrarySchemaRunner.executeV5V7V8V9V10AndV11Schema(conn);
         }
         return new CheckMySqlContext(ds, dbName);
     }
@@ -994,6 +994,9 @@ public class MySqlTypeCatalogTest {
                 "run_value_source",
                 "run_field_value",
                 "run_field_state",
+                "run_problem_step",
+                "run_problem_material",
+                "run_problem",
                 "run_instance_material",
                 "run_instance",
                 "run_material_doc",

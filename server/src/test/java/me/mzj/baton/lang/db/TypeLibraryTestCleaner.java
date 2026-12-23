@@ -35,6 +35,17 @@ public final class TypeLibraryTestCleaner {
             if (tables.contains("run_field_state")) {
                 stmt.executeUpdate("DELETE FROM run_field_state");
             }
+            if (tables.contains("run_problem_step")) {
+                stmt.executeUpdate("DELETE FROM run_problem_step");
+            }
+            if (tables.contains("run_problem_material")) {
+                stmt.executeUpdate("DELETE FROM run_problem_material");
+            }
+            if (tables.contains("run_problem")) {
+                stmt.executeUpdate("UPDATE run_problem SET cause_problem_id = NULL "
+                        + "WHERE cause_problem_id IS NOT NULL");
+                stmt.executeUpdate("DELETE FROM run_problem");
+            }
             if (tables.contains("run_instance_material")) {
                 stmt.executeUpdate("DELETE FROM run_instance_material");
             }

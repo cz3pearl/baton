@@ -7,6 +7,7 @@ import me.mzj.baton.lang.model.BuiltinTypes;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -645,6 +646,8 @@ public final class RunInstanceConstraintVerification {
                     """.formatted(instOnlyForMatId, doc1Id)));
 
             // ==================== 三、run_field_state（2 UNIQUE + 1 FK + 2 CHECK + 5 NOT NULL） ====================
+            final long validProblemId = resolveValidBlockedProblemIdIfTablePresent(conn, exec1Id, root1Id);
+
             long instOnlyForFsId = insertReturningId(conn, """
                     INSERT INTO run_instance (
                         ident, execution_id, parent_instance_id, parent_field_ident,
@@ -667,8 +670,8 @@ public final class RunInstanceConstraintVerification {
                     """.formatted(root1Id));
             long fsRoot2Id = insertReturningId(conn, """
                     INSERT INTO run_field_state (instance_id, field_seq, field_ident, status, blocked_by_problem_id)
-                    VALUES (%d, 2, 'f_blocked', 'BLOCKED', 1)
-                    """.formatted(root1Id));
+                    VALUES (%d, 2, 'f_blocked', 'BLOCKED', %d)
+                    """.formatted(root1Id, validProblemId));
             long fsRoot3Id = insertReturningId(conn, """
                     INSERT INTO run_field_state (
                         instance_id, field_seq, field_ident, status, missing_provided_by, missing_provide_when
@@ -707,8 +710,8 @@ public final class RunInstanceConstraintVerification {
             for (String plainStatus : new String[]{"PENDING", "CONFIRMED", "AWAITING_GUIDE"}) {
                 assertUniqueOrCheck(engineLabel, "chk_run_field_state_status", () -> insertReturningId(conn, """
                         INSERT INTO run_field_state (instance_id, field_seq, field_ident, status, blocked_by_problem_id)
-                        VALUES (%d, 10, 'chk_f', '%s', 1)
-                        """.formatted(root1Id, plainStatus)));
+                        VALUES (%d, 10, 'chk_f', '%s', %d)
+                        """.formatted(root1Id, plainStatus, validProblemId)));
                 assertUniqueOrCheck(engineLabel, "chk_run_field_state_status", () -> insertReturningId(conn, """
                         INSERT INTO run_field_state (instance_id, field_seq, field_ident, status, missing_provided_by)
                         VALUES (%d, 10, 'chk_f', '%s', '甲')
@@ -726,12 +729,12 @@ public final class RunInstanceConstraintVerification {
                     """.formatted(root1Id),
                     """
                     INSERT INTO run_field_state (instance_id, field_seq, field_ident, status, blocked_by_problem_id, missing_provided_by)
-                    VALUES (%d, 10, 'chk_f', 'BLOCKED', 1, '甲')
-                    """.formatted(root1Id),
+                    VALUES (%d, 10, 'chk_f', 'BLOCKED', %d, '甲')
+                    """.formatted(root1Id, validProblemId),
                     """
                     INSERT INTO run_field_state (instance_id, field_seq, field_ident, status, blocked_by_problem_id, missing_provide_when)
-                    VALUES (%d, 10, 'chk_f', 'BLOCKED', 1, '明日')
-                    """.formatted(root1Id),
+                    VALUES (%d, 10, 'chk_f', 'BLOCKED', %d, '明日')
+                    """.formatted(root1Id, validProblemId),
                     // MISSING_TEMP 单缺或全缺暂缺列，或误带 blocked_by_problem_id
                     """
                     INSERT INTO run_field_state (instance_id, field_seq, field_ident, status, missing_provided_by, missing_provide_when)
@@ -748,8 +751,8 @@ public final class RunInstanceConstraintVerification {
                     """
                     INSERT INTO run_field_state (
                         instance_id, field_seq, field_ident, status, blocked_by_problem_id, missing_provided_by, missing_provide_when
-                    ) VALUES (%d, 10, 'chk_f', 'MISSING_TEMP', 1, '甲', '明日')
-                    """.formatted(root1Id),
+                    ) VALUES (%d, 10, 'chk_f', 'MISSING_TEMP', %d, '甲', '明日')
+                    """.formatted(root1Id, validProblemId),
                     // 未知状态
                     """
                     INSERT INTO run_field_state (instance_id, field_seq, field_ident, status)
@@ -1031,8 +1034,8 @@ public final class RunInstanceConstraintVerification {
                 assertUniqueOrCheck(engineLabel, "chk_run_field_value_status", () -> insertReturningId(conn, """
                         INSERT INTO run_field_value (
                             field_state_id, item_seq, value_kind, literal_value, source_kind, item_status, blocked_by_problem_id
-                        ) VALUES (%d, 12, 'LITERAL', '值', 'ORIGINAL', '%s', 1)
-                        """.formatted(fsOtherCompId, plainItemStatus)));
+                        ) VALUES (%d, 12, 'LITERAL', '值', 'ORIGINAL', '%s', %d)
+                        """.formatted(fsOtherCompId, plainItemStatus, validProblemId)));
                 assertUniqueOrCheck(engineLabel, "chk_run_field_value_status", () -> insertReturningId(conn, """
                         INSERT INTO run_field_value (
                             field_state_id, item_seq, value_kind, literal_value, source_kind, item_status, missing_provided_by
@@ -1053,8 +1056,8 @@ public final class RunInstanceConstraintVerification {
                     """
                     INSERT INTO run_field_value (
                         field_state_id, item_seq, value_kind, literal_value, source_kind, item_status, blocked_by_problem_id, missing_provided_by
-                    ) VALUES (%d, 12, 'LITERAL', '值', 'ORIGINAL', 'BLOCKED', 1, '甲')
-                    """.formatted(fsOtherCompId),
+                    ) VALUES (%d, 12, 'LITERAL', '值', 'ORIGINAL', 'BLOCKED', %d, '甲')
+                    """.formatted(fsOtherCompId, validProblemId),
                     """
                     INSERT INTO run_field_value (
                         field_state_id, item_seq, value_kind, literal_value, source_kind, item_status, missing_provided_by, missing_provide_when
@@ -1069,8 +1072,8 @@ public final class RunInstanceConstraintVerification {
                     INSERT INTO run_field_value (
                         field_state_id, item_seq, value_kind, literal_value, source_kind,
                         item_status, blocked_by_problem_id, missing_provided_by, missing_provide_when
-                    ) VALUES (%d, 12, 'LITERAL', '值', 'ORIGINAL', 'MISSING_TEMP', 1, '甲', '明日')
-                    """.formatted(fsOtherCompId),
+                    ) VALUES (%d, 12, 'LITERAL', '值', 'ORIGINAL', 'MISSING_TEMP', %d, '甲', '明日')
+                    """.formatted(fsOtherCompId, validProblemId),
                     """
                     INSERT INTO run_field_value (
                         field_state_id, item_seq, value_kind, literal_value, source_kind, item_status
@@ -1252,6 +1255,39 @@ public final class RunInstanceConstraintVerification {
 
         return engineLabel + " V10 五张运行表物理约束反向核对全部通过：9 条 UNIQUE、15 条无级联 FOREIGN KEY（含悬空外键拦截与被引用父行物理 DELETE 拦截）、"
                 + "15 条 CHECK（含三值逻辑全分支）及 25 列非主键 NOT NULL 约束均精确命中";
+    }
+
+    private static long resolveValidBlockedProblemIdIfTablePresent(Connection conn, long exec1Id, long root1Id)
+            throws SQLException {
+        if (!hasTable(conn, "run_problem")) {
+            return 1L;
+        }
+        long problemId = insertReturningId(conn, """
+                INSERT INTO run_problem (
+                    execution_id, problem_no, kind, position_kind, instance_id, field_ident,
+                    found_at_kind, found_at_text, judgment_kind, conclusion, reason,
+                    hand_to, outcome, resolved_at
+                ) VALUES (
+                    %d, 1, 'DEFINITION_FAILED', 'INSTANCE', %d, 'f_blocked',
+                    'VERIFICATION', '动态定义静态检查', 'AI_OR_MECHANICAL', '测试受阻', '实例表状态约束核对预置问题',
+                    'DESIGN', 'HANDED_TO_DESIGN', '2026-12-21 10:02:00'
+                )
+                """.formatted(exec1Id, root1Id));
+        assertThat(problemId).isPositive();
+        return problemId;
+    }
+
+    private static boolean hasTable(Connection conn, String expectedTableLower) throws SQLException {
+        DatabaseMetaData meta = conn.getMetaData();
+        try (ResultSet rs = meta.getTables(conn.getCatalog(), conn.getSchema(), null, new String[]{"TABLE"})) {
+            while (rs.next()) {
+                String name = rs.getString("TABLE_NAME");
+                if (name != null && expectedTableLower.equalsIgnoreCase(name)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static String nextRegisteredIdent(Connection conn, AtomicInteger counter) throws SQLException {
