@@ -28,6 +28,7 @@ public final class DefaultCapabilities {
         SrcCapabilities.registerAll(builder);
         InstCapabilities.registerAll(builder);
         EvalCapabilities.registerAll(builder);
+        ProbCapabilities.registerAll(builder);
         return builder.build();
     }
 }
