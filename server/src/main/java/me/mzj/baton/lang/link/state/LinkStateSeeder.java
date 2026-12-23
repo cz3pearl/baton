@@ -126,17 +126,7 @@ public final class LinkStateSeeder {
         Objects.requireNonNull(dataSource, "dataSource");
         ObjectNode expected = JdbcTransactions.write(dataSource, conn -> {
             JdbcTypeCatalog catalog = new JdbcTypeCatalog(dataSource);
-            try {
-                return seedInTransaction(catalog, conn, state, stateKeyPresent, capability);
-            } catch (DbStorageException ex) {
-                throw new StateRejectedException("state 无法存入数据库（" + ex.code() + "）: " + ex.getMessage(), ex);
-            } catch (SQLException ex) {
-                if (DbConstraintClassifier.isValueTooLong(ex)
-                        || DbConstraintClassifier.extractConstraintName(ex).isPresent()) {
-                    throw new StateRejectedException("state 违反数据库约束: " + ex.getMessage(), ex);
-                }
-                throw ex;
-            }
+            return seedBaseInTransaction(catalog, conn, state, stateKeyPresent, capability);
         });
 
         ObjectNode actual = LinkStateExporter.read(dataSource);
@@ -148,6 +138,28 @@ public final class LinkStateSeeder {
             );
         }
         return actual;
+    }
+
+    public static ObjectNode seedBaseInTransaction(
+            JdbcTypeCatalog catalog,
+            Connection conn,
+            JsonNode state,
+            boolean stateKeyPresent,
+            String capability
+    ) throws SQLException {
+        Objects.requireNonNull(catalog, "catalog");
+        Objects.requireNonNull(conn, "conn");
+        try {
+            return seedInTransaction(catalog, conn, state, stateKeyPresent, capability);
+        } catch (DbStorageException ex) {
+            throw new StateRejectedException("state 无法存入数据库（" + ex.code() + "）: " + ex.getMessage(), ex);
+        } catch (SQLException ex) {
+            if (DbConstraintClassifier.isValueTooLong(ex)
+                    || DbConstraintClassifier.extractConstraintName(ex).isPresent()) {
+                throw new StateRejectedException("state 违反数据库约束: " + ex.getMessage(), ex);
+            }
+            throw ex;
+        }
     }
 
     private static ObjectNode seedInTransaction(

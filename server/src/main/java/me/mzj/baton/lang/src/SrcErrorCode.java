@@ -1,0 +1,19 @@
+package me.mzj.baton.lang.src;
+
+/**
+ * 步骤 4.1 素材文档能力错误码全集（{@code docs/tests/README.md} 三、8（三），共 12 个错误码）。
+ */
+public enum SrcErrorCode {
+    FORMAT_STRUCTURE_INVALID,
+    FORMAT_KEY_UNKNOWN,
+    FORMAT_KEY_MISSING,
+    FORMAT_VALUE_INVALID,
+    EXECUTION_ID_INVALID,
+    MATERIAL_POSITION_INVALID,
+    MATERIAL_CONTENT_EMPTY,
+    EXECUTION_NOT_FOUND,
+    MATERIAL_DOC_NOT_FOUND,
+    MATERIAL_REPLACE_INVALID,
+    MATERIAL_RANGE_OUT_OF_BOUNDS,
+    MATERIAL_DOC_IMMUTABLE
+}
