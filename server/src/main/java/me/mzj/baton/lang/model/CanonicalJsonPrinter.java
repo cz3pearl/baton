@@ -38,6 +38,70 @@ public final class CanonicalJsonPrinter {
         return writer.finishWithNewline();
     }
 
+    /**
+     * 按紧凑无多余空白规范格式将任意 {@link JsonNode} 打印为单行文本（保留对象原有键序，对象键值间用 {@code ":"}，
+     * 元素间用 {@code ","}，无多余空白或末尾换行；字符串转义与 {@link #appendEscapedString(StringBuilder, String)} 同源，
+     * 与 Python {@code json.dumps(..., ensure_ascii=False, separators=(",", ":"))} 逐字节一致）。
+     */
+    public static String printCompactJsonNode(JsonNode node) {
+        Objects.requireNonNull(node, "node");
+        StringBuilder sb = new StringBuilder(256);
+        writeCompactNode(sb, node);
+        return sb.toString();
+    }
+
+    private static void writeCompactNode(StringBuilder sb, JsonNode node) {
+        if (node == null || node.isNull()) {
+            sb.append("null");
+            return;
+        }
+        if (node.isObject()) {
+            sb.append('{');
+            boolean first = true;
+            for (Map.Entry<String, JsonNode> entry : node.properties()) {
+                if (!first) {
+                    sb.append(',');
+                }
+                first = false;
+                appendEscapedString(sb, entry.getKey());
+                sb.append(':');
+                writeCompactNode(sb, entry.getValue());
+            }
+            sb.append('}');
+            return;
+        }
+        if (node.isArray()) {
+            sb.append('[');
+            boolean first = true;
+            for (JsonNode item : node) {
+                if (!first) {
+                    sb.append(',');
+                }
+                first = false;
+                writeCompactNode(sb, item);
+            }
+            sb.append(']');
+            return;
+        }
+        if (node.isTextual()) {
+            appendEscapedString(sb, node.textValue());
+            return;
+        }
+        if (node.isBoolean()) {
+            sb.append(node.booleanValue() ? "true" : "false");
+            return;
+        }
+        if (node.isNumber()) {
+            if ((node.isDouble() && (Double.isNaN(node.doubleValue()) || Double.isInfinite(node.doubleValue())))
+                    || (node.isFloat() && (Float.isNaN(node.floatValue()) || Float.isInfinite(node.floatValue())))) {
+                throw new IllegalArgumentException("JSON 标准不允许打印非有限数值: " + node);
+            }
+            sb.append(node.asText());
+            return;
+        }
+        throw new IllegalArgumentException("不支持打印的 JsonNode 类型: " + node.getNodeType());
+    }
+
     private static void writeNode(Writer writer, JsonNode node) {
         if (node == null || node.isNull()) {
             writer.rawLiteral("null");

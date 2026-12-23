@@ -344,7 +344,7 @@ public final class EvalEnvironment {
         return new ChasedRef(lastId, cur);
     }
 
-    static EvalResult compareOrderValues(
+    public static EvalResult compareOrderValues(
             SyntaxSymbols.BinaryOp op,
             String baseType,
             String leftText,
