@@ -8,6 +8,7 @@ import me.mzj.baton.lang.cases.CaseRunner;
 import me.mzj.baton.lang.cases.DefaultCapabilities;
 import me.mzj.baton.workbench.BatonWorkbenchProperties;
 import me.mzj.baton.workbench.WorkbenchCaseRepository;
+import me.mzj.baton.workbench.WorkbenchDtos.RunNodeResponse;
 import me.mzj.baton.workbench.WorkbenchDtos.TryRequest;
 import me.mzj.baton.workbench.WorkbenchDtos.TryResponse;
 import me.mzj.baton.workbench.WorkbenchService;
@@ -66,8 +67,10 @@ class WorkbenchCoreTest {
                 "TC-SRC",
                 "TC-INST",
                 "TC-EVAL",
-                "TC-PROB"
+                "TC-PROB",
+                "TC-AI"
         );
+        assertThat(reg.registeredCaseGroups()).hasSize(23);
         assertThat(reg.all())
                 .extracting(RegisteredCapability::name)
                 .containsExactly(
@@ -124,8 +127,45 @@ class WorkbenchCoreTest {
                         "prob.append_step",
                         "prob.resolve",
                         "prob.get",
-                        "prob.list"
+                        "prob.list",
+                        "ai.validate_script",
+                        "ai.call",
+                        "ai.call_sequence"
                 );
+        assertThat(reg.all()).hasSize(57);
+
+        // 核对第 6 层（运行原子）三个 ai.* 能力的分层归属与元数据
+        for (String aiCapName : List.of("ai.validate_script", "ai.call", "ai.call_sequence")) {
+            RegisteredCapability aiCap = reg.getRequired(aiCapName);
+            assertThat(aiCap.layer()).isEqualTo(CapabilityLayer.RUNTIME_ATOM);
+            assertThat(aiCap.inputFormat()).isEqualTo(InputFormat.JSON);
+            assertThat(aiCap.caseGroups()).containsExactly("TC-AI");
+        }
+        assertThat(reg.getRequired("ai.validate_script").postStateVerifier()).isNull();
+        assertThat(reg.getRequired("ai.call").postStateVerifier()).isNotNull();
+        assertThat(reg.getRequired("ai.call_sequence").postStateVerifier()).isNotNull();
+        assertThat(reg.byLayer(CapabilityLayer.RUNTIME_ATOM))
+                .extracting(RegisteredCapability::name)
+                .endsWith("ai.validate_script", "ai.call", "ai.call_sequence");
+
+        // 验证台同源按组与根节点全量回归运行 0 失败断言
+        WorkbenchService wbService = new WorkbenchService(
+                reg,
+                new WorkbenchCaseRepository(new BatonWorkbenchProperties(), reg),
+                new CaseRunner(reg)
+        );
+        RunNodeResponse aiGroupRun = wbService.runNode("group:TC-AI");
+        assertThat(aiGroupRun.totalCases()).isEqualTo(80);
+        assertThat(aiGroupRun.passedCases()).isEqualTo(80);
+        assertThat(aiGroupRun.failedCases()).isZero();
+        assertThat(aiGroupRun.failures()).isEmpty();
+
+        RunNodeResponse rootRun = wbService.runNode("root");
+        assertThat(rootRun.totalCases()).isEqualTo(2111);
+        assertThat(rootRun.passedCases()).isEqualTo(2111);
+        assertThat(rootRun.failedCases()).isZero();
+        assertThat(rootRun.failures()).isEmpty();
+
         // 确认产品默认注册表中不含任何测试假能力
         assertThat(reg.all()).noneMatch(c -> c.name().startsWith("fake."));
         assertThatThrownBy(() -> reg.getRequired("fake.nonexistent"))
