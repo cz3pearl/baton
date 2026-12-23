@@ -12,29 +12,39 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 读取并执行类路径中的 {@code /db/migration/V5__type_library_schema.sql}、
+ * 读取并执行类路径中的 {@code /db/migration/V1__baseline_schema.sql}、
+ * {@code /db/migration/V5__type_library_schema.sql}、
  * {@code /db/migration/V7__run_ident_and_execution_schema.sql}、
  * {@code /db/migration/V8__run_plan_schema.sql}、
  * {@code /db/migration/V9__run_material_doc_schema.sql}、
- * {@code /db/migration/V10__run_instance_schema.sql} 与
- * {@code /db/migration/V11__run_problem_schema.sql} 建表脚本（供 H2 内存沙盒与测试建表共用）。
+ * {@code /db/migration/V10__run_instance_schema.sql}、
+ * {@code /db/migration/V11__run_problem_schema.sql} 与
+ * {@code /db/migration/V12__ai_call_framework_schema.sql} 建表脚本（供 H2 内存沙盒与测试建表共用）。
  */
 public final class TypeLibrarySchemaRunner {
 
+    private static final String V1_RESOURCE = "/db/migration/V1__baseline_schema.sql";
     private static final String V5_RESOURCE = "/db/migration/V5__type_library_schema.sql";
     private static final String V7_RESOURCE = "/db/migration/V7__run_ident_and_execution_schema.sql";
     private static final String V8_RESOURCE = "/db/migration/V8__run_plan_schema.sql";
     private static final String V9_RESOURCE = "/db/migration/V9__run_material_doc_schema.sql";
     private static final String V10_RESOURCE = "/db/migration/V10__run_instance_schema.sql";
     private static final String V11_RESOURCE = "/db/migration/V11__run_problem_schema.sql";
+    private static final String V12_RESOURCE = "/db/migration/V12__ai_call_framework_schema.sql";
+    private static final List<String> V1_STATEMENTS = loadStatements(V1_RESOURCE);
     private static final List<String> V5_STATEMENTS = loadStatements(V5_RESOURCE);
     private static final List<String> V7_STATEMENTS = loadStatements(V7_RESOURCE);
     private static final List<String> V8_STATEMENTS = loadStatements(V8_RESOURCE);
     private static final List<String> V9_STATEMENTS = loadStatements(V9_RESOURCE);
     private static final List<String> V10_STATEMENTS = loadStatements(V10_RESOURCE);
     private static final List<String> V11_STATEMENTS = loadStatements(V11_RESOURCE);
+    private static final List<String> V12_STATEMENTS = loadStatements(V12_RESOURCE);
 
     private TypeLibrarySchemaRunner() {
+    }
+
+    public static void executeV1Schema(Connection conn) throws SQLException {
+        executeStatements(conn, V1_STATEMENTS);
     }
 
     public static void executeV5Schema(Connection conn) throws SQLException {
@@ -59,6 +69,10 @@ public final class TypeLibrarySchemaRunner {
 
     public static void executeV11Schema(Connection conn) throws SQLException {
         executeStatements(conn, V11_STATEMENTS);
+    }
+
+    public static void executeV12Schema(Connection conn) throws SQLException {
+        executeStatements(conn, V12_STATEMENTS);
     }
 
     public static void executeV5AndV7Schema(Connection conn) throws SQLException {
@@ -94,6 +108,17 @@ public final class TypeLibrarySchemaRunner {
         executeV9Schema(conn);
         executeV10Schema(conn);
         executeV11Schema(conn);
+    }
+
+    public static void executeV1V5V7V8V9V10V11AndV12Schema(Connection conn) throws SQLException {
+        executeV1Schema(conn);
+        executeV5Schema(conn);
+        executeV7Schema(conn);
+        executeV8Schema(conn);
+        executeV9Schema(conn);
+        executeV10Schema(conn);
+        executeV11Schema(conn);
+        executeV12Schema(conn);
     }
 
     private static void executeStatements(Connection conn, List<String> statements) throws SQLException {

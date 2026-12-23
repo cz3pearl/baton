@@ -26,6 +26,12 @@ public final class TypeLibraryTestCleaner {
     public static void clearRunTablesIfPresent(Connection conn) throws SQLException {
         Set<String> tables = queryExistingTableNamesLower(conn);
         try (Statement stmt = conn.createStatement()) {
+            if (tables.contains("ai_call_log")) {
+                stmt.executeUpdate("DELETE FROM ai_call_log");
+            }
+            if (tables.contains("ai_cache")) {
+                stmt.executeUpdate("DELETE FROM ai_cache");
+            }
             if (tables.contains("run_value_source")) {
                 stmt.executeUpdate("DELETE FROM run_value_source");
             }
@@ -154,6 +160,29 @@ public final class TypeLibraryTestCleaner {
             stmt.executeUpdate("DELETE FROM type_version");
             stmt.executeUpdate("DELETE FROM type_design");
             stmt.executeUpdate("DELETE FROM type_def");
+        }
+    }
+
+    /**
+     * 按外键逆序（{@code ai_call_log} → {@code ai_cache} → {@code ai_model_instance} → {@code ai_provider_config}）
+     * 清空已存在的四张 AI 表。仅用于独立临时检查库或内存沙盒测试；{@link #clearRunTablesIfPresent(Connection)}
+     * 与 {@link #clearAllTypeTables(Connection)} 不调用本方法，以保护 {@code @SpringBootTest} 共享库中的 {@code V2} 模型种子。
+     */
+    public static void clearAiModelTablesIfPresent(Connection conn) throws SQLException {
+        Set<String> tables = queryExistingTableNamesLower(conn);
+        try (Statement stmt = conn.createStatement()) {
+            if (tables.contains("ai_call_log")) {
+                stmt.executeUpdate("DELETE FROM ai_call_log");
+            }
+            if (tables.contains("ai_cache")) {
+                stmt.executeUpdate("DELETE FROM ai_cache");
+            }
+            if (tables.contains("ai_model_instance")) {
+                stmt.executeUpdate("DELETE FROM ai_model_instance");
+            }
+            if (tables.contains("ai_provider_config")) {
+                stmt.executeUpdate("DELETE FROM ai_provider_config");
+            }
         }
     }
 

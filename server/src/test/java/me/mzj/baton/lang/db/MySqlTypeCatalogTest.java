@@ -99,7 +99,7 @@ public class MySqlTypeCatalogTest {
                 }
             }
             dropExistingTypeAndRunTablesIfPresent(conn);
-            TypeLibrarySchemaRunner.executeV5V7V8V9V10AndV11Schema(conn);
+            TypeLibrarySchemaRunner.executeV1V5V7V8V9V10V11AndV12Schema(conn);
         }
         return new CheckMySqlContext(ds, dbName);
     }
@@ -1001,6 +1001,8 @@ public class MySqlTypeCatalogTest {
                 "run_instance",
                 "run_material_doc",
                 "run_plan",
+                "ai_cache",
+                "ai_call_log",
                 "run_execution",
                 "run_ident",
                 "type_literal_ref",
@@ -1012,7 +1014,10 @@ public class MySqlTypeCatalogTest {
                 "type_param",
                 "type_version",
                 "type_design",
-                "type_def"
+                "type_def",
+                "ai_model_instance",
+                "ai_provider_config",
+                "requirement"
         );
         try (Statement stmt = conn.createStatement()) {
             stmt.execute("SET FOREIGN_KEY_CHECKS = 0");

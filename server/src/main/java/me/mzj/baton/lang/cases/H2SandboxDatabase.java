@@ -14,9 +14,9 @@ import java.util.UUID;
 import java.util.logging.Logger;
 
 /**
- * 每次 {@code db.*} 能力运行独占的 H2 内存沙盒数据库（MySQL 兼容模式，不注册为 Spring Bean）：
+ * 每次有状态能力运行独占的 H2 内存沙盒数据库（MySQL 兼容模式，不注册为 Spring Bean）：
  * <ul>
- *   <li>每次调用生成唯一 UUID 库名，打开控制连接并执行 {@code V5__type_library_schema.sql} 建表；</li>
+ *   <li>每次调用生成唯一 UUID 库名，打开控制连接并执行 {@code V1}、{@code V5}、{@code V7}–{@code V12} 建表（不含 {@code V2} 种子）；</li>
  *   <li>按需预置存入 {@code builtin.json}；</li>
  *   <li>退出 {@code try-with-resources} 时执行 {@code SHUTDOWN} 立即彻底销毁内存库。</li>
  * </ul>
@@ -39,7 +39,7 @@ public final class H2SandboxDatabase implements DbCapabilities.SandboxSession {
         Connection controlConn = DriverManager.getConnection(url, "sa", "");
         boolean ok = false;
         try {
-            TypeLibrarySchemaRunner.executeV5V7V8V9V10AndV11Schema(controlConn);
+            TypeLibrarySchemaRunner.executeV1V5V7V8V9V10V11AndV12Schema(controlConn);
             H2SandboxDatabase sandbox = new H2SandboxDatabase(url, controlConn);
             if (seedBuiltins) {
                 new JdbcTypeCatalog(sandbox.dataSource()).storeBuiltinPackage(BuiltinTypes.packageDef());
