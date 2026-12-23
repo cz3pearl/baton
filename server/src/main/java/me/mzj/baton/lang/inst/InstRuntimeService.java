@@ -2446,6 +2446,7 @@ public final class InstRuntimeService {
 
             // 2. 加载 run_field_state
             Map<Long, FieldStateRow> fieldStateById = new LinkedHashMap<>();
+            Set<Long> referencedProblemRowIds = new LinkedHashSet<>();
             for (List<Long> chunk : chunkIds(compositeRowIds)) {
                 String sql = "SELECT id, instance_id, field_seq, field_ident, status, "
                         + "blocked_by_problem_id, missing_provided_by, missing_provide_when "
@@ -2460,9 +2461,10 @@ public final class InstRuntimeService {
                             int fieldSeq = rs.getInt(3);
                             String fieldIdent = rs.getString(4);
                             FieldStatus status = FieldStatus.fromCode(rs.getString(5));
-                            rs.getLong(6);
-                            if (!rs.wasNull()) {
-                                throw new IllegalStateException("步骤 4.2 尚未启用 run_problem 受阻外键关联");
+                            long rawBlockedProbId = rs.getLong(6);
+                            Long blockedByProblemRowId = rs.wasNull() ? null : rawBlockedProbId;
+                            if (blockedByProblemRowId != null) {
+                                referencedProblemRowIds.add(blockedByProblemRowId);
                             }
                             String providedBy = rs.getString(7);
                             String provideWhen = rs.getString(8);
@@ -2479,7 +2481,7 @@ public final class InstRuntimeService {
                                     fieldIdent,
                                     fDef.quantity(),
                                     status,
-                                    null,
+                                    blockedByProblemRowId,
                                     providedBy,
                                     provideWhen
                             );
@@ -2518,9 +2520,10 @@ public final class InstRuntimeService {
                                 Long refRowId = rs.wasNull() ? null : rfId;
                                 ValueSourceKind srcKind = ValueSourceKind.fromCode(rs.getString(9));
                                 FieldStatus itemStatus = FieldStatus.fromCode(rs.getString(10));
-                                rs.getLong(11);
-                                if (!rs.wasNull()) {
-                                    throw new IllegalStateException("步骤 4.2 尚未启用 run_problem 受阻外键关联");
+                                long rawBlockedProbId = rs.getLong(11);
+                                Long blockedByProblemRowId = rs.wasNull() ? null : rawBlockedProbId;
+                                if (blockedByProblemRowId != null) {
+                                    referencedProblemRowIds.add(blockedByProblemRowId);
                                 }
                                 String providedBy = rs.getString(12);
                                 String provideWhen = rs.getString(13);
@@ -2535,12 +2538,56 @@ public final class InstRuntimeService {
                                         refRowId,
                                         srcKind,
                                         itemStatus,
-                                        null,
+                                        blockedByProblemRowId,
                                         providedBy,
                                         provideWhen
                                 );
                                 fieldStateById.get(fsId).values.add(fvRow);
                                 fieldValueById.put(fvId, fvRow);
+                            }
+                        }
+                    }
+                }
+
+                // 3b. 仅当存在非空 blocked_by_problem_id 时分块回查 run_problem 并映射为 "p" + problem_no
+                if (!referencedProblemRowIds.isEmpty()) {
+                    Map<Long, String> problemIdentById = new HashMap<>(referencedProblemRowIds.size());
+                    for (List<Long> chunk : chunkIds(new ArrayList<>(referencedProblemRowIds))) {
+                        String sql = "SELECT id, execution_id, problem_no FROM run_problem WHERE id IN ("
+                                + placeholders(chunk.size()) + ")";
+                        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                            bindLongList(ps, chunk);
+                            try (ResultSet rs = ps.executeQuery()) {
+                                while (rs.next()) {
+                                    long probRowId = rs.getLong(1);
+                                    long probExecRowId = rs.getLong(2);
+                                    int probNo = rs.getInt(3);
+                                    if (probExecRowId != exec.rowId()) {
+                                        throw new IllegalStateException(
+                                                "blocked_by_problem_id 跨执行引用了其他执行的问题: problemId="
+                                                        + probRowId + ", expectedExec=" + exec.rowId()
+                                                        + ", actualExec=" + probExecRowId
+                                        );
+                                    }
+                                    problemIdentById.put(probRowId, "p" + probNo);
+                                }
+                            }
+                        }
+                    }
+                    for (Long refProbId : referencedProblemRowIds) {
+                        if (!problemIdentById.containsKey(refProbId)) {
+                            throw new IllegalStateException(
+                                    "blocked_by_problem_id 指向的 run_problem 不存在: id=" + refProbId
+                            );
+                        }
+                    }
+                    for (FieldStateRow fsRow : fieldStateById.values()) {
+                        if (fsRow.blockedByProblemRowId != null) {
+                            fsRow.blockedByProblem = problemIdentById.get(fsRow.blockedByProblemRowId);
+                        }
+                        for (FieldValueRow fvRow : fsRow.values) {
+                            if (fvRow.blockedByProblemRowId != null) {
+                                fvRow.blockedByProblem = problemIdentById.get(fvRow.blockedByProblemRowId);
                             }
                         }
                     }
@@ -2850,7 +2897,8 @@ public final class InstRuntimeService {
         private final String fieldIdent;
         private final Quantity quantity;
         private final FieldStatus status;
-        private final String blockedByProblem;
+        private final Long blockedByProblemRowId;
+        private String blockedByProblem;
         private final String providedBy;
         private final String provideWhen;
         private final List<FieldValueRow> values = new ArrayList<>();
@@ -2861,7 +2909,7 @@ public final class InstRuntimeService {
                 String fieldIdent,
                 Quantity quantity,
                 FieldStatus status,
-                String blockedByProblem,
+                Long blockedByProblemRowId,
                 String providedBy,
                 String provideWhen
         ) {
@@ -2870,7 +2918,7 @@ public final class InstRuntimeService {
             this.fieldIdent = fieldIdent;
             this.quantity = quantity;
             this.status = status;
-            this.blockedByProblem = blockedByProblem;
+            this.blockedByProblemRowId = blockedByProblemRowId;
             this.providedBy = providedBy;
             this.provideWhen = provideWhen;
         }
@@ -2886,7 +2934,8 @@ public final class InstRuntimeService {
         private final Long refRowId;
         private final ValueSourceKind sourceKind;
         private final FieldStatus itemStatus;
-        private final String blockedByProblem;
+        private final Long blockedByProblemRowId;
+        private String blockedByProblem;
         private final String providedBy;
         private final String provideWhen;
         private final List<Long> sourceRowIds = new ArrayList<>();
@@ -2903,7 +2952,7 @@ public final class InstRuntimeService {
                 Long refRowId,
                 ValueSourceKind sourceKind,
                 FieldStatus itemStatus,
-                String blockedByProblem,
+                Long blockedByProblemRowId,
                 String providedBy,
                 String provideWhen
         ) {
@@ -2916,7 +2965,7 @@ public final class InstRuntimeService {
             this.refRowId = refRowId;
             this.sourceKind = sourceKind;
             this.itemStatus = itemStatus;
-            this.blockedByProblem = blockedByProblem;
+            this.blockedByProblemRowId = blockedByProblemRowId;
             this.providedBy = providedBy;
             this.provideWhen = provideWhen;
         }

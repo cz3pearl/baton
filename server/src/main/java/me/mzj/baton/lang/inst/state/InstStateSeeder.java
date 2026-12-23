@@ -42,6 +42,7 @@ import me.mzj.baton.lang.model.FinalizedEntryReader.FinalizedEntrySpec;
 import me.mzj.baton.lang.model.ParamDef;
 import me.mzj.baton.lang.model.Quantity;
 import me.mzj.baton.lang.model.RefTarget;
+import me.mzj.baton.lang.prob.ProbRuntimeService;
 import me.mzj.baton.lang.src.state.SrcStateSeeder;
 
 import javax.sql.DataSource;
@@ -168,6 +169,29 @@ public final class InstStateSeeder {
             "materials"
     );
 
+    public record DeferredBlockedFieldState(
+            long fieldStateRowId,
+            String executionIdent,
+            String problemId,
+            String where
+    ) {
+    }
+
+    public record DeferredBlockedFieldValue(
+            long fieldValueRowId,
+            String executionIdent,
+            String problemId,
+            String where
+    ) {
+    }
+
+    public record ProblemBaseSeedResult(
+            ObjectNode expectedFiveKeyState,
+            List<DeferredBlockedFieldState> deferredBlockedFieldStates,
+            List<DeferredBlockedFieldValue> deferredBlockedFieldValues
+    ) {
+    }
+
     private InstStateSeeder() {
     }
 
@@ -219,8 +243,54 @@ public final class InstStateSeeder {
     ) throws SQLException {
         Objects.requireNonNull(catalog, "catalog");
         Objects.requireNonNull(conn, "conn");
+        if (allowBlocked) {
+            throw new UnsupportedOperationException("步骤 4.2 独立实例预置入口不允许直接写入受阻外键，请使用 seedInstancesForProblemStateInTransaction");
+        }
         try {
-            return seedInTransaction(catalog, conn, state, stateKeyPresent, capability, allowBlocked);
+            return seedInTransaction(catalog, conn, state, stateKeyPresent, capability, false, null, null);
+        } catch (DbStorageException ex) {
+            throw new StateRejectedException("state 无法存入数据库（" + ex.code() + "）: " + ex.getMessage(), ex);
+        } catch (SQLException ex) {
+            if (DbConstraintClassifier.isValueTooLong(ex)
+                    || DbConstraintClassifier.extractConstraintName(ex).isPresent()) {
+                throw new StateRejectedException("state 违反数据库约束: " + ex.getMessage(), ex);
+            }
+            throw ex;
+        }
+    }
+
+    /**
+     * 供步骤 4.4 {@code ProbStateSeeder} 在同一写事务内调用的实例预置桥接方法：
+     * 放行字段级与结果项级 {@code "status": "受阻"} 及词法合法的 {@code "blocked_by_problem": "pK"}，
+     * 核对单值一致性与列表状态优先级聚合一致性，并以合法过渡态 {@code PENDING + NULL} 先行落库，
+     * 返回待在 {@code run_problem} 落库后联合校验回填的受阻条目清单。
+     */
+    public static ProblemBaseSeedResult seedInstancesForProblemStateInTransaction(
+            JdbcTypeCatalog catalog,
+            Connection conn,
+            JsonNode state,
+            String capability
+    ) throws SQLException {
+        Objects.requireNonNull(catalog, "catalog");
+        Objects.requireNonNull(conn, "conn");
+        List<DeferredBlockedFieldState> deferredStates = new ArrayList<>();
+        List<DeferredBlockedFieldValue> deferredValues = new ArrayList<>();
+        try {
+            ObjectNode expectedRoot = seedInTransaction(
+                    catalog,
+                    conn,
+                    state,
+                    true,
+                    capability,
+                    true,
+                    deferredStates,
+                    deferredValues
+            );
+            return new ProblemBaseSeedResult(
+                    expectedRoot,
+                    List.copyOf(deferredStates),
+                    List.copyOf(deferredValues)
+            );
         } catch (DbStorageException ex) {
             throw new StateRejectedException("state 无法存入数据库（" + ex.code() + "）: " + ex.getMessage(), ex);
         } catch (SQLException ex) {
@@ -256,13 +326,12 @@ public final class InstStateSeeder {
             JsonNode state,
             boolean stateKeyPresent,
             String capability,
-            boolean allowBlocked
+            boolean allowBlocked,
+            List<DeferredBlockedFieldState> deferredBlockedStates,
+            List<DeferredBlockedFieldValue> deferredBlockedValues
     ) throws SQLException {
         if (!stateKeyPresent) {
             return InstStateExporter.emptyState();
-        }
-        if (allowBlocked) {
-            throw new UnsupportedOperationException("步骤 4.2 尚未建出 run_problem 表，不支持在预置状态中写入受阻外键");
         }
         validateTopLevelState(state);
 
@@ -289,7 +358,15 @@ public final class InstStateSeeder {
             if (!rawInsts.isArray()) {
                 throw reject("state.instances 必须是数组");
             }
-            seedInstancesThreePass(conn, txCatalog, ctx, rawInsts);
+            seedInstancesThreePass(
+                    conn,
+                    txCatalog,
+                    ctx,
+                    rawInsts,
+                    allowBlocked,
+                    deferredBlockedStates,
+                    deferredBlockedValues
+            );
         }
 
         ArrayNode expectedInstances = NF.arrayNode();
@@ -401,7 +478,10 @@ public final class InstStateSeeder {
             Connection conn,
             JdbcTypeCatalog txCatalog,
             SeedContext ctx,
-            JsonNode rawInsts
+            JsonNode rawInsts,
+            boolean allowBlocked,
+            List<DeferredBlockedFieldState> deferredBlockedStates,
+            List<DeferredBlockedFieldValue> deferredBlockedValues
     ) throws SQLException {
         Timestamp now = Timestamp.from(Instant.now());
         Set<String> seenInstIdents = new HashSet<>();
@@ -883,6 +963,9 @@ public final class InstStateSeeder {
                             sf,
                             spec.where,
                             spec.node,
+                            allowBlocked,
+                            deferredBlockedStates,
+                            deferredBlockedValues,
                             seenBoundChildren,
                             deferredCrossChecks
                     );
@@ -906,12 +989,15 @@ public final class InstStateSeeder {
             SeededField sf,
             String fwhere,
             JsonNode rf,
+            boolean allowBlocked,
+            List<DeferredBlockedFieldState> deferredBlockedStates,
+            List<DeferredBlockedFieldValue> deferredBlockedValues,
             Set<String> seenBoundChildren,
             List<Runnable> deferredCrossChecks
     ) throws SQLException {
         FieldDef fDef = sf.fieldDef;
         Quantity fq = fDef.quantity();
-        ValidatedStatusMeta fMeta = validateStateStatusMeta(fwhere, rf, true);
+        ValidatedStatusMeta fMeta = validateStateStatusMeta(fwhere, rf, true, allowBlocked);
 
         if (rf.has("result") && rf.has("items")) {
             throw reject(fwhere + " 不能同时包含 result 与 items");
@@ -931,19 +1017,30 @@ public final class InstStateSeeder {
         }
 
         sf.status = fMeta.status;
+        sf.blockedByProblem = fMeta.blockedByProblem;
         sf.providedBy = fMeta.providedBy;
         sf.provideWhen = fMeta.provideWhen;
 
-        psUpdFs.setString(1, fMeta.status.code());
-        if (fMeta.providedBy != null) {
-            psUpdFs.setString(2, fMeta.providedBy);
-            psUpdFs.setString(3, fMeta.provideWhen);
+        if (fMeta.status == FieldStatus.BLOCKED) {
+            // 先保持合法过渡态 PENDING + NULL，待阶段 B 插入 run_problem 后由阶段 C 联合校验并原子回填
+            deferredBlockedStates.add(new DeferredBlockedFieldState(
+                    sf.fieldStateRowId,
+                    compRow.executionIdent,
+                    fMeta.blockedByProblem,
+                    fwhere
+            ));
         } else {
-            psUpdFs.setNull(2, Types.VARCHAR);
-            psUpdFs.setNull(3, Types.VARCHAR);
+            psUpdFs.setString(1, fMeta.status.code());
+            if (fMeta.providedBy != null) {
+                psUpdFs.setString(2, fMeta.providedBy);
+                psUpdFs.setString(3, fMeta.provideWhen);
+            } else {
+                psUpdFs.setNull(2, Types.VARCHAR);
+                psUpdFs.setNull(3, Types.VARCHAR);
+            }
+            psUpdFs.setLong(4, sf.fieldStateRowId);
+            psUpdFs.executeUpdate();
         }
-        psUpdFs.setLong(4, sf.fieldStateRowId);
-        psUpdFs.executeUpdate();
 
         if (fq != Quantity.LIST) {
             if (!rf.has("result")) {
@@ -960,10 +1057,13 @@ public final class InstStateSeeder {
                     rf.get("result"),
                     false,
                     1,
+                    allowBlocked,
+                    deferredBlockedValues,
                     seenBoundChildren,
                     deferredCrossChecks
             );
             if (fMeta.status != er.status
+                    || !Objects.equals(fMeta.blockedByProblem, er.blockedByProblem)
                     || !Objects.equals(fMeta.providedBy, er.providedBy)
                     || !Objects.equals(fMeta.provideWhen, er.provideWhen)) {
                 throw reject(fwhere + " 字段级状态元数据与 result.status 不一致");
@@ -990,6 +1090,8 @@ public final class InstStateSeeder {
                     rawItems.get(k),
                     true,
                     k + 1,
+                    allowBlocked,
+                    deferredBlockedValues,
                     seenBoundChildren,
                     deferredCrossChecks
             );
@@ -1004,6 +1106,10 @@ public final class InstStateSeeder {
         }
         if (fMeta.status != aggItem.status) {
             throw reject(fwhere + ".status (" + fMeta.status.label() + ") 与 items 聚合状态 (" + aggItem.status.label() + ") 不一致");
+        }
+        if (aggItem.status == FieldStatus.BLOCKED
+                && !Objects.equals(fMeta.blockedByProblem, aggItem.blockedByProblem)) {
+            throw reject(fwhere + ".blocked_by_problem 与首个受阻项不一致");
         }
         if (aggItem.status == FieldStatus.MISSING_TEMP
                 && (!Objects.equals(fMeta.providedBy, aggItem.providedBy)
@@ -1024,6 +1130,8 @@ public final class InstStateSeeder {
             JsonNode rawEr,
             boolean isList,
             int itemSeq,
+            boolean allowBlocked,
+            List<DeferredBlockedFieldValue> deferredBlockedValues,
             Set<String> seenBoundChildren,
             List<Runnable> deferredCrossChecks
     ) throws SQLException {
@@ -1072,7 +1180,7 @@ public final class InstStateSeeder {
             }
         }
 
-        ValidatedStatusMeta iMeta = validateStateStatusMeta(ewhere, rawEr, false);
+        ValidatedStatusMeta iMeta = validateStateStatusMeta(ewhere, rawEr, false, allowBlocked);
 
         // source 校验
         JsonNode srcRaw = rawEr.get("source");
@@ -1326,13 +1434,20 @@ public final class InstStateSeeder {
             psInsFv.setNull(7, Types.BIGINT);
         }
         psInsFv.setString(8, skind.code());
-        psInsFv.setString(9, iMeta.status.code());
-        if (iMeta.providedBy != null) {
-            psInsFv.setString(10, iMeta.providedBy);
-            psInsFv.setString(11, iMeta.provideWhen);
-        } else {
+        if (iMeta.status == FieldStatus.BLOCKED) {
+            // 先以合法过渡态 PENDING + NULL 插入 run_field_value，待阶段 C 联合校验后回填
+            psInsFv.setString(9, FieldStatus.PENDING.code());
             psInsFv.setNull(10, Types.VARCHAR);
             psInsFv.setNull(11, Types.VARCHAR);
+        } else {
+            psInsFv.setString(9, iMeta.status.code());
+            if (iMeta.providedBy != null) {
+                psInsFv.setString(10, iMeta.providedBy);
+                psInsFv.setString(11, iMeta.provideWhen);
+            } else {
+                psInsFv.setNull(10, Types.VARCHAR);
+                psInsFv.setNull(11, Types.VARCHAR);
+            }
         }
         psInsFv.executeUpdate();
 
@@ -1342,6 +1457,14 @@ public final class InstStateSeeder {
                 throw new IllegalStateException("插入预置 run_field_value 未返回主键");
             }
             fvRowId = keys.getLong(1);
+        }
+        if (iMeta.status == FieldStatus.BLOCKED) {
+            deferredBlockedValues.add(new DeferredBlockedFieldValue(
+                    fvRowId,
+                    compRow.executionIdent,
+                    iMeta.blockedByProblem,
+                    ewhere
+            ));
         }
 
         int srcSeq = 0;
@@ -1390,6 +1513,7 @@ public final class InstStateSeeder {
                 basisRefs,
                 matPosStrings,
                 iMeta.status,
+                iMeta.blockedByProblem,
                 iMeta.providedBy,
                 iMeta.provideWhen
         );
@@ -1778,7 +1902,7 @@ public final class InstStateSeeder {
                         sf.fieldDef.identifier().value(),
                         fq,
                         sf.status,
-                        null,
+                        sf.blockedByProblem,
                         sf.providedBy,
                         sf.provideWhen,
                         null,
@@ -1792,7 +1916,7 @@ public final class InstStateSeeder {
                         sf.fieldDef.identifier().value(),
                         fq,
                         sf.status,
-                        null,
+                        sf.blockedByProblem,
                         sf.providedBy,
                         sf.provideWhen,
                         single,
@@ -1851,7 +1975,7 @@ public final class InstStateSeeder {
                 fv.refRow == null ? null : fv.refRow.ident,
                 srcSnap,
                 fv.status,
-                null,
+                fv.blockedByProblem,
                 fv.providedBy,
                 fv.provideWhen
         );
@@ -1910,14 +2034,33 @@ public final class InstStateSeeder {
     private static ValidatedStatusMeta validateStateStatusMeta(
             String where,
             JsonNode obj,
-            boolean isFieldLevel
+            boolean isFieldLevel,
+            boolean allowBlocked
     ) {
         String stLabel = requireText(obj, "status", where + ".status");
         FieldStatus st = FieldStatus.tryFromLabel(stLabel)
                 .orElseThrow(() -> reject(where + ".status 状态不合法: " + stLabel));
-        boolean allowed = isFieldLevel ? st.isAllowedInStep42Field() : st.isAllowedInStep42Item();
+        boolean allowed;
+        if (allowBlocked) {
+            allowed = isFieldLevel || st != FieldStatus.PENDING;
+        } else {
+            allowed = isFieldLevel ? st.isAllowedInStep42Field() : st.isAllowedInStep42Item();
+        }
         if (!allowed) {
-            throw reject(where + ".status 在步骤 4.2 不允许: " + stLabel);
+            throw reject(where + ".status 在当前步骤不允许: " + stLabel);
+        }
+        if (st == FieldStatus.BLOCKED) {
+            if (!obj.has("blocked_by_problem")) {
+                throw reject(where + ".blocked_by_problem 受阻时必须提供合法问题标识 pN");
+            }
+            String probId = requireText(obj, "blocked_by_problem", where + ".blocked_by_problem");
+            if (ProbRuntimeService.tryParseProblemId(probId) == null) {
+                throw reject(where + ".blocked_by_problem 受阻时必须为合法问题标识 pN: " + probId);
+            }
+            if (obj.has("provided_by") || obj.has("provide_when")) {
+                throw reject(where + " 受阻状态不能携带 provided_by 或 provide_when");
+            }
+            return new ValidatedStatusMeta(st, probId, null, null);
         }
         if (obj.has("blocked_by_problem")) {
             throw reject(where + " 非受阻状态不能携带 blocked_by_problem");
@@ -1936,12 +2079,12 @@ public final class InstStateSeeder {
                     || pwhen.length() > InstRuntimeService.MAX_MISSING_META_LENGTH) {
                 throw reject(where + " provided_by 或 provide_when 超过 255 列宽上限");
             }
-            return new ValidatedStatusMeta(st, pby, pwhen);
+            return new ValidatedStatusMeta(st, null, pby, pwhen);
         }
         if (obj.has("provided_by") || obj.has("provide_when")) {
             throw reject(where + " 非暂缺状态不能携带 provided_by 或 provide_when");
         }
-        return new ValidatedStatusMeta(st, null, null);
+        return new ValidatedStatusMeta(st, null, null, null);
     }
 
     private static long executeInsertInstanceRow(
@@ -2148,7 +2291,12 @@ public final class InstStateSeeder {
     ) {
     }
 
-    private record ValidatedStatusMeta(FieldStatus status, String providedBy, String provideWhen) {
+    private record ValidatedStatusMeta(
+            FieldStatus status,
+            String blockedByProblem,
+            String providedBy,
+            String provideWhen
+    ) {
     }
 
     private record SeededBasisRef(SeededInstance targetRow, String fieldIdent) {
@@ -2210,6 +2358,7 @@ public final class InstStateSeeder {
         private final int fieldIndex;
         private final FieldDef fieldDef;
         private FieldStatus status = FieldStatus.PENDING;
+        private String blockedByProblem;
         private String providedBy;
         private String provideWhen;
         private final List<SeededValue> values = new ArrayList<>();
@@ -2232,6 +2381,7 @@ public final class InstStateSeeder {
             List<SeededBasisRef> basisRefs,
             List<String> materialPositions,
             FieldStatus status,
+            String blockedByProblem,
             String providedBy,
             String provideWhen
     ) {

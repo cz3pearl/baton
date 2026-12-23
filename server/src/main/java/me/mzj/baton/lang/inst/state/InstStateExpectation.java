@@ -622,7 +622,7 @@ public final class InstStateExpectation {
         return verifyInstanceSnapshotStructureAndOrder(ok.get("instance"), label + ".instance");
     }
 
-    private static Optional<String> verifyInstanceSnapshotStructureAndOrder(JsonNode inst, String label) {
+    public static Optional<String> verifyInstanceSnapshotStructureAndOrder(JsonNode inst, String label) {
         if (inst == null || !inst.isObject()) {
             return Optional.of(label + " 必须是对象");
         }
