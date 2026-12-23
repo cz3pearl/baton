@@ -2,11 +2,16 @@ package me.mzj.baton.lang.db;
 
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -21,6 +26,21 @@ public final class TypeLibraryTestCleaner {
     public static void clearRunTablesIfPresent(Connection conn) throws SQLException {
         Set<String> tables = queryExistingTableNamesLower(conn);
         try (Statement stmt = conn.createStatement()) {
+            if (tables.contains("run_value_source")) {
+                stmt.executeUpdate("DELETE FROM run_value_source");
+            }
+            if (tables.contains("run_field_value")) {
+                stmt.executeUpdate("DELETE FROM run_field_value");
+            }
+            if (tables.contains("run_field_state")) {
+                stmt.executeUpdate("DELETE FROM run_field_state");
+            }
+            if (tables.contains("run_instance_material")) {
+                stmt.executeUpdate("DELETE FROM run_instance_material");
+            }
+            if (tables.contains("run_instance")) {
+                clearRunInstanceRows(conn, stmt);
+            }
             if (tables.contains("run_material_doc")) {
                 stmt.executeUpdate("UPDATE run_material_doc SET replaces_doc_id = NULL "
                         + "WHERE replaces_doc_id IS NOT NULL");
@@ -38,6 +58,73 @@ public final class TypeLibraryTestCleaner {
                 stmt.executeUpdate("DELETE FROM run_ident");
             }
         }
+    }
+
+    private static void clearRunInstanceRows(Connection conn, Statement stmt) throws SQLException {
+        // 第一步：解除 fk_run_instance_voided_by 自引用外键（voided = 1 时 voided_by_instance_id 允许为 NULL）
+        stmt.executeUpdate("UPDATE run_instance SET voided_by_instance_id = NULL WHERE voided_by_instance_id IS NOT NULL");
+
+        // 第二步：将剩余行的 (id, parent_instance_id, node_kind) 读入 Java 内存，按入度为 0 的叶子到根分层逐批按主键删除
+        Map<Long, Long> parentById = new LinkedHashMap<>();
+        Map<Long, String> nodeKindById = new LinkedHashMap<>();
+        try (ResultSet rs = stmt.executeQuery("SELECT id, parent_instance_id, node_kind FROM run_instance")) {
+            while (rs.next()) {
+                long id = rs.getLong(1);
+                long rawParent = rs.getLong(2);
+                Long parentId = rs.wasNull() ? null : rawParent;
+                String nodeKind = rs.getString(3);
+                parentById.put(id, parentId);
+                nodeKindById.put(id, nodeKind);
+            }
+        }
+
+        if (!parentById.isEmpty()) {
+            try (PreparedStatement deletePs = conn.prepareStatement("DELETE FROM run_instance WHERE id = ?");
+                 PreparedStatement breakCyclePs = conn.prepareStatement(
+                         "UPDATE run_instance SET parent_instance_id = NULL, parent_field_ident = NULL, item_seq = NULL WHERE id = ?")) {
+                while (!parentById.isEmpty()) {
+                    Set<Long> referencedParents = new HashSet<>();
+                    for (Long parentId : parentById.values()) {
+                        if (parentId != null && parentById.containsKey(parentId)) {
+                            referencedParents.add(parentId);
+                        }
+                    }
+                    List<Long> leafIds = new ArrayList<>();
+                    for (Long id : parentById.keySet()) {
+                        if (!referencedParents.contains(id)) {
+                            leafIds.add(id);
+                        }
+                    }
+                    if (!leafIds.isEmpty()) {
+                        for (Long leafId : leafIds) {
+                            deletePs.setLong(1, leafId);
+                            deletePs.executeUpdate();
+                            parentById.remove(leafId);
+                            nodeKindById.remove(leafId);
+                        }
+                    } else {
+                        Long cycleCompositeId = null;
+                        for (Map.Entry<Long, String> entry : nodeKindById.entrySet()) {
+                            if ("COMPOSITE".equals(entry.getValue())) {
+                                cycleCompositeId = entry.getKey();
+                                break;
+                            }
+                        }
+                        if (cycleCompositeId == null) {
+                            throw new IllegalStateException(
+                                    "run_instance 存在非 COMPOSITE 父链环，无法在不违反检查约束的前提下断环: " + parentById
+                            );
+                        }
+                        breakCyclePs.setLong(1, cycleCompositeId);
+                        breakCyclePs.executeUpdate();
+                        parentById.put(cycleCompositeId, null);
+                    }
+                }
+            }
+        }
+
+        // 第三步：兜底确认清空
+        stmt.executeUpdate("DELETE FROM run_instance");
     }
 
     public static void clearAllTypeTables(Connection conn) throws SQLException {
