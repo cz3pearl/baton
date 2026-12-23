@@ -57,9 +57,9 @@ import java.util.Set;
  *   <li>外键链实时机械推导规范实例位置（原则 R3，不落盘冗余位置字符串）；</li>
  *   <li>根实例首次复用执行标识，作废重建、下层子实例与值/引用列表项统一分配不复用全局标识（R1、E1、G3）；</li>
  *   <li>已完成或已作废实例拒绝任何素材追加、子实例创建、字段改写与重复完成（G4）；</li>
- *   <li>以 {@code instance_id} / {@code parent_instance_id} 为入口的写操作均先在写事务外经只读连接预查不可变的
- *       {@code (id, execution_id, node_kind)}，进入写事务后首条 SQL 直接 {@code FOR UPDATE} 锁定所属
- *       {@code run_execution}，并在事务内对可变运行态使用单表 {@code FOR UPDATE} 当前读，杜绝陈旧 {@code ReadView} 与死锁。</li>
+ *   <li>全部写操作均先在写事务外经只读连接预查不可变目标主键与所属 {@code execution_id}，进入写事务后首条 SQL 直接按主键
+ *       {@code WHERE id = ? FOR UPDATE} 排他锁定所属 {@code run_execution}（推迟 MVCC {@code ReadView} 建立至持锁之后），
+ *       并在事务内按主键 {@code WHERE id = ? FOR UPDATE} 锁定可变运行态行（仅获取 {@code LOCK_REC_NOT_GAP} 记录锁，消除跨执行二级索引上确界间隙锁死锁与陈旧快照撕裂）。</li>
  * </ul>
  */
 public final class InstRuntimeService {
@@ -131,14 +131,19 @@ public final class InstRuntimeService {
             throw new InstException(InstErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + executionId);
         }
 
+        Long precheckedExecRowId = precheckExecutionRowIdReadOnly(executionId);
+        if (precheckedExecRowId == null) {
+            throw new InstException(InstErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + executionId);
+        }
+
         return JdbcTransactions.write(dataSource, conn -> {
-            // 写事务首条 SQL 直接排他锁定所属 run_execution
-            ExecutionHeader exec = lockExecutionByIdent(conn, executionId);
+            // 写事务首条 SQL 直接按主键排他锁定所属 run_execution（仅 LOCK_REC_NOT_GAP 行锁，零间隙锁）
+            ExecutionHeader exec = lockExecutionByIdOrNull(conn, precheckedExecRowId);
             if (exec == null) {
                 throw new InstException(InstErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + executionId);
             }
 
-            if (existsActiveRootForUpdate(conn, exec.rowId())) {
+            if (existsActiveRoot(conn, exec.rowId())) {
                 throw new InstException(
                         InstErrorCode.ROOT_INSTANCE_ALREADY_EXISTS,
                         "当前执行已存在未作废的根实例: " + executionId
@@ -148,8 +153,8 @@ public final class InstRuntimeService {
             Map<Integer, MaterialDocMeta> docMap = loadMaterialDocsOfExecution(conn, exec.rowId());
             List<ResolvedMaterialSlice> resolvedMaterials = resolveMaterialsInExecution(parsedMaterials, docMap);
 
-            boolean hasPriorRoot = existsAnyRootForUpdate(conn, exec.rowId());
-            boolean execIdentOccupied = existsInstanceIdentForUpdate(conn, exec.ident());
+            boolean hasPriorRoot = existsAnyRoot(conn, exec.rowId());
+            boolean execIdentOccupied = existsInstanceIdent(conn, exec.ident());
             String rootIdent;
             if (!hasPriorRoot && !execIdentOccupied) {
                 rootIdent = exec.ident();
@@ -172,7 +177,7 @@ public final class InstRuntimeService {
             insertInstanceMaterials(conn, rootRowId, resolvedMaterials, InstanceMaterialSource.INHERITED);
             insertInitialFieldStates(conn, rootRowId, entryTypeInfo.typeDef());
 
-            ExecutionRuntimeContext ctx = loadExecutionRuntimeContext(conn, catalog, exec, true);
+            ExecutionRuntimeContext ctx = loadExecutionRuntimeContext(conn, catalog, exec);
             return buildCompositeSnapshot(ctx, ctx.instancesById.get(rootRowId));
         });
     }
@@ -255,7 +260,7 @@ public final class InstRuntimeService {
             }
 
             // ⑦ 活跃槽位冲突与列宽检查（零标识消耗）
-            if (existsActiveChildSlotForUpdate(conn, parent.rowId, field, itemSeq)) {
+            if (existsActiveChildSlot(conn, parent.rowId, field, itemSeq)) {
                 throw new InstException(
                         InstErrorCode.STORAGE_CONFLICT,
                         "父实例同一字段/列表槽位已存在未作废子实例: " + parentInstanceId + "#" + field
@@ -282,7 +287,7 @@ public final class InstRuntimeService {
             }
             insertInitialFieldStates(conn, childRowId, childTypeInfo.typeDef());
 
-            ExecutionRuntimeContext ctx = loadExecutionRuntimeContext(conn, catalog, exec, true);
+            ExecutionRuntimeContext ctx = loadExecutionRuntimeContext(conn, catalog, exec);
             return buildCompositeSnapshot(ctx, ctx.instancesById.get(childRowId));
         });
     }
@@ -320,10 +325,10 @@ public final class InstRuntimeService {
             Map<Integer, MaterialDocMeta> docMap = loadMaterialDocsOfExecution(conn, exec.rowId());
             ResolvedMaterialSlice slice = resolveSingleMaterialInExecution(mp, docMap);
 
-            int nextSeq = queryMaxInstanceMaterialSeqForUpdate(conn, inst.rowId) + 1;
+            int nextSeq = queryMaxInstanceMaterialSeqLockingByPk(conn, inst.rowId) + 1;
             insertSingleInstanceMaterial(conn, inst.rowId, nextSeq, slice, source);
 
-            ExecutionRuntimeContext ctx = loadExecutionRuntimeContext(conn, catalog, exec, true);
+            ExecutionRuntimeContext ctx = loadExecutionRuntimeContext(conn, catalog, exec);
             return buildCompositeSnapshot(ctx, ctx.instancesById.get(inst.rowId));
         });
     }
@@ -340,10 +345,11 @@ public final class InstRuntimeService {
         TargetImmutableHeader header = precheckCompositeTargetReadOnly(input.instanceId());
 
         return JdbcTransactions.write(dataSource, conn -> {
-            // 写事务首条 SQL 直接排他锁定所属 run_execution
+            // 写事务首条 SQL 直接按主键排他锁定所属 run_execution（避免二级索引范围 FOR UPDATE 引发跨执行上确界间隙锁死锁）
             ExecutionHeader exec = lockExecutionById(conn, header.executionRowId());
+            loadSingleInstanceForUpdate(conn, header.instanceRowId());
             JdbcTypeCatalog catalog = JdbcTypeCatalog.onConnection(conn).withoutDrafts();
-            ExecutionRuntimeContext ctx = loadExecutionRuntimeContext(conn, catalog, exec, true);
+            ExecutionRuntimeContext ctx = loadExecutionRuntimeContext(conn, catalog, exec);
 
             InstanceRow inst = ctx.instancesById.get(header.instanceRowId());
             if (inst == null || inst.nodeKind != InstanceNodeKind.COMPOSITE) {
@@ -370,6 +376,10 @@ public final class InstRuntimeService {
             FieldStateRow curField = inst.fieldsByIdent.get(fld);
             if (curField == null) {
                 throw new IllegalStateException("实例缺少已初始化的 run_field_state 行: " + inst.ident + "#" + fld);
+            }
+            lockRowByPkForUpdate(conn, "run_field_state", curField.rowId);
+            for (FieldValueRow fv : curField.values) {
+                lockRowByPkForUpdate(conn, "run_field_value", fv.rowId);
             }
 
             // 第 3 层 ④：已落地 run_instance 节点禁重写、数量与 result/items 形态、必填空已确认、{base} 反向相容、出处与值校验
@@ -694,7 +704,7 @@ public final class InstRuntimeService {
                 insertValueSourceRows(conn, fvRowId, resolvedBasisPerItem.get(i), resolvedMatsPerItem.get(i));
             }
 
-            ExecutionRuntimeContext updatedCtx = loadExecutionRuntimeContext(conn, catalog, exec, true);
+            ExecutionRuntimeContext updatedCtx = loadExecutionRuntimeContext(conn, catalog, exec);
             return buildCompositeSnapshot(updatedCtx, updatedCtx.instancesById.get(inst.rowId));
         });
     }
@@ -732,7 +742,7 @@ public final class InstRuntimeService {
                 ps.executeUpdate();
             }
 
-            ExecutionRuntimeContext ctx = loadExecutionRuntimeContext(conn, catalog, exec, true);
+            ExecutionRuntimeContext ctx = loadExecutionRuntimeContext(conn, catalog, exec);
             return buildCompositeSnapshot(ctx, ctx.instancesById.get(inst.rowId));
         });
     }
@@ -757,11 +767,12 @@ public final class InstRuntimeService {
         TargetImmutableHeader header = precheckCompositeTargetReadOnly(instanceId);
 
         return JdbcTransactions.write(dataSource, conn -> {
-            // 写事务首条 SQL 直接排他锁定所属 run_execution
+            // 写事务首条 SQL 直接按主键排他锁定所属 run_execution
             ExecutionHeader exec = lockExecutionById(conn, header.executionRowId());
+            loadSingleInstanceForUpdate(conn, header.instanceRowId());
             JdbcTypeCatalog catalog = JdbcTypeCatalog.onConnection(conn).withoutDrafts();
 
-            List<InstanceRow> execInstances = loadInstancesOfExecution(conn, exec.rowId(), true);
+            List<InstanceRow> execInstances = loadInstancesOfExecution(conn, exec.rowId());
             Map<Long, InstanceRow> byId = new LinkedHashMap<>(execInstances.size());
             Map<String, InstanceRow> byIdent = new HashMap<>(execInstances.size());
             for (InstanceRow row : execInstances) {
@@ -826,6 +837,7 @@ public final class InstRuntimeService {
                 for (InstanceRow row : execInstances) {
                     // 严格按 R2 仅更新原本 voided = 0 的子树行，保留此前已作废后代的原 void_reason/voided_by/voided_at 不变
                     if (subtreeRowIds.contains(row.rowId) && !row.voided) {
+                        lockRowByPkForUpdate(conn, "run_instance", row.rowId);
                         ps.setString(1, reason);
                         if (voidedByRowId != null) {
                             ps.setLong(2, voidedByRowId);
@@ -839,7 +851,7 @@ public final class InstRuntimeService {
                 }
             }
 
-            ExecutionRuntimeContext updatedCtx = loadExecutionRuntimeContext(conn, catalog, exec, true);
+            ExecutionRuntimeContext updatedCtx = loadExecutionRuntimeContext(conn, catalog, exec);
             InstanceSnapshot rootVoided = buildCompositeSnapshot(updatedCtx, updatedCtx.instancesById.get(target.rowId));
             return new VoidSubtreeResult(voidedIds, rootVoided);
         });
@@ -867,7 +879,7 @@ public final class InstRuntimeService {
                 throw new IllegalStateException("实例所属执行不存在: execution_id=" + header.executionRowId());
             }
             JdbcTypeCatalog catalog = JdbcTypeCatalog.onConnection(conn).withoutDrafts();
-            ExecutionRuntimeContext ctx = loadExecutionRuntimeContext(conn, catalog, exec, false);
+            ExecutionRuntimeContext ctx = loadExecutionRuntimeContext(conn, catalog, exec);
             InstanceRow target = ctx.instancesById.get(header.instanceRowId());
             if (target == null || target.nodeKind != InstanceNodeKind.COMPOSITE) {
                 throw new InstException(InstErrorCode.INSTANCE_NOT_FOUND, "未找到复合实例: " + instanceId);
@@ -925,7 +937,7 @@ public final class InstRuntimeService {
             if (eh == null) {
                 throw new IllegalStateException("run_instance 引用了不存在的 run_execution.id=" + execRowId);
             }
-            ExecutionRuntimeContext ctx = loadExecutionRuntimeContext(conn, catalog, eh, false);
+            ExecutionRuntimeContext ctx = loadExecutionRuntimeContext(conn, catalog, eh);
             for (InstanceRow row : ctx.orderedInstances) {
                 if (row.nodeKind == InstanceNodeKind.COMPOSITE) {
                     snapByRowId.put(row.rowId, buildCompositeSnapshot(ctx, row));
@@ -1657,10 +1669,21 @@ public final class InstRuntimeService {
         }
     }
 
-    private static ExecutionHeader lockExecutionByIdent(Connection conn, String executionIdent) throws SQLException {
+    private Long precheckExecutionRowIdReadOnly(String executionIdent) {
+        return JdbcTransactions.read(dataSource, conn -> {
+            try (PreparedStatement ps = conn.prepareStatement("SELECT id FROM run_execution WHERE ident = ?")) {
+                ps.setString(1, executionIdent);
+                try (ResultSet rs = ps.executeQuery()) {
+                    return rs.next() ? rs.getLong(1) : null;
+                }
+            }
+        });
+    }
+
+    private static ExecutionHeader lockExecutionByIdOrNull(Connection conn, long executionRowId) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT id, ident, stage_ident, entry_version_id FROM run_execution WHERE ident = ? FOR UPDATE")) {
-            ps.setString(1, executionIdent);
+                "SELECT id, ident, stage_ident, entry_version_id FROM run_execution WHERE id = ? FOR UPDATE")) {
+            ps.setLong(1, executionRowId);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     return null;
@@ -1676,21 +1699,11 @@ public final class InstRuntimeService {
     }
 
     private static ExecutionHeader lockExecutionById(Connection conn, long executionRowId) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT id, ident, stage_ident, entry_version_id FROM run_execution WHERE id = ? FOR UPDATE")) {
-            ps.setLong(1, executionRowId);
-            try (ResultSet rs = ps.executeQuery()) {
-                if (!rs.next()) {
-                    throw new IllegalStateException("预查存在的 run_execution 在加锁时缺失: id=" + executionRowId);
-                }
-                return new ExecutionHeader(
-                        rs.getLong(1),
-                        rs.getString(2),
-                        rs.getString(3),
-                        rs.getLong(4)
-                );
-            }
+        ExecutionHeader header = lockExecutionByIdOrNull(conn, executionRowId);
+        if (header == null) {
+            throw new IllegalStateException("预查存在的 run_execution 在加锁时缺失: id=" + executionRowId);
         }
+        return header;
     }
 
     private static ExecutionHeader findExecutionById(Connection conn, long executionRowId) throws SQLException {
@@ -1711,9 +1724,9 @@ public final class InstRuntimeService {
         }
     }
 
-    private static boolean existsActiveRootForUpdate(Connection conn, long executionRowId) throws SQLException {
+    private static boolean existsActiveRoot(Connection conn, long executionRowId) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT 1 FROM run_instance WHERE execution_id = ? AND parent_instance_id IS NULL AND voided = 0 LIMIT 1 FOR UPDATE")) {
+                "SELECT 1 FROM run_instance WHERE execution_id = ? AND parent_instance_id IS NULL AND voided = 0 LIMIT 1")) {
             ps.setLong(1, executionRowId);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next();
@@ -1721,9 +1734,9 @@ public final class InstRuntimeService {
         }
     }
 
-    private static boolean existsAnyRootForUpdate(Connection conn, long executionRowId) throws SQLException {
+    private static boolean existsAnyRoot(Connection conn, long executionRowId) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT 1 FROM run_instance WHERE execution_id = ? AND parent_instance_id IS NULL LIMIT 1 FOR UPDATE")) {
+                "SELECT 1 FROM run_instance WHERE execution_id = ? AND parent_instance_id IS NULL LIMIT 1")) {
             ps.setLong(1, executionRowId);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next();
@@ -1731,9 +1744,9 @@ public final class InstRuntimeService {
         }
     }
 
-    private static boolean existsInstanceIdentForUpdate(Connection conn, String ident) throws SQLException {
+    private static boolean existsInstanceIdent(Connection conn, String ident) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT 1 FROM run_instance WHERE ident = ? LIMIT 1 FOR UPDATE")) {
+                "SELECT 1 FROM run_instance WHERE ident = ? LIMIT 1")) {
             ps.setString(1, ident);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next();
@@ -1741,7 +1754,7 @@ public final class InstRuntimeService {
         }
     }
 
-    private static boolean existsActiveChildSlotForUpdate(
+    private static boolean existsActiveChildSlot(
             Connection conn,
             long parentRowId,
             String fieldIdent,
@@ -1749,7 +1762,7 @@ public final class InstRuntimeService {
     ) throws SQLException {
         if (itemSeq == null) {
             try (PreparedStatement ps = conn.prepareStatement(
-                    "SELECT 1 FROM run_instance WHERE parent_instance_id = ? AND parent_field_ident = ? AND voided = 0 LIMIT 1 FOR UPDATE")) {
+                    "SELECT 1 FROM run_instance WHERE parent_instance_id = ? AND parent_field_ident = ? AND voided = 0 LIMIT 1")) {
                 ps.setLong(1, parentRowId);
                 ps.setString(2, fieldIdent);
                 try (ResultSet rs = ps.executeQuery()) {
@@ -1758,7 +1771,7 @@ public final class InstRuntimeService {
             }
         }
         try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT 1 FROM run_instance WHERE parent_instance_id = ? AND parent_field_ident = ? AND item_seq = ? AND voided = 0 LIMIT 1 FOR UPDATE")) {
+                "SELECT 1 FROM run_instance WHERE parent_instance_id = ? AND parent_field_ident = ? AND item_seq = ? AND voided = 0 LIMIT 1")) {
             ps.setLong(1, parentRowId);
             ps.setString(2, fieldIdent);
             ps.setInt(3, itemSeq);
@@ -1768,15 +1781,29 @@ public final class InstRuntimeService {
         }
     }
 
-    private static int queryMaxInstanceMaterialSeqForUpdate(Connection conn, long instanceRowId) throws SQLException {
+    private static int queryMaxInstanceMaterialSeqLockingByPk(Connection conn, long instanceRowId) throws SQLException {
+        long rowId;
+        int seq;
         try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT seq FROM run_instance_material WHERE instance_id = ? ORDER BY seq DESC LIMIT 1 FOR UPDATE")) {
+                "SELECT id, seq FROM run_instance_material WHERE instance_id = ? ORDER BY seq DESC LIMIT 1")) {
             ps.setLong(1, instanceRowId);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     return 0;
                 }
-                return rs.getInt(1);
+                rowId = rs.getLong(1);
+                seq = rs.getInt(2);
+            }
+        }
+        lockRowByPkForUpdate(conn, "run_instance_material", rowId);
+        return seq;
+    }
+
+    private static void lockRowByPkForUpdate(Connection conn, String tableName, long rowId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT id FROM " + tableName + " WHERE id = ? FOR UPDATE")) {
+            ps.setLong(1, rowId);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
             }
         }
     }
@@ -2094,15 +2121,19 @@ public final class InstRuntimeService {
     }
 
     private static void deleteFieldValuesAndSources(Connection conn, FieldStateRow curField) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM run_value_source WHERE field_value_id = ?")) {
+        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM run_value_source WHERE id = ?")) {
+            for (FieldValueRow fv : curField.values) {
+                for (Long srcRowId : fv.sourceRowIds) {
+                    ps.setLong(1, srcRowId);
+                    ps.executeUpdate();
+                }
+            }
+        }
+        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM run_field_value WHERE id = ?")) {
             for (FieldValueRow fv : curField.values) {
                 ps.setLong(1, fv.rowId);
                 ps.executeUpdate();
             }
-        }
-        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM run_field_value WHERE field_state_id = ?")) {
-            ps.setLong(1, curField.rowId);
-            ps.executeUpdate();
         }
     }
 
@@ -2287,8 +2318,7 @@ public final class InstRuntimeService {
 
     private static List<InstanceRow> loadInstancesOfExecution(
             Connection conn,
-            long executionRowId,
-            boolean forUpdate
+            long executionRowId
     ) throws SQLException {
         String sql = """
                 SELECT id, ident, execution_id, parent_instance_id, parent_field_ident, item_seq,
@@ -2296,7 +2326,7 @@ public final class InstRuntimeService {
                 FROM run_instance
                 WHERE execution_id = ?
                 ORDER BY id ASC
-                """ + (forUpdate ? " FOR UPDATE" : "");
+                """;
         List<InstanceRow> list = new ArrayList<>();
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setLong(1, executionRowId);
@@ -2348,10 +2378,9 @@ public final class InstRuntimeService {
     private static ExecutionRuntimeContext loadExecutionRuntimeContext(
             Connection conn,
             JdbcTypeCatalog catalog,
-            ExecutionHeader exec,
-            boolean forUpdate
+            ExecutionHeader exec
     ) throws SQLException {
-        List<InstanceRow> instances = loadInstancesOfExecution(conn, exec.rowId(), forUpdate);
+        List<InstanceRow> instances = loadInstancesOfExecution(conn, exec.rowId());
         Map<Long, InstanceRow> instancesById = new LinkedHashMap<>(instances.size());
         Map<String, InstanceRow> instancesByIdent = new HashMap<>(instances.size());
         List<Long> compositeRowIds = new ArrayList<>();
@@ -2392,8 +2421,7 @@ public final class InstRuntimeService {
             for (List<Long> chunk : chunkIds(compositeRowIds)) {
                 String sql = "SELECT instance_id, seq, material_doc_id, start_pos, end_pos, source_kind "
                         + "FROM run_instance_material WHERE instance_id IN (" + placeholders(chunk.size()) + ") "
-                        + "ORDER BY instance_id ASC, seq ASC"
-                        + (forUpdate ? " FOR UPDATE" : "");
+                        + "ORDER BY instance_id ASC, seq ASC";
                 try (PreparedStatement ps = conn.prepareStatement(sql)) {
                     bindLongList(ps, chunk);
                     try (ResultSet rs = ps.executeQuery()) {
@@ -2422,8 +2450,7 @@ public final class InstRuntimeService {
                 String sql = "SELECT id, instance_id, field_seq, field_ident, status, "
                         + "blocked_by_problem_id, missing_provided_by, missing_provide_when "
                         + "FROM run_field_state WHERE instance_id IN (" + placeholders(chunk.size()) + ") "
-                        + "ORDER BY instance_id ASC, field_seq ASC"
-                        + (forUpdate ? " FOR UPDATE" : "");
+                        + "ORDER BY instance_id ASC, field_seq ASC";
                 try (PreparedStatement ps = conn.prepareStatement(sql)) {
                     bindLongList(ps, chunk);
                     try (ResultSet rs = ps.executeQuery()) {
@@ -2473,8 +2500,7 @@ public final class InstRuntimeService {
                             + "literal_value, child_instance_id, ref_instance_id, source_kind, item_status, "
                             + "blocked_by_problem_id, missing_provided_by, missing_provide_when "
                             + "FROM run_field_value WHERE field_state_id IN (" + placeholders(chunk.size()) + ") "
-                            + "ORDER BY field_state_id ASC, item_seq ASC"
-                            + (forUpdate ? " FOR UPDATE" : "");
+                            + "ORDER BY field_state_id ASC, item_seq ASC";
                     try (PreparedStatement ps = conn.prepareStatement(sql)) {
                         bindLongList(ps, chunk);
                         try (ResultSet rs = ps.executeQuery()) {
@@ -2524,23 +2550,24 @@ public final class InstRuntimeService {
                 if (!fieldValueById.isEmpty()) {
                     List<Long> fvIds = new ArrayList<>(fieldValueById.keySet());
                     for (List<Long> chunk : chunkIds(fvIds)) {
-                        String sql = "SELECT field_value_id, seq, entry_kind, material_doc_id, start_pos, end_pos, "
+                        String sql = "SELECT id, field_value_id, seq, entry_kind, material_doc_id, start_pos, end_pos, "
                                 + "basis_instance_id, basis_field_ident "
                                 + "FROM run_value_source WHERE field_value_id IN (" + placeholders(chunk.size()) + ") "
-                                + "ORDER BY field_value_id ASC, seq ASC"
-                                + (forUpdate ? " FOR UPDATE" : "");
+                                + "ORDER BY field_value_id ASC, seq ASC";
                         try (PreparedStatement ps = conn.prepareStatement(sql)) {
                             bindLongList(ps, chunk);
                             try (ResultSet rs = ps.executeQuery()) {
                                 while (rs.next()) {
-                                    long fvId = rs.getLong(1);
-                                    String entryKind = rs.getString(3);
+                                    long srcRowId = rs.getLong(1);
+                                    long fvId = rs.getLong(2);
+                                    String entryKind = rs.getString(4);
                                     FieldValueRow fvRow = fieldValueById.get(fvId);
+                                    fvRow.sourceRowIds.add(srcRowId);
                                     if ("MATERIAL".equals(entryKind)) {
-                                        long docRowId = rs.getLong(4);
-                                        int sPos = rs.getInt(5);
+                                        long docRowId = rs.getLong(5);
+                                        int sPos = rs.getInt(6);
                                         Integer startPos = rs.wasNull() ? null : sPos;
-                                        int ePos = rs.getInt(6);
+                                        int ePos = rs.getInt(7);
                                         Integer endPos = rs.wasNull() ? null : ePos;
                                         MaterialDocMeta docMeta = docById.get(docRowId);
                                         if (docMeta == null) {
@@ -2548,8 +2575,8 @@ public final class InstRuntimeService {
                                         }
                                         fvRow.materialPositions.add(formatMaterialPos(docMeta.docNo(), startPos, endPos));
                                     } else if ("BASIS_POSITION".equals(entryKind)) {
-                                        long basisInstId = rs.getLong(7);
-                                        String basisField = rs.getString(8);
+                                        long basisInstId = rs.getLong(8);
+                                        String basisField = rs.getString(9);
                                         fvRow.basisRefs.add(new BasisRef(basisInstId, basisField));
                                     } else {
                                         throw new IllegalStateException("未知的 run_value_source.entry_kind: " + entryKind);
@@ -2862,6 +2889,7 @@ public final class InstRuntimeService {
         private final String blockedByProblem;
         private final String providedBy;
         private final String provideWhen;
+        private final List<Long> sourceRowIds = new ArrayList<>();
         private final List<BasisRef> basisRefs = new ArrayList<>();
         private final List<String> materialPositions = new ArrayList<>();
 

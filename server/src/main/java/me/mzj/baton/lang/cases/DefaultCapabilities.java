@@ -26,6 +26,7 @@ public final class DefaultCapabilities {
         LibraryCapabilities.registerAll(builder);
         LinkCapabilities.registerAll(builder);
         SrcCapabilities.registerAll(builder);
+        InstCapabilities.registerAll(builder);
         return builder.build();
     }
 }
