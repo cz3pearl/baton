@@ -5,13 +5,18 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import me.mzj.baton.lang.cases.JsonResultComparator;
+import me.mzj.baton.lang.lex.LexChars;
 import me.mzj.baton.lang.lex.LexException;
 import me.mzj.baton.lang.lex.MaterialPosition;
 import me.mzj.baton.lang.model.CanonicalJsonPrinter;
 import me.mzj.baton.lang.src.MaterialSourceKind;
+import me.mzj.baton.lang.src.SrcException;
+import me.mzj.baton.lang.src.SrcRuntimeService;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -19,12 +24,14 @@ import java.util.Set;
 import java.util.TreeSet;
 
 /**
- * 步骤 4.1 素材文档操作的后状态及响应固定键序核对器（{@code docs/tests/README.md} 三、8（三）（四））：
+ * 步骤 4.1 素材文档与步骤 4.6 原文引文机械定位的后状态及响应固定键序核对器（{@code docs/tests/README.md} 三、8（三）（四））：
  * <ul>
  *   <li>核对 {@code before} 与 {@code after} 顶层固定键序 {@code ["library", "allocated_ids", "executions", "material_docs"]}，
  *       且 {@code library} 与 {@code executions} 前后逐字节守恒；</li>
- *   <li>只读能力（{@code src.read_doc}、{@code src.list_docs}）、恒拒绝能力（{@code src.update_doc}、{@code src.delete_doc}）
+ *   <li>只读能力（{@code src.read_doc}、{@code src.list_docs}、{@code src.locate_quote}）、恒拒绝能力（{@code src.update_doc}、{@code src.delete_doc}）
  *       以及一切返回 {@code {"error": ...}} 的调用核对响应键序及 {@code after == before}；</li>
+ *   <li>{@code src.locate_quote} 成功时核对 {@code ok} 固定键序、词法与码点长度自洽性、{@code input.scope} 全量文档存在性与上界、
+ *       {@code before.material_docs} 原文切片相等及全部 {@code scope} 片段步长 {@code 1} 独立扫描去重后的唯一命中；</li>
  *   <li>{@code src.register_doc} 成功时核对 {@code ok.doc} 固定键序，并由 {@code before} 与 {@code ok} 机械构造唯一期望后状态
  *       （带 {@code replaces_doc} 时按导出固定键序重建旧文档对象确保 {@code "replaced_by"} 排在 {@code "content"} 之前），
  *       同时执行严格值比较与规范 JSON 键序逐字节比较。</li>
@@ -64,6 +71,12 @@ public final class SrcStateExpectation {
     );
     private static final Set<String> LIST_DOC_ITEM_REQUIRED = Set.of(
             "doc", "doc_no", "source", "char_count"
+    );
+    private static final List<String> LOCATE_QUOTE_OK_ORDER = List.of(
+            "position", "doc", "start", "end", "quote"
+    );
+    private static final Set<String> LOCATE_QUOTE_OK_REQUIRED = Set.of(
+            "position", "doc", "start", "end", "quote"
     );
 
     public record Mismatch(String summary, JsonNode expectedState, JsonNode actualState) {
@@ -135,6 +148,7 @@ public final class SrcStateExpectation {
             case "src.read_doc" -> verifyReadDoc(input, ok, before, after);
             case "src.list_docs" -> verifyListDocs(ok, before, after);
             case "src.register_doc" -> verifyRegisterDoc(ok, before, after);
+            case "src.locate_quote" -> verifyLocateQuote(input, ok, before, after);
             default -> Optional.of(new Mismatch("后状态核对尚未支持: " + capability, before, after));
         };
     }
@@ -395,6 +409,269 @@ public final class SrcStateExpectation {
         expectedDocs.insert(insertAt, newExported);
 
         return compare("执行后从数据库读出的完整状态与机械构造的期望后状态不一致", expected, after);
+    }
+
+    private record VerifiedScopeSegment(int docNo, int segStart, int segEnd, int[] codePoints) {
+    }
+
+    private record ExpectedAbsoluteHit(int docNo, int absStart, int absEnd) {
+    }
+
+    private static Optional<Mismatch> verifyLocateQuote(
+            JsonNode input,
+            JsonNode ok,
+            JsonNode before,
+            JsonNode after
+    ) {
+        // ① ok 固定键序与键集合核对
+        Optional<String> keyOrderErr = verifyOrderedKeys(
+                ok,
+                LOCATE_QUOTE_OK_ORDER,
+                LOCATE_QUOTE_OK_REQUIRED,
+                "src.locate_quote ok"
+        );
+        if (keyOrderErr.isPresent()) {
+            return Optional.of(new Mismatch(keyOrderErr.get(), before, after));
+        }
+
+        // ② ok 各字段与 input 词法自洽性及码点长度核对
+        if (input == null || !input.isObject()) {
+            return Optional.of(new Mismatch("src.locate_quote 成功时输入必须是对象", before, after));
+        }
+        String eid = textOrNull(input, "execution_id");
+        if (eid == null || !LexChars.isInstanceId(eid)) {
+            return Optional.of(new Mismatch("src.locate_quote 成功时输入缺少合法 execution_id", before, after));
+        }
+        JsonNode scopeNode = input.get("scope");
+        if (scopeNode == null || !scopeNode.isArray() || scopeNode.isEmpty()) {
+            return Optional.of(new Mismatch("src.locate_quote 成功时输入 scope 必须是非空数组", before, after));
+        }
+        List<MaterialPosition> parsedScope = new ArrayList<>(scopeNode.size());
+        for (int i = 0; i < scopeNode.size(); i++) {
+            JsonNode item = scopeNode.get(i);
+            if (item == null || !item.isTextual()) {
+                return Optional.of(new Mismatch("src.locate_quote 成功时输入 scope[" + i + "] 必须是字符串", before, after));
+            }
+            try {
+                parsedScope.add(MaterialPosition.parse(item.textValue()));
+            } catch (LexException ex) {
+                return Optional.of(new Mismatch(
+                        "src.locate_quote 成功时输入 scope[" + i + "] 词法不合法: " + item.textValue(),
+                        before,
+                        after
+                ));
+            }
+        }
+        String inputQuote = textOrNull(input, "quote");
+        if (inputQuote == null || inputQuote.isEmpty() || inputQuote.indexOf('\0') >= 0) {
+            return Optional.of(new Mismatch("src.locate_quote 成功时输入 quote 缺失或不合法", before, after));
+        }
+
+        String pos = textOrNull(ok, "position");
+        String doc = textOrNull(ok, "doc");
+        Integer start = positiveIntOrNull(ok, "start");
+        Integer end = positiveIntOrNull(ok, "end");
+        String quote = textOrNull(ok, "quote");
+        if (pos == null) {
+            return Optional.of(new Mismatch("src.locate_quote 返回 ok.position 必须是字符串", before, after));
+        }
+        MaterialPosition mp;
+        try {
+            mp = MaterialPosition.parse(pos);
+        } catch (LexException ex) {
+            return Optional.of(new Mismatch("src.locate_quote 返回 ok.position 词法不合法: " + pos, before, after));
+        }
+        if (!mp.hasRange() || !mp.format().equals(pos)) {
+            return Optional.of(new Mismatch(
+                    "src.locate_quote 返回 ok.position 缺少必带的 起~止 范围或非规范写法: " + pos,
+                    before,
+                    after
+            ));
+        }
+        if (!("src/d" + mp.doc()).equals(doc)) {
+            return Optional.of(new Mismatch(
+                    "src.locate_quote 返回 ok.doc (" + doc + ") 与 ok.position (" + pos + ") 文档标识不一致",
+                    before,
+                    after
+            ));
+        }
+        if (start == null
+                || end == null
+                || start != mp.start().intValue()
+                || end != mp.end().intValue()
+                || start > end) {
+            return Optional.of(new Mismatch(
+                    "src.locate_quote 返回 ok.start / ok.end 与 ok.position 不一致",
+                    before,
+                    after
+            ));
+        }
+        if (quote == null || !quote.equals(inputQuote)) {
+            return Optional.of(new Mismatch(
+                    "src.locate_quote 返回 ok.quote 与输入 quote 不一致",
+                    before,
+                    after
+            ));
+        }
+        int expectedQuoteCodePoints = (end - start) + 1;
+        if (quote.codePointCount(0, quote.length()) != expectedQuoteCodePoints) {
+            return Optional.of(new Mismatch(
+                    "src.locate_quote 返回 ok.quote 的 Unicode 码点长度与区间长度不一致",
+                    before,
+                    after
+            ));
+        }
+
+        // ③ 对照 before 核对执行存在性、input.scope 全量文档存在性与上界、原文切片相等及步长 1 扫描唯一命中
+        boolean executionFound = false;
+        for (JsonNode exNode : before.get("executions")) {
+            if (eid.equals(textOrNull(exNode, "execution_id"))) {
+                executionFound = true;
+                break;
+            }
+        }
+        if (!executionFound) {
+            return Optional.of(new Mismatch(
+                    "src.locate_quote 输入 execution_id 不在 before.executions 中: " + eid,
+                    before,
+                    after
+            ));
+        }
+
+        Map<String, JsonNode> docsOfExec = new LinkedHashMap<>();
+        for (JsonNode docNode : before.get("material_docs")) {
+            if (eid.equals(textOrNull(docNode, "execution_id"))) {
+                String docKey = textOrNull(docNode, "doc");
+                if (docKey != null) {
+                    docsOfExec.put(docKey, docNode);
+                }
+            }
+        }
+
+        List<VerifiedScopeSegment> verifiedSegments = new ArrayList<>(parsedScope.size());
+        for (MaterialPosition scopeMp : parsedScope) {
+            String scopeDocLabel = "src/d" + scopeMp.doc();
+            JsonNode scopeDoc = docsOfExec.get(scopeDocLabel);
+            if (scopeDoc == null) {
+                return Optional.of(new Mismatch(
+                        "src.locate_quote 输入 scope 含本执行未登记的素材文档: " + scopeDocLabel,
+                        before,
+                        after
+                ));
+            }
+            Integer scopeDocCharCount = positiveIntOrNull(scopeDoc, "char_count");
+            String scopeDocContent = textOrNull(scopeDoc, "content");
+            if (scopeDocCharCount == null
+                    || scopeDocContent == null
+                    || scopeDocContent.codePointCount(0, scopeDocContent.length()) != scopeDocCharCount) {
+                return Optional.of(new Mismatch(
+                        "before.material_docs 中素材文档 char_count 与 content 码点数不一致: " + scopeDocLabel,
+                        before,
+                        after
+                ));
+            }
+            if (scopeMp.hasRange() && scopeMp.end() > scopeDocCharCount) {
+                return Optional.of(new Mismatch(
+                        "src.locate_quote 输入 scope 含超出文档 char_count 的越界片段: " + scopeMp.format(),
+                        before,
+                        after
+                ));
+            }
+            int segStart = scopeMp.hasRange() ? scopeMp.start() : 1;
+            int segEnd = scopeMp.hasRange() ? scopeMp.end() : scopeDocCharCount;
+            verifiedSegments.add(new VerifiedScopeSegment(
+                    scopeMp.doc(),
+                    segStart,
+                    segEnd,
+                    scopeDocContent.codePoints().toArray()
+            ));
+        }
+
+        JsonNode targetDoc = docsOfExec.get(doc);
+        if (targetDoc == null) {
+            return Optional.of(new Mismatch(
+                    "src.locate_quote 返回 ok.doc 在 before.material_docs 中不存在: " + doc,
+                    before,
+                    after
+            ));
+        }
+        Integer targetCharCount = positiveIntOrNull(targetDoc, "char_count");
+        String targetContent = textOrNull(targetDoc, "content");
+        if (targetCharCount == null
+                || targetContent == null
+                || targetContent.codePointCount(0, targetContent.length()) != targetCharCount
+                || end > targetCharCount) {
+            return Optional.of(new Mismatch(
+                    "src.locate_quote 返回定位终点超出目标文档 char_count: " + pos,
+                    before,
+                    after
+            ));
+        }
+        String slice;
+        try {
+            slice = SrcRuntimeService.sliceByCodePoints(targetContent, start, end);
+        } catch (SrcException ex) {
+            return Optional.of(new Mismatch(
+                    "src.locate_quote 返回定位区间无法截取原文切片: " + ex.getMessage(),
+                    before,
+                    after
+            ));
+        }
+        if (!slice.equals(quote)) {
+            return Optional.of(new Mismatch(
+                    "src.locate_quote 返回定位区间在 before.material_docs 中截取的原文切片与 quote 不一致",
+                    before,
+                    after
+            ));
+        }
+
+        boolean coveredByScope = false;
+        for (VerifiedScopeSegment seg : verifiedSegments) {
+            if (seg.docNo() == mp.doc() && seg.segStart() <= start && end <= seg.segEnd()) {
+                coveredByScope = true;
+                break;
+            }
+        }
+        if (!coveredByScope) {
+            return Optional.of(new Mismatch(
+                    "src.locate_quote 返回命中区间未完整落在输入 scope 的任何片段内: " + pos,
+                    before,
+                    after
+            ));
+        }
+
+        int[] quoteCodePoints = quote.codePoints().toArray();
+        int qLen = quoteCodePoints.length;
+        Set<ExpectedAbsoluteHit> hits = new LinkedHashSet<>();
+        for (VerifiedScopeSegment seg : verifiedSegments) {
+            int segLen = (seg.segEnd() - seg.segStart()) + 1;
+            if (qLen > segLen) {
+                continue;
+            }
+            int[] docCodePoints = seg.codePoints();
+            int baseIndex = seg.segStart() - 1;
+            int maxRelOffset = segLen - qLen;
+            for (int relOffset = 0; relOffset <= maxRelOffset; relOffset++) {
+                int from = baseIndex + relOffset;
+                if (Arrays.equals(docCodePoints, from, from + qLen, quoteCodePoints, 0, qLen)) {
+                    int absStart = seg.segStart() + relOffset;
+                    int absEnd = absStart + qLen - 1;
+                    hits.add(new ExpectedAbsoluteHit(seg.docNo(), absStart, absEnd));
+                }
+            }
+        }
+        ExpectedAbsoluteHit expectedHit = new ExpectedAbsoluteHit(mp.doc(), start, end);
+        if (hits.size() != 1 || !hits.contains(expectedHit)) {
+            return Optional.of(new Mismatch(
+                    "src.locate_quote 在输入 scope 内独立扫描去重后的命中集合非唯一或与 ok 不一致（实际命中数="
+                            + hits.size() + "）",
+                    before,
+                    after
+            ));
+        }
+
+        // ④ 只读守恒核对
+        return compare("只读、恒拒绝或报错后运行状态发生了变化", before, after);
     }
 
     private static Optional<String> verifyOrderedKeys(

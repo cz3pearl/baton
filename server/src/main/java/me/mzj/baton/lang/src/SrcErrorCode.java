@@ -1,7 +1,7 @@
 package me.mzj.baton.lang.src;
 
 /**
- * 步骤 4.1 素材文档能力错误码全集（{@code docs/tests/README.md} 三、8（三），共 12 个错误码）。
+ * 步骤 4.1 素材文档与步骤 4.6 原文引文机械定位能力错误码全集（{@code docs/tests/README.md} 三、8（三），共 15 个错误码）。
  */
 public enum SrcErrorCode {
     FORMAT_STRUCTURE_INVALID,
@@ -15,5 +15,8 @@ public enum SrcErrorCode {
     MATERIAL_DOC_NOT_FOUND,
     MATERIAL_REPLACE_INVALID,
     MATERIAL_RANGE_OUT_OF_BOUNDS,
-    MATERIAL_DOC_IMMUTABLE
+    MATERIAL_DOC_IMMUTABLE,
+    QUOTE_INVALID,
+    QUOTE_NOT_FOUND,
+    QUOTE_AMBIGUOUS
 }

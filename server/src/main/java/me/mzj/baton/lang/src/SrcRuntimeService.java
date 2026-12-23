@@ -13,11 +13,16 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
- * 步骤 4.1 素材文档运行核心服务（纯 JDBC，零 Spring / 厂商驱动 / Web 层依赖）：
+ * 步骤 4.1 素材文档与步骤 4.6 原文引文机械定位运行核心服务（纯 JDBC，零 Spring / 厂商驱动 / Web 层依赖）：
  * <ul>
  *   <li>{@link #registerDoc(String, String, String, String)}：校验词法与正文后，在写事务内对 {@code run_execution}
  *       行加 {@code FOR UPDATE} 排他锁串行校验替换链并连续分配 {@code src/d1, src/d2, ...}；</li>
@@ -25,10 +30,20 @@ import java.util.Objects;
  *       {@code src/dN/起~止}，通过双自 {@code LEFT JOIN} 还原 {@code replaces_doc} 与 {@code replaced_by}；</li>
  *   <li>{@link #listDocs(String)}：按 {@code doc_no ASC} 查询本执行已登记文档摘要（不查询 {@code content} 大字段）；</li>
  *   <li>{@link #updateDoc(String, String, String)} 与 {@link #deleteDoc(String, String)}：完成词法与存在性核对后
- *       恒抛 {@link SrcErrorCode#MATERIAL_DOC_IMMUTABLE}，全程只对 {@code run_material_doc} 执行 {@code INSERT} 与 {@code SELECT}（R4、R7）。</li>
+ *       恒抛 {@link SrcErrorCode#MATERIAL_DOC_IMMUTABLE}，全程只对 {@code run_material_doc} 执行 {@code INSERT} 与 {@code SELECT}（R4、R7）；</li>
+ *   <li>{@link #locateQuote(String, List, String)}：在单次只读事务内全量核对 {@code scope} 文档存在性与码点上界，
+ *       按 1-based Unicode 码点以步长 {@code 1} 独立扫描精确命中并按绝对位置去重，唯一命中返回 {@code src/dN/起~止}。</li>
  * </ul>
  */
 public final class SrcRuntimeService {
+
+    private static final String SELECT_DOC_CONTENT_FOR_LOCATE_SQL = """
+            SELECT doc_no,
+                   content,
+                   char_count
+            FROM run_material_doc
+            WHERE execution_id = ? AND doc_no = ?
+            """;
 
     private static final String SELECT_SINGLE_DOC_SQL = """
             SELECT d.doc_no,
@@ -303,6 +318,94 @@ public final class SrcRuntimeService {
         verifyExistingDocThenRejectImmutable(executionId, docNo, "素材文档登记后永不删除: src/d" + docNo);
     }
 
+    public QuoteLocationResult locateQuote(String executionId, List<String> scope, String quote) {
+        // 第 2 层：① execution_id -> ② scope -> ③ quote
+        validateExecutionIdLexical(executionId);
+        if (scope == null || scope.isEmpty()) {
+            throw new SrcException(
+                    SrcErrorCode.FORMAT_STRUCTURE_INVALID,
+                    "定位范围 scope 必须是非空素材位置列表"
+            );
+        }
+        List<MaterialPosition> parsedScope = new ArrayList<>(scope.size());
+        for (int i = 0; i < scope.size(); i++) {
+            parsedScope.add(parseMaterialPosition(scope.get(i)));
+        }
+        if (quote == null || quote.isEmpty() || quote.indexOf('\0') >= 0) {
+            throw new SrcException(
+                    SrcErrorCode.QUOTE_INVALID,
+                    "原文引文 quote 必须为长度 >= 1 且不含 NUL 字符的字符串"
+            );
+        }
+        int[] quoteCodePoints = quote.codePoints().toArray();
+
+        // 第 3 层：① 执行存在 -> ② 全量 scope 文档存在性与码点范围上界 -> ③ 步长 1 独立片段码点扫描并按绝对位置三元组去重
+        if (executionId.length() > RunIdentAllocator.MAX_IDENT_LENGTH) {
+            throw new SrcException(SrcErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + executionId);
+        }
+
+        return JdbcTransactions.read(dataSource, conn -> {
+            Long executionRowId = findExecutionRowId(conn, executionId);
+            if (executionRowId == null) {
+                throw new SrcException(SrcErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + executionId);
+            }
+
+            Map<Integer, LoadedMaterialDoc> docCache = new HashMap<>();
+            List<ResolvedSegment> resolvedSegments = new ArrayList<>(parsedScope.size());
+            for (MaterialPosition mp : parsedScope) {
+                LoadedMaterialDoc loadedDoc = docCache.get(mp.doc());
+                if (loadedDoc == null) {
+                    loadedDoc = loadMaterialDocForLocate(conn, executionRowId, mp.doc());
+                    docCache.put(mp.doc(), loadedDoc);
+                }
+                if (mp.hasRange() && mp.end() > loadedDoc.charCount()) {
+                    throw new SrcException(
+                            SrcErrorCode.MATERIAL_RANGE_OUT_OF_BOUNDS,
+                            "素材定位范围越界: " + mp.format() + " (charCount=" + loadedDoc.charCount() + ")"
+                    );
+                }
+                int segStart = mp.hasRange() ? mp.start() : 1;
+                int segEnd = mp.hasRange() ? mp.end() : loadedDoc.charCount();
+                resolvedSegments.add(new ResolvedSegment(loadedDoc, segStart, segEnd));
+            }
+
+            Set<AbsoluteHit> hits = new LinkedHashSet<>();
+            int qLen = quoteCodePoints.length;
+            for (ResolvedSegment seg : resolvedSegments) {
+                int segLen = (seg.segEnd() - seg.segStart()) + 1;
+                if (qLen > segLen) {
+                    continue;
+                }
+                int[] docCodePoints = seg.doc().codePoints();
+                int baseIndex = seg.segStart() - 1;
+                int maxRelOffset = segLen - qLen;
+                for (int relOffset = 0; relOffset <= maxRelOffset; relOffset++) {
+                    int from = baseIndex + relOffset;
+                    if (Arrays.equals(docCodePoints, from, from + qLen, quoteCodePoints, 0, qLen)) {
+                        int absStart = seg.segStart() + relOffset;
+                        int absEnd = absStart + qLen - 1;
+                        hits.add(new AbsoluteHit(seg.doc().docNo(), absStart, absEnd));
+                    }
+                }
+            }
+
+            if (hits.isEmpty()) {
+                throw new SrcException(SrcErrorCode.QUOTE_NOT_FOUND, "在给定素材范围内未找到原文引文");
+            }
+            if (hits.size() >= 2) {
+                throw new SrcException(
+                        SrcErrorCode.QUOTE_AMBIGUOUS,
+                        "原文引文在给定素材范围内命中多处 (" + hits.size() + " 处)，位置不唯一"
+                );
+            }
+
+            AbsoluteHit uniqueHit = hits.iterator().next();
+            String docLabel = "src/d" + uniqueHit.docNo();
+            String posLabel = docLabel + "/" + uniqueHit.absStart() + "~" + uniqueHit.absEnd();
+            return new QuoteLocationResult(posLabel, docLabel, uniqueHit.absStart(), uniqueHit.absEnd(), quote);
+        });
+    }
+
     public static int parseWholeDocNo(String text) {
         MaterialPosition mp = parseMaterialPosition(text);
         if (mp.hasRange()) {
@@ -490,6 +593,45 @@ public final class SrcRuntimeService {
                 rs.getLong("newer_id");
                 boolean alreadyReplaced = !rs.wasNull();
                 return new ReplaceTargetRow(rowId, sourceKind, alreadyReplaced);
+            }
+        }
+    }
+
+    private record LoadedMaterialDoc(int docNo, int charCount, int[] codePoints) {
+    }
+
+    private record ResolvedSegment(LoadedMaterialDoc doc, int segStart, int segEnd) {
+    }
+
+    private record AbsoluteHit(int docNo, int absStart, int absEnd) {
+    }
+
+    private static LoadedMaterialDoc loadMaterialDocForLocate(
+            Connection conn,
+            long executionRowId,
+            int targetDocNo
+    ) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(SELECT_DOC_CONTENT_FOR_LOCATE_SQL)) {
+            ps.setLong(1, executionRowId);
+            ps.setInt(2, targetDocNo);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    throw new SrcException(
+                            SrcErrorCode.MATERIAL_DOC_NOT_FOUND,
+                            "本执行中未找到素材文档: src/d" + targetDocNo
+                    );
+                }
+                int docNo = rs.getInt("doc_no");
+                String content = rs.getString("content");
+                int charCount = rs.getInt("char_count");
+                int[] codePoints = content.codePoints().toArray();
+                if (codePoints.length != charCount) {
+                    throw new IllegalStateException(
+                            "素材文档 src/d" + docNo + " 存储 char_count (" + charCount
+                                    + ") 与实际 Unicode 码点数 (" + codePoints.length + ") 不一致"
+                    );
+                }
+                return new LoadedMaterialDoc(docNo, charCount, codePoints);
             }
         }
     }
