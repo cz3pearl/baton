@@ -254,7 +254,7 @@ final class ExpressionRuleChecker {
         };
     }
 
-    private static boolean isBinaryConditionCompatible(
+    static boolean isBinaryConditionCompatible(
             SyntaxSymbols.BinaryOp op,
             OperandType left,
             OperandType right

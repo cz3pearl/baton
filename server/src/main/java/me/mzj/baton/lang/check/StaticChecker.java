@@ -2,6 +2,7 @@ package me.mzj.baton.lang.check;
 
 import me.mzj.baton.lang.lex.DefTargetType;
 import me.mzj.baton.lang.lex.DynamicFieldTypeRef;
+import me.mzj.baton.lang.lex.LiteralKind;
 import me.mzj.baton.lang.lex.StaticTypeRef;
 import me.mzj.baton.lang.model.ArgumentDef;
 import me.mzj.baton.lang.model.CatalogEntry;
@@ -11,6 +12,7 @@ import me.mzj.baton.lang.model.PackageKind;
 import me.mzj.baton.lang.model.Quantity;
 import me.mzj.baton.lang.model.TypeCatalog;
 import me.mzj.baton.lang.model.TypePackage;
+import me.mzj.baton.lang.syntax.SyntaxSymbols;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -79,7 +81,189 @@ public final class StaticChecker {
         }
     }
 
+    /**
+     * 供表达式求值器（{@code lang.eval}）只读复用静态 S12 二元条件类型相容矩阵的公开操作数描述。
+     */
+    public sealed interface S12Operand
+            permits S12Operand.BuiltinValue,
+                    S12Operand.PendingValue,
+                    S12Operand.StaticComposite,
+                    S12Operand.DynamicComposite,
+                    S12Operand.TypeMeta,
+                    S12Operand.SetLiteral {
+
+        boolean isList();
+
+        boolean canBeEmpty();
+
+        record BuiltinValue(String builtinName, boolean isList, boolean canBeEmpty) implements S12Operand {
+            public BuiltinValue {
+                Objects.requireNonNull(builtinName, "builtinName");
+            }
+        }
+
+        record PendingValue(boolean isList, boolean canBeEmpty) implements S12Operand {
+        }
+
+        record StaticComposite(String typeIdentity, boolean isList, boolean canBeEmpty) implements S12Operand {
+            public StaticComposite {
+                Objects.requireNonNull(typeIdentity, "typeIdentity");
+            }
+        }
+
+        record DynamicComposite(List<String> identityKey, boolean isList, boolean canBeEmpty) implements S12Operand {
+            public DynamicComposite {
+                Objects.requireNonNull(identityKey, "identityKey");
+                identityKey = List.copyOf(identityKey);
+            }
+        }
+
+        record TypeMeta(boolean isList, boolean canBeEmpty) implements S12Operand {
+        }
+
+        record SetLiteral(String elementBuiltinName) implements S12Operand {
+            public SetLiteral {
+                Objects.requireNonNull(elementBuiltinName, "elementBuiltinName");
+            }
+
+            @Override
+            public boolean isList() {
+                return false;
+            }
+
+            @Override
+            public boolean canBeEmpty() {
+                return false;
+            }
+        }
+    }
+
     private StaticChecker() {
+    }
+
+    /**
+     * 只读复用静态 S12 二元条件类型相容判定矩阵（单一真源委托 {@link ExpressionRuleChecker#isBinaryConditionCompatible}）。
+     */
+    public static boolean isBinaryConditionCompatible(
+            SyntaxSymbols.BinaryOp op,
+            S12Operand left,
+            S12Operand right
+    ) {
+        Objects.requireNonNull(op, "op");
+        Objects.requireNonNull(left, "left");
+        Objects.requireNonNull(right, "right");
+        return ExpressionRuleChecker.isBinaryConditionCompatible(
+                op,
+                toOperandType(left),
+                toOperandType(right)
+        );
+    }
+
+    private static OperandType toOperandType(S12Operand operand) {
+        return switch (operand) {
+            case S12Operand.BuiltinValue bv ->
+                    new OperandType.BuiltinValueOperand(bv.builtinName(), bv.isList(), bv.canBeEmpty());
+            case S12Operand.PendingValue pv ->
+                    new OperandType.PendingValueOperand(pv.isList(), pv.canBeEmpty());
+            case S12Operand.StaticComposite sc ->
+                    new OperandType.StaticCompositeOperand(
+                            new ResolvedType.TypeKey("static", sc.typeIdentity(), null),
+                            sc.isList(),
+                            sc.canBeEmpty()
+                    );
+            case S12Operand.DynamicComposite dc ->
+                    new OperandType.DynamicCompositeOperand(dc.identityKey(), dc.isList(), dc.canBeEmpty());
+            case S12Operand.TypeMeta tm ->
+                    new OperandType.TypeMetaOperand(tm.isList(), tm.canBeEmpty());
+            case S12Operand.SetLiteral sl ->
+                    new OperandType.SetLiteralOperand(sl.elementBuiltinName());
+        };
+    }
+
+    /**
+     * 判断给定类型名是否为 6 种内置基础值类型（不含 {@code def/core/type_ref}）。
+     */
+    public static boolean isBuiltinValueType(String typeName) {
+        return typeName != null && CheckContext.BUILTIN_VALUE_TYPES.contains(typeName);
+    }
+
+    /**
+     * 判断给定类型名是否为 3 种有序内置基础值类型（{@code number}、{@code time_point}、{@code relative_time}）。
+     */
+    public static boolean isOrderedBuiltinValueType(String typeName) {
+        return typeName != null && CheckContext.ORDERED_VALUE_TYPES.contains(typeName);
+    }
+
+    /**
+     * 判断给定类型名是否为 2 种内置定义类型（{@code value_type_def}、{@code composite_type_def}）。
+     */
+    public static boolean isDefinitionType(String typeName) {
+        return typeName != null && CheckContext.DEF_DATA_TYPES.contains(typeName);
+    }
+
+    /**
+     * 判断给定类型名是否为 5 种内置定义部件复合类型（{@code field}、{@code list_spec}、{@code param}、{@code argument}、{@code check}）。
+     */
+    public static boolean isComponentBuiltinType(String typeName) {
+        return typeName != null && CheckContext.COMPONENT_TYPES.contains(typeName);
+    }
+
+    /**
+     * 将字面量种类映射为对应的内置值类型全名（{@link LiteralKind#SET} 返回 {@code null}）。
+     */
+    public static String literalKindToBuiltinName(LiteralKind kind) {
+        Objects.requireNonNull(kind, "kind");
+        ResolvedType.BuiltinValue bv = PathTypeResolver.literalKindToResolvedType(kind);
+        return bv == null ? null : bv.ref().name();
+    }
+
+    /**
+     * 在已定稿模式下核对引用字段满足 S9 且沿引用链追到底的元素类型可解析。
+     */
+    public static boolean isFinalizedRefFieldValid(
+            CompositeTypeDef ownerDef,
+            FieldDef refField,
+            TypeCatalog catalog
+    ) {
+        Objects.requireNonNull(ownerDef, "ownerDef");
+        Objects.requireNonNull(refField, "refField");
+        Objects.requireNonNull(catalog, "catalog");
+        if (refField.refTarget() == null) {
+            return false;
+        }
+        CheckContext ctx = new CheckContext(catalog, null, List.of(), true);
+        ResolvedType resolved = PathTypeResolver.resolveRefElementType(ctx, ownerDef, refField, List.of(), 0);
+        return resolved != ResolvedType.Indeterminate.INSTANCE
+                && resolved != ResolvedType.UnresolvedDynamic.INSTANCE;
+    }
+
+    /**
+     * 在已定稿模式下沿 S16 路径核对动态类型字段 {@code {path}} 的来源定义类型种类。
+     */
+    public static DynamicSourceKind resolveFinalizedDynamicSourceKind(
+            CompositeTypeDef ownerDef,
+            Integer ownerVersion,
+            int fieldRawIndex,
+            List<String> pathSegments,
+            TypeCatalog catalog
+    ) {
+        Objects.requireNonNull(ownerDef, "ownerDef");
+        Objects.requireNonNull(pathSegments, "pathSegments");
+        Objects.requireNonNull(catalog, "catalog");
+        CheckContext ctx = new CheckContext(catalog, null, List.of(), true);
+        PathTypeResolver.DynamicSourceResolution detail = PathTypeResolver.resolveDynamicSourceDetail(
+                ctx,
+                ownerDef,
+                ownerVersion,
+                fieldRawIndex,
+                pathSegments
+        );
+        return switch (detail.outcome()) {
+            case VALUE_DEF -> DynamicSourceKind.VALUE_DEF;
+            case COMPOSITE_DEF -> DynamicSourceKind.COMPOSITE_DEF;
+            case INVALID -> DynamicSourceKind.INVALID;
+            case INDETERMINATE -> DynamicSourceKind.INDETERMINATE;
+        };
     }
 
     /**
