@@ -101,6 +101,47 @@ public final class SrcStateSeeder {
             return actual;
         }
 
+        validateTopLevelState(state);
+
+        ObjectNode expected = JdbcTransactions.write(dataSource, conn -> {
+            JdbcTypeCatalog catalog = new JdbcTypeCatalog(dataSource);
+            return seedBaseInTransaction(catalog, conn, state, true, capability);
+        });
+
+        ObjectNode actual = SrcStateExporter.read(dataSource);
+        if (!expected.equals(actual)
+                || !CanonicalJsonPrinter.printJsonNode(expected)
+                        .equals(CanonicalJsonPrinter.printJsonNode(actual))) {
+            throw new IllegalStateException(
+                    "素材阶段预置状态读出后与输入的规范化状态不一致：期望 " + expected + "，实际 " + actual
+            );
+        }
+        return actual;
+    }
+
+    public static ObjectNode seedBaseInTransaction(
+            JdbcTypeCatalog catalog,
+            Connection conn,
+            JsonNode state,
+            boolean stateKeyPresent,
+            String capability
+    ) throws SQLException {
+        Objects.requireNonNull(catalog, "catalog");
+        Objects.requireNonNull(conn, "conn");
+        try {
+            return seedInTransaction(catalog, conn, state, stateKeyPresent, capability);
+        } catch (DbStorageException ex) {
+            throw new StateRejectedException("state 无法存入数据库（" + ex.code() + "）: " + ex.getMessage(), ex);
+        } catch (SQLException ex) {
+            if (DbConstraintClassifier.isValueTooLong(ex)
+                    || DbConstraintClassifier.extractConstraintName(ex).isPresent()) {
+                throw new StateRejectedException("state 违反数据库约束: " + ex.getMessage(), ex);
+            }
+            throw ex;
+        }
+    }
+
+    private static void validateTopLevelState(JsonNode state) {
         if (state == null || state.isNull() || !state.isObject()) {
             throw reject("state 给出时必须是 JSON 对象，不能为 null 或其他类型");
         }
@@ -116,39 +157,20 @@ public final class SrcStateSeeder {
                 throw reject("state.material_docs 必须是数组");
             }
         }
-
-        ObjectNode expected = JdbcTransactions.write(dataSource, conn -> {
-            JdbcTypeCatalog catalog = new JdbcTypeCatalog(dataSource);
-            try {
-                return seedInTransaction(catalog, conn, state, capability);
-            } catch (DbStorageException ex) {
-                throw new StateRejectedException("state 无法存入数据库（" + ex.code() + "）: " + ex.getMessage(), ex);
-            } catch (SQLException ex) {
-                if (DbConstraintClassifier.isValueTooLong(ex)
-                        || DbConstraintClassifier.extractConstraintName(ex).isPresent()) {
-                    throw new StateRejectedException("state 违反数据库约束: " + ex.getMessage(), ex);
-                }
-                throw ex;
-            }
-        });
-
-        ObjectNode actual = SrcStateExporter.read(dataSource);
-        if (!expected.equals(actual)
-                || !CanonicalJsonPrinter.printJsonNode(expected)
-                        .equals(CanonicalJsonPrinter.printJsonNode(actual))) {
-            throw new IllegalStateException(
-                    "素材阶段预置状态读出后与输入的规范化状态不一致：期望 " + expected + "，实际 " + actual
-            );
-        }
-        return actual;
     }
 
     private static ObjectNode seedInTransaction(
             JdbcTypeCatalog catalog,
             Connection conn,
             JsonNode state,
+            boolean stateKeyPresent,
             String capability
     ) throws SQLException {
+        if (!stateKeyPresent) {
+            return SrcStateExporter.emptyState();
+        }
+        validateTopLevelState(state);
+
         ObjectNode baseState = NF.objectNode();
         for (String key : BASE_LINK_KEYS) {
             if (state.has(key)) {

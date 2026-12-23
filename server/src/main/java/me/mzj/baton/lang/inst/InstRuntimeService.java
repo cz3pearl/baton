@@ -1,0 +1,2917 @@
+package me.mzj.baton.lang.inst;
+
+import me.mzj.baton.lang.check.StaticChecker;
+import me.mzj.baton.lang.db.DbConstraintClassifier;
+import me.mzj.baton.lang.db.JdbcTransactions;
+import me.mzj.baton.lang.db.JdbcTypeCatalog;
+import me.mzj.baton.lang.inst.PutFieldInput.ExtractionInput;
+import me.mzj.baton.lang.inst.PutFieldInput.SourceInput;
+import me.mzj.baton.lang.lex.BuiltinTypeRef;
+import me.mzj.baton.lang.lex.DefPosition;
+import me.mzj.baton.lang.lex.DynamicFieldTypeRef;
+import me.mzj.baton.lang.lex.InstancePosition;
+import me.mzj.baton.lang.lex.LexChars;
+import me.mzj.baton.lang.lex.LexException;
+import me.mzj.baton.lang.lex.LiteralKind;
+import me.mzj.baton.lang.lex.Literals;
+import me.mzj.baton.lang.lex.MaterialPosition;
+import me.mzj.baton.lang.lex.PathSegment;
+import me.mzj.baton.lang.lex.StaticTypeRef;
+import me.mzj.baton.lang.lex.TypeRef;
+import me.mzj.baton.lang.link.IdentUsage;
+import me.mzj.baton.lang.link.LinkErrorCode;
+import me.mzj.baton.lang.link.LinkException;
+import me.mzj.baton.lang.link.RunIdentAllocator;
+import me.mzj.baton.lang.model.CatalogEntry;
+import me.mzj.baton.lang.model.CompositeTypeDef;
+import me.mzj.baton.lang.model.FieldDef;
+import me.mzj.baton.lang.model.FinalizedEntryReader.FinalizedEntrySpec;
+import me.mzj.baton.lang.model.ParamDef;
+import me.mzj.baton.lang.model.Quantity;
+import me.mzj.baton.lang.model.RefTarget;
+
+import javax.sql.DataSource;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.sql.Types;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+
+/**
+ * 步骤 4.2 运行期实例、实例素材、字段状态与提取结果核心服务（纯 JDBC，零 Spring / 厂商驱动 / Web 层依赖）：
+ * <ul>
+ *   <li>外键链实时机械推导规范实例位置（原则 R3，不落盘冗余位置字符串）；</li>
+ *   <li>根实例首次复用执行标识，作废重建、下层子实例与值/引用列表项统一分配不复用全局标识（R1、E1、G3）；</li>
+ *   <li>已完成或已作废实例拒绝任何素材追加、子实例创建、字段改写与重复完成（G4）；</li>
+ *   <li>以 {@code instance_id} / {@code parent_instance_id} 为入口的写操作均先在写事务外经只读连接预查不可变的
+ *       {@code (id, execution_id, node_kind)}，进入写事务后首条 SQL 直接 {@code FOR UPDATE} 锁定所属
+ *       {@code run_execution}，并在事务内对可变运行态使用单表 {@code FOR UPDATE} 当前读，杜绝陈旧 {@code ReadView} 与死锁。</li>
+ * </ul>
+ */
+public final class InstRuntimeService {
+
+    public static final int MAX_IDENT_LENGTH = 32;
+    public static final int MAX_FIELD_IDENT_LENGTH = 64;
+    public static final int MAX_VOID_REASON_LENGTH = 255;
+    public static final int MAX_MISSING_META_LENGTH = 255;
+    public static final int MAX_LITERAL_VALUE_LENGTH = 4000;
+
+    public static final Set<String> DEF_TYPES = Set.of(
+            "def/core/value_type_def",
+            "def/core/composite_type_def"
+    );
+
+    public static final Set<String> R6_BUILTIN_COMPOSITES = Set.of(
+            "def/core/value_type_def",
+            "def/core/composite_type_def",
+            "def/core/field",
+            "def/core/list_spec",
+            "def/core/param",
+            "def/core/argument",
+            "def/core/check"
+    );
+
+    public static final Set<String> SIX_VALUE_BUILTINS = Set.of(
+            "def/core/text",
+            "def/core/number",
+            "def/core/boolean",
+            "def/core/time_point",
+            "def/core/time_span",
+            "def/core/relative_time"
+    );
+
+    public static final Set<String> BUILTIN_LITERAL_TYPES = Set.of(
+            "def/core/text",
+            "def/core/number",
+            "def/core/boolean",
+            "def/core/time_point",
+            "def/core/time_span",
+            "def/core/relative_time",
+            "def/core/type_ref"
+    );
+
+    private static final int IN_CLAUSE_CHUNK_SIZE = 400;
+
+    private final DataSource dataSource;
+
+    public InstRuntimeService(DataSource dataSource) {
+        this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
+    }
+
+    // =========================================================================
+    // 1. inst.create_root
+    // =========================================================================
+
+    public InstanceSnapshot createRoot(String executionId, List<String> materials) {
+        // 第 2 层：① execution_id -> ② materials
+        requireExecutionIdLexical(executionId);
+        if (materials == null) {
+            throw new InstException(InstErrorCode.FORMAT_VALUE_INVALID, "materials 必须是数组");
+        }
+        if (materials.isEmpty()) {
+            throw new InstException(InstErrorCode.FORMAT_STRUCTURE_INVALID, "materials 不能为空数组");
+        }
+        List<MaterialPosition> parsedMaterials = parseMaterialPositions(materials);
+
+        if (executionId.length() > MAX_IDENT_LENGTH) {
+            throw new InstException(InstErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + executionId);
+        }
+
+        return JdbcTransactions.write(dataSource, conn -> {
+            // 写事务首条 SQL 直接排他锁定所属 run_execution
+            ExecutionHeader exec = lockExecutionByIdent(conn, executionId);
+            if (exec == null) {
+                throw new InstException(InstErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + executionId);
+            }
+
+            if (existsActiveRootForUpdate(conn, exec.rowId())) {
+                throw new InstException(
+                        InstErrorCode.ROOT_INSTANCE_ALREADY_EXISTS,
+                        "当前执行已存在未作废的根实例: " + executionId
+                );
+            }
+
+            Map<Integer, MaterialDocMeta> docMap = loadMaterialDocsOfExecution(conn, exec.rowId());
+            List<ResolvedMaterialSlice> resolvedMaterials = resolveMaterialsInExecution(parsedMaterials, docMap);
+
+            boolean hasPriorRoot = existsAnyRootForUpdate(conn, exec.rowId());
+            boolean execIdentOccupied = existsInstanceIdentForUpdate(conn, exec.ident());
+            String rootIdent;
+            if (!hasPriorRoot && !execIdentOccupied) {
+                rootIdent = exec.ident();
+            } else {
+                rootIdent = allocateOneInstanceIdent(conn);
+            }
+
+            JdbcTypeCatalog catalog = JdbcTypeCatalog.onConnection(conn).withoutDrafts();
+            CompositeTypeInfo entryTypeInfo = loadCompositeTypeInfo(conn, catalog, exec.entryVersionId());
+
+            long rootRowId = insertCompositeInstanceRow(
+                    conn,
+                    rootIdent,
+                    exec.rowId(),
+                    null,
+                    null,
+                    null,
+                    exec.entryVersionId()
+            );
+            insertInstanceMaterials(conn, rootRowId, resolvedMaterials, InstanceMaterialSource.INHERITED);
+            insertInitialFieldStates(conn, rootRowId, entryTypeInfo.typeDef());
+
+            ExecutionRuntimeContext ctx = loadExecutionRuntimeContext(conn, catalog, exec, true);
+            return buildCompositeSnapshot(ctx, ctx.instancesById.get(rootRowId));
+        });
+    }
+
+    // =========================================================================
+    // 2. inst.create_child
+    // =========================================================================
+
+    public InstanceSnapshot createChild(
+            String parentInstanceId,
+            String field,
+            Integer itemSeq,
+            String type,
+            List<String> materials
+    ) {
+        // 第 2 层：① parent_instance_id -> ② field -> ③ item_seq -> ④ type -> ⑤ materials
+        requireInstanceIdLexical(parentInstanceId);
+        requireIdentifierLexical(field);
+        if (itemSeq != null && itemSeq < 1) {
+            throw new InstException(InstErrorCode.FORMAT_VALUE_INVALID, "item_seq 必须为正整数: " + itemSeq);
+        }
+        TypeRef parsedType = parseStaticOrBuiltinTypeForCreateChild(type);
+        List<MaterialPosition> parsedMaterials = materials == null || materials.isEmpty()
+                ? List.of()
+                : parseMaterialPositions(materials);
+
+        TargetImmutableHeader header = precheckCompositeTargetReadOnly(parentInstanceId);
+
+        return JdbcTransactions.write(dataSource, conn -> {
+            // 写事务首条 SQL 直接排他锁定所属 run_execution
+            ExecutionHeader exec = lockExecutionById(conn, header.executionRowId());
+            JdbcTypeCatalog catalog = JdbcTypeCatalog.onConnection(conn).withoutDrafts();
+
+            InstanceRow parent = loadSingleInstanceForUpdate(conn, header.instanceRowId());
+            if (parent == null || parent.nodeKind != InstanceNodeKind.COMPOSITE) {
+                throw new InstException(InstErrorCode.INSTANCE_NOT_FOUND, "未找到父复合实例: " + parentInstanceId);
+            }
+            if (parent.status == InstanceStatus.COMPLETED || parent.voided) {
+                throw new InstException(InstErrorCode.INSTANCE_IMMUTABLE, "已完成或已作废的实例不能新增下层实例: " + parentInstanceId);
+            }
+
+            CompositeTypeInfo parentTypeInfo = loadCompositeTypeInfo(conn, catalog, parent.typeVersionId);
+            FieldDef fDef = findDeclaredField(parentTypeInfo.typeDef(), field);
+            if (fDef == null) {
+                throw new InstException(
+                        InstErrorCode.FIELD_NOT_DECLARED,
+                        "字段未在父实例类型中声明: " + parentTypeInfo.typeName() + "#" + field
+                );
+            }
+
+            // ④ VERSION_NOT_FOUND 严格优先于 FIELD_KIND_MISMATCH
+            TargetVersionLookup targetVer = findTypeVersionInCatalog(conn, parsedType);
+            if (targetVer == null) {
+                throw new InstException(InstErrorCode.VERSION_NOT_FOUND, "类型版本在类型库中不存在: " + type);
+            }
+
+            // ⑤ FIELD_KIND_MISMATCH
+            if (!"COMPOSITE".equals(targetVer.category())) {
+                throw new InstException(InstErrorCode.FIELD_KIND_MISMATCH, "目标类型不是复合类型: " + type);
+            }
+            if (fDef.refTarget() != null || !fDef.type().format().equals(type)) {
+                throw new InstException(
+                        InstErrorCode.FIELD_KIND_MISMATCH,
+                        "子实例类型与父字段声明不匹配: " + type
+                );
+            }
+            if (fDef.quantity() == Quantity.LIST) {
+                if (itemSeq == null) {
+                    throw new InstException(InstErrorCode.FIELD_KIND_MISMATCH, "列表复合字段创建子实例必须提供 item_seq");
+                }
+            } else if (itemSeq != null) {
+                throw new InstException(InstErrorCode.FIELD_KIND_MISMATCH, "非列表复合字段创建子实例不能提供 item_seq");
+            }
+
+            // ⑥ 素材存在性与边界
+            List<ResolvedMaterialSlice> resolvedMaterials = List.of();
+            if (!parsedMaterials.isEmpty()) {
+                Map<Integer, MaterialDocMeta> docMap = loadMaterialDocsOfExecution(conn, exec.rowId());
+                resolvedMaterials = resolveMaterialsInExecution(parsedMaterials, docMap);
+            }
+
+            // ⑦ 活跃槽位冲突与列宽检查（零标识消耗）
+            if (existsActiveChildSlotForUpdate(conn, parent.rowId, field, itemSeq)) {
+                throw new InstException(
+                        InstErrorCode.STORAGE_CONFLICT,
+                        "父实例同一字段/列表槽位已存在未作废子实例: " + parentInstanceId + "#" + field
+                );
+            }
+            if (field.length() > MAX_FIELD_IDENT_LENGTH) {
+                throw new InstException(InstErrorCode.STORAGE_CONFLICT, "父字段标识符超过列宽上限: " + field);
+            }
+
+            String childIdent = allocateOneInstanceIdent(conn);
+            CompositeTypeInfo childTypeInfo = loadCompositeTypeInfo(conn, catalog, targetVer.versionRowId());
+
+            long childRowId = insertCompositeInstanceRow(
+                    conn,
+                    childIdent,
+                    exec.rowId(),
+                    parent.rowId,
+                    field,
+                    itemSeq,
+                    targetVer.versionRowId()
+            );
+            if (!resolvedMaterials.isEmpty()) {
+                insertInstanceMaterials(conn, childRowId, resolvedMaterials, InstanceMaterialSource.INHERITED);
+            }
+            insertInitialFieldStates(conn, childRowId, childTypeInfo.typeDef());
+
+            ExecutionRuntimeContext ctx = loadExecutionRuntimeContext(conn, catalog, exec, true);
+            return buildCompositeSnapshot(ctx, ctx.instancesById.get(childRowId));
+        });
+    }
+
+    // =========================================================================
+    // 3. inst.append_material
+    // =========================================================================
+
+    public InstanceSnapshot appendMaterial(String instanceId, String position, String sourceLabel) {
+        // 第 2 层：① instance_id -> ② position -> ③ source
+        requireInstanceIdLexical(instanceId);
+        MaterialPosition mp = parseSingleMaterialPosition(position);
+        InstanceMaterialSource source = InstanceMaterialSource.tryFromLabel(sourceLabel)
+                .filter(InstanceMaterialSource::isAppendAllowed)
+                .orElseThrow(() -> new InstException(
+                        InstErrorCode.FORMAT_VALUE_INVALID,
+                        "追加实例素材的来源仅允许 '回查并入' 或 '用户补充': " + sourceLabel
+                ));
+
+        TargetImmutableHeader header = precheckCompositeTargetReadOnly(instanceId);
+
+        return JdbcTransactions.write(dataSource, conn -> {
+            // 写事务首条 SQL 直接排他锁定所属 run_execution
+            ExecutionHeader exec = lockExecutionById(conn, header.executionRowId());
+            JdbcTypeCatalog catalog = JdbcTypeCatalog.onConnection(conn).withoutDrafts();
+
+            InstanceRow inst = loadSingleInstanceForUpdate(conn, header.instanceRowId());
+            if (inst == null || inst.nodeKind != InstanceNodeKind.COMPOSITE) {
+                throw new InstException(InstErrorCode.INSTANCE_NOT_FOUND, "未找到目标复合实例: " + instanceId);
+            }
+            if (inst.status == InstanceStatus.COMPLETED || inst.voided) {
+                throw new InstException(InstErrorCode.INSTANCE_IMMUTABLE, "已完成或已作废的实例不能追加素材: " + instanceId);
+            }
+
+            Map<Integer, MaterialDocMeta> docMap = loadMaterialDocsOfExecution(conn, exec.rowId());
+            ResolvedMaterialSlice slice = resolveSingleMaterialInExecution(mp, docMap);
+
+            int nextSeq = queryMaxInstanceMaterialSeqForUpdate(conn, inst.rowId) + 1;
+            insertSingleInstanceMaterial(conn, inst.rowId, nextSeq, slice, source);
+
+            ExecutionRuntimeContext ctx = loadExecutionRuntimeContext(conn, catalog, exec, true);
+            return buildCompositeSnapshot(ctx, ctx.instancesById.get(inst.rowId));
+        });
+    }
+
+    // =========================================================================
+    // 4. inst.put_field
+    // =========================================================================
+
+    public InstanceSnapshot putField(PutFieldInput input) {
+        Objects.requireNonNull(input, "input");
+        // 第 2 层校验
+        validatePutFieldLayer2(input);
+
+        TargetImmutableHeader header = precheckCompositeTargetReadOnly(input.instanceId());
+
+        return JdbcTransactions.write(dataSource, conn -> {
+            // 写事务首条 SQL 直接排他锁定所属 run_execution
+            ExecutionHeader exec = lockExecutionById(conn, header.executionRowId());
+            JdbcTypeCatalog catalog = JdbcTypeCatalog.onConnection(conn).withoutDrafts();
+            ExecutionRuntimeContext ctx = loadExecutionRuntimeContext(conn, catalog, exec, true);
+
+            InstanceRow inst = ctx.instancesById.get(header.instanceRowId());
+            if (inst == null || inst.nodeKind != InstanceNodeKind.COMPOSITE) {
+                throw new InstException(InstErrorCode.INSTANCE_NOT_FOUND, "未找到目标复合实例: " + input.instanceId());
+            }
+            if (inst.status == InstanceStatus.COMPLETED || inst.voided) {
+                throw new InstException(
+                        InstErrorCode.INSTANCE_IMMUTABLE,
+                        "已完成或已作废的实例不能修改字段状态或值: " + input.instanceId()
+                );
+            }
+
+            CompositeTypeInfo hostTypeInfo = ctx.typeInfoByVersionId.get(inst.typeVersionId);
+            String fld = input.field();
+            int fIdx = findDeclaredFieldIndex(hostTypeInfo.typeDef(), fld);
+            if (fIdx < 0) {
+                throw new InstException(
+                        InstErrorCode.FIELD_NOT_DECLARED,
+                        "字段未在实例类型中声明: " + hostTypeInfo.typeName() + "#" + fld
+                );
+            }
+            FieldDef fDef = hostTypeInfo.typeDef().fields().get(fIdx);
+            Quantity fq = fDef.quantity();
+            FieldStateRow curField = inst.fieldsByIdent.get(fld);
+            if (curField == null) {
+                throw new IllegalStateException("实例缺少已初始化的 run_field_state 行: " + inst.ident + "#" + fld);
+            }
+
+            // 第 3 层 ④：已落地 run_instance 节点禁重写、数量与 result/items 形态、必填空已确认、{base} 反向相容、出处与值校验
+            boolean isList = fq == Quantity.LIST;
+            if (isList) {
+                if (!curField.values.isEmpty()) {
+                    throw new InstException(
+                            InstErrorCode.FIELD_VALUE_INVALID,
+                            "已落地列表项的列表字段禁止通过 put_field 重写或清空: " + inst.ident + "#" + fld
+                    );
+                }
+                if (input.hasResult()) {
+                    throw new InstException(InstErrorCode.FIELD_VALUE_INVALID, "列表字段不能传入单值 result");
+                }
+            } else {
+                if (!curField.values.isEmpty()) {
+                    ValueKind prevKind = curField.values.get(0).valueKind;
+                    if (prevKind == ValueKind.COMPOSITE || prevKind == ValueKind.DEF_DATA) {
+                        throw new InstException(
+                                InstErrorCode.FIELD_VALUE_INVALID,
+                                "已绑定下层实例或定义数据实例的字段禁止通过 put_field 重写: " + inst.ident + "#" + fld
+                        );
+                    }
+                }
+                if (input.hasItems()) {
+                    throw new InstException(InstErrorCode.FIELD_VALUE_INVALID, "非列表字段不能传入 items");
+                }
+                if (fq == Quantity.REQUIRED && !input.hasResult() && input.status() == FieldStatus.CONFIRMED) {
+                    throw new InstException(
+                            InstErrorCode.FIELD_VALUE_INVALID,
+                            "必填字段未提供提取结果时不能置为 '已确认': " + inst.ident + "#" + fld
+                    );
+                }
+            }
+
+            // value_type_def 重写或清空 base 时反向校验已存的 options / min_value / max_value 字面量
+            if ("def/core/value_type_def".equals(hostTypeInfo.typeName()) && "base".equals(fld)) {
+                List<String> existingBaseLiterals = collectExistingValueTypeDefBaseDependentLiterals(inst);
+                if (!existingBaseLiterals.isEmpty()) {
+                    if (!input.hasResult() || input.result().valueKind() != ValueKind.LITERAL) {
+                        throw new InstException(
+                                InstErrorCode.FIELD_VALUE_INVALID,
+                                "value_type_def 已存有 {base} 子字段字面量时不能清空 base"
+                        );
+                    }
+                    String newBase = input.result().value();
+                    if (!SIX_VALUE_BUILTINS.contains(newBase)) {
+                        throw new InstException(
+                                InstErrorCode.FIELD_VALUE_INVALID,
+                                "value_type_def 的 base 必须为 6 种内置值类型之一: " + newBase
+                        );
+                    }
+                    for (String lit : existingBaseLiterals) {
+                        if (!isBuiltinLiteralValueValid(newBase, lit, false)) {
+                            throw new InstException(
+                                    InstErrorCode.FIELD_VALUE_INVALID,
+                                    "新 base (" + newBase + ") 与已存 {base} 子字段字面量不相容: " + lit
+                            );
+                        }
+                    }
+                }
+            }
+
+            List<ExtractionInput> erInputs;
+            if (input.hasResult()) {
+                erInputs = List.of(input.result());
+            } else if (isList && input.hasItems() && input.items() != null) {
+                erInputs = input.items();
+            } else {
+                erInputs = List.of();
+            }
+
+            List<Long> resolvedChildRowIds = new ArrayList<>(erInputs.size());
+            for (int i = 0; i < erInputs.size(); i++) {
+                int seqI = i + 1;
+                ExtractionInput er = erInputs.get(i);
+                ValueKind vk = er.valueKind();
+                ValueSourceKind skind = er.source().kind();
+
+                // 宿主类型与出处种类配对
+                if (R6_BUILTIN_COMPOSITES.contains(hostTypeInfo.typeName())) {
+                    if (skind != ValueSourceKind.DEFINITION) {
+                        throw new InstException(
+                                InstErrorCode.FIELD_VALUE_INVALID,
+                                "R6 内置定义及部件实例字段出处必须为 '定义'"
+                        );
+                    }
+                } else {
+                    boolean isDefField = fDef.type() != null && DEF_TYPES.contains(fDef.type().format());
+                    if (isDefField && skind != ValueSourceKind.DEFINITION) {
+                        throw new InstException(InstErrorCode.FIELD_VALUE_INVALID, "定义字段的出处必须为 '定义'");
+                    }
+                    if (!isDefField && skind == ValueSourceKind.DEFINITION) {
+                        throw new InstException(InstErrorCode.FIELD_VALUE_INVALID, "普通静态业务字段的出处不能为 '定义'");
+                    }
+                }
+
+                Long childRowIdForItem = null;
+                if (fDef.refTarget() != null) {
+                    if (vk != ValueKind.REF) {
+                        throw new InstException(InstErrorCode.FIELD_VALUE_INVALID, "引用字段的值种类必须为 '引用'");
+                    }
+                } else {
+                    TypeRef fTypeRef = fDef.type();
+                    String ft = fTypeRef.format();
+                    if (DEF_TYPES.contains(ft)) {
+                        if (vk != ValueKind.DEF_DATA) {
+                            throw new InstException(InstErrorCode.FIELD_VALUE_INVALID, "定义字段的值种类必须为 '定义数据'");
+                        }
+                        InstanceRow child = ctx.findCompositeByIdent(er.childInstanceId());
+                        if (child == null
+                                || child.voided
+                                || !Objects.equals(child.parentRowId, inst.rowId)
+                                || !fld.equals(child.parentFieldIdent)
+                                || child.itemSeq != null
+                                || !ft.equals(ctx.typeInfoByVersionId.get(child.typeVersionId).typeName())) {
+                            throw new InstException(
+                                    InstErrorCode.FIELD_VALUE_INVALID,
+                                    "定义数据 child_instance_id 归属或状态不合法: " + er.childInstanceId()
+                            );
+                        }
+                        childRowIdForItem = child.rowId;
+                    } else if (!(fTypeRef instanceof DynamicFieldTypeRef) && !BUILTIN_LITERAL_TYPES.contains(ft)) {
+                        if (vk != ValueKind.COMPOSITE) {
+                            throw new InstException(InstErrorCode.FIELD_VALUE_INVALID, "复合字段的值种类必须为 '下层实例'");
+                        }
+                        Integer expectedSeq = isList ? seqI : null;
+                        InstanceRow child = ctx.findCompositeByIdent(er.childInstanceId());
+                        if (child == null
+                                || child.voided
+                                || !Objects.equals(child.parentRowId, inst.rowId)
+                                || !fld.equals(child.parentFieldIdent)
+                                || !Objects.equals(child.itemSeq, expectedSeq)
+                                || !ft.equals(ctx.typeInfoByVersionId.get(child.typeVersionId).typeName())) {
+                            throw new InstException(
+                                    InstErrorCode.FIELD_VALUE_INVALID,
+                                    "下层实例 child_instance_id 归属或状态不合法: " + er.childInstanceId()
+                            );
+                        }
+                        childRowIdForItem = child.rowId;
+                    } else if (BUILTIN_LITERAL_TYPES.contains(ft)) {
+                        if (vk != ValueKind.LITERAL) {
+                            throw new InstException(InstErrorCode.FIELD_VALUE_INVALID, "值字段的值种类必须为 '字面量'");
+                        }
+                        boolean allowQuotes = isLanguageRawTextField(hostTypeInfo.typeName(), fld);
+                        if (!isBuiltinLiteralValueValid(ft, er.value(), allowQuotes)) {
+                            throw new InstException(
+                                    InstErrorCode.FIELD_VALUE_INVALID,
+                                    "字面量不符合 " + ft + " 规范写法: " + er.value()
+                            );
+                        }
+                    } else if ("def/core/value_type_def".equals(hostTypeInfo.typeName()) && "{base}".equals(ft)) {
+                        if (vk != ValueKind.LITERAL) {
+                            throw new InstException(InstErrorCode.FIELD_VALUE_INVALID, "{base} 字段的值种类必须为 '字面量'");
+                        }
+                        String baseVal = extractSingleLiteralValue(inst, "base");
+                        if (baseVal == null || !SIX_VALUE_BUILTINS.contains(baseVal)) {
+                            throw new InstException(
+                                    InstErrorCode.FIELD_VALUE_INVALID,
+                                    "写入 {base} 子字段前 base 尚未设为 6 种内置值类型"
+                            );
+                        }
+                        if (!isBuiltinLiteralValueValid(baseVal, er.value(), false)) {
+                            throw new InstException(
+                                    InstErrorCode.FIELD_VALUE_INVALID,
+                                    "字面量不符合 base (" + baseVal + ") 规范写法: " + er.value()
+                            );
+                        }
+                    } else {
+                        DynamicFieldTypeRef dynRef = (DynamicFieldTypeRef) fTypeRef;
+                        if (hostTypeInfo.finalizedEntry() == null || vk != ValueKind.LITERAL) {
+                            throw new InstException(
+                                    InstErrorCode.FIELD_VALUE_INVALID,
+                                    "动态字段非动态值类型或值种类不是 '字面量'"
+                            );
+                        }
+                        String dynBase = resolveRuntimeDynamicValueBase(
+                                ctx,
+                                catalog,
+                                inst,
+                                hostTypeInfo,
+                                fIdx,
+                                dynRef.path(),
+                                true
+                        );
+                        if (dynBase == null || !isBuiltinLiteralValueValid(dynBase, er.value(), false)) {
+                            throw new InstException(
+                                    InstErrorCode.FIELD_VALUE_INVALID,
+                                    "动态值类型定义尚未就绪或字面量不合规范: " + er.value()
+                            );
+                        }
+                    }
+                }
+                resolvedChildRowIds.add(childRowIdForItem);
+            }
+
+            // 第 3 层 ⑤：REFERENCE_TARGET_INVALID（R3 与 G2 链式引用逐跳及宿主父实例未作废无环核验）
+            List<Long> resolvedRefRowIds = new ArrayList<>(erInputs.size());
+            for (ExtractionInput er : erInputs) {
+                if (er.valueKind() == ValueKind.REF) {
+                    if (!validateReferenceTarget(ctx, catalog, inst, hostTypeInfo, fDef, er.refTargetId(), true)) {
+                        throw new InstException(
+                                InstErrorCode.REFERENCE_TARGET_INVALID,
+                                "引用目标不存在、不匹配或违反 G2（含已作废节点）: " + er.refTargetId()
+                        );
+                    }
+                    resolvedRefRowIds.add(ctx.findAnyByIdent(er.refTargetId()).rowId);
+                } else {
+                    resolvedRefRowIds.add(null);
+                }
+            }
+
+            // 第 3 层 ⑥：出处 basis_positions 同执行可解析性与 materials 存在性/边界
+            List<List<BasisRef>> resolvedBasisPerItem = new ArrayList<>(erInputs.size());
+            List<List<ResolvedMaterialSlice>> resolvedMatsPerItem = new ArrayList<>(erInputs.size());
+            for (ExtractionInput er : erInputs) {
+                SourceInput src = er.source();
+                List<BasisRef> bRefs = new ArrayList<>();
+                if (src.kind() == ValueSourceKind.INFERENCE) {
+                    List<String> bps = src.basisPositions() == null ? List.of() : src.basisPositions();
+                    for (String bp : bps) {
+                        BasisRef rb = resolveBasisPositionInExec(ctx, bp);
+                        if (rb == null) {
+                            throw new InstException(
+                                    InstErrorCode.FIELD_VALUE_INVALID,
+                                    "推断依据位置在本执行中无法解析: " + bp
+                            );
+                        }
+                        bRefs.add(rb);
+                    }
+                }
+                List<MaterialPosition> parsedSrcMats = parseMaterialPositions(src.materials());
+                List<ResolvedMaterialSlice> matSlices = resolveMaterialsInExecution(parsedSrcMats, ctx.docByNo);
+                resolvedBasisPerItem.add(bRefs);
+                resolvedMatsPerItem.add(matSlices);
+            }
+
+            // 第 3 层 ⑦：列宽检查与列表项标识分配（STORAGE_CONFLICT 整事务回滚零标识消耗）
+            if (input.status() == FieldStatus.MISSING_TEMP) {
+                if (input.providedBy().length() > MAX_MISSING_META_LENGTH
+                        || input.provideWhen().length() > MAX_MISSING_META_LENGTH) {
+                    throw new InstException(InstErrorCode.STORAGE_CONFLICT, "字段暂缺提供人或时间超过 255 列宽上限");
+                }
+            }
+            for (int i = 0; i < erInputs.size(); i++) {
+                ExtractionInput er = erInputs.get(i);
+                if (er.status() == FieldStatus.MISSING_TEMP) {
+                    if (er.providedBy().length() > MAX_MISSING_META_LENGTH
+                            || er.provideWhen().length() > MAX_MISSING_META_LENGTH) {
+                        throw new InstException(InstErrorCode.STORAGE_CONFLICT, "提取结果暂缺提供人或时间超过 255 列宽上限");
+                    }
+                }
+                if (er.valueKind() == ValueKind.LITERAL && er.value().length() > MAX_LITERAL_VALUE_LENGTH) {
+                    throw new InstException(InstErrorCode.STORAGE_CONFLICT, "字面量值超过 4000 列宽上限");
+                }
+                for (BasisRef bRef : resolvedBasisPerItem.get(i)) {
+                    if (bRef.fieldIdent() != null && bRef.fieldIdent().length() > MAX_FIELD_IDENT_LENGTH) {
+                        throw new InstException(InstErrorCode.STORAGE_CONFLICT, "推断依据字段标识符超过 64 列宽上限");
+                    }
+                }
+            }
+
+            boolean needLeafAlloc = isList
+                    && !erInputs.isEmpty()
+                    && (erInputs.get(0).valueKind() == ValueKind.LITERAL || erInputs.get(0).valueKind() == ValueKind.REF);
+            List<Long> allocatedLeafRowIds = new ArrayList<>();
+            if (needLeafAlloc) {
+                if (fld.length() > MAX_FIELD_IDENT_LENGTH) {
+                    throw new InstException(InstErrorCode.STORAGE_CONFLICT, "列表字段标识符超过 64 列宽上限: " + fld);
+                }
+                List<String> leafIdents = allocateUnboundedInstanceIdents(conn, erInputs.size());
+                for (int i = 0; i < leafIdents.size(); i++) {
+                    long leafRowId = insertListItemLeafRow(
+                            conn,
+                            leafIdents.get(i),
+                            exec.rowId(),
+                            inst.rowId,
+                            fld,
+                            i + 1
+                    );
+                    allocatedLeafRowIds.add(leafRowId);
+                }
+            }
+
+            // 单值字面量或单值引用字段重试覆写时，替换该字段旧提取结果及出处
+            if (!isList && !curField.values.isEmpty()) {
+                deleteFieldValuesAndSources(conn, curField);
+            }
+
+            updateFieldStateRow(
+                    conn,
+                    curField.rowId,
+                    input.status(),
+                    input.status() == FieldStatus.MISSING_TEMP ? input.providedBy() : null,
+                    input.status() == FieldStatus.MISSING_TEMP ? input.provideWhen() : null
+            );
+
+            for (int i = 0; i < erInputs.size(); i++) {
+                int seqI = i + 1;
+                ExtractionInput er = erInputs.get(i);
+                ValueKind vk = er.valueKind();
+                Long listItemRowId = null;
+                if (isList) {
+                    listItemRowId = vk == ValueKind.COMPOSITE
+                            ? resolvedChildRowIds.get(i)
+                            : allocatedLeafRowIds.get(i);
+                }
+                long fvRowId = insertFieldValueRow(
+                        conn,
+                        curField.rowId,
+                        seqI,
+                        listItemRowId,
+                        vk,
+                        vk == ValueKind.LITERAL ? er.value() : null,
+                        (vk == ValueKind.COMPOSITE || vk == ValueKind.DEF_DATA) ? resolvedChildRowIds.get(i) : null,
+                        vk == ValueKind.REF ? resolvedRefRowIds.get(i) : null,
+                        er.source().kind(),
+                        er.status(),
+                        er.status() == FieldStatus.MISSING_TEMP ? er.providedBy() : null,
+                        er.status() == FieldStatus.MISSING_TEMP ? er.provideWhen() : null
+                );
+                insertValueSourceRows(conn, fvRowId, resolvedBasisPerItem.get(i), resolvedMatsPerItem.get(i));
+            }
+
+            ExecutionRuntimeContext updatedCtx = loadExecutionRuntimeContext(conn, catalog, exec, true);
+            return buildCompositeSnapshot(updatedCtx, updatedCtx.instancesById.get(inst.rowId));
+        });
+    }
+
+    // =========================================================================
+    // 5. inst.complete
+    // =========================================================================
+
+    public InstanceSnapshot complete(String instanceId) {
+        // 第 2 层：instance_id
+        requireInstanceIdLexical(instanceId);
+
+        TargetImmutableHeader header = precheckCompositeTargetReadOnly(instanceId);
+
+        return JdbcTransactions.write(dataSource, conn -> {
+            // 写事务首条 SQL 直接排他锁定所属 run_execution
+            ExecutionHeader exec = lockExecutionById(conn, header.executionRowId());
+            JdbcTypeCatalog catalog = JdbcTypeCatalog.onConnection(conn).withoutDrafts();
+
+            InstanceRow inst = loadSingleInstanceForUpdate(conn, header.instanceRowId());
+            if (inst == null || inst.nodeKind != InstanceNodeKind.COMPOSITE) {
+                throw new InstException(InstErrorCode.INSTANCE_NOT_FOUND, "未找到目标复合实例: " + instanceId);
+            }
+            if (inst.status == InstanceStatus.COMPLETED || inst.voided) {
+                throw new InstException(
+                        InstErrorCode.INSTANCE_IMMUTABLE,
+                        "已完成或已作废的实例不能再次标记完成: " + instanceId
+                );
+            }
+
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE run_instance SET status = ?, completed_at = CURRENT_TIMESTAMP WHERE id = ?")) {
+                ps.setString(1, InstanceStatus.COMPLETED.code());
+                ps.setLong(2, inst.rowId);
+                ps.executeUpdate();
+            }
+
+            ExecutionRuntimeContext ctx = loadExecutionRuntimeContext(conn, catalog, exec, true);
+            return buildCompositeSnapshot(ctx, ctx.instancesById.get(inst.rowId));
+        });
+    }
+
+    // =========================================================================
+    // 6. inst.void_subtree
+    // =========================================================================
+
+    public VoidSubtreeResult voidSubtree(String instanceId, String reason, String voidedBy) {
+        // 第 2 层：① instance_id -> ② reason -> ③ voided_by（含自指拦截先于存在性检查）
+        requireInstanceIdLexical(instanceId);
+        if (!isPlainTextValid(reason, false)) {
+            throw new InstException(InstErrorCode.FORMAT_VALUE_INVALID, "作废原因必须为合法普通文本");
+        }
+        if (voidedBy != null) {
+            requireInstanceIdLexical(voidedBy);
+            if (voidedBy.equals(instanceId)) {
+                throw new InstException(InstErrorCode.FORMAT_VALUE_INVALID, "voided_by 不能指向被作废实例自身: " + voidedBy);
+            }
+        }
+
+        TargetImmutableHeader header = precheckCompositeTargetReadOnly(instanceId);
+
+        return JdbcTransactions.write(dataSource, conn -> {
+            // 写事务首条 SQL 直接排他锁定所属 run_execution
+            ExecutionHeader exec = lockExecutionById(conn, header.executionRowId());
+            JdbcTypeCatalog catalog = JdbcTypeCatalog.onConnection(conn).withoutDrafts();
+
+            List<InstanceRow> execInstances = loadInstancesOfExecution(conn, exec.rowId(), true);
+            Map<Long, InstanceRow> byId = new LinkedHashMap<>(execInstances.size());
+            Map<String, InstanceRow> byIdent = new HashMap<>(execInstances.size());
+            for (InstanceRow row : execInstances) {
+                byId.put(row.rowId, row);
+                byIdent.put(row.ident, row);
+            }
+
+            InstanceRow target = byId.get(header.instanceRowId());
+            if (target == null || target.nodeKind != InstanceNodeKind.COMPOSITE) {
+                throw new InstException(InstErrorCode.INSTANCE_NOT_FOUND, "未找到目标复合实例: " + instanceId);
+            }
+            if (target.voided) {
+                throw new InstException(InstErrorCode.INSTANCE_ALREADY_VOIDED, "目标实例已处于作废状态: " + instanceId);
+            }
+
+            Set<Long> subtreeRowIds = computeSubtreeRowIds(execInstances, target.rowId);
+
+            Long voidedByRowId = null;
+            if (voidedBy != null) {
+                if (voidedBy.length() > MAX_IDENT_LENGTH) {
+                    throw new InstException(InstErrorCode.INSTANCE_NOT_FOUND, "未找到 voided_by 复合实例: " + voidedBy);
+                }
+                InstanceRow vbyInExec = byIdent.get(voidedBy);
+                if (vbyInExec != null) {
+                    if (vbyInExec.nodeKind != InstanceNodeKind.COMPOSITE) {
+                        throw new InstException(InstErrorCode.INSTANCE_NOT_FOUND, "voided_by 不是复合实例: " + voidedBy);
+                    }
+                    if (vbyInExec.voided || subtreeRowIds.contains(vbyInExec.rowId)) {
+                        throw new InstException(
+                                InstErrorCode.FORMAT_VALUE_INVALID,
+                                "voided_by 不能为已作废实例或位于本次待作废子树内: " + voidedBy
+                        );
+                    }
+                    voidedByRowId = vbyInExec.rowId;
+                } else {
+                    // 不在本执行内：区分在全库不存在/非 COMPOSITE（INSTANCE_NOT_FOUND）与跨执行存在（FORMAT_VALUE_INVALID）
+                    if (existsCompositeInstanceReadUnlocked(conn, voidedBy)) {
+                        throw new InstException(
+                                InstErrorCode.FORMAT_VALUE_INVALID,
+                                "voided_by 必须属于同一执行: " + voidedBy
+                        );
+                    }
+                    throw new InstException(InstErrorCode.INSTANCE_NOT_FOUND, "未找到 voided_by 复合实例: " + voidedBy);
+                }
+            }
+
+            if (reason.length() > MAX_VOID_REASON_LENGTH) {
+                throw new InstException(InstErrorCode.STORAGE_CONFLICT, "作废原因超过 255 列宽上限");
+            }
+
+            List<String> voidedIds = new ArrayList<>();
+            String updateSql = """
+                    UPDATE run_instance
+                    SET voided = 1,
+                        active_marker = NULL,
+                        void_reason = ?,
+                        voided_by_instance_id = ?,
+                        voided_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """;
+            try (PreparedStatement ps = conn.prepareStatement(updateSql)) {
+                for (InstanceRow row : execInstances) {
+                    // 严格按 R2 仅更新原本 voided = 0 的子树行，保留此前已作废后代的原 void_reason/voided_by/voided_at 不变
+                    if (subtreeRowIds.contains(row.rowId) && !row.voided) {
+                        ps.setString(1, reason);
+                        if (voidedByRowId != null) {
+                            ps.setLong(2, voidedByRowId);
+                        } else {
+                            ps.setNull(2, Types.BIGINT);
+                        }
+                        ps.setLong(3, row.rowId);
+                        executeUpdateTranslatingStorageConflict(ps);
+                        voidedIds.add(row.ident);
+                    }
+                }
+            }
+
+            ExecutionRuntimeContext updatedCtx = loadExecutionRuntimeContext(conn, catalog, exec, true);
+            InstanceSnapshot rootVoided = buildCompositeSnapshot(updatedCtx, updatedCtx.instancesById.get(target.rowId));
+            return new VoidSubtreeResult(voidedIds, rootVoided);
+        });
+    }
+
+    // =========================================================================
+    // 7. inst.get & 全库有序快照导出
+    // =========================================================================
+
+    public InstanceSnapshot get(String instanceId) {
+        // 第 2 层：instance_id
+        requireInstanceIdLexical(instanceId);
+
+        if (instanceId.length() > MAX_IDENT_LENGTH) {
+            throw new InstException(InstErrorCode.INSTANCE_NOT_FOUND, "未找到复合实例: " + instanceId);
+        }
+
+        return JdbcTransactions.read(dataSource, conn -> {
+            TargetImmutableHeader header = findCompositeHeader(conn, instanceId);
+            if (header == null) {
+                throw new InstException(InstErrorCode.INSTANCE_NOT_FOUND, "未找到复合实例: " + instanceId);
+            }
+            ExecutionHeader exec = findExecutionById(conn, header.executionRowId());
+            if (exec == null) {
+                throw new IllegalStateException("实例所属执行不存在: execution_id=" + header.executionRowId());
+            }
+            JdbcTypeCatalog catalog = JdbcTypeCatalog.onConnection(conn).withoutDrafts();
+            ExecutionRuntimeContext ctx = loadExecutionRuntimeContext(conn, catalog, exec, false);
+            InstanceRow target = ctx.instancesById.get(header.instanceRowId());
+            if (target == null || target.nodeKind != InstanceNodeKind.COMPOSITE) {
+                throw new InstException(InstErrorCode.INSTANCE_NOT_FOUND, "未找到复合实例: " + instanceId);
+            }
+            return buildCompositeSnapshot(ctx, target);
+        });
+    }
+
+    /**
+     * 按 {@code run_instance.id ASC} 顺序读取全库所有 {@code node_kind = 'COMPOSITE'} 的实例快照（供状态导出器复用）。
+     */
+    public static List<InstanceSnapshot> queryAllCompositeSnapshotsOrdered(Connection conn) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        Map<Long, ExecutionHeader> execById = new LinkedHashMap<>();
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT id, ident, stage_ident, entry_version_id FROM run_execution ORDER BY id ASC");
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                ExecutionHeader eh = new ExecutionHeader(
+                        rs.getLong(1),
+                        rs.getString(2),
+                        rs.getString(3),
+                        rs.getLong(4)
+                );
+                execById.put(eh.rowId(), eh);
+            }
+        }
+        if (execById.isEmpty()) {
+            return List.of();
+        }
+
+        List<Long> orderedCompositeRowIds = new ArrayList<>();
+        Set<Long> execIdsWithInstances = new LinkedHashSet<>();
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT id, execution_id, node_kind FROM run_instance ORDER BY id ASC");
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                long rowId = rs.getLong(1);
+                long execRowId = rs.getLong(2);
+                InstanceNodeKind nk = InstanceNodeKind.fromCode(rs.getString(3));
+                execIdsWithInstances.add(execRowId);
+                if (nk == InstanceNodeKind.COMPOSITE) {
+                    orderedCompositeRowIds.add(rowId);
+                }
+            }
+        }
+        if (orderedCompositeRowIds.isEmpty()) {
+            return List.of();
+        }
+
+        JdbcTypeCatalog catalog = JdbcTypeCatalog.onConnection(conn).withoutDrafts();
+        Map<Long, InstanceSnapshot> snapByRowId = new HashMap<>(orderedCompositeRowIds.size());
+        for (Long execRowId : execIdsWithInstances) {
+            ExecutionHeader eh = execById.get(execRowId);
+            if (eh == null) {
+                throw new IllegalStateException("run_instance 引用了不存在的 run_execution.id=" + execRowId);
+            }
+            ExecutionRuntimeContext ctx = loadExecutionRuntimeContext(conn, catalog, eh, false);
+            for (InstanceRow row : ctx.orderedInstances) {
+                if (row.nodeKind == InstanceNodeKind.COMPOSITE) {
+                    snapByRowId.put(row.rowId, buildCompositeSnapshot(ctx, row));
+                }
+            }
+        }
+
+        List<InstanceSnapshot> result = new ArrayList<>(orderedCompositeRowIds.size());
+        for (Long rowId : orderedCompositeRowIds) {
+            InstanceSnapshot snap = snapByRowId.get(rowId);
+            if (snap == null) {
+                throw new IllegalStateException("未能构建实例快照: run_instance.id=" + rowId);
+            }
+            result.add(snap);
+        }
+        return List.copyOf(result);
+    }
+
+    // =========================================================================
+    // 8. 公共词法/字面量校验工具（供状态预置器与能力适配器共用）
+    // =========================================================================
+
+    public static boolean isLanguageRawTextField(String hostType, String fieldIdent) {
+        return ("def/core/composite_type_def".equals(hostType) && "sentence".equals(fieldIdent))
+                || ("def/core/check".equals(hostType) && "content".equals(fieldIdent))
+                || ("def/core/argument".equals(hostType) && "value".equals(fieldIdent));
+    }
+
+    public static boolean isPlainTextValid(String val, boolean allowQuotes) {
+        if (val == null || val.isEmpty()) {
+            return false;
+        }
+        if (!allowQuotes && val.indexOf('"') >= 0) {
+            return false;
+        }
+        if (LexChars.hasControlChar(val)) {
+            return false;
+        }
+        return LexChars.hasNonWhiteSpace(val);
+    }
+
+    public static boolean isTypeRefValueValid42(String val) {
+        if (val == null || val.isEmpty()) {
+            return false;
+        }
+        try {
+            TypeRef.parse(val);
+            return true;
+        } catch (LexException ignored) {
+            // 继续检查是否为无 # 成员的 dyn/... 动态类型身份
+        }
+        if (val.startsWith("dyn/")) {
+            try {
+                DefPosition dp = DefPosition.parse(val);
+                return dp.member() == null;
+            } catch (LexException ignored) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    public static boolean isBuiltinLiteralValueValid(String typeName, String val, boolean allowQuotes) {
+        if (val == null) {
+            return false;
+        }
+        if ("def/core/text".equals(typeName)) {
+            return isPlainTextValid(val, allowQuotes);
+        }
+        if ("def/core/type_ref".equals(typeName)) {
+            return isTypeRefValueValid42(val);
+        }
+        if (SIX_VALUE_BUILTINS.contains(typeName)) {
+            String wireName = typeName.substring("def/core/".length());
+            try {
+                Literals.parse(LiteralKind.fromWireName(wireName), val);
+                return true;
+            } catch (LexException ex) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    // =========================================================================
+    // 9. 第 2 层输入校验辅助方法
+    // =========================================================================
+
+    public static void requireExecutionIdLexical(String executionId) {
+        if (executionId == null || !LexChars.isInstanceId(executionId)) {
+            throw new InstException(InstErrorCode.EXECUTION_ID_INVALID, "执行标识词法不合法: " + executionId);
+        }
+    }
+
+    public static void requireInstanceIdLexical(String instanceId) {
+        if (instanceId == null || !LexChars.isInstanceId(instanceId)) {
+            throw new InstException(InstErrorCode.INSTANCE_ID_INVALID, "实例标识词法不合法: " + instanceId);
+        }
+    }
+
+    public static void requireIdentifierLexical(String ident) {
+        if (ident == null || !LexChars.isIdentifier(ident)) {
+            throw new InstException(InstErrorCode.IDENTIFIER_INVALID, "字段标识符词法不合法: " + ident);
+        }
+    }
+
+    public static TypeRef parseStaticOrBuiltinTypeForCreateChild(String type) {
+        if (type == null) {
+            throw new InstException(InstErrorCode.TYPE_INVALID, "类型名不能为空");
+        }
+        TypeRef parsed;
+        try {
+            parsed = TypeRef.parse(type);
+        } catch (LexException ex) {
+            throw new InstException(InstErrorCode.TYPE_INVALID, "类型名词法不合法: " + type, ex);
+        }
+        if (parsed instanceof DynamicFieldTypeRef) {
+            throw new InstException(InstErrorCode.TYPE_INVALID, "create_child 不接受动态类型路径写法: " + type);
+        }
+        if (parsed instanceof StaticTypeRef sr && sr.version() == null) {
+            throw new InstException(InstErrorCode.TYPE_INVALID, "create_child 静态类型必须携带版本号: " + type);
+        }
+        return parsed;
+    }
+
+    public static MaterialPosition parseSingleMaterialPosition(String pos) {
+        if (pos == null) {
+            throw new InstException(InstErrorCode.MATERIAL_POSITION_INVALID, "素材位置不能为空");
+        }
+        try {
+            return MaterialPosition.parse(pos);
+        } catch (LexException ex) {
+            throw new InstException(InstErrorCode.MATERIAL_POSITION_INVALID, "素材位置词法不合法: " + pos, ex);
+        }
+    }
+
+    private static List<MaterialPosition> parseMaterialPositions(List<String> positions) {
+        List<MaterialPosition> out = new ArrayList<>(positions.size());
+        for (String pos : positions) {
+            out.add(parseSingleMaterialPosition(pos));
+        }
+        return out;
+    }
+
+    private static void validatePutFieldLayer2(PutFieldInput input) {
+        // ① instance_id -> ② field
+        requireInstanceIdLexical(input.instanceId());
+        requireIdentifierLexical(input.field());
+
+        // ③ 字段级 status、暂缺配对、result/items 互斥、待处理无提取结果
+        FieldStatus fst = input.status();
+        if (fst == null || !fst.isAllowedInStep42Field()) {
+            throw new InstException(InstErrorCode.FORMAT_VALUE_INVALID, "步骤 4.2 不允许的字段状态: " + fst);
+        }
+        if (fst == FieldStatus.MISSING_TEMP) {
+            if (!isPlainTextValid(input.providedBy(), false) || !isPlainTextValid(input.provideWhen(), false)) {
+                throw new InstException(
+                        InstErrorCode.FORMAT_VALUE_INVALID,
+                        "暂缺状态必须同时提供合法普通文本 provided_by 与 provide_when"
+                );
+            }
+        } else if (input.providedBy() != null || input.provideWhen() != null) {
+            throw new InstException(
+                    InstErrorCode.FORMAT_VALUE_INVALID,
+                    "非暂缺状态不能携带 provided_by 或 provide_when"
+            );
+        }
+        if (input.hasResult() && input.hasItems()) {
+            throw new InstException(InstErrorCode.FORMAT_VALUE_INVALID, "put_field 不能同时传入 result 与 items");
+        }
+        if (fst == FieldStatus.PENDING
+                && (input.hasResult() || (input.hasItems() && input.items() != null && !input.items().isEmpty()))) {
+            throw new InstException(InstErrorCode.FORMAT_VALUE_INVALID, "待处理状态不能携带已落地提取结果");
+        }
+
+        // ④ result / items[*] 子结构、词法与状态聚合一致性
+        if (input.hasItems() && input.items() == null) {
+            throw new InstException(InstErrorCode.FORMAT_STRUCTURE_INVALID, "items 必须是数组");
+        }
+        if (input.hasResult()) {
+            ExtractionInput er = input.result();
+            validatePutExtractionLayer2(er);
+            if (fst != er.status()) {
+                throw new InstException(InstErrorCode.FORMAT_VALUE_INVALID, "字段级 status 必须与 result.status 一致");
+            }
+            if (fst == FieldStatus.MISSING_TEMP
+                    && (!input.providedBy().equals(er.providedBy())
+                            || !input.provideWhen().equals(er.provideWhen()))) {
+                throw new InstException(
+                        InstErrorCode.FORMAT_VALUE_INVALID,
+                        "字段级暂缺提供人与时间必须与 result 一致"
+                );
+            }
+        } else if (input.hasItems() && !input.items().isEmpty()) {
+            for (ExtractionInput er : input.items()) {
+                validatePutExtractionLayer2(er);
+            }
+            ExtractionInput aggItem = null;
+            for (ExtractionInput er : input.items()) {
+                if (aggItem == null || er.status().aggregationRank() > aggItem.status().aggregationRank()) {
+                    aggItem = er;
+                }
+            }
+            if (fst != aggItem.status()) {
+                throw new InstException(
+                        InstErrorCode.FORMAT_VALUE_INVALID,
+                        "非空列表字段级 status 必须与 items 聚合状态一致"
+                );
+            }
+            if (aggItem.status() == FieldStatus.MISSING_TEMP
+                    && (!input.providedBy().equals(aggItem.providedBy())
+                            || !input.provideWhen().equals(aggItem.provideWhen()))) {
+                throw new InstException(
+                        InstErrorCode.FORMAT_VALUE_INVALID,
+                        "列表聚合为暂缺时，字段级 provided_by 与 provide_when 须与首个暂缺项一致"
+                );
+            }
+        }
+    }
+
+    private static void validatePutExtractionLayer2(ExtractionInput er) {
+        if (er == null) {
+            throw new InstException(InstErrorCode.FORMAT_STRUCTURE_INVALID, "提取结果对象不能为空");
+        }
+        ValueKind vk = er.valueKind();
+        if (vk == null) {
+            throw new InstException(InstErrorCode.FORMAT_VALUE_INVALID, "value_kind 不合法");
+        }
+        if (vk == ValueKind.LITERAL) {
+            if (er.value() == null || er.childInstanceId() != null || er.refTargetId() != null) {
+                throw new InstException(InstErrorCode.FORMAT_STRUCTURE_INVALID, "字面量提取结果载荷键不匹配");
+            }
+        } else if (vk == ValueKind.COMPOSITE || vk == ValueKind.DEF_DATA) {
+            if (er.childInstanceId() == null || er.value() != null || er.refTargetId() != null) {
+                throw new InstException(InstErrorCode.FORMAT_STRUCTURE_INVALID, "下层实例/定义数据载荷键不匹配");
+            }
+            requireInstanceIdLexical(er.childInstanceId());
+        } else {
+            if (er.refTargetId() == null || er.value() != null || er.childInstanceId() != null) {
+                throw new InstException(InstErrorCode.FORMAT_STRUCTURE_INVALID, "引用提取结果载荷键不匹配");
+            }
+            requireInstanceIdLexical(er.refTargetId());
+        }
+
+        SourceInput src = er.source();
+        if (src == null) {
+            throw new InstException(InstErrorCode.FORMAT_STRUCTURE_INVALID, "source 对象不能为空");
+        }
+        if (src.kind() == null) {
+            throw new InstException(InstErrorCode.FORMAT_VALUE_INVALID, "source.kind 不合法");
+        }
+        if (src.materials() == null || src.materials().isEmpty()) {
+            throw new InstException(InstErrorCode.FORMAT_STRUCTURE_INVALID, "source.materials 必须为非空数组");
+        }
+        if (src.kind() != ValueSourceKind.INFERENCE && src.basisPositions() != null) {
+            throw new InstException(
+                    InstErrorCode.FORMAT_STRUCTURE_INVALID,
+                    "仅 source.kind=='推断' 时允许携带 basis_positions"
+            );
+        }
+        if (src.kind() == ValueSourceKind.INFERENCE && src.basisPositions() != null) {
+            for (String bp : src.basisPositions()) {
+                if (bp == null) {
+                    throw new InstException(InstErrorCode.INSTANCE_POSITION_INVALID, "basis_positions 元素不能为空");
+                }
+                try {
+                    InstancePosition.parse(bp);
+                } catch (LexException ex) {
+                    throw new InstException(
+                            InstErrorCode.INSTANCE_POSITION_INVALID,
+                            "推断依据实例位置词法不合法: " + bp,
+                            ex
+                    );
+                }
+            }
+        }
+        for (String mp : src.materials()) {
+            parseSingleMaterialPosition(mp);
+        }
+
+        FieldStatus ist = er.status();
+        if (ist == null || !ist.isAllowedInStep42Item()) {
+            throw new InstException(InstErrorCode.FORMAT_VALUE_INVALID, "提取结果项 status 不合法: " + ist);
+        }
+        if (ist == FieldStatus.MISSING_TEMP) {
+            if (!isPlainTextValid(er.providedBy(), false) || !isPlainTextValid(er.provideWhen(), false)) {
+                throw new InstException(
+                        InstErrorCode.FORMAT_VALUE_INVALID,
+                        "暂缺提取结果必须同时提供合法普通文本 provided_by 与 provide_when"
+                );
+            }
+        } else if (er.providedBy() != null || er.provideWhen() != null) {
+            throw new InstException(
+                    InstErrorCode.FORMAT_VALUE_INVALID,
+                    "非暂缺提取结果不能携带 provided_by 或 provide_when"
+            );
+        }
+    }
+
+    // =========================================================================
+    // 10. R3 位置推导、G2 链式引用核验与 {path} 动态值字段解析
+    // =========================================================================
+
+    static String deriveInstancePosition(
+            InstanceRow row,
+            Map<Long, InstanceRow> instancesById,
+            String stageIdent
+    ) {
+        List<String> segments = new ArrayList<>();
+        InstanceRow cur = row;
+        Set<Long> visited = new HashSet<>();
+        while (cur.parentRowId != null) {
+            if (!visited.add(cur.rowId)) {
+                throw new IllegalStateException("run_instance 父链存在环: " + cur.ident);
+            }
+            segments.add(cur.parentFieldIdent + "[" + cur.ident + "]");
+            InstanceRow parent = instancesById.get(cur.parentRowId);
+            if (parent == null) {
+                throw new IllegalStateException("未找到父实例节点: id=" + cur.parentRowId);
+            }
+            cur = parent;
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("inst/").append(stageIdent).append('[').append(cur.ident).append(']');
+        for (int i = segments.size() - 1; i >= 0; i--) {
+            sb.append('/').append(segments.get(i));
+        }
+        return sb.toString();
+    }
+
+    private static Set<Long> computeSubtreeRowIds(List<InstanceRow> execInstances, long rootRowId) {
+        Map<Long, List<Long>> childrenByParent = new HashMap<>();
+        for (InstanceRow row : execInstances) {
+            if (row.parentRowId != null) {
+                childrenByParent.computeIfAbsent(row.parentRowId, k -> new ArrayList<>()).add(row.rowId);
+            }
+        }
+        Set<Long> seen = new HashSet<>();
+        Deque<Long> stack = new ArrayDeque<>();
+        stack.push(rootRowId);
+        while (!stack.isEmpty()) {
+            long cur = stack.pop();
+            if (!seen.add(cur)) {
+                continue;
+            }
+            for (Long ch : childrenByParent.getOrDefault(cur, List.of())) {
+                if (!seen.contains(ch)) {
+                    stack.push(ch);
+                }
+            }
+        }
+        return seen;
+    }
+
+    private static BasisRef resolveBasisPositionInExec(ExecutionRuntimeContext ctx, String posText) {
+        InstancePosition parsed;
+        try {
+            parsed = InstancePosition.parse(posText);
+        } catch (LexException ex) {
+            return null;
+        }
+        if (!parsed.stage().equals(ctx.exec.stageIdent())) {
+            return null;
+        }
+        InstanceRow cur = ctx.findCompositeByIdent(parsed.root());
+        if (cur == null || cur.parentRowId != null) {
+            return null;
+        }
+        List<PathSegment> path = parsed.path();
+        if (path.isEmpty()) {
+            return new BasisRef(cur.rowId, null);
+        }
+        for (int i = 0; i < path.size() - 1; i++) {
+            PathSegment seg = path.get(i);
+            if (cur.nodeKind != InstanceNodeKind.COMPOSITE || !seg.hasId()) {
+                return null;
+            }
+            InstanceRow nxt = ctx.findAnyByIdent(seg.id());
+            if (nxt == null
+                    || !Objects.equals(nxt.parentRowId, cur.rowId)
+                    || !seg.field().equals(nxt.parentFieldIdent)) {
+                return null;
+            }
+            cur = nxt;
+        }
+        PathSegment last = path.get(path.size() - 1);
+        if (cur.nodeKind != InstanceNodeKind.COMPOSITE) {
+            return null;
+        }
+        if (last.hasId()) {
+            InstanceRow nxt = ctx.findAnyByIdent(last.id());
+            if (nxt == null
+                    || !Objects.equals(nxt.parentRowId, cur.rowId)
+                    || !last.field().equals(nxt.parentFieldIdent)) {
+                return null;
+            }
+            return new BasisRef(nxt.rowId, null);
+        }
+        CompositeTypeInfo typeInfo = ctx.typeInfoByVersionId.get(cur.typeVersionId);
+        if (typeInfo == null || findDeclaredField(typeInfo.typeDef(), last.field()) == null) {
+            return null;
+        }
+        return new BasisRef(cur.rowId, last.field());
+    }
+
+    private static ChasedListItem chaseRefToUltimateRow(
+            ExecutionRuntimeContext ctx,
+            InstanceRow itemRow,
+            Set<Long> seen,
+            boolean requireActive
+    ) {
+        if (itemRow == null) {
+            return null;
+        }
+        if (!seen.add(itemRow.rowId)) {
+            return null;
+        }
+        if (requireActive && itemRow.voided) {
+            return null;
+        }
+        if (itemRow.parentRowId == null || itemRow.itemSeq == null) {
+            return null;
+        }
+        InstanceRow parent = ctx.instancesById.get(itemRow.parentRowId);
+        if (parent == null || parent.nodeKind != InstanceNodeKind.COMPOSITE) {
+            return null;
+        }
+        if (requireActive && parent.voided) {
+            return null;
+        }
+        FieldStateRow pField = parent.fieldsByIdent.get(itemRow.parentFieldIdent);
+        if (pField == null || pField.quantity != Quantity.LIST) {
+            return null;
+        }
+        FieldValueRow landed = null;
+        for (FieldValueRow fv : pField.values) {
+            if (Objects.equals(fv.listItemRowId, itemRow.rowId)) {
+                landed = fv;
+                break;
+            }
+        }
+        if (landed == null) {
+            return null;
+        }
+        if (landed.valueKind == ValueKind.REF) {
+            if (landed.refRowId == null) {
+                return null;
+            }
+            InstanceRow nxt = ctx.instancesById.get(landed.refRowId);
+            if (nxt == null) {
+                return null;
+            }
+            return chaseRefToUltimateRow(ctx, nxt, seen, requireActive);
+        }
+        return new ChasedListItem(itemRow, landed);
+    }
+
+    private static String resolveUltimateListItemElementType(
+            ExecutionRuntimeContext ctx,
+            JdbcTypeCatalog catalog,
+            InstanceRow targetRow,
+            boolean requireActive
+    ) {
+        ChasedListItem chased = chaseRefToUltimateRow(ctx, targetRow, new HashSet<>(), requireActive);
+        if (chased == null) {
+            return null;
+        }
+        InstanceRow ultRow = chased.row();
+        if (ultRow.nodeKind == InstanceNodeKind.COMPOSITE) {
+            return ctx.typeInfoByVersionId.get(ultRow.typeVersionId).typeName();
+        }
+        InstanceRow parent = ctx.instancesById.get(ultRow.parentRowId);
+        if (parent == null || parent.nodeKind != InstanceNodeKind.COMPOSITE) {
+            return null;
+        }
+        CompositeTypeInfo pTypeInfo = ctx.typeInfoByVersionId.get(parent.typeVersionId);
+        int fIdx = findDeclaredFieldIndex(pTypeInfo.typeDef(), ultRow.parentFieldIdent);
+        if (fIdx < 0) {
+            return null;
+        }
+        FieldDef fDef = pTypeInfo.typeDef().fields().get(fIdx);
+        if (fDef.type() == null) {
+            return null;
+        }
+        String ft = fDef.type().format();
+        if (BUILTIN_LITERAL_TYPES.contains(ft)) {
+            return ft;
+        }
+        if ("def/core/value_type_def".equals(pTypeInfo.typeName()) && "{base}".equals(ft)) {
+            return extractSingleLiteralValue(parent, "base");
+        }
+        if (fDef.type() instanceof DynamicFieldTypeRef dynRef && pTypeInfo.finalizedEntry() != null) {
+            return resolveRuntimeDynamicValueBase(
+                    ctx,
+                    catalog,
+                    parent,
+                    pTypeInfo,
+                    fIdx,
+                    dynRef.path(),
+                    requireActive
+            );
+        }
+        return null;
+    }
+
+    private static String resolveRuntimeDynamicValueBase(
+            ExecutionRuntimeContext ctx,
+            JdbcTypeCatalog catalog,
+            InstanceRow hostInst,
+            CompositeTypeInfo hostTypeInfo,
+            int fieldIdx,
+            List<String> pathSegments,
+            boolean requireActive
+    ) {
+        if (hostTypeInfo.finalizedEntry() == null) {
+            return null;
+        }
+        StaticChecker.FinalizedDynamicFieldSource resolved;
+        try {
+            resolved = StaticChecker.resolveFinalizedDynamicField(
+                    hostTypeInfo.finalizedEntry(),
+                    fieldIdx,
+                    pathSegments,
+                    catalog
+            );
+        } catch (RuntimeException ex) {
+            return null;
+        }
+        if (resolved.kind() != StaticChecker.DynamicSourceKind.VALUE_DEF) {
+            return null;
+        }
+
+        InstanceRow curInst = hostInst;
+        for (int i = 0; i < pathSegments.size() - 1; i++) {
+            String seg = pathSegments.get(i);
+            FieldStateRow fState = curInst.fieldsByIdent.get(seg);
+            if (fState == null || fState.quantity == Quantity.LIST || fState.values.isEmpty()) {
+                return null;
+            }
+            FieldValueRow fv = fState.values.get(0);
+            if (fv.valueKind == ValueKind.COMPOSITE) {
+                InstanceRow nxt = fv.childRowId == null ? null : ctx.instancesById.get(fv.childRowId);
+                if (nxt == null || nxt.nodeKind != InstanceNodeKind.COMPOSITE || (requireActive && nxt.voided)) {
+                    return null;
+                }
+                curInst = nxt;
+            } else if (fv.valueKind == ValueKind.REF) {
+                InstanceRow refRow = fv.refRowId == null ? null : ctx.instancesById.get(fv.refRowId);
+                if (refRow == null || (requireActive && refRow.voided)) {
+                    return null;
+                }
+                ChasedListItem chased = chaseRefToUltimateRow(ctx, refRow, new HashSet<>(), requireActive);
+                if (chased == null
+                        || chased.row().nodeKind != InstanceNodeKind.COMPOSITE
+                        || (requireActive && chased.row().voided)) {
+                    return null;
+                }
+                curInst = chased.row();
+            } else {
+                return null;
+            }
+        }
+
+        String defSeg = pathSegments.get(pathSegments.size() - 1);
+        FieldStateRow defState = curInst.fieldsByIdent.get(defSeg);
+        if (defState == null || defState.quantity == Quantity.LIST || defState.values.isEmpty()) {
+            return null;
+        }
+        FieldValueRow defVal = defState.values.get(0);
+        if (defVal.valueKind != ValueKind.DEF_DATA || defVal.childRowId == null) {
+            return null;
+        }
+        InstanceRow vtdInst = ctx.instancesById.get(defVal.childRowId);
+        if (vtdInst == null
+                || vtdInst.nodeKind != InstanceNodeKind.COMPOSITE
+                || (requireActive && vtdInst.voided)) {
+            return null;
+        }
+        CompositeTypeInfo vtdTypeInfo = ctx.typeInfoByVersionId.get(vtdInst.typeVersionId);
+        if (vtdTypeInfo == null || !"def/core/value_type_def".equals(vtdTypeInfo.typeName())) {
+            return null;
+        }
+        String baseVal = extractSingleLiteralValue(vtdInst, "base");
+        return baseVal != null && SIX_VALUE_BUILTINS.contains(baseVal) ? baseVal : null;
+    }
+
+    private static boolean validateReferenceTarget(
+            ExecutionRuntimeContext ctx,
+            JdbcTypeCatalog catalog,
+            InstanceRow hostInst,
+            CompositeTypeInfo hostTypeInfo,
+            FieldDef fieldDef,
+            String refTargetId,
+            boolean requireActive
+    ) {
+        InstanceRow targetRow = ctx.findAnyByIdent(refTargetId);
+        if (targetRow == null) {
+            return false;
+        }
+        if (targetRow.rowId == hostInst.rowId) {
+            return false;
+        }
+        if (requireActive && targetRow.voided) {
+            return false;
+        }
+        if (targetRow.parentRowId == null || targetRow.itemSeq == null) {
+            return false;
+        }
+
+        InstanceRow tParent = ctx.instancesById.get(targetRow.parentRowId);
+        if (tParent == null || tParent.nodeKind != InstanceNodeKind.COMPOSITE) {
+            return false;
+        }
+        FieldStateRow tpField = tParent.fieldsByIdent.get(targetRow.parentFieldIdent);
+        if (tpField == null || tpField.quantity != Quantity.LIST) {
+            return false;
+        }
+        boolean landedInParent = false;
+        for (FieldValueRow fv : tpField.values) {
+            if (Objects.equals(fv.listItemRowId, targetRow.rowId)) {
+                landedInParent = true;
+                break;
+            }
+        }
+        if (!landedInParent) {
+            return false;
+        }
+
+        ChasedListItem chased = chaseRefToUltimateRow(ctx, targetRow, new HashSet<>(), requireActive);
+        if (chased == null || (requireActive && chased.row().voided)) {
+            return false;
+        }
+
+        RefTarget rt = fieldDef.refTarget();
+        if (rt == null) {
+            return false;
+        }
+        if (!rt.param()) {
+            return Objects.equals(targetRow.parentRowId, hostInst.rowId)
+                    && rt.identifier().value().equals(targetRow.parentFieldIdent);
+        }
+
+        String paramName = rt.identifier().value();
+        ParamDef paramDef = null;
+        for (ParamDef p : hostTypeInfo.typeDef().params()) {
+            if (p.identifier().value().equals(paramName)) {
+                paramDef = p;
+                break;
+            }
+        }
+        if (paramDef == null || paramDef.quantity() != Quantity.LIST) {
+            return false;
+        }
+        String elemType = resolveUltimateListItemElementType(ctx, catalog, targetRow, requireActive);
+        return elemType != null && elemType.equals(paramDef.type().format());
+    }
+
+    private static String extractSingleLiteralValue(InstanceRow inst, String fieldIdent) {
+        FieldStateRow fs = inst.fieldsByIdent.get(fieldIdent);
+        if (fs == null || fs.quantity == Quantity.LIST || fs.values.isEmpty()) {
+            return null;
+        }
+        FieldValueRow fv = fs.values.get(0);
+        return fv.valueKind == ValueKind.LITERAL ? fv.literalValue : null;
+    }
+
+    private static List<String> collectExistingValueTypeDefBaseDependentLiterals(InstanceRow inst) {
+        List<String> out = new ArrayList<>();
+        for (String depField : List.of("options", "min_value", "max_value")) {
+            FieldStateRow fs = inst.fieldsByIdent.get(depField);
+            if (fs == null) {
+                continue;
+            }
+            for (FieldValueRow fv : fs.values) {
+                if (fv.valueKind == ValueKind.LITERAL && fv.literalValue != null) {
+                    out.add(fv.literalValue);
+                }
+            }
+        }
+        return out;
+    }
+
+    // =========================================================================
+    // 11. 数据库预查、加锁、加载与写入底层方法
+    // =========================================================================
+
+    private TargetImmutableHeader precheckCompositeTargetReadOnly(String instanceIdent) {
+        if (instanceIdent.length() > MAX_IDENT_LENGTH) {
+            throw new InstException(InstErrorCode.INSTANCE_NOT_FOUND, "未找到复合实例: " + instanceIdent);
+        }
+        TargetImmutableHeader header = JdbcTransactions.read(
+                dataSource,
+                conn -> findCompositeHeader(conn, instanceIdent)
+        );
+        if (header == null) {
+            throw new InstException(InstErrorCode.INSTANCE_NOT_FOUND, "未找到复合实例: " + instanceIdent);
+        }
+        return header;
+    }
+
+    private static TargetImmutableHeader findCompositeHeader(Connection conn, String instanceIdent)
+            throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT id, execution_id, node_kind FROM run_instance WHERE ident = ?")) {
+            ps.setString(1, instanceIdent);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return null;
+                }
+                InstanceNodeKind nk = InstanceNodeKind.fromCode(rs.getString(3));
+                if (nk != InstanceNodeKind.COMPOSITE) {
+                    return null;
+                }
+                return new TargetImmutableHeader(rs.getLong(1), rs.getLong(2));
+            }
+        }
+    }
+
+    private static boolean existsCompositeInstanceReadUnlocked(Connection conn, String ident) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT node_kind FROM run_instance WHERE ident = ?")) {
+            ps.setString(1, ident);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return false;
+                }
+                return InstanceNodeKind.fromCode(rs.getString(1)) == InstanceNodeKind.COMPOSITE;
+            }
+        }
+    }
+
+    private static ExecutionHeader lockExecutionByIdent(Connection conn, String executionIdent) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT id, ident, stage_ident, entry_version_id FROM run_execution WHERE ident = ? FOR UPDATE")) {
+            ps.setString(1, executionIdent);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return null;
+                }
+                return new ExecutionHeader(
+                        rs.getLong(1),
+                        rs.getString(2),
+                        rs.getString(3),
+                        rs.getLong(4)
+                );
+            }
+        }
+    }
+
+    private static ExecutionHeader lockExecutionById(Connection conn, long executionRowId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT id, ident, stage_ident, entry_version_id FROM run_execution WHERE id = ? FOR UPDATE")) {
+            ps.setLong(1, executionRowId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    throw new IllegalStateException("预查存在的 run_execution 在加锁时缺失: id=" + executionRowId);
+                }
+                return new ExecutionHeader(
+                        rs.getLong(1),
+                        rs.getString(2),
+                        rs.getString(3),
+                        rs.getLong(4)
+                );
+            }
+        }
+    }
+
+    private static ExecutionHeader findExecutionById(Connection conn, long executionRowId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT id, ident, stage_ident, entry_version_id FROM run_execution WHERE id = ?")) {
+            ps.setLong(1, executionRowId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return null;
+                }
+                return new ExecutionHeader(
+                        rs.getLong(1),
+                        rs.getString(2),
+                        rs.getString(3),
+                        rs.getLong(4)
+                );
+            }
+        }
+    }
+
+    private static boolean existsActiveRootForUpdate(Connection conn, long executionRowId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT 1 FROM run_instance WHERE execution_id = ? AND parent_instance_id IS NULL AND voided = 0 LIMIT 1 FOR UPDATE")) {
+            ps.setLong(1, executionRowId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
+    private static boolean existsAnyRootForUpdate(Connection conn, long executionRowId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT 1 FROM run_instance WHERE execution_id = ? AND parent_instance_id IS NULL LIMIT 1 FOR UPDATE")) {
+            ps.setLong(1, executionRowId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
+    private static boolean existsInstanceIdentForUpdate(Connection conn, String ident) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT 1 FROM run_instance WHERE ident = ? LIMIT 1 FOR UPDATE")) {
+            ps.setString(1, ident);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
+    private static boolean existsActiveChildSlotForUpdate(
+            Connection conn,
+            long parentRowId,
+            String fieldIdent,
+            Integer itemSeq
+    ) throws SQLException {
+        if (itemSeq == null) {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT 1 FROM run_instance WHERE parent_instance_id = ? AND parent_field_ident = ? AND voided = 0 LIMIT 1 FOR UPDATE")) {
+                ps.setLong(1, parentRowId);
+                ps.setString(2, fieldIdent);
+                try (ResultSet rs = ps.executeQuery()) {
+                    return rs.next();
+                }
+            }
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT 1 FROM run_instance WHERE parent_instance_id = ? AND parent_field_ident = ? AND item_seq = ? AND voided = 0 LIMIT 1 FOR UPDATE")) {
+            ps.setLong(1, parentRowId);
+            ps.setString(2, fieldIdent);
+            ps.setInt(3, itemSeq);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
+    private static int queryMaxInstanceMaterialSeqForUpdate(Connection conn, long instanceRowId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT seq FROM run_instance_material WHERE instance_id = ? ORDER BY seq DESC LIMIT 1 FOR UPDATE")) {
+            ps.setLong(1, instanceRowId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return 0;
+                }
+                return rs.getInt(1);
+            }
+        }
+    }
+
+    private static String allocateOneInstanceIdent(Connection conn) throws SQLException {
+        try {
+            return RunIdentAllocator.allocateOneInTransaction(conn, IdentUsage.INSTANCE);
+        } catch (LinkException ex) {
+            if (ex.code() == LinkErrorCode.STORAGE_CONFLICT) {
+                throw new InstException(InstErrorCode.STORAGE_CONFLICT, ex.getMessage(), ex);
+            }
+            throw ex;
+        }
+    }
+
+    private static List<String> allocateUnboundedInstanceIdents(Connection conn, int count) throws SQLException {
+        try {
+            return RunIdentAllocator.allocateUnboundedInTransaction(conn, count, IdentUsage.INSTANCE);
+        } catch (LinkException ex) {
+            if (ex.code() == LinkErrorCode.STORAGE_CONFLICT) {
+                throw new InstException(InstErrorCode.STORAGE_CONFLICT, ex.getMessage(), ex);
+            }
+            throw ex;
+        }
+    }
+
+    private static Map<Integer, MaterialDocMeta> loadMaterialDocsOfExecution(Connection conn, long executionRowId)
+            throws SQLException {
+        Map<Integer, MaterialDocMeta> byDocNo = new HashMap<>();
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT id, doc_no, char_count FROM run_material_doc WHERE execution_id = ?")) {
+            ps.setLong(1, executionRowId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    MaterialDocMeta meta = new MaterialDocMeta(rs.getLong(1), rs.getInt(2), rs.getInt(3));
+                    byDocNo.put(meta.docNo(), meta);
+                }
+            }
+        }
+        return byDocNo;
+    }
+
+    private static List<ResolvedMaterialSlice> resolveMaterialsInExecution(
+            List<MaterialPosition> positions,
+            Map<Integer, MaterialDocMeta> docByNo
+    ) {
+        List<ResolvedMaterialSlice> out = new ArrayList<>(positions.size());
+        for (MaterialPosition mp : positions) {
+            out.add(resolveSingleMaterialInExecution(mp, docByNo));
+        }
+        return out;
+    }
+
+    private static ResolvedMaterialSlice resolveSingleMaterialInExecution(
+            MaterialPosition mp,
+            Map<Integer, MaterialDocMeta> docByNo
+    ) {
+        MaterialDocMeta doc = docByNo.get(mp.doc());
+        if (doc == null) {
+            throw new InstException(
+                    InstErrorCode.MATERIAL_DOC_NOT_FOUND,
+                    "本执行中未找到素材文档: src/d" + mp.doc()
+            );
+        }
+        if (mp.hasRange() && mp.end() > doc.charCount()) {
+            throw new InstException(
+                    InstErrorCode.MATERIAL_RANGE_OUT_OF_BOUNDS,
+                    "素材位置范围超出文档字符长度: " + mp.format() + " (charCount=" + doc.charCount() + ")"
+            );
+        }
+        return new ResolvedMaterialSlice(doc.rowId(), mp.start(), mp.end());
+    }
+
+    private static TargetVersionLookup findTypeVersionInCatalog(Connection conn, TypeRef parsedType)
+            throws SQLException {
+        if (parsedType instanceof StaticTypeRef sr) {
+            String sql = """
+                    SELECT v.id, v.category
+                    FROM type_version v
+                    JOIN type_def d ON d.id = v.type_id
+                    WHERE d.full_name = ? AND v.status = 'FINAL' AND v.version_no = ?
+                    """;
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setString(1, sr.name());
+                ps.setInt(2, sr.version());
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        return null;
+                    }
+                    return new TargetVersionLookup(rs.getLong(1), rs.getString(2));
+                }
+            }
+        }
+        BuiltinTypeRef br = (BuiltinTypeRef) parsedType;
+        String sql = """
+                SELECT v.id, v.category
+                FROM type_version v
+                JOIN type_def d ON d.id = v.type_id
+                WHERE d.full_name = ? AND v.status = 'BUILTIN'
+                """;
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, br.name());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return null;
+                }
+                return new TargetVersionLookup(rs.getLong(1), rs.getString(2));
+            }
+        }
+    }
+
+    private static CompositeTypeInfo loadCompositeTypeInfo(
+            Connection conn,
+            JdbcTypeCatalog catalog,
+            long versionRowId
+    ) throws SQLException {
+        String sql = """
+                SELECT d.full_name, v.status, v.version_no, v.category
+                FROM type_version v
+                JOIN type_def d ON d.id = v.type_id
+                WHERE v.id = ?
+                """;
+        String fullName;
+        String status;
+        Integer versionNo;
+        String category;
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setLong(1, versionRowId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    throw new IllegalStateException("未找到 type_version.id=" + versionRowId);
+                }
+                fullName = rs.getString(1);
+                status = rs.getString(2);
+                int vNo = rs.getInt(3);
+                versionNo = rs.wasNull() ? null : vNo;
+                category = rs.getString(4);
+            }
+        }
+        if (!"COMPOSITE".equals(category)) {
+            throw new IllegalStateException("实例关联的 type_version 不是复合类型: " + fullName);
+        }
+        if ("FINAL".equals(status)) {
+            FinalizedEntrySpec spec = catalog.readFinalizedEntrySpec(versionRowId);
+            CatalogEntry.FinalizedEntry fin = spec.entry();
+            return new CompositeTypeInfo(fullName + "@" + versionNo, fin.definition(), fin);
+        }
+        if ("BUILTIN".equals(status)) {
+            Optional<CatalogEntry.BuiltinEntry> builtinOpt = catalog.findBuiltin(new BuiltinTypeRef(fullName));
+            if (builtinOpt.isEmpty() || !(builtinOpt.get() instanceof CatalogEntry.BuiltinComposite bc)) {
+                throw new IllegalStateException("未找到内置复合类型定义: " + fullName);
+            }
+            return new CompositeTypeInfo(fullName, bc.definition(), null);
+        }
+        throw new IllegalStateException("实例关联了非 FINAL/BUILTIN 的 type_version 状态: " + status);
+    }
+
+    private static FieldDef findDeclaredField(CompositeTypeDef typeDef, String fieldIdent) {
+        for (FieldDef f : typeDef.fields()) {
+            if (f.identifier().value().equals(fieldIdent)) {
+                return f;
+            }
+        }
+        return null;
+    }
+
+    private static int findDeclaredFieldIndex(CompositeTypeDef typeDef, String fieldIdent) {
+        List<FieldDef> fields = typeDef.fields();
+        for (int i = 0; i < fields.size(); i++) {
+            if (fields.get(i).identifier().value().equals(fieldIdent)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static long insertCompositeInstanceRow(
+            Connection conn,
+            String ident,
+            long executionRowId,
+            Long parentRowId,
+            String parentFieldIdent,
+            Integer itemSeq,
+            long typeVersionRowId
+    ) throws SQLException {
+        String sql = """
+                INSERT INTO run_instance (
+                    ident, execution_id, parent_instance_id, parent_field_ident, item_seq,
+                    node_kind, type_kind, type_version_id, dynamic_type_id,
+                    status, voided, active_marker
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, 1)
+                """;
+        try (PreparedStatement ps = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+            ps.setString(1, ident);
+            ps.setLong(2, executionRowId);
+            if (parentRowId != null) {
+                ps.setLong(3, parentRowId);
+                ps.setString(4, parentFieldIdent);
+            } else {
+                ps.setNull(3, Types.BIGINT);
+                ps.setNull(4, Types.VARCHAR);
+            }
+            if (itemSeq != null) {
+                ps.setInt(5, itemSeq);
+            } else {
+                ps.setNull(5, Types.INTEGER);
+            }
+            ps.setString(6, InstanceNodeKind.COMPOSITE.code());
+            ps.setString(7, InstanceTypeKind.STATIC_OR_BUILTIN.code());
+            ps.setLong(8, typeVersionRowId);
+            ps.setString(9, InstanceStatus.PROCESSING.code());
+            executeUpdateTranslatingStorageConflict(ps);
+            try (ResultSet keys = ps.getGeneratedKeys()) {
+                if (!keys.next()) {
+                    throw new IllegalStateException("插入 run_instance (COMPOSITE) 未返回主键: " + ident);
+                }
+                return keys.getLong(1);
+            }
+        }
+    }
+
+    private static long insertListItemLeafRow(
+            Connection conn,
+            String ident,
+            long executionRowId,
+            long parentRowId,
+            String parentFieldIdent,
+            int itemSeq
+    ) throws SQLException {
+        String sql = """
+                INSERT INTO run_instance (
+                    ident, execution_id, parent_instance_id, parent_field_ident, item_seq,
+                    node_kind, type_kind, type_version_id, dynamic_type_id,
+                    status, voided, active_marker
+                ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, 0, 1)
+                """;
+        try (PreparedStatement ps = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+            ps.setString(1, ident);
+            ps.setLong(2, executionRowId);
+            ps.setLong(3, parentRowId);
+            ps.setString(4, parentFieldIdent);
+            ps.setInt(5, itemSeq);
+            ps.setString(6, InstanceNodeKind.LIST_ITEM_LEAF.code());
+            ps.setString(7, InstanceStatus.PROCESSING.code());
+            executeUpdateTranslatingStorageConflict(ps);
+            try (ResultSet keys = ps.getGeneratedKeys()) {
+                if (!keys.next()) {
+                    throw new IllegalStateException("插入 run_instance (LIST_ITEM_LEAF) 未返回主键: " + ident);
+                }
+                return keys.getLong(1);
+            }
+        }
+    }
+
+    private static void insertInstanceMaterials(
+            Connection conn,
+            long instanceRowId,
+            List<ResolvedMaterialSlice> materials,
+            InstanceMaterialSource source
+    ) throws SQLException {
+        for (int i = 0; i < materials.size(); i++) {
+            insertSingleInstanceMaterial(conn, instanceRowId, i + 1, materials.get(i), source);
+        }
+    }
+
+    private static void insertSingleInstanceMaterial(
+            Connection conn,
+            long instanceRowId,
+            int seq,
+            ResolvedMaterialSlice slice,
+            InstanceMaterialSource source
+    ) throws SQLException {
+        String sql = """
+                INSERT INTO run_instance_material (
+                    instance_id, seq, material_doc_id, start_pos, end_pos, source_kind
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """;
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setLong(1, instanceRowId);
+            ps.setInt(2, seq);
+            ps.setLong(3, slice.docRowId());
+            if (slice.start() != null) {
+                ps.setInt(4, slice.start());
+                ps.setInt(5, slice.end());
+            } else {
+                ps.setNull(4, Types.INTEGER);
+                ps.setNull(5, Types.INTEGER);
+            }
+            ps.setString(6, source.code());
+            ps.executeUpdate();
+        }
+    }
+
+    private static void insertInitialFieldStates(
+            Connection conn,
+            long instanceRowId,
+            CompositeTypeDef typeDef
+    ) throws SQLException {
+        String sql = """
+                INSERT INTO run_field_state (
+                    instance_id, field_seq, field_ident, status,
+                    blocked_by_problem_id, missing_provided_by, missing_provide_when
+                ) VALUES (?, ?, ?, ?, NULL, NULL, NULL)
+                """;
+        List<FieldDef> fields = typeDef.fields();
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            for (int i = 0; i < fields.size(); i++) {
+                ps.setLong(1, instanceRowId);
+                ps.setInt(2, i + 1);
+                ps.setString(3, fields.get(i).identifier().value());
+                ps.setString(4, FieldStatus.PENDING.code());
+                executeUpdateTranslatingStorageConflict(ps);
+            }
+        }
+    }
+
+    private static void deleteFieldValuesAndSources(Connection conn, FieldStateRow curField) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM run_value_source WHERE field_value_id = ?")) {
+            for (FieldValueRow fv : curField.values) {
+                ps.setLong(1, fv.rowId);
+                ps.executeUpdate();
+            }
+        }
+        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM run_field_value WHERE field_state_id = ?")) {
+            ps.setLong(1, curField.rowId);
+            ps.executeUpdate();
+        }
+    }
+
+    private static void updateFieldStateRow(
+            Connection conn,
+            long fieldStateRowId,
+            FieldStatus status,
+            String providedBy,
+            String provideWhen
+    ) throws SQLException {
+        String sql = """
+                UPDATE run_field_state
+                SET status = ?,
+                    blocked_by_problem_id = NULL,
+                    missing_provided_by = ?,
+                    missing_provide_when = ?,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """;
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, status.code());
+            if (providedBy != null) {
+                ps.setString(2, providedBy);
+                ps.setString(3, provideWhen);
+            } else {
+                ps.setNull(2, Types.VARCHAR);
+                ps.setNull(3, Types.VARCHAR);
+            }
+            ps.setLong(4, fieldStateRowId);
+            executeUpdateTranslatingStorageConflict(ps);
+        }
+    }
+
+    private static long insertFieldValueRow(
+            Connection conn,
+            long fieldStateRowId,
+            int itemSeq,
+            Long listItemRowId,
+            ValueKind valueKind,
+            String literalValue,
+            Long childRowId,
+            Long refRowId,
+            ValueSourceKind sourceKind,
+            FieldStatus itemStatus,
+            String providedBy,
+            String provideWhen
+    ) throws SQLException {
+        String sql = """
+                INSERT INTO run_field_value (
+                    field_state_id, item_seq, list_item_instance_id, value_kind,
+                    literal_value, child_instance_id, ref_instance_id,
+                    source_kind, item_status, blocked_by_problem_id,
+                    missing_provided_by, missing_provide_when
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+                """;
+        try (PreparedStatement ps = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+            ps.setLong(1, fieldStateRowId);
+            ps.setInt(2, itemSeq);
+            if (listItemRowId != null) {
+                ps.setLong(3, listItemRowId);
+            } else {
+                ps.setNull(3, Types.BIGINT);
+            }
+            ps.setString(4, valueKind.code());
+            if (literalValue != null) {
+                ps.setString(5, literalValue);
+            } else {
+                ps.setNull(5, Types.VARCHAR);
+            }
+            if (childRowId != null) {
+                ps.setLong(6, childRowId);
+            } else {
+                ps.setNull(6, Types.BIGINT);
+            }
+            if (refRowId != null) {
+                ps.setLong(7, refRowId);
+            } else {
+                ps.setNull(7, Types.BIGINT);
+            }
+            ps.setString(8, sourceKind.code());
+            ps.setString(9, itemStatus.code());
+            if (providedBy != null) {
+                ps.setString(10, providedBy);
+                ps.setString(11, provideWhen);
+            } else {
+                ps.setNull(10, Types.VARCHAR);
+                ps.setNull(11, Types.VARCHAR);
+            }
+            executeUpdateTranslatingStorageConflict(ps);
+            try (ResultSet keys = ps.getGeneratedKeys()) {
+                if (!keys.next()) {
+                    throw new IllegalStateException("插入 run_field_value 未返回主键");
+                }
+                return keys.getLong(1);
+            }
+        }
+    }
+
+    private static void insertValueSourceRows(
+            Connection conn,
+            long fieldValueRowId,
+            List<BasisRef> basisRefs,
+            List<ResolvedMaterialSlice> matSlices
+    ) throws SQLException {
+        String sql = """
+                INSERT INTO run_value_source (
+                    field_value_id, seq, entry_kind,
+                    material_doc_id, start_pos, end_pos,
+                    basis_instance_id, basis_field_ident
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """;
+        int seq = 0;
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            for (BasisRef bRef : basisRefs) {
+                seq++;
+                ps.setLong(1, fieldValueRowId);
+                ps.setInt(2, seq);
+                ps.setString(3, "BASIS_POSITION");
+                ps.setNull(4, Types.BIGINT);
+                ps.setNull(5, Types.INTEGER);
+                ps.setNull(6, Types.INTEGER);
+                ps.setLong(7, bRef.instanceRowId());
+                if (bRef.fieldIdent() != null) {
+                    ps.setString(8, bRef.fieldIdent());
+                } else {
+                    ps.setNull(8, Types.VARCHAR);
+                }
+                executeUpdateTranslatingStorageConflict(ps);
+            }
+            for (ResolvedMaterialSlice mat : matSlices) {
+                seq++;
+                ps.setLong(1, fieldValueRowId);
+                ps.setInt(2, seq);
+                ps.setString(3, "MATERIAL");
+                ps.setLong(4, mat.docRowId());
+                if (mat.start() != null) {
+                    ps.setInt(5, mat.start());
+                    ps.setInt(6, mat.end());
+                } else {
+                    ps.setNull(5, Types.INTEGER);
+                    ps.setNull(6, Types.INTEGER);
+                }
+                ps.setNull(7, Types.BIGINT);
+                ps.setNull(8, Types.VARCHAR);
+                executeUpdateTranslatingStorageConflict(ps);
+            }
+        }
+    }
+
+    private static void executeUpdateTranslatingStorageConflict(PreparedStatement ps) throws SQLException {
+        try {
+            ps.executeUpdate();
+        } catch (SQLException ex) {
+            if (DbConstraintClassifier.isValueTooLong(ex)
+                    || DbConstraintClassifier.extractConstraintName(ex)
+                            .filter("uk_run_instance_active_list_item"::equals)
+                            .isPresent()) {
+                throw new InstException(InstErrorCode.STORAGE_CONFLICT, "数据库写入违反列宽或唯一槽位约束", ex);
+            }
+            throw ex;
+        }
+    }
+
+    private static InstanceRow loadSingleInstanceForUpdate(Connection conn, long rowId) throws SQLException {
+        String sql = """
+                SELECT id, ident, execution_id, parent_instance_id, parent_field_ident, item_seq,
+                       node_kind, type_kind, type_version_id, status, voided, void_reason, voided_by_instance_id
+                FROM run_instance
+                WHERE id = ?
+                FOR UPDATE
+                """;
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setLong(1, rowId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return null;
+                }
+                return mapInstanceRow(rs);
+            }
+        }
+    }
+
+    private static List<InstanceRow> loadInstancesOfExecution(
+            Connection conn,
+            long executionRowId,
+            boolean forUpdate
+    ) throws SQLException {
+        String sql = """
+                SELECT id, ident, execution_id, parent_instance_id, parent_field_ident, item_seq,
+                       node_kind, type_kind, type_version_id, status, voided, void_reason, voided_by_instance_id
+                FROM run_instance
+                WHERE execution_id = ?
+                ORDER BY id ASC
+                """ + (forUpdate ? " FOR UPDATE" : "");
+        List<InstanceRow> list = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setLong(1, executionRowId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    list.add(mapInstanceRow(rs));
+                }
+            }
+        }
+        return list;
+    }
+
+    private static InstanceRow mapInstanceRow(ResultSet rs) throws SQLException {
+        long rowId = rs.getLong("id");
+        String ident = rs.getString("ident");
+        long execRowId = rs.getLong("execution_id");
+        long pId = rs.getLong("parent_instance_id");
+        Long parentRowId = rs.wasNull() ? null : pId;
+        String parentField = rs.getString("parent_field_ident");
+        int iSeq = rs.getInt("item_seq");
+        Integer itemSeq = rs.wasNull() ? null : iSeq;
+        InstanceNodeKind nodeKind = InstanceNodeKind.fromCode(rs.getString("node_kind"));
+        String tkRaw = rs.getString("type_kind");
+        InstanceTypeKind typeKind = tkRaw == null ? null : InstanceTypeKind.fromCode(tkRaw);
+        long tvId = rs.getLong("type_version_id");
+        Long typeVersionId = rs.wasNull() ? null : tvId;
+        InstanceStatus status = InstanceStatus.fromCode(rs.getString("status"));
+        boolean voided = rs.getInt("voided") != 0;
+        String voidReason = rs.getString("void_reason");
+        long vbyId = rs.getLong("voided_by_instance_id");
+        Long voidedByRowId = rs.wasNull() ? null : vbyId;
+        return new InstanceRow(
+                rowId,
+                ident,
+                execRowId,
+                parentRowId,
+                parentField,
+                itemSeq,
+                nodeKind,
+                typeKind,
+                typeVersionId,
+                status,
+                voided,
+                voidReason,
+                voidedByRowId
+        );
+    }
+
+    private static ExecutionRuntimeContext loadExecutionRuntimeContext(
+            Connection conn,
+            JdbcTypeCatalog catalog,
+            ExecutionHeader exec,
+            boolean forUpdate
+    ) throws SQLException {
+        List<InstanceRow> instances = loadInstancesOfExecution(conn, exec.rowId(), forUpdate);
+        Map<Long, InstanceRow> instancesById = new LinkedHashMap<>(instances.size());
+        Map<String, InstanceRow> instancesByIdent = new HashMap<>(instances.size());
+        List<Long> compositeRowIds = new ArrayList<>();
+        Set<Long> versionIds = new LinkedHashSet<>();
+
+        for (InstanceRow row : instances) {
+            instancesById.put(row.rowId, row);
+            instancesByIdent.put(row.ident, row);
+            if (row.nodeKind == InstanceNodeKind.COMPOSITE) {
+                compositeRowIds.add(row.rowId);
+                if (row.typeVersionId != null) {
+                    versionIds.add(row.typeVersionId);
+                }
+            }
+        }
+
+        Map<Long, CompositeTypeInfo> typeInfoByVersionId = new HashMap<>(versionIds.size());
+        for (Long verId : versionIds) {
+            typeInfoByVersionId.put(verId, loadCompositeTypeInfo(conn, catalog, verId));
+        }
+
+        Map<Integer, MaterialDocMeta> docByNo = new HashMap<>();
+        Map<Long, MaterialDocMeta> docById = new HashMap<>();
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT id, doc_no, char_count FROM run_material_doc WHERE execution_id = ?")) {
+            ps.setLong(1, exec.rowId());
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    MaterialDocMeta meta = new MaterialDocMeta(rs.getLong(1), rs.getInt(2), rs.getInt(3));
+                    docByNo.put(meta.docNo(), meta);
+                    docById.put(meta.rowId(), meta);
+                }
+            }
+        }
+
+        if (!compositeRowIds.isEmpty()) {
+            // 1. 加载 run_instance_material
+            for (List<Long> chunk : chunkIds(compositeRowIds)) {
+                String sql = "SELECT instance_id, seq, material_doc_id, start_pos, end_pos, source_kind "
+                        + "FROM run_instance_material WHERE instance_id IN (" + placeholders(chunk.size()) + ") "
+                        + "ORDER BY instance_id ASC, seq ASC"
+                        + (forUpdate ? " FOR UPDATE" : "");
+                try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                    bindLongList(ps, chunk);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            long instRowId = rs.getLong(1);
+                            long docRowId = rs.getLong(3);
+                            int sPos = rs.getInt(4);
+                            Integer startPos = rs.wasNull() ? null : sPos;
+                            int ePos = rs.getInt(5);
+                            Integer endPos = rs.wasNull() ? null : ePos;
+                            InstanceMaterialSource src = InstanceMaterialSource.fromCode(rs.getString(6));
+                            MaterialDocMeta docMeta = docById.get(docRowId);
+                            if (docMeta == null) {
+                                throw new IllegalStateException("run_instance_material 引用了不存在的文档 id=" + docRowId);
+                            }
+                            String posStr = formatMaterialPos(docMeta.docNo(), startPos, endPos);
+                            instancesById.get(instRowId).materials.add(new InstanceMaterialEntry(posStr, src));
+                        }
+                    }
+                }
+            }
+
+            // 2. 加载 run_field_state
+            Map<Long, FieldStateRow> fieldStateById = new LinkedHashMap<>();
+            for (List<Long> chunk : chunkIds(compositeRowIds)) {
+                String sql = "SELECT id, instance_id, field_seq, field_ident, status, "
+                        + "blocked_by_problem_id, missing_provided_by, missing_provide_when "
+                        + "FROM run_field_state WHERE instance_id IN (" + placeholders(chunk.size()) + ") "
+                        + "ORDER BY instance_id ASC, field_seq ASC"
+                        + (forUpdate ? " FOR UPDATE" : "");
+                try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                    bindLongList(ps, chunk);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            long fsId = rs.getLong(1);
+                            long instRowId = rs.getLong(2);
+                            int fieldSeq = rs.getInt(3);
+                            String fieldIdent = rs.getString(4);
+                            FieldStatus status = FieldStatus.fromCode(rs.getString(5));
+                            rs.getLong(6);
+                            if (!rs.wasNull()) {
+                                throw new IllegalStateException("步骤 4.2 尚未启用 run_problem 受阻外键关联");
+                            }
+                            String providedBy = rs.getString(7);
+                            String provideWhen = rs.getString(8);
+
+                            InstanceRow owner = instancesById.get(instRowId);
+                            CompositeTypeInfo typeInfo = typeInfoByVersionId.get(owner.typeVersionId);
+                            FieldDef fDef = findDeclaredField(typeInfo.typeDef(), fieldIdent);
+                            if (fDef == null) {
+                                throw new IllegalStateException("run_field_state 存在未声明字段: " + fieldIdent);
+                            }
+                            FieldStateRow fsRow = new FieldStateRow(
+                                    fsId,
+                                    fieldSeq,
+                                    fieldIdent,
+                                    fDef.quantity(),
+                                    status,
+                                    null,
+                                    providedBy,
+                                    provideWhen
+                            );
+                            owner.orderedFields.add(fsRow);
+                            owner.fieldsByIdent.put(fieldIdent, fsRow);
+                            fieldStateById.put(fsId, fsRow);
+                        }
+                    }
+                }
+            }
+
+            // 3. 加载 run_field_value
+            if (!fieldStateById.isEmpty()) {
+                List<Long> fsIds = new ArrayList<>(fieldStateById.keySet());
+                Map<Long, FieldValueRow> fieldValueById = new LinkedHashMap<>();
+                for (List<Long> chunk : chunkIds(fsIds)) {
+                    String sql = "SELECT id, field_state_id, item_seq, list_item_instance_id, value_kind, "
+                            + "literal_value, child_instance_id, ref_instance_id, source_kind, item_status, "
+                            + "blocked_by_problem_id, missing_provided_by, missing_provide_when "
+                            + "FROM run_field_value WHERE field_state_id IN (" + placeholders(chunk.size()) + ") "
+                            + "ORDER BY field_state_id ASC, item_seq ASC"
+                            + (forUpdate ? " FOR UPDATE" : "");
+                    try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                        bindLongList(ps, chunk);
+                        try (ResultSet rs = ps.executeQuery()) {
+                            while (rs.next()) {
+                                long fvId = rs.getLong(1);
+                                long fsId = rs.getLong(2);
+                                int itemSeq = rs.getInt(3);
+                                long liId = rs.getLong(4);
+                                Long listItemRowId = rs.wasNull() ? null : liId;
+                                ValueKind vk = ValueKind.fromCode(rs.getString(5));
+                                String litVal = rs.getString(6);
+                                long chId = rs.getLong(7);
+                                Long childRowId = rs.wasNull() ? null : chId;
+                                long rfId = rs.getLong(8);
+                                Long refRowId = rs.wasNull() ? null : rfId;
+                                ValueSourceKind srcKind = ValueSourceKind.fromCode(rs.getString(9));
+                                FieldStatus itemStatus = FieldStatus.fromCode(rs.getString(10));
+                                rs.getLong(11);
+                                if (!rs.wasNull()) {
+                                    throw new IllegalStateException("步骤 4.2 尚未启用 run_problem 受阻外键关联");
+                                }
+                                String providedBy = rs.getString(12);
+                                String provideWhen = rs.getString(13);
+
+                                FieldValueRow fvRow = new FieldValueRow(
+                                        fvId,
+                                        itemSeq,
+                                        listItemRowId,
+                                        vk,
+                                        litVal,
+                                        childRowId,
+                                        refRowId,
+                                        srcKind,
+                                        itemStatus,
+                                        null,
+                                        providedBy,
+                                        provideWhen
+                                );
+                                fieldStateById.get(fsId).values.add(fvRow);
+                                fieldValueById.put(fvId, fvRow);
+                            }
+                        }
+                    }
+                }
+
+                // 4. 加载 run_value_source
+                if (!fieldValueById.isEmpty()) {
+                    List<Long> fvIds = new ArrayList<>(fieldValueById.keySet());
+                    for (List<Long> chunk : chunkIds(fvIds)) {
+                        String sql = "SELECT field_value_id, seq, entry_kind, material_doc_id, start_pos, end_pos, "
+                                + "basis_instance_id, basis_field_ident "
+                                + "FROM run_value_source WHERE field_value_id IN (" + placeholders(chunk.size()) + ") "
+                                + "ORDER BY field_value_id ASC, seq ASC"
+                                + (forUpdate ? " FOR UPDATE" : "");
+                        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                            bindLongList(ps, chunk);
+                            try (ResultSet rs = ps.executeQuery()) {
+                                while (rs.next()) {
+                                    long fvId = rs.getLong(1);
+                                    String entryKind = rs.getString(3);
+                                    FieldValueRow fvRow = fieldValueById.get(fvId);
+                                    if ("MATERIAL".equals(entryKind)) {
+                                        long docRowId = rs.getLong(4);
+                                        int sPos = rs.getInt(5);
+                                        Integer startPos = rs.wasNull() ? null : sPos;
+                                        int ePos = rs.getInt(6);
+                                        Integer endPos = rs.wasNull() ? null : ePos;
+                                        MaterialDocMeta docMeta = docById.get(docRowId);
+                                        if (docMeta == null) {
+                                            throw new IllegalStateException("run_value_source 引用了不存在的文档 id=" + docRowId);
+                                        }
+                                        fvRow.materialPositions.add(formatMaterialPos(docMeta.docNo(), startPos, endPos));
+                                    } else if ("BASIS_POSITION".equals(entryKind)) {
+                                        long basisInstId = rs.getLong(7);
+                                        String basisField = rs.getString(8);
+                                        fvRow.basisRefs.add(new BasisRef(basisInstId, basisField));
+                                    } else {
+                                        throw new IllegalStateException("未知的 run_value_source.entry_kind: " + entryKind);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        return new ExecutionRuntimeContext(
+                exec,
+                instances,
+                instancesById,
+                instancesByIdent,
+                typeInfoByVersionId,
+                docByNo
+        );
+    }
+
+    private static InstanceSnapshot buildCompositeSnapshot(ExecutionRuntimeContext ctx, InstanceRow row) {
+        if (row == null || row.nodeKind != InstanceNodeKind.COMPOSITE) {
+            throw new IllegalStateException("目标行不是 COMPOSITE 实例");
+        }
+        CompositeTypeInfo typeInfo = ctx.typeInfoByVersionId.get(row.typeVersionId);
+        String position = deriveInstancePosition(row, ctx.instancesById, ctx.exec.stageIdent());
+        String parentIdent = row.parentRowId == null ? null : ctx.instancesById.get(row.parentRowId).ident;
+        String voidedByIdent = null;
+        if (row.voided && row.voidedByRowId != null) {
+            InstanceRow vbyRow = ctx.instancesById.get(row.voidedByRowId);
+            if (vbyRow == null) {
+                throw new IllegalStateException("未找到 voided_by_instance_id=" + row.voidedByRowId);
+            }
+            voidedByIdent = vbyRow.ident;
+        }
+
+        List<FieldStateSnapshot> fieldSnaps = new ArrayList<>(row.orderedFields.size());
+        for (FieldStateRow fs : row.orderedFields) {
+            if (fs.quantity == Quantity.LIST) {
+                List<ExtractionResultSnapshot> items = new ArrayList<>(fs.values.size());
+                for (FieldValueRow fv : fs.values) {
+                    items.add(buildExtractionSnapshot(ctx, fv, true));
+                }
+                fieldSnaps.add(new FieldStateSnapshot(
+                        fs.fieldIdent,
+                        fs.quantity,
+                        fs.status,
+                        fs.blockedByProblem,
+                        fs.providedBy,
+                        fs.provideWhen,
+                        null,
+                        items
+                ));
+            } else {
+                ExtractionResultSnapshot single = fs.values.isEmpty()
+                        ? null
+                        : buildExtractionSnapshot(ctx, fs.values.get(0), false);
+                fieldSnaps.add(new FieldStateSnapshot(
+                        fs.fieldIdent,
+                        fs.quantity,
+                        fs.status,
+                        fs.blockedByProblem,
+                        fs.providedBy,
+                        fs.provideWhen,
+                        single,
+                        null
+                ));
+            }
+        }
+
+        return new InstanceSnapshot(
+                row.ident,
+                ctx.exec.ident(),
+                position,
+                row.nodeKind,
+                row.typeKind,
+                typeInfo.typeName(),
+                parentIdent,
+                row.parentFieldIdent,
+                row.itemSeq,
+                row.status,
+                row.voided,
+                row.voided ? row.voidReason : null,
+                voidedByIdent,
+                row.materials,
+                fieldSnaps
+        );
+    }
+
+    private static ExtractionResultSnapshot buildExtractionSnapshot(
+            ExecutionRuntimeContext ctx,
+            FieldValueRow fv,
+            boolean isList
+    ) {
+        Integer itemSeq = null;
+        String itemId = null;
+        String itemPosition = null;
+        if (isList) {
+            InstanceRow itemRow = ctx.instancesById.get(fv.listItemRowId);
+            if (itemRow == null) {
+                throw new IllegalStateException("未找到 list_item_instance_id=" + fv.listItemRowId);
+            }
+            itemSeq = fv.itemSeq;
+            itemId = itemRow.ident;
+            itemPosition = deriveInstancePosition(itemRow, ctx.instancesById, ctx.exec.stageIdent());
+        }
+
+        String childIdent = null;
+        String refPosition = null;
+        String refTargetIdent = null;
+        if (fv.valueKind == ValueKind.COMPOSITE || fv.valueKind == ValueKind.DEF_DATA) {
+            InstanceRow childRow = ctx.instancesById.get(fv.childRowId);
+            if (childRow == null) {
+                throw new IllegalStateException("未找到 child_instance_id=" + fv.childRowId);
+            }
+            childIdent = childRow.ident;
+        } else if (fv.valueKind == ValueKind.REF) {
+            InstanceRow refRow = ctx.instancesById.get(fv.refRowId);
+            if (refRow == null) {
+                throw new IllegalStateException("未找到 ref_instance_id=" + fv.refRowId);
+            }
+            refTargetIdent = refRow.ident;
+            refPosition = deriveInstancePosition(refRow, ctx.instancesById, ctx.exec.stageIdent());
+        }
+
+        List<String> basisPositions = null;
+        if (fv.sourceKind == ValueSourceKind.INFERENCE) {
+            basisPositions = new ArrayList<>(fv.basisRefs.size());
+            for (BasisRef bRef : fv.basisRefs) {
+                InstanceRow bRow = ctx.instancesById.get(bRef.instanceRowId());
+                if (bRow == null) {
+                    throw new IllegalStateException("未找到 basis_instance_id=" + bRef.instanceRowId());
+                }
+                String bPos = deriveInstancePosition(bRow, ctx.instancesById, ctx.exec.stageIdent());
+                if (bRef.fieldIdent() != null) {
+                    bPos = bPos + "/" + bRef.fieldIdent();
+                }
+                basisPositions.add(bPos);
+            }
+        }
+        ValueSourceSnapshot srcSnap = new ValueSourceSnapshot(fv.sourceKind, basisPositions, fv.materialPositions);
+
+        return new ExtractionResultSnapshot(
+                itemSeq,
+                itemId,
+                itemPosition,
+                fv.valueKind,
+                fv.valueKind == ValueKind.LITERAL ? fv.literalValue : null,
+                childIdent,
+                refPosition,
+                refTargetIdent,
+                srcSnap,
+                fv.itemStatus,
+                fv.blockedByProblem,
+                fv.providedBy,
+                fv.provideWhen
+        );
+    }
+
+    private static String formatMaterialPos(int docNo, Integer startPos, Integer endPos) {
+        return startPos == null ? "src/d" + docNo : "src/d" + docNo + "/" + startPos + "~" + endPos;
+    }
+
+    private static List<List<Long>> chunkIds(List<Long> ids) {
+        if (ids.size() <= IN_CLAUSE_CHUNK_SIZE) {
+            return List.of(ids);
+        }
+        List<List<Long>> chunks = new ArrayList<>();
+        for (int i = 0; i < ids.size(); i += IN_CLAUSE_CHUNK_SIZE) {
+            chunks.add(ids.subList(i, Math.min(ids.size(), i + IN_CLAUSE_CHUNK_SIZE)));
+        }
+        return chunks;
+    }
+
+    private static String placeholders(int count) {
+        return String.join(", ", Collections.nCopies(count, "?"));
+    }
+
+    private static void bindLongList(PreparedStatement ps, List<Long> ids) throws SQLException {
+        for (int i = 0; i < ids.size(); i++) {
+            ps.setLong(i + 1, ids.get(i));
+        }
+    }
+
+    // =========================================================================
+    // 12. 内部查询与运行态数据承载结构
+    // =========================================================================
+
+    private record TargetImmutableHeader(long instanceRowId, long executionRowId) {
+    }
+
+    private record ExecutionHeader(long rowId, String ident, String stageIdent, long entryVersionId) {
+    }
+
+    private record MaterialDocMeta(long rowId, int docNo, int charCount) {
+    }
+
+    private record ResolvedMaterialSlice(long docRowId, Integer start, Integer end) {
+    }
+
+    private record TargetVersionLookup(long versionRowId, String category) {
+    }
+
+    private record CompositeTypeInfo(
+            String typeName,
+            CompositeTypeDef typeDef,
+            CatalogEntry.FinalizedEntry finalizedEntry
+    ) {
+    }
+
+    private record BasisRef(long instanceRowId, String fieldIdent) {
+    }
+
+    private record ChasedListItem(InstanceRow row, FieldValueRow landedValue) {
+    }
+
+    private static final class InstanceRow {
+        private final long rowId;
+        private final String ident;
+        private final long executionRowId;
+        private final Long parentRowId;
+        private final String parentFieldIdent;
+        private final Integer itemSeq;
+        private final InstanceNodeKind nodeKind;
+        private final InstanceTypeKind typeKind;
+        private final Long typeVersionId;
+        private final InstanceStatus status;
+        private final boolean voided;
+        private final String voidReason;
+        private final Long voidedByRowId;
+        private final List<InstanceMaterialEntry> materials = new ArrayList<>();
+        private final List<FieldStateRow> orderedFields = new ArrayList<>();
+        private final Map<String, FieldStateRow> fieldsByIdent = new LinkedHashMap<>();
+
+        private InstanceRow(
+                long rowId,
+                String ident,
+                long executionRowId,
+                Long parentRowId,
+                String parentFieldIdent,
+                Integer itemSeq,
+                InstanceNodeKind nodeKind,
+                InstanceTypeKind typeKind,
+                Long typeVersionId,
+                InstanceStatus status,
+                boolean voided,
+                String voidReason,
+                Long voidedByRowId
+        ) {
+            this.rowId = rowId;
+            this.ident = ident;
+            this.executionRowId = executionRowId;
+            this.parentRowId = parentRowId;
+            this.parentFieldIdent = parentFieldIdent;
+            this.itemSeq = itemSeq;
+            this.nodeKind = nodeKind;
+            this.typeKind = typeKind;
+            this.typeVersionId = typeVersionId;
+            this.status = status;
+            this.voided = voided;
+            this.voidReason = voidReason;
+            this.voidedByRowId = voidedByRowId;
+        }
+    }
+
+    private static final class FieldStateRow {
+        private final long rowId;
+        private final int fieldSeq;
+        private final String fieldIdent;
+        private final Quantity quantity;
+        private final FieldStatus status;
+        private final String blockedByProblem;
+        private final String providedBy;
+        private final String provideWhen;
+        private final List<FieldValueRow> values = new ArrayList<>();
+
+        private FieldStateRow(
+                long rowId,
+                int fieldSeq,
+                String fieldIdent,
+                Quantity quantity,
+                FieldStatus status,
+                String blockedByProblem,
+                String providedBy,
+                String provideWhen
+        ) {
+            this.rowId = rowId;
+            this.fieldSeq = fieldSeq;
+            this.fieldIdent = fieldIdent;
+            this.quantity = quantity;
+            this.status = status;
+            this.blockedByProblem = blockedByProblem;
+            this.providedBy = providedBy;
+            this.provideWhen = provideWhen;
+        }
+    }
+
+    private static final class FieldValueRow {
+        private final long rowId;
+        private final int itemSeq;
+        private final Long listItemRowId;
+        private final ValueKind valueKind;
+        private final String literalValue;
+        private final Long childRowId;
+        private final Long refRowId;
+        private final ValueSourceKind sourceKind;
+        private final FieldStatus itemStatus;
+        private final String blockedByProblem;
+        private final String providedBy;
+        private final String provideWhen;
+        private final List<BasisRef> basisRefs = new ArrayList<>();
+        private final List<String> materialPositions = new ArrayList<>();
+
+        private FieldValueRow(
+                long rowId,
+                int itemSeq,
+                Long listItemRowId,
+                ValueKind valueKind,
+                String literalValue,
+                Long childRowId,
+                Long refRowId,
+                ValueSourceKind sourceKind,
+                FieldStatus itemStatus,
+                String blockedByProblem,
+                String providedBy,
+                String provideWhen
+        ) {
+            this.rowId = rowId;
+            this.itemSeq = itemSeq;
+            this.listItemRowId = listItemRowId;
+            this.valueKind = valueKind;
+            this.literalValue = literalValue;
+            this.childRowId = childRowId;
+            this.refRowId = refRowId;
+            this.sourceKind = sourceKind;
+            this.itemStatus = itemStatus;
+            this.blockedByProblem = blockedByProblem;
+            this.providedBy = providedBy;
+            this.provideWhen = provideWhen;
+        }
+    }
+
+    private record ExecutionRuntimeContext(
+            ExecutionHeader exec,
+            List<InstanceRow> orderedInstances,
+            Map<Long, InstanceRow> instancesById,
+            Map<String, InstanceRow> instancesByIdent,
+            Map<Long, CompositeTypeInfo> typeInfoByVersionId,
+            Map<Integer, MaterialDocMeta> docByNo
+    ) {
+        private InstanceRow findAnyByIdent(String ident) {
+            if (ident == null || ident.length() > MAX_IDENT_LENGTH) {
+                return null;
+            }
+            return instancesByIdent.get(ident);
+        }
+
+        private InstanceRow findCompositeByIdent(String ident) {
+            InstanceRow row = findAnyByIdent(ident);
+            return row != null && row.nodeKind == InstanceNodeKind.COMPOSITE ? row : null;
+        }
+    }
+}
