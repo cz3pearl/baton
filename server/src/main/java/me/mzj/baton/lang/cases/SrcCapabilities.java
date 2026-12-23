@@ -16,11 +16,14 @@ import me.mzj.baton.lang.cases.DbCapabilities.SandboxDatabaseProvider;
 import me.mzj.baton.lang.cases.DbCapabilities.SandboxSession;
 import me.mzj.baton.lang.db.DbAccessException;
 import me.mzj.baton.lang.lex.LexChars;
+import me.mzj.baton.lang.lex.LexException;
+import me.mzj.baton.lang.lex.MaterialPosition;
 import me.mzj.baton.lang.library.state.StateRejectedException;
 import me.mzj.baton.lang.src.MaterialDocRecord;
 import me.mzj.baton.lang.src.MaterialDocSummary;
 import me.mzj.baton.lang.src.MaterialReadResult;
 import me.mzj.baton.lang.src.MaterialSourceKind;
+import me.mzj.baton.lang.src.QuoteLocationResult;
 import me.mzj.baton.lang.src.SrcErrorCode;
 import me.mzj.baton.lang.src.SrcException;
 import me.mzj.baton.lang.src.SrcRuntimeService;
@@ -30,6 +33,7 @@ import me.mzj.baton.lang.src.state.SrcStateSeeder;
 
 import javax.sql.DataSource;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -38,8 +42,8 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * 验证台第 6 层（运行原子）步骤 4.1 素材文档能力的 JSON 适配（{@code docs/tests/README.md} 三、8）：
- * {@code src.register_doc}、{@code src.read_doc}、{@code src.list_docs}、{@code src.update_doc}、{@code src.delete_doc}。
+ * 验证台第 6 层（运行原子）步骤 4.1 素材文档与步骤 4.6 原文引文机械定位能力的 JSON 适配（{@code docs/tests/README.md} 三、8）：
+ * {@code src.register_doc}、{@code src.read_doc}、{@code src.list_docs}、{@code src.update_doc}、{@code src.delete_doc}、{@code src.locate_quote}。
  * <p>
  * 严格按第 0–3 层检查顺序运行，每次调用在独立沙盒库中经 {@link SrcStateSeeder} 预置或读回核对 {@code before} 状态、
  * 执行能力、导出 {@code after} 状态并触发 {@link SrcStateExpectation} 后状态与输出固定键序核对；
@@ -52,12 +56,14 @@ public final class SrcCapabilities {
     public static final String LIST_DOCS = "src.list_docs";
     public static final String UPDATE_DOC = "src.update_doc";
     public static final String DELETE_DOC = "src.delete_doc";
+    public static final String LOCATE_QUOTE = "src.locate_quote";
 
     /** 附件名：{@code {"before": 状态快照, "after": 状态快照}}。 */
     public static final String STATE_ATTACHMENT = "src.state";
 
     private static final JsonNodeFactory NF = JsonNodeFactory.instance;
     private static final String SRC_GROUP = "TC-SRC";
+    private static final String SRC_LOC_GROUP = "TC-SRC-LOC";
 
     private SrcCapabilities() {
     }
@@ -80,6 +86,8 @@ public final class SrcCapabilities {
                 "见 docs/tests/README.md 三、8（已登记文档恒拒绝修改返回 MATERIAL_DOC_IMMUTABLE，或前置 FORMAT_* / EXECUTION_ID_INVALID / MATERIAL_POSITION_INVALID / MATERIAL_CONTENT_EMPTY / EXECUTION_NOT_FOUND / MATERIAL_DOC_NOT_FOUND）");
         register(builder, provider, DELETE_DOC, "删除素材文档（不可变拦截）", List.of(SRC_GROUP),
                 "见 docs/tests/README.md 三、8（已登记文档恒拒绝删除返回 MATERIAL_DOC_IMMUTABLE，或前置 FORMAT_* / EXECUTION_ID_INVALID / MATERIAL_POSITION_INVALID / EXECUTION_NOT_FOUND / MATERIAL_DOC_NOT_FOUND）");
+        register(builder, provider, LOCATE_QUOTE, "原文引文机械定位", List.of(SRC_LOC_GROUP),
+                "见 docs/tests/README.md 三、8（{\"position\", \"doc\", \"start\", \"end\", \"quote\"}，或 FORMAT_* / EXECUTION_ID_INVALID / MATERIAL_POSITION_INVALID / QUOTE_INVALID / EXECUTION_NOT_FOUND / MATERIAL_DOC_NOT_FOUND / MATERIAL_RANGE_OUT_OF_BOUNDS / QUOTE_NOT_FOUND / QUOTE_AMBIGUOUS）");
     }
 
     private static void register(
@@ -157,6 +165,7 @@ public final class SrcCapabilities {
                 case LIST_DOCS -> executeListDocs(body, hasState, service);
                 case UPDATE_DOC -> executeUpdateDoc(body, hasState, service);
                 case DELETE_DOC -> executeDeleteDoc(body, hasState, service);
+                case LOCATE_QUOTE -> executeLocateQuote(body, hasState, service);
                 default -> throw new IllegalArgumentException("未知的第 6 层素材能力: " + capability);
             };
         } catch (SrcException ex) {
@@ -257,6 +266,41 @@ public final class SrcCapabilities {
 
         service.deleteDoc(eid, docNode.textValue());
         return error(SrcErrorCode.MATERIAL_DOC_IMMUTABLE);
+    }
+
+    private static JsonNode executeLocateQuote(ObjectNode body, boolean hasState, SrcRuntimeService service) {
+        checkBodyLayer1(body, List.of("execution_id", "scope", "quote"), Set.of(), hasState);
+        // 第 2 层：① execution_id -> ② scope -> ③ quote
+        String eid = requireExecutionId(body.get("execution_id"));
+        JsonNode scopeNode = body.get("scope");
+        if (!scopeNode.isArray()) {
+            return error(SrcErrorCode.FORMAT_STRUCTURE_INVALID);
+        }
+        List<String> scopeList = new ArrayList<>(scopeNode.size());
+        for (int i = 0; i < scopeNode.size(); i++) {
+            JsonNode item = scopeNode.get(i);
+            if (item == null || !item.isTextual()) {
+                return error(SrcErrorCode.MATERIAL_POSITION_INVALID);
+            }
+            try {
+                MaterialPosition.parse(item.textValue());
+            } catch (LexException ex) {
+                return error(SrcErrorCode.MATERIAL_POSITION_INVALID);
+            }
+            scopeList.add(item.textValue());
+        }
+        JsonNode quoteNode = body.get("quote");
+        if (quoteNode == null
+                || !quoteNode.isTextual()
+                || quoteNode.textValue().isEmpty()
+                || quoteNode.textValue().indexOf('\0') >= 0) {
+            return error(SrcErrorCode.QUOTE_INVALID);
+        }
+
+        QuoteLocationResult result = service.locateQuote(eid, scopeList, quoteNode.textValue());
+        ObjectNode root = NF.objectNode();
+        root.set("ok", SrcStateExporter.toLocatedQuoteJson(result));
+        return root;
     }
 
     private static String requireExecutionId(JsonNode eidNode) {

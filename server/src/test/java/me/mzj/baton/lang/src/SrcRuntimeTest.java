@@ -32,6 +32,7 @@ import java.io.InputStream;
 import java.sql.Connection;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -736,6 +737,567 @@ class SrcRuntimeTest {
         try (H2SandboxDatabase concSandbox = H2SandboxDatabase.open(false)) {
             String summary = verifyConcurrentRegisterDoc(concSandbox.dataSource(), 16, 8, "H2");
             assertThat(summary).contains("并发登记严格连续唯一");
+        }
+    }
+
+    @Test
+    void tcSrcLocAll39CasesPassMatchCanonicalKeyOrderAndRoundtripReadDoc() throws Exception {
+        CaseGroupFile group;
+        try (InputStream in = SrcRuntimeTest.class.getResourceAsStream("/lang/TC-SRC-LOC.json")) {
+            assertThat(in).as("类路径下必须存在 /lang/TC-SRC-LOC.json").isNotNull();
+            group = CaseFileReader.read(in);
+        }
+        assertThat(group.group()).isEqualTo("TC-SRC-LOC");
+        assertThat(group.cases()).hasSize(39);
+
+        CapabilityRegistry registry = DefaultCapabilities.registry();
+        CaseRunner runner = CaseRunner.createDefault();
+        int okCaseCount = 0;
+        for (CaseGroupFile.CaseItem item : group.cases()) {
+            CaseRunner.CaseRunResult result = runner.runCase(item);
+            assertThat(result.passed())
+                    .as("用例 " + item.id() + " 执行失败: " + result.failureReason())
+                    .isTrue();
+            assertThat(result.actualResponse()).isNotNull();
+            assertThat(CanonicalJsonPrinter.printJsonNode(result.actualResponse()))
+                    .as("用例 " + item.id() + " 响应 JSON 对象各层字段插入顺序须与期望逐字节一致")
+                    .isEqualTo(CanonicalJsonPrinter.printJsonNode(item.expect()));
+
+            if (item.expect().has("ok")) {
+                okCaseCount++;
+                String position = result.actualResponse().path("ok").path("position").asText();
+                ObjectNode readInput = MAPPER.createObjectNode();
+                if (item.input().has("state")) {
+                    readInput.set("state", item.input().get("state").deepCopy());
+                }
+                readInput.put("execution_id", item.input().path("execution_id").asText());
+                readInput.put("position", position);
+
+                JsonNode readResp = registry.newCallContext().call(SrcCapabilities.READ_DOC, readInput);
+                assertThat(readResp.has("ok"))
+                        .as("正例 " + item.id() + " 定位位置 " + position + " 调用 src.read_doc 应成功返回 ok")
+                        .isTrue();
+                assertThat(readResp.path("ok").path("text").asText())
+                        .as("正例 " + item.id() + " 经 src.read_doc 读回的原文切片须与输入 quote 逐字一致")
+                        .isEqualTo(item.input().path("quote").asText());
+            }
+        }
+        assertThat(okCaseCount).isEqualTo(11);
+    }
+
+    @Test
+    void locateQuoteAndResultRecordCoverDirectJavaApiBoundaries() throws Exception {
+        try (H2SandboxDatabase sandbox = H2SandboxDatabase.open(true)) {
+            DataSource ds = sandbox.dataSource();
+            SrcStateSeeder.seed(
+                    ds,
+                    MAPPER.readTree("""
+                            {
+                              "finalized": [%s],
+                              "allocated_ids": ["r01", "r02"],
+                              "executions": [
+                                { "execution_id": "r01", "stage": "s1", "entry_type": "def/a/item@1", "status": "已创建" },
+                                { "execution_id": "r02", "stage": "s2", "entry_type": "def/a/item@1", "status": "已创建" }
+                              ]
+                            }
+                            """.formatted(MINIMAL_ITEM_V1)),
+                    true,
+                    SrcCapabilities.LOCATE_QUOTE
+            );
+
+            SrcRuntimeService service = new SrcRuntimeService(ds);
+
+            // 1. 纯空白、换行符、制表符与含英文双引号多行引文精确命中及 readDoc 往返
+            MaterialDocRecord d1 = service.registerDoc(
+                    "r01",
+                    "原始数据",
+                    "首行\n  \t段落一：\"核心口径\"\r\n末行",
+                    null
+            );
+            assertThat(d1.doc()).isEqualTo("src/d1");
+
+            QuoteLocationResult wsLoc = service.locateQuote("r01", List.of("src/d1"), "\n  \t");
+            assertThat(wsLoc.position()).isEqualTo("src/d1/3~6");
+            assertThat(wsLoc.doc()).isEqualTo("src/d1");
+            assertThat(wsLoc.start()).isEqualTo(3);
+            assertThat(wsLoc.end()).isEqualTo(6);
+            assertThat(wsLoc.quote()).isEqualTo("\n  \t");
+            assertThat(service.readDoc("r01", wsLoc.position()).text()).isEqualTo("\n  \t");
+
+            String multilineQuoted = "段落一：\"核心口径\"\r\n末行";
+            QuoteLocationResult mlLoc = service.locateQuote("r01", List.of("src/d1"), multilineQuoted);
+            assertThat(mlLoc.position()).isEqualTo("src/d1/7~20");
+            assertThat(service.readDoc("r01", mlLoc.position()).text()).isEqualTo(multilineQuoted);
+
+            // 2. 已被新文档替换的历史旧文档（replaces_doc / replaced_by）引文定位追溯（R4）
+            MaterialDocRecord d2 = service.registerDoc("r01", "原始数据", "新版替代正文，完全不同", "src/d1");
+            assertThat(d2.replacesDoc()).isEqualTo("src/d1");
+
+            QuoteLocationResult oldWholeLoc = service.locateQuote("r01", List.of("src/d1"), "\"核心口径\"");
+            assertThat(oldWholeLoc.position()).isEqualTo("src/d1/11~16");
+            MaterialReadResult readReplacedWhole = service.readDoc("r01", oldWholeLoc.position());
+            assertThat(readReplacedWhole.text()).isEqualTo("\"核心口径\"");
+            assertThat(readReplacedWhole.replacedBy()).isEqualTo("src/d2");
+
+            QuoteLocationResult oldSliceLoc = service.locateQuote("r01", List.of("src/d1/2~10"), "行\n  \t段");
+            assertThat(oldSliceLoc.position()).isEqualTo("src/d1/2~7");
+            MaterialReadResult readReplacedSlice = service.readDoc("r01", oldSliceLoc.position());
+            assertThat(readReplacedSlice.text()).isEqualTo("行\n  \t段");
+            assertThat(readReplacedSlice.replacedBy()).isEqualTo("src/d2");
+
+            // 3. 四字节增补平面字符首尾单码点与子片段内纯增补平面引文绝对码点换算
+            // 码点序列：1:😀, 2:中, 3:𠀀, 4:😀, 5:𠀀, 6:尾, 7:🚀（共 7 个码点，UTF-16 长度为 12）
+            MaterialDocRecord d3 = service.registerDoc("r01", "原始数据", "😀中𠀀😀𠀀尾🚀", null);
+            assertThat(d3.doc()).isEqualTo("src/d3");
+            assertThat(d3.charCount()).isEqualTo(7);
+
+            QuoteLocationResult headEmoji = service.locateQuote("r01", List.of("src/d3/1~3"), "😀");
+            assertThat(headEmoji.position()).isEqualTo("src/d3/1~1");
+            assertThat(service.readDoc("r01", headEmoji.position()).text()).isEqualTo("😀");
+
+            QuoteLocationResult tailEmoji = service.locateQuote("r01", List.of("src/d3"), "🚀");
+            assertThat(tailEmoji.position()).isEqualTo("src/d3/7~7");
+            assertThat(service.readDoc("r01", tailEmoji.position()).text()).isEqualTo("🚀");
+
+            QuoteLocationResult midSuppPair = service.locateQuote("r01", List.of("src/d3/3~6"), "😀𠀀");
+            assertThat(midSuppPair.position()).isEqualTo("src/d3/4~5");
+            assertThat(midSuppPair.start()).isEqualTo(4);
+            assertThat(midSuppPair.end()).isEqualTo(5);
+            assertThat(service.readDoc("r01", midSuppPair.position()).text()).isEqualTo("😀𠀀");
+
+            // 4. "ababa" 自重叠与重叠 scope 窗口去重
+            service.registerDoc("r02", "原始数据", "ababa", null);
+            assertThatThrownBy(() -> service.locateQuote("r02", List.of("src/d1"), "aba"))
+                    .isInstanceOf(SrcException.class)
+                    .extracting(e -> ((SrcException) e).code())
+                    .isEqualTo(SrcErrorCode.QUOTE_AMBIGUOUS);
+
+            QuoteLocationResult lockedFirst = service.locateQuote("r02", List.of("src/d1/1~4"), "aba");
+            assertThat(lockedFirst.position()).isEqualTo("src/d1/1~3");
+
+            QuoteLocationResult dedupOverlap = service.locateQuote(
+                    "r02",
+                    List.of("src/d1/1~4", "src/d1/1~3"),
+                    "aba"
+            );
+            assertThat(dedupOverlap.position()).isEqualTo("src/d1/1~3");
+
+            // 5. 直接 Java API 防御边界
+            assertThatThrownBy(() -> service.locateQuote(null, List.of("src/d1"), "a"))
+                    .isInstanceOf(SrcException.class)
+                    .extracting(e -> ((SrcException) e).code())
+                    .isEqualTo(SrcErrorCode.EXECUTION_ID_INVALID);
+            assertThatThrownBy(() -> service.locateQuote("r01", null, "首"))
+                    .isInstanceOf(SrcException.class)
+                    .extracting(e -> ((SrcException) e).code())
+                    .isEqualTo(SrcErrorCode.FORMAT_STRUCTURE_INVALID);
+            assertThatThrownBy(() -> service.locateQuote("r01", List.of(), "首"))
+                    .isInstanceOf(SrcException.class)
+                    .extracting(e -> ((SrcException) e).code())
+                    .isEqualTo(SrcErrorCode.FORMAT_STRUCTURE_INVALID);
+            assertThatThrownBy(() -> service.locateQuote("r01", Arrays.asList("src/d1", null), "首"))
+                    .isInstanceOf(SrcException.class)
+                    .extracting(e -> ((SrcException) e).code())
+                    .isEqualTo(SrcErrorCode.MATERIAL_POSITION_INVALID);
+            assertThatThrownBy(() -> service.locateQuote("r01", List.of("src/d1"), null))
+                    .isInstanceOf(SrcException.class)
+                    .extracting(e -> ((SrcException) e).code())
+                    .isEqualTo(SrcErrorCode.QUOTE_INVALID);
+            assertThatThrownBy(() -> service.locateQuote("r01", List.of("src/d1"), ""))
+                    .isInstanceOf(SrcException.class)
+                    .extracting(e -> ((SrcException) e).code())
+                    .isEqualTo(SrcErrorCode.QUOTE_INVALID);
+            assertThatThrownBy(() -> service.locateQuote("r01", List.of("src/d1"), "首\0行"))
+                    .isInstanceOf(SrcException.class)
+                    .extracting(e -> ((SrcException) e).code())
+                    .isEqualTo(SrcErrorCode.QUOTE_INVALID);
+
+            String over32ExecId = "r" + "a".repeat(32);
+            assertThat(over32ExecId).hasSize(33);
+            assertThatThrownBy(() -> service.locateQuote(over32ExecId, List.of("src/d1"), "首"))
+                    .isInstanceOf(SrcException.class)
+                    .extracting(e -> ((SrcException) e).code())
+                    .isEqualTo(SrcErrorCode.EXECUTION_NOT_FOUND);
+        }
+
+        // 6. QuoteLocationResult 紧凑构造器全部不变量违规反例
+        QuoteLocationResult validRecord = new QuoteLocationResult("src/d1/2~3", "src/d1", 2, 3, "😀𠀀");
+        assertThat(validRecord.position()).isEqualTo("src/d1/2~3");
+
+        assertThatThrownBy(() -> new QuoteLocationResult(null, "src/d1", 1, 1, "甲"))
+                .isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> new QuoteLocationResult("src/d1/1~1", null, 1, 1, "甲"))
+                .isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> new QuoteLocationResult("src/d1/1~1", "src/d1", 1, 1, null))
+                .isInstanceOf(NullPointerException.class);
+
+        assertThatThrownBy(() -> new QuoteLocationResult("src/d0/1~1", "src/d0", 1, 1, "甲"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new QuoteLocationResult("src/d1", "src/d1", 1, 1, "甲"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new QuoteLocationResult("src/d1/1~2", "src/d2", 1, 2, "甲乙"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new QuoteLocationResult("src/d1/2~3", "src/d1", 1, 3, "甲乙丙"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new QuoteLocationResult("src/d1/2~3", "src/d1", 2, 4, "甲乙丙"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new QuoteLocationResult("src/d1/1~1", "src/d1", 1, 1, ""))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new QuoteLocationResult("src/d1/1~2", "src/d1", 1, 2, "甲\0"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new QuoteLocationResult("src/d1/1~2", "src/d1", 1, 2, "甲乙丙"))
+                .isInstanceOf(IllegalArgumentException.class);
+        // UTF-16 长度为 2 但 Unicode 码点数仅为 1，不得冒充 1~2 两个码点
+        assertThatThrownBy(() -> new QuoteLocationResult("src/d1/1~2", "src/d1", 1, 2, "😀"))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void postStateExpectationCatchesAll15SinglePointLocateQuoteMutations() throws Exception {
+        ObjectNode baseBefore;
+        try (H2SandboxDatabase sandbox = H2SandboxDatabase.open(true)) {
+            baseBefore = SrcStateSeeder.seed(
+                    sandbox.dataSource(),
+                    MAPPER.readTree("""
+                            {
+                              "finalized": [%s],
+                              "allocated_ids": ["r01"],
+                              "executions": [
+                                { "execution_id": "r01", "stage": "s1", "entry_type": "def/a/item@1", "status": "已创建" }
+                              ],
+                              "material_docs": [
+                                { "execution_id": "r01", "doc": "src/d1", "source": "原始数据", "content": "甲乙丙丁戊" }
+                              ]
+                            }
+                            """.formatted(MINIMAL_ITEM_V1)),
+                    true,
+                    SrcCapabilities.LOCATE_QUOTE
+            );
+        }
+        assertThat(baseBefore.path("material_docs").get(0).path("char_count").asInt()).isEqualTo(5);
+
+        ObjectNode baseInput = (ObjectNode) MAPPER.readTree("""
+                {
+                  "execution_id": "r01",
+                  "scope": ["src/d1/2~5"],
+                  "quote": "乙丙"
+                }
+                """);
+        ObjectNode baseOk = (ObjectNode) MAPPER.readTree("""
+                {
+                  "ok": {
+                    "position": "src/d1/2~3",
+                    "doc": "src/d1",
+                    "start": 2,
+                    "end": 3,
+                    "quote": "乙丙"
+                  }
+                }
+                """);
+        ObjectNode errInput = (ObjectNode) MAPPER.readTree("""
+                {
+                  "execution_id": "r01",
+                  "scope": ["src/d1/2~5"],
+                  "quote": "不存在"
+                }
+                """);
+        ObjectNode baseErr = (ObjectNode) MAPPER.readTree("""
+                { "error": "QUOTE_NOT_FOUND" }
+                """);
+
+        // 基线验证：正例基线与错误基线均返回 Optional.empty()
+        assertThat(SrcStateExpectation.verify(
+                SrcCapabilities.LOCATE_QUOTE, baseInput, baseOk, baseBefore, baseBefore.deepCopy()))
+                .isEmpty();
+        assertThat(SrcStateExpectation.verify(
+                SrcCapabilities.LOCATE_QUOTE, errInput, baseErr, baseBefore, baseBefore.deepCopy()))
+                .isEmpty();
+
+        ObjectNode extraExportedDoc = (ObjectNode) MAPPER.readTree("""
+                {
+                  "execution_id": "r01",
+                  "doc": "src/d2",
+                  "doc_no": 2,
+                  "source": "用户补充",
+                  "char_count": 2,
+                  "content": "新增"
+                }
+                """);
+
+        // 反例 1：ok 响应下，仅向 after.material_docs 多加 1 条文档
+        ObjectNode afterMut1 = baseBefore.deepCopy();
+        ((ArrayNode) afterMut1.get("material_docs")).add(extraExportedDoc.deepCopy());
+        Optional<Mismatch> m1 = SrcStateExpectation.verify(
+                SrcCapabilities.LOCATE_QUOTE, baseInput, baseOk, baseBefore, afterMut1);
+        assertThat(m1).isPresent();
+        assertThat(m1.get().summary()).contains("运行状态发生了变化");
+
+        // 反例 2：error 响应（QUOTE_NOT_FOUND）下，仅向 after.material_docs 多加 1 条文档
+        ObjectNode afterMut2 = baseBefore.deepCopy();
+        ((ArrayNode) afterMut2.get("material_docs")).add(extraExportedDoc.deepCopy());
+        Optional<Mismatch> m2 = SrcStateExpectation.verify(
+                SrcCapabilities.LOCATE_QUOTE, errInput, baseErr, baseBefore, afterMut2);
+        assertThat(m2).isPresent();
+        assertThat(m2.get().summary()).contains("运行状态发生了变化");
+
+        // 反例 3：ok 响应下，仅向 after.library.designs 多加 1 个设计
+        ObjectNode afterMut3 = baseBefore.deepCopy();
+        ((ArrayNode) afterMut3.path("library").path("designs"))
+                .add(MAPPER.readTree("{\"name\":\"偷改设计\",\"status\":\"进行中\"}"));
+        Optional<Mismatch> m3 = SrcStateExpectation.verify(
+                SrcCapabilities.LOCATE_QUOTE, baseInput, baseOk, baseBefore, afterMut3);
+        assertThat(m3).isPresent();
+        assertThat(m3.get().summary()).contains("类型库状态");
+
+        // 反例 4：ok 响应下，仅将 after.executions[0].status 改为 "执行中"
+        ObjectNode afterMut4 = baseBefore.deepCopy();
+        ((ObjectNode) afterMut4.path("executions").get(0)).put("status", "执行中");
+        Optional<Mismatch> m4 = SrcStateExpectation.verify(
+                SrcCapabilities.LOCATE_QUOTE, baseInput, baseOk, baseBefore, afterMut4);
+        assertThat(m4).isPresent();
+        assertThat(m4.get().summary()).contains("执行主表状态");
+
+        // 反例 5：ok 响应下，仅向 after.allocated_ids 追加 "r02"
+        ObjectNode afterMut5 = baseBefore.deepCopy();
+        ((ArrayNode) afterMut5.get("allocated_ids")).add("r02");
+        Optional<Mismatch> m5 = SrcStateExpectation.verify(
+                SrcCapabilities.LOCATE_QUOTE, baseInput, baseOk, baseBefore, afterMut5);
+        assertThat(m5).isPresent();
+        assertThat(m5.get().summary()).contains("运行状态发生了变化");
+
+        // 反例 6：值完全相等，仅将 ok 键顺序打乱为 ["doc", "position", "start", "end", "quote"]
+        ObjectNode okMut6 = (ObjectNode) MAPPER.readTree("""
+                {
+                  "ok": {
+                    "doc": "src/d1",
+                    "position": "src/d1/2~3",
+                    "start": 2,
+                    "end": 3,
+                    "quote": "乙丙"
+                  }
+                }
+                """);
+        Optional<Mismatch> m6 = SrcStateExpectation.verify(
+                SrcCapabilities.LOCATE_QUOTE, baseInput, okMut6, baseBefore, baseBefore.deepCopy());
+        assertThat(m6).isPresent();
+        assertThat(m6.get().summary()).contains("键顺序不合规范");
+
+        // 反例 7：整份全文命中基线上，仅将 ok.position 改为无起止范围的 "src/d1"
+        ObjectNode wholeInput = (ObjectNode) MAPPER.readTree("""
+                {
+                  "execution_id": "r01",
+                  "scope": ["src/d1"],
+                  "quote": "甲乙丙丁戊"
+                }
+                """);
+        ObjectNode wholeValidOk = (ObjectNode) MAPPER.readTree("""
+                {
+                  "ok": {
+                    "position": "src/d1/1~5",
+                    "doc": "src/d1",
+                    "start": 1,
+                    "end": 5,
+                    "quote": "甲乙丙丁戊"
+                  }
+                }
+                """);
+        assertThat(SrcStateExpectation.verify(
+                SrcCapabilities.LOCATE_QUOTE, wholeInput, wholeValidOk, baseBefore, baseBefore.deepCopy()))
+                .isEmpty();
+        ObjectNode okMut7 = wholeValidOk.deepCopy();
+        ((ObjectNode) okMut7.get("ok")).put("position", "src/d1");
+        Optional<Mismatch> m7 = SrcStateExpectation.verify(
+                SrcCapabilities.LOCATE_QUOTE, wholeInput, okMut7, baseBefore, baseBefore.deepCopy());
+        assertThat(m7).isPresent();
+        assertThat(m7.get().summary()).contains("起~止");
+
+        // 反例 8：仅将 ok.doc 单点改为 "src/d2"
+        ObjectNode okMut8 = baseOk.deepCopy();
+        ((ObjectNode) okMut8.get("ok")).put("doc", "src/d2");
+        Optional<Mismatch> m8 = SrcStateExpectation.verify(
+                SrcCapabilities.LOCATE_QUOTE, baseInput, okMut8, baseBefore, baseBefore.deepCopy());
+        assertThat(m8).isPresent();
+        assertThat(m8.get().summary()).contains("文档标识不一致");
+
+        // 反例 9：仅将 ok.start（及 ok.end）单点改为与 position 不一致的整数
+        ObjectNode okMut9Start = baseOk.deepCopy();
+        ((ObjectNode) okMut9Start.get("ok")).put("start", 1);
+        Optional<Mismatch> m9a = SrcStateExpectation.verify(
+                SrcCapabilities.LOCATE_QUOTE, baseInput, okMut9Start, baseBefore, baseBefore.deepCopy());
+        assertThat(m9a).isPresent();
+        assertThat(m9a.get().summary()).contains("ok.start / ok.end");
+
+        ObjectNode okMut9End = baseOk.deepCopy();
+        ((ObjectNode) okMut9End.get("ok")).put("end", 4);
+        Optional<Mismatch> m9b = SrcStateExpectation.verify(
+                SrcCapabilities.LOCATE_QUOTE, baseInput, okMut9End, baseBefore, baseBefore.deepCopy());
+        assertThat(m9b).isPresent();
+        assertThat(m9b.get().summary()).contains("ok.start / ok.end");
+
+        // 反例 10：仅将 ok.quote 单点改为与 input.quote 不同的等长字符串 "甲乙"
+        ObjectNode okMut10 = baseOk.deepCopy();
+        ((ObjectNode) okMut10.get("ok")).put("quote", "甲乙");
+        Optional<Mismatch> m10 = SrcStateExpectation.verify(
+                SrcCapabilities.LOCATE_QUOTE, baseInput, okMut10, baseBefore, baseBefore.deepCopy());
+        assertThat(m10).isPresent();
+        assertThat(m10.get().summary()).contains("ok.quote 与输入 quote 不一致");
+
+        // 反例 11：保持 input、ok 一致，仅将 before 与 after 中 src/d1.content 单点改为等长 5 字符 "甲戊己丁戊"
+        ObjectNode beforeMut11 = baseBefore.deepCopy();
+        ((ObjectNode) beforeMut11.path("material_docs").get(0)).put("content", "甲戊己丁戊");
+        Optional<Mismatch> m11 = SrcStateExpectation.verify(
+                SrcCapabilities.LOCATE_QUOTE, baseInput, baseOk, beforeMut11, beforeMut11.deepCopy());
+        assertThat(m11).isPresent();
+        assertThat(m11.get().summary()).contains("截取的原文切片与 quote 不一致");
+
+        // 反例 12：原文在 1~2 与 5~6 两处均有 "乙丙"、输入 scope 为 ["src/d1/4~6"]，仅将 ok 改为指向 scope 外的 1~2
+        ObjectNode twoHitsBefore;
+        try (H2SandboxDatabase sandbox = H2SandboxDatabase.open(true)) {
+            twoHitsBefore = SrcStateSeeder.seed(
+                    sandbox.dataSource(),
+                    MAPPER.readTree("""
+                            {
+                              "finalized": [%s],
+                              "allocated_ids": ["r01"],
+                              "executions": [
+                                { "execution_id": "r01", "stage": "s1", "entry_type": "def/a/item@1", "status": "已创建" }
+                              ],
+                              "material_docs": [
+                                { "execution_id": "r01", "doc": "src/d1", "source": "原始数据", "content": "乙丙丁戊乙丙" }
+                              ]
+                            }
+                            """.formatted(MINIMAL_ITEM_V1)),
+                    true,
+                    SrcCapabilities.LOCATE_QUOTE
+            );
+        }
+        ObjectNode twoHitsInput = (ObjectNode) MAPPER.readTree("""
+                {
+                  "execution_id": "r01",
+                  "scope": ["src/d1/4~6"],
+                  "quote": "乙丙"
+                }
+                """);
+        ObjectNode twoHitsValidOk = (ObjectNode) MAPPER.readTree("""
+                {
+                  "ok": {
+                    "position": "src/d1/5~6",
+                    "doc": "src/d1",
+                    "start": 5,
+                    "end": 6,
+                    "quote": "乙丙"
+                  }
+                }
+                """);
+        assertThat(SrcStateExpectation.verify(
+                SrcCapabilities.LOCATE_QUOTE, twoHitsInput, twoHitsValidOk, twoHitsBefore, twoHitsBefore.deepCopy()))
+                .isEmpty();
+
+        ObjectNode okMut12 = (ObjectNode) MAPPER.readTree("""
+                {
+                  "ok": {
+                    "position": "src/d1/1~2",
+                    "doc": "src/d1",
+                    "start": 1,
+                    "end": 2,
+                    "quote": "乙丙"
+                  }
+                }
+                """);
+        Optional<Mismatch> m12 = SrcStateExpectation.verify(
+                SrcCapabilities.LOCATE_QUOTE, twoHitsInput, okMut12, twoHitsBefore, twoHitsBefore.deepCopy());
+        assertThat(m12).isPresent();
+        assertThat(m12.get().summary()).contains("未完整落在输入 scope");
+
+        // 反例 13：仅在 input.scope 末尾追加本执行未登记的后序文档 "src/d2"
+        ObjectNode inputMut13 = baseInput.deepCopy();
+        ((ArrayNode) inputMut13.get("scope")).add("src/d2");
+        Optional<Mismatch> m13 = SrcStateExpectation.verify(
+                SrcCapabilities.LOCATE_QUOTE, inputMut13, baseOk, baseBefore, baseBefore.deepCopy());
+        assertThat(m13).isPresent();
+        assertThat(m13.get().summary()).contains("未登记的素材文档");
+
+        // 反例 14：仅在 input.scope 末尾追加超出 src/d1.char_count (5) 的后序越界片段 "src/d1/4~6"
+        ObjectNode inputMut14 = baseInput.deepCopy();
+        ((ArrayNode) inputMut14.get("scope")).add("src/d1/4~6");
+        Optional<Mismatch> m14 = SrcStateExpectation.verify(
+                SrcCapabilities.LOCATE_QUOTE, inputMut14, baseOk, baseBefore, baseBefore.deepCopy());
+        assertThat(m14).isPresent();
+        assertThat(m14.get().summary()).contains("超出文档 char_count 的越界片段");
+
+        // 反例 15：保持 input、ok 不变，仅将 before 与 after 中 src/d1.content 单点改为等长 5 字符 "甲乙丙乙丙"（scope 内两处命中）
+        ObjectNode beforeMut15 = baseBefore.deepCopy();
+        ((ObjectNode) beforeMut15.path("material_docs").get(0)).put("content", "甲乙丙乙丙");
+        Optional<Mismatch> m15 = SrcStateExpectation.verify(
+                SrcCapabilities.LOCATE_QUOTE, baseInput, baseOk, beforeMut15, beforeMut15.deepCopy());
+        assertThat(m15).isPresent();
+        assertThat(m15.get().summary()).contains("非唯一");
+    }
+
+    @Test
+    void invalidPreStateThroughLocateQuoteRollsBackZeroResidueAndThrowsCapabilityInputException()
+            throws Exception {
+        String baseValidState = """
+                {
+                  "finalized": [%s],
+                  "allocated_ids": ["r01"],
+                  "executions": [
+                    { "execution_id": "r01", "stage": "s1", "entry_type": "def/a/item@1", "status": "已创建" }
+                  ],
+                  "material_docs": [
+                    { "execution_id": "r01", "doc": "src/d1", "doc_no": 1, "source": "原始数据", "content": "首份原始数据" },
+                    { "execution_id": "r01", "doc": "src/d2", "doc_no": 2, "source": "用户补充", "content": "次份用户补充" }
+                  ]
+                }
+                """.formatted(MINIMAL_ITEM_V1);
+
+        ObjectNode seqGapState = (ObjectNode) MAPPER.readTree(baseValidState);
+        ((ObjectNode) seqGapState.path("material_docs").get(1)).put("doc", "src/d3").put("doc_no", 3);
+
+        ObjectNode blankContentState = (ObjectNode) MAPPER.readTree(baseValidState);
+        ((ObjectNode) blankContentState.path("material_docs").get(0)).put("content", " \t\r\n\u3000");
+
+        ObjectNode overlongDesignNameState = (ObjectNode) MAPPER.readTree(baseValidState);
+        overlongDesignNameState.putArray("designs").addObject().put("name", "设".repeat(129));
+
+        List<InvalidStateCase> badStates = List.of(
+                new InvalidStateCase("loc-01-state-null", "null"),
+                new InvalidStateCase("loc-02-unknown-top-key", "{\"extra\": 1}"),
+                new InvalidStateCase("loc-03-corrupted-finalized", "{\"corrupted_finalized\": []}"),
+                new InvalidStateCase("loc-04-material-docs-seq-gap", seqGapState.toString()),
+                new InvalidStateCase("loc-05-material-doc-blank-content", blankContentState.toString()),
+                new InvalidStateCase("loc-06-design-name-over-128", overlongDesignNameState.toString())
+        );
+
+        CapabilityRegistry registry = DefaultCapabilities.registry();
+        String expectedEmptyText = CanonicalJsonPrinter.printJsonNode(SrcStateExporter.emptyState());
+        for (InvalidStateCase tc : badStates) {
+            JsonNode stateNode = MAPPER.readTree(tc.stateJson());
+            try (H2SandboxDatabase sandbox = H2SandboxDatabase.open(true)) {
+                assertThatThrownBy(() -> SrcStateSeeder.seed(
+                        sandbox.dataSource(),
+                        stateNode,
+                        true,
+                        SrcCapabilities.LOCATE_QUOTE
+                ))
+                        .as("反例 [" + tc.label() + "] 经 LOCATE_QUOTE 预置须抛 StateRejectedException")
+                        .isInstanceOf(StateRejectedException.class);
+
+                ObjectNode afterRollback = SrcStateExporter.read(sandbox.dataSource());
+                assertThat(CanonicalJsonPrinter.printJsonNode(afterRollback))
+                        .as("反例 [" + tc.label() + "] 回滚后须零残留")
+                        .isEqualTo(expectedEmptyText);
+            }
+
+            ObjectNode badInput = MAPPER.createObjectNode();
+            badInput.set("state", stateNode);
+            badInput.put("execution_id", "r01");
+            badInput.putArray("scope").add("src/d1");
+            badInput.put("quote", "原始数据");
+            CallContext ctx = registry.newCallContext();
+            assertThatThrownBy(() -> ctx.call(SrcCapabilities.LOCATE_QUOTE, badInput))
+                    .as("反例 [" + tc.label() + "] 经 src.locate_quote 调用须抛 CapabilityInputException")
+                    .isInstanceOf(CapabilityInputException.class);
         }
     }
 

@@ -1435,6 +1435,141 @@ class WorkbenchControllerTests {
                 .andExpect(status().isNotFound());
     }
 
+    @Test
+    void manualTrialExercisesSrcLocateQuoteWithExactKeyOrderAndSeparatesErrorsFromInvalidState()
+            throws Exception {
+        String baseFinalized = """
+                [{
+                  "identifier": "def/a/item",
+                  "version": 1,
+                  "upgrade_reason": "自身修改",
+                  "name": "条目",
+                  "sentence": "{title}",
+                  "fields": [
+                    { "identifier": "title", "name": "标题", "quantity": "必填", "type": "def/core/text", "description": "标题" }
+                  ]
+                }]
+                """;
+        String baseState = """
+                {
+                  "finalized": %s,
+                  "allocated_ids": ["r01"],
+                  "executions": [
+                    { "execution_id": "r01", "stage": "s1", "entry_type": "def/a/item@1", "status": "已创建" }
+                  ],
+                  "material_docs": [
+                    { "execution_id": "r01", "doc": "src/d1", "source": "原始数据", "content": "前😀𠀀靶心🚀后" },
+                    { "execution_id": "r01", "doc": "src/d2", "source": "用户补充", "content": "ababa" }
+                  ]
+                }
+                """.formatted(baseFinalized);
+
+        // 1. 正常命中：断言 outcome == "OK"、ok 精确键序 ["position", "doc", "start", "end", "quote"] 与 1-based Unicode 码点定位值
+        JsonNode okResp = tryCapability("src.locate_quote", """
+                {
+                  "state": %s,
+                  "execution_id": "r01",
+                  "scope": ["src/d1/2~7"],
+                  "quote": "靶心"
+                }
+                """.formatted(baseState));
+        assertThat(okResp.path("outcome").asText()).isEqualTo("OK");
+        JsonNode okPayload = okResp.path("output").path("ok");
+        assertThat(fieldOrderOf(okPayload)).containsExactly("position", "doc", "start", "end", "quote");
+        assertThat(okPayload.path("position").asText()).isEqualTo("src/d1/4~5");
+        assertThat(okPayload.path("doc").asText()).isEqualTo("src/d1");
+        assertThat(okPayload.path("start").asInt()).isEqualTo(4);
+        assertThat(okPayload.path("end").asInt()).isEqualTo(5);
+        assertThat(okPayload.path("quote").asText()).isEqualTo("靶心");
+
+        // 2. 业务错误码（CAPABILITY_ERROR）：顶层非对象、QUOTE_INVALID、QUOTE_NOT_FOUND、QUOTE_AMBIGUOUS、MATERIAL_RANGE_OUT_OF_BOUNDS
+        for (Map.Entry<String, String> errCase : List.of(
+                Map.entry("[\"src/d1\"]", "FORMAT_STRUCTURE_INVALID"),
+                Map.entry("""
+                        {
+                          "state": %s,
+                          "execution_id": "r01",
+                          "scope": ["src/d1"],
+                          "quote": ""
+                        }
+                        """.formatted(baseState), "QUOTE_INVALID"),
+                Map.entry("""
+                        {
+                          "state": %s,
+                          "execution_id": "r01",
+                          "scope": ["src/d1"],
+                          "quote": "不存在引文"
+                        }
+                        """.formatted(baseState), "QUOTE_NOT_FOUND"),
+                Map.entry("""
+                        {
+                          "state": %s,
+                          "execution_id": "r01",
+                          "scope": ["src/d2"],
+                          "quote": "aba"
+                        }
+                        """.formatted(baseState), "QUOTE_AMBIGUOUS"),
+                Map.entry("""
+                        {
+                          "state": %s,
+                          "execution_id": "r01",
+                          "scope": ["src/d1/1~99"],
+                          "quote": "靶心"
+                        }
+                        """.formatted(baseState), "MATERIAL_RANGE_OUT_OF_BOUNDS")
+        )) {
+            JsonNode errResp = tryCapability("src.locate_quote", errCase.getKey());
+            assertThat(errResp.path("outcome").asText())
+                    .as("业务错误码 " + errCase.getValue() + " 应返回 CAPABILITY_ERROR")
+                    .isEqualTo("CAPABILITY_ERROR");
+            assertThat(errResp.path("errorCode").asText()).isEqualTo(errCase.getValue());
+            assertThat(errResp.path("inputError").isNull()).isTrue();
+        }
+
+        // 3. 输入本身不合法（INVALID_INPUT）：损坏 JSON、state: null、state 含 corrupted_finalized、state.material_docs 序号不连续
+        for (String badRawInput : List.of(
+                "{broken json",
+                """
+                {
+                  "state": null,
+                  "execution_id": "r01",
+                  "scope": ["src/d1"],
+                  "quote": "靶心"
+                }
+                """,
+                """
+                {
+                  "state": { "corrupted_finalized": [] },
+                  "execution_id": "r01",
+                  "scope": ["src/d1"],
+                  "quote": "靶心"
+                }
+                """,
+                """
+                {
+                  "state": {
+                    "finalized": %s,
+                    "allocated_ids": ["r01"],
+                    "executions": [
+                      { "execution_id": "r01", "stage": "s1", "entry_type": "def/a/item@1", "status": "已创建" }
+                    ],
+                    "material_docs": [
+                      { "execution_id": "r01", "doc": "src/d1", "source": "原始数据", "content": "首份" },
+                      { "execution_id": "r01", "doc": "src/d3", "source": "原始数据", "content": "跳号" }
+                    ]
+                  },
+                  "execution_id": "r01",
+                  "scope": ["src/d1"],
+                  "quote": "首份"
+                }
+                """.formatted(baseFinalized)
+        )) {
+            JsonNode badResp = tryCapability("src.locate_quote", badRawInput);
+            assertThat(badResp.path("outcome").asText()).isEqualTo("INVALID_INPUT");
+            assertThat(badResp.path("output").isNull()).isTrue();
+        }
+    }
+
     private static JsonNode findLayerNode(JsonNode rootNode, String layerNodeId) {
         for (JsonNode layerNode : rootNode.path("layers")) {
             if (layerNodeId.equals(layerNode.path("nodeId").asText())) {

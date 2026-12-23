@@ -65,12 +65,13 @@ class WorkbenchCoreTest {
                 "TC-LINK",
                 "TC-PLAN",
                 "TC-SRC",
+                "TC-SRC-LOC",
                 "TC-INST",
                 "TC-EVAL",
                 "TC-PROB",
                 "TC-AI"
         );
-        assertThat(reg.registeredCaseGroups()).hasSize(23);
+        assertThat(reg.registeredCaseGroups()).hasSize(24);
         assertThat(reg.all())
                 .extracting(RegisteredCapability::name)
                 .containsExactly(
@@ -114,6 +115,7 @@ class WorkbenchCoreTest {
                         "src.list_docs",
                         "src.update_doc",
                         "src.delete_doc",
+                        "src.locate_quote",
                         "inst.create_root",
                         "inst.create_child",
                         "inst.append_material",
@@ -132,9 +134,15 @@ class WorkbenchCoreTest {
                         "ai.call",
                         "ai.call_sequence"
                 );
-        assertThat(reg.all()).hasSize(57);
+        assertThat(reg.all()).hasSize(58);
 
-        // 核对第 6 层（运行原子）三个 ai.* 能力的分层归属与元数据
+        // 核对第 6 层（运行原子）src.locate_quote 与三个 ai.* 能力的分层归属与元数据
+        RegisteredCapability srcLocCap = reg.getRequired("src.locate_quote");
+        assertThat(srcLocCap.layer()).isEqualTo(CapabilityLayer.RUNTIME_ATOM);
+        assertThat(srcLocCap.inputFormat()).isEqualTo(InputFormat.JSON);
+        assertThat(srcLocCap.caseGroups()).containsExactly("TC-SRC-LOC");
+        assertThat(srcLocCap.postStateVerifier()).isNotNull();
+
         for (String aiCapName : List.of("ai.validate_script", "ai.call", "ai.call_sequence")) {
             RegisteredCapability aiCap = reg.getRequired(aiCapName);
             assertThat(aiCap.layer()).isEqualTo(CapabilityLayer.RUNTIME_ATOM);
@@ -154,6 +162,12 @@ class WorkbenchCoreTest {
                 new WorkbenchCaseRepository(new BatonWorkbenchProperties(), reg),
                 new CaseRunner(reg)
         );
+        RunNodeResponse srcLocGroupRun = wbService.runNode("group:TC-SRC-LOC");
+        assertThat(srcLocGroupRun.totalCases()).isEqualTo(39);
+        assertThat(srcLocGroupRun.passedCases()).isEqualTo(39);
+        assertThat(srcLocGroupRun.failedCases()).isZero();
+        assertThat(srcLocGroupRun.failures()).isEmpty();
+
         RunNodeResponse aiGroupRun = wbService.runNode("group:TC-AI");
         assertThat(aiGroupRun.totalCases()).isEqualTo(80);
         assertThat(aiGroupRun.passedCases()).isEqualTo(80);
@@ -161,8 +175,8 @@ class WorkbenchCoreTest {
         assertThat(aiGroupRun.failures()).isEmpty();
 
         RunNodeResponse rootRun = wbService.runNode("root");
-        assertThat(rootRun.totalCases()).isEqualTo(2111);
-        assertThat(rootRun.passedCases()).isEqualTo(2111);
+        assertThat(rootRun.totalCases()).isEqualTo(2150);
+        assertThat(rootRun.passedCases()).isEqualTo(2150);
         assertThat(rootRun.failedCases()).isZero();
         assertThat(rootRun.failures()).isEmpty();
 
