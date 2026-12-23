@@ -1,0 +1,153 @@
+{
+  "format": "baton-delivery/1",
+  "step": "4.2",
+  "summary": "实现运行期实例、实例素材、字段状态与提取结果存储，支持全局唯一标识分配、外键位置推导、已完成实例不可变保护（G4）及子树作废标识永不复用（G3）",
+  "case_groups": [
+    "TC-INST"
+  ],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "capability",
+      "title": "根实例、下层子实例创建与外键位置快照读取",
+      "description": "在指定执行内创建根实例（首次创建直接复用执行标识，旧根实例作废重建时分配全新标识，G3）以及复合字段或定义字段下的子实例（含内置定义及部件复合类型实例，R6），按字段顺序（S4）将全部字段初始化为“待处理”；支持按实例标识读取完整快照，实例位置沿上下层外键链实时推导（R3）。",
+      "capabilities": [
+        "inst.create_root",
+        "inst.create_child",
+        "inst.get"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-INST-001",
+          "look_for": "首次为执行 r01 创建根实例，直接复用标识 r01（position 为 \"inst/s1[r01]\"，status 为 \"处理中\"），写入初始“上层传下”素材 src/d1，并按 S4 将 name、note 初始化为“待处理”"
+        },
+        {
+          "case": "TC-INST-004",
+          "look_for": "在根实例 r01 的定义字段 val_def 下创建内置 def/core/value_type_def 定义数据子实例 r02，推导位置为 \"inst/s1[r01]/val_def[r02]\"，7 个内置字段全部初始化为“待处理”（R6）"
+        },
+        {
+          "case": "TC-INST-006",
+          "look_for": "读取第 4 层内置部件实例 r04，沿父链实时推导出 position 为 \"inst/s1[r01]/comp_def[r02]/fields[r03]/list_spec[r04]\"，返回完整快照且数据库状态保持不变"
+        },
+        {
+          "case": "TC-INST-031",
+          "look_for": "在值类型字段 title 上请求创建不存在的静态类型版本 def/demo/member@9 子实例时，按检查先后顺序优先返回错误码 VERSION_NOT_FOUND"
+        },
+        {
+          "case": "TC-INST-048",
+          "look_for": "用仅为值类型列表项标识的 r02 调用 inst.get 查询复合实例快照被拒绝，返回错误码 INSTANCE_NOT_FOUND"
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "kind": "capability",
+      "title": "实例关联素材按序追加",
+      "description": "向处于“处理中”且未作废的复合实例按进入顺序追加“回查并入”或“用户补充”素材位置（整份文档或字符范围切片），校验素材文档在本执行内存在且字符区间不越界；已完成或已作废的实例拒绝追加（G4）。",
+      "capabilities": [
+        "inst.append_material"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-INST-052",
+          "look_for": "向已有“上层传下”和“回查并入”片段的处理中实例 r01 追加“用户补充”整份文档 src/d2，新条目按序排在 materials 第 3 项末尾"
+        },
+        {
+          "case": "TC-INST-059",
+          "look_for": "追加素材时将 source 误传为仅限实例创建初始使用的 \"上层传下\" 被拒绝，返回错误码 FORMAT_VALUE_INVALID"
+        },
+        {
+          "case": "TC-INST-062",
+          "look_for": "追加素材切片 src/d1/1~999 时因终点 999 超过本执行文档 src/d1 的码点字符总数被拒绝，返回错误码 MATERIAL_RANGE_OUT_OF_BOUNDS"
+        }
+      ]
+    },
+    {
+      "id": "F3",
+      "kind": "capability",
+      "title": "字段状态、四种提取结果值与五种出处写入",
+      "description": "为处理中且未作废的实例更新字段状态（待处理、已确认、待引导、暂缺及提供人与提供时间），持久化字面量、下层实例、引用、定义数据四种值以及原文、原文（回查）、推断（含依据位置）、定义、用户补充五种出处；为值类型列表与引用列表的每一项分配全局唯一标识（E1、R1），校验动态值字段字面量及链式引用全链路未作废（G2）。",
+      "capabilities": [
+        "inst.put_field"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-INST-064",
+          "look_for": "将可选字段 subtitle 置为 \"已确认\" 且不传 result，导出的字段快照仅含 status: \"已确认\"（不带 result），无损表达已确认无值"
+        },
+        {
+          "case": "TC-INST-083",
+          "look_for": "写入布尔字段 active 为字面量 \"是\"，完整保存并原样读回带 basis_positions: [\"inst/s1[r01]/title\"] 与 materials: [\"src/d1/6~15\"] 的“推断”出处"
+        },
+        {
+          "case": "TC-INST-092",
+          "look_for": "向列表字段 tags 写入两项文字同为 \"对账时长\" 的字面量，系统自动为两项分配不同的全局唯一标识 r02 与 r03（位置分别为 inst/s1[r01]/tags[r02] 与 inst/s1[r01]/tags[r03]，E1）"
+        },
+        {
+          "case": "TC-INST-115",
+          "look_for": "链式引用字段 final_pick 指向未作废项 r06 且最终目标 r02 未作废，但引用链中间跳 r04 已作废时被 G2 拦截，返回错误码 REFERENCE_TARGET_INVALID"
+        },
+        {
+          "case": "TC-INST-130",
+          "look_for": "列表字段 tags 第 2 项字面量长达 4001 个字符超过数据库列宽上限 4000 时整笔事务回滚，返回错误码 STORAGE_CONFLICT 且不消耗任何全局标识"
+        }
+      ]
+    },
+    {
+      "id": "F4",
+      "kind": "capability",
+      "title": "实例处理完成标记与 G4 不可变保证",
+      "description": "将处于“处理中”且未作废的复合实例标记为“已完成”；实例一旦完成，任何新增下层子实例、追加关联素材、改写字段状态与提取结果或再次标记完成的操作一律被拒绝（G4）。",
+      "capabilities": [
+        "inst.complete"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-INST-132",
+          "look_for": "将处理中的复合实例 r01 标记完成，返回快照中 status 变为 \"已完成\"，关联素材与全部字段状态保持原样不变"
+        },
+        {
+          "case": "TC-INST-136",
+          "look_for": "对已处于“已完成”状态的实例 r01 再次调用 inst.complete 被 G4 不可变规则拒绝，返回错误码 INSTANCE_IMMUTABLE 且数据库状态不变"
+        },
+        {
+          "case": "TC-INST-145",
+          "look_for": "对不存在的实例标识 r99 调用 inst.complete，返回错误码 INSTANCE_NOT_FOUND"
+        }
+      ]
+    },
+    {
+      "id": "F5",
+      "kind": "capability",
+      "title": "实例子树级联作废与 G3 标识不复用保证",
+      "description": "以指定未作废复合实例为起点，将整棵子树中尚未作废的下层复合实例与列表项一并标记为已作废并记录作废原因（可选关联引起本次作废的新实例标识）；子树中此前已单独作废的后代保留原作废原因与元数据不变（R2），所有已作废节点的记录保留用于追溯且标识永不复用（G3）。",
+      "capabilities": [
+        "inst.void_subtree"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-INST-146",
+          "look_for": "带 voided_by: \"r01\" 作废已完成子树 r03，voided_ids 返回本次新变为已作废的 [\"r03\", \"r04\", \"r05\"]，此前已单独作废的后代 r06 保留原作废原因且不重复列入（R2）"
+        },
+        {
+          "case": "TC-INST-147",
+          "look_for": "以恰好 255 字符上限的作废原因作废含值类型列表项 r02 的根实例 r01，复合实例与列表项同步作废，voided_ids 返回 [\"r01\", \"r02\"]"
+        },
+        {
+          "case": "TC-INST-156",
+          "look_for": "对已作废的实例 r01 再次调用 inst.void_subtree 被拒绝，返回错误码 INSTANCE_ALREADY_VOIDED 且原作废原因保持不变"
+        },
+        {
+          "case": "TC-INST-164",
+          "look_for": "作废原因长达 256 个字符超过数据库列宽上限 255 时整笔事务回滚，返回错误码 STORAGE_CONFLICT"
+        }
+      ]
+    }
+  ],
+  "not_included": [
+    "不创建问题记录表，也不在 4.2 写入字段受阻问题外键（4.4）",
+    "不创建运行时动态类型注册表及动态复合类型业务实例（7.1、7.2）",
+    "不实现表达式四值求值（4.3）、AI 调用框架（4.5）与原文引文定位（4.6）",
+    "不提供业务层实例操作 HTTP 接口或前端执行查看页（阶段 5–8）"
+  ]
+}
