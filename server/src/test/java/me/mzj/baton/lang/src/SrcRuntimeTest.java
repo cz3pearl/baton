@@ -55,7 +55,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  *   <li>{@code TC-SRC} 全量 82 条用例通过且响应规范 JSON 键序逐字节一致；</li>
  *   <li>跨执行交错 {@code state.material_docs}、{@code state.executions} 可选携带 {@code plan} 与
  *       {@code !stateKeyPresent} 空库读回 / 脏数据源抛 {@link IllegalStateException} 验证；</li>
- *   <li>前置 {@code state} 32 项全类单点反例（含 {@code state.designs} 触发 {@code DbStorageException}
+ *   <li>前置 {@code state} 33 项全类单点反例（含 {@code state.designs} 触发 {@code DbStorageException}
  *       与列宽超长 {@code SQLException} 均包装为 {@link StateRejectedException} 原子回滚零残留并转抛 {@link CapabilityInputException}）；</li>
  *   <li>{@link SrcStateExpectation} 后状态篡改与响应/快照键序打乱反例（含旧文档 {@code replaced_by} 排到 {@code content} 之后）；</li>
  *   <li>跨能力串联与同执行多线程 {@code FOR UPDATE} 并发登记连续 {@code doc_no} 不变量测试。</li>
@@ -397,7 +397,7 @@ class SrcRuntimeTest {
                 .put("content", "二次替换d1");
         cases.add(new InvalidStateCase("25-replaces-same-old-doc-twice", replacesTwice.toString()));
 
-        assertThat(cases).hasSizeGreaterThanOrEqualTo(25);
+        assertThat(cases).hasSize(33);
 
         CapabilityRegistry registry = DefaultCapabilities.registry();
         String expectedEmptyText = CanonicalJsonPrinter.printJsonNode(SrcStateExporter.emptyState());
