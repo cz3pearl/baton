@@ -1,0 +1,155 @@
+{
+  "format": "baton-delivery/1",
+  "step": "4.4",
+  "summary": "实现配置化的 14 种问题表与默认处理注册扩展口、问题记录与处理经过持久化，以及问题交出或暂缺时与实例字段状态的原子联动",
+  "case_groups": [
+    "TC-PROB"
+  ],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "capability",
+      "title": "问题表静态配置查询",
+      "description": "按规范问题表原顺序提供全部 14 种问题的配置查询（包括所属阶段、默认处理动作与说明、处理不了时的交出去向、是否阻塞字段、阻塞目标字段状态及默认处理器是否已注册），支持整表查询与按问题种类单条查询；同时预留按问题种类逐个注册默认处理器的扩展接口供后续执行步骤接入。",
+      "capabilities": [
+        "prob.table_config"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-PROB-001",
+          "look_for": "传空对象查询整张问题表，entries 按规范五、11 原顺序返回全部 14 种问题的完整配置，当前每项的 handler_registered 均为 false"
+        },
+        {
+          "case": "TC-PROB-008",
+          "look_for": "单查“定义失败”问题配置，返回 entry 中 phase 为 \"填写\"、hand_to 为 \"设计\"、blocks_field 为 true、target_field_status 为 \"受阻\"、handler_registered 为 false"
+        },
+        {
+          "case": "TC-PROB-011",
+          "look_for": "单查非阻塞问题“未归属”，返回 entry 中 hand_to 为 \"设计\"、blocks_field 为 false，且不输出 target_field_status 字段"
+        },
+        {
+          "case": "TC-PROB-019",
+          "look_for": "查询问题表中不存在的种类 \"网络超时\" 被拒绝，返回错误码 PROBLEM_KIND_UNKNOWN"
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "kind": "capability",
+      "title": "问题记录创建与初始生命周期分配",
+      "description": "在指定执行内按顺序登记问题记录并分配执行内递增标识（p1、p2…），完整保存问题种类、实例位置或定义位置、列项阶段的候选项出处、发现该问题的校验位置（动态类型校验同步保存校验原文）或核验名称、系统计算或判断依据，以及转来时的起因问题标识；链接期问题创建即置为“执行未开始”，“派发不足”创建即置为“已交给设计”，其余填写期问题初始保持未交出、未完结。",
+      "capabilities": [
+        "prob.record"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-PROB-020",
+          "look_for": "登记列项阶段列表字段 inst/s1[r01]/tags 的“重复”问题，分配标识 p1，完整保存 candidate_sources 候选项出处与列全核验 judgment.evidence 依据片段，初始未交出、未完结（无 hand_to 与 outcome）"
+        },
+        {
+          "case": "TC-PROB-021",
+          "look_for": "登记由动态类型校验 dyn/s1[r01]/val_def#类型校验1 发现的系统计算“不清楚”问题，found_at 完整保存含英文双引号的动态校验原文 check_text，judgment 记录表达式与计算结果 \"不清楚\""
+        },
+        {
+          "case": "TC-PROB-025",
+          "look_for": "在已有定义失败问题 p1 的执行中登记排查转出的“缺失”问题，分配标识 p2（problem_no 为 2），并记录起因问题 cause_problem_id 为 \"p1\""
+        },
+        {
+          "case": "TC-PROB-035",
+          "look_for": "登记链接期“版本不可用”问题，position_kind 为 \"定义位置\"，创建时即自动置为 hand_to: \"设计\"、outcome: \"执行未开始\""
+        },
+        {
+          "case": "TC-PROB-046",
+          "look_for": "登记发现于动态类型 dyn/ 校验的问题却未传校验原文 check_text 时被拒绝，返回错误码 FORMAT_VALUE_INVALID"
+        }
+      ]
+    },
+    {
+      "id": "F3",
+      "kind": "capability",
+      "title": "问题处理经过步骤追加",
+      "description": "向尚未得出终局结局的填写期问题按序追加每一步自动处理或原因排查的动作与结果说明（步骤序号从 1 起连续递增），满足问题处理记录只增不删原则；已得出结局的问题拒绝继续追加步骤，超出存储长度上限时整笔操作回滚。",
+      "capabilities": [
+        "prob.append_step"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-PROB-060",
+          "look_for": "在已有第 1 步处理记录的未结问题 p1 上追加恰好 64 字符上限的 action 与 2000 字符上限的 result，成功写入第 2 步（step_no 递增为 2）"
+        },
+        {
+          "case": "TC-PROB-061",
+          "look_for": "对已经得出终局 outcome 的问题追加处理经过步骤被拒绝，返回错误码 PROBLEM_ALREADY_RESOLVED 且原记录保持不变"
+        },
+        {
+          "case": "TC-PROB-071",
+          "look_for": "追加步骤的 action 长达 65 个字符超过存储长度上限 64 时整笔回滚，返回错误码 STORAGE_CONFLICT"
+        }
+      ]
+    },
+    {
+      "id": "F4",
+      "kind": "capability",
+      "title": "问题完结交出流转与字段状态联动",
+      "description": "驱动未结问题完成六种受控生命周期流转（交给用户、交给设计、自动解决、用户补充解决、记为暂缺、转为其他问题）：交给用户时问题保持未结并将涉及字段或已落地列表项同步置为“待引导”；记为暂缺时同步写入提供人与提供时间；阻塞类问题交给设计时将涉及字段或列表项置为“受阻”并关联该问题（列表项更新后自动重算列表整体聚合状态），非阻塞类问题交给设计时不阻塞字段；目标实例已完成或已作废时按不可变规则（G4）整体拒绝并回滚。",
+      "capabilities": [
+        "prob.resolve"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-PROB-075",
+          "look_for": "将“缺失”问题 p1 执行“交给用户”，hand_to 置为 \"用户\" 且保持未结（无 outcome），同时把无结果字段 note、单值字段 title 与已落地列表项 tags[r02] 同步联动为“待引导”，updated_fields 按字段顺序返回 title、note、tags"
+        },
+        {
+          "case": "TC-PROB-077",
+          "look_for": "对已交用户的问题 p1 执行“记为暂缺”，问题结局置为 \"暂缺\"，涉及的 title、note 与列表项 tags[r02] 同步置为“暂缺”并保存 provided_by 为 \"财务负责人\"、provide_when 为 \"下月结账前\""
+        },
+        {
+          "case": "TC-PROB-078",
+          "look_for": "将阻塞类“定义失败”问题 p1 执行“交给设计”，结局置为 \"已交给设计\"，涉及的 title、列表项 tags[r02] 与 val_def 同步置为“受阻”并在 updated_fields 中关联 blocked_by_problem: \"p1\""
+        },
+        {
+          "case": "TC-PROB-079",
+          "look_for": "将非阻塞类“未归属”问题 p1 执行“交给设计”，hand_to 置为 \"设计\"、outcome 置为 \"已交给设计\"，不阻塞任何字段（updated_fields 为空数组 []）"
+        },
+        {
+          "case": "TC-PROB-080",
+          "look_for": "联动更新已完成实例 r01 上的字段状态时被 G4 实例不可变规则拦截，返回错误码 INSTANCE_IMMUTABLE 且问题自身状态整笔回滚不变"
+        }
+      ]
+    },
+    {
+      "id": "F5",
+      "kind": "capability",
+      "title": "单条问题读取与执行内问题清单查询",
+      "description": "支持按执行标识与问题标识只读查询单条问题记录的完整快照（含实时推导的实例位置、关联素材位置、起因问题、全部处理经过步骤、交出去向与结局），以及按执行内问题序号升序列出指定执行的全部历史与未结问题记录，严格隔离不同执行的数据。",
+      "capabilities": [
+        "prob.get",
+        "prob.list"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-PROB-109",
+          "look_for": "调用 prob.get 读取已关联字段受阻状态的“定义失败”问题 p1，返回完整问题快照（hand_to 为 \"设计\"，outcome 为 \"已交给设计\"），数据库状态保持不变"
+        },
+        {
+          "case": "TC-PROB-110",
+          "look_for": "调用 prob.list 查询执行 r01 的问题清单，按 problem_no 升序返回 p1（已交给设计的“定义失败”）与 p2（已交用户待引导、尚未完结的“缺失”）共 2 条问题记录"
+        },
+        {
+          "case": "TC-PROB-111",
+          "look_for": "对尚无任何问题记录的执行 r01 调用 prob.list，返回 execution_id 为 \"r01\"、problems 为空数组 []"
+        },
+        {
+          "case": "TC-PROB-118",
+          "look_for": "调用 prob.get 查询执行 r01 内不存在的问题标识 p9 被拒绝，返回错误码 PROBLEM_NOT_FOUND"
+        }
+      ]
+    }
+  ],
+  "not_included": [
+    "不在本步实现各问题种类的具体自动恢复处理器与 AI 调用（阶段 5–7 按步骤逐个注册）",
+    "不实现 AI 调用框架（4.5）与原文引文出处机械定位（4.6）",
+    "不提供业务层问题管理或用户引导 HTTP 接口及前端执行查看页面（阶段 5–8）"
+  ]
+}
