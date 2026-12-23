@@ -821,7 +821,7 @@
       "covers": [
         "EVAL_LOGIC_4VAL/正例.或的四值组合优先级（成立 > 不清楚 > 因空不成立 > 不成立）与{x}为空或{x}不高于100惯用法"
       ],
-      "title": "“因空不成立 或 不清楚”得出“不清楚”，“因空不成立 或 不成立”得出“因空不成立”",
+      "title": "“因空不成立 或 不成立”按优先级得出“因空不成立”",
       "input": {
         "expression": "{opt_num} 不高于 100 或 1 等于 2",
         "bindings": {
@@ -849,6 +849,29 @@
       "covers": [
         "EVAL_LOGIC_4VAL/正例.或的四值组合优先级（成立 > 不清楚 > 因空不成立 > 不成立）与{x}为空或{x}不高于100惯用法"
       ],
+      "title": "“因空不成立 或 不清楚”按优先级得出“不清楚”",
+      "input": {
+        "expression": "{opt_num} 不高于 100 或 \"上线\" 后 30 天 不高于 \"上线\" 后 1 月",
+        "bindings": {
+          "opt_num": {
+            "type": "def/core/number",
+            "empty": true
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "不清楚",
+          "passed": false
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-013",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_LOGIC_4VAL/正例.或的四值组合优先级（成立 > 不清楚 > 因空不成立 > 不成立）与{x}为空或{x}不高于100惯用法"
+      ],
       "title": "“不成立 或 因空不成立 或 不清楚”按优先级得出“不清楚”",
       "input": {
         "expression": "1 等于 2 或 {opt_num} 不高于 100 或 \"上线\" 后 30 天 不高于 \"上线\" 后 1 月",
@@ -872,7 +895,7 @@
       }
     },
     {
-      "id": "TC-EVAL-013",
+      "id": "TC-EVAL-014",
       "capability": "eval.expression",
       "covers": [
         "EVAL_LOGIC_4VAL/正例.多层括号与非>且>或运算优先级组合"
@@ -900,7 +923,7 @@
       }
     },
     {
-      "id": "TC-EVAL-014",
+      "id": "TC-EVAL-015",
       "capability": "eval.expression",
       "covers": [
         "EVAL_NULL_PROP/正例.等于、不等于、不低于、不高于、属于、不属于六种运算左空、右空、双空均得因空不成立"
@@ -935,7 +958,7 @@
       }
     },
     {
-      "id": "TC-EVAL-015",
+      "id": "TC-EVAL-016",
       "capability": "eval.expression",
       "covers": [
         "EVAL_NULL_PROP/正例.等于、不等于、不低于、不高于、属于、不属于六种运算左空、右空、双空均得因空不成立"
@@ -970,7 +993,7 @@
       }
     },
     {
-      "id": "TC-EVAL-016",
+      "id": "TC-EVAL-017",
       "capability": "eval.expression",
       "covers": [
         "EVAL_NULL_PROP/正例.等于、不等于、不低于、不高于、属于、不属于六种运算左空、右空、双空均得因空不成立"
@@ -1005,7 +1028,7 @@
       }
     },
     {
-      "id": "TC-EVAL-017",
+      "id": "TC-EVAL-018",
       "capability": "eval.expression",
       "covers": [
         "EVAL_NULL_PROP/正例.等于、不等于、不低于、不高于、属于、不属于六种运算左空、右空、双空均得因空不成立"
@@ -1040,7 +1063,7 @@
       }
     },
     {
-      "id": "TC-EVAL-018",
+      "id": "TC-EVAL-019",
       "capability": "eval.expression",
       "covers": [
         "EVAL_NULL_PROP/正例.等于、不等于、不低于、不高于、属于、不属于六种运算左空、右空、双空均得因空不成立"
@@ -1075,7 +1098,7 @@
       }
     },
     {
-      "id": "TC-EVAL-019",
+      "id": "TC-EVAL-020",
       "capability": "eval.expression",
       "covers": [
         "EVAL_NULL_PROP/正例.等于、不等于、不低于、不高于、属于、不属于六种运算左空、右空、双空均得因空不成立"
@@ -1110,7 +1133,7 @@
       }
     },
     {
-      "id": "TC-EVAL-020",
+      "id": "TC-EVAL-021",
       "capability": "eval.expression",
       "covers": [
         "EVAL_NULL_PROP/正例.空列表items:[]参与属于/不属于/等于正常得不成立或成立（不按空单值算因空不成立）"
@@ -1137,7 +1160,7 @@
       }
     },
     {
-      "id": "TC-EVAL-021",
+      "id": "TC-EVAL-022",
       "capability": "eval.expression",
       "covers": [
         "EVAL_NULL_PROP/正例.经过空可选复合或空可选引用的路径：终点为列表按空列表[]计算，终点为单值按因空不成立计算"
@@ -1298,7 +1321,7 @@
       }
     },
     {
-      "id": "TC-EVAL-022",
+      "id": "TC-EVAL-023",
       "capability": "eval.expression",
       "covers": [
         "EVAL_NULL_PROP/正例.经过空可选复合或空可选引用的路径：终点为列表按空列表[]计算，终点为单值按因空不成立计算"
@@ -1455,7 +1478,7 @@
       }
     },
     {
-      "id": "TC-EVAL-023",
+      "id": "TC-EVAL-024",
       "capability": "eval.expression",
       "covers": [
         "EVAL_EQ_TYPES/正例.6种内置值类型相等与不等（含相对时间7天与1周规范写法不同判不相等、不同事件判不相等）"
@@ -1472,7 +1495,7 @@
       }
     },
     {
-      "id": "TC-EVAL-024",
+      "id": "TC-EVAL-025",
       "capability": "eval.expression",
       "covers": [
         "EVAL_EQ_TYPES/正例.类型比较（内置类型、静态同版本vs不同版本、动态同位置vs不同位置、type_ref与定义字段比较）"
@@ -1697,7 +1720,7 @@
       }
     },
     {
-      "id": "TC-EVAL-025",
+      "id": "TC-EVAL-026",
       "capability": "eval.expression",
       "covers": [
         "EVAL_EQ_TYPES/正例.引用比较：双边直接引用与链式引用追到底比最终项身份（E1同内容异ID不等），单边引用解引用按内容比（E2）"
@@ -1938,7 +1961,7 @@
       }
     },
     {
-      "id": "TC-EVAL-026",
+      "id": "TC-EVAL-027",
       "capability": "eval.expression",
       "covers": [
         "EVAL_EQ_TYPES/正例.复合实例逐字段递归比较（含双空可选子字段相等、一空一有值判不成立、内嵌定义字段按defined_type身份比较）"
@@ -2254,7 +2277,7 @@
       }
     },
     {
-      "id": "TC-EVAL-027",
+      "id": "TC-EVAL-028",
       "capability": "eval.expression",
       "covers": [
         "EVAL_EQ_TYPES/正例.列表按序逐项相等（空列表相等、顺序不同不等、引用列表逐项比身份）"
@@ -2504,7 +2527,7 @@
       }
     },
     {
-      "id": "TC-EVAL-028",
+      "id": "TC-EVAL-029",
       "capability": "eval.expression",
       "covers": [
         "EVAL_ORDER_NUM_TP_OPT/正例.数值整数、负数、高精度小数边界比较"
@@ -2521,7 +2544,7 @@
       }
     },
     {
-      "id": "TC-EVAL-029",
+      "id": "TC-EVAL-030",
       "capability": "eval.expression",
       "covers": [
         "EVAL_ORDER_NUM_TP_OPT/正例.时点只写日期（按00:00）与带时分、跨年及闰日02-29先后比较"
@@ -2538,7 +2561,7 @@
       }
     },
     {
-      "id": "TC-EVAL-030",
+      "id": "TC-EVAL-031",
       "capability": "eval.expression",
       "covers": [
         "EVAL_ORDER_NUM_TP_OPT/正例.同一dyn/定义位置上options_ordered=true的动态值类型按options下标顺序比较先后"
@@ -2581,7 +2604,7 @@
       }
     },
     {
-      "id": "TC-EVAL-031",
+      "id": "TC-EVAL-032",
       "capability": "eval.expression",
       "covers": [
         "EVAL_ORDER_REL_TIME/正例.不同事件的相对时间比较不低于/不高于恒为不清楚"
@@ -2598,7 +2621,7 @@
       }
     },
     {
-      "id": "TC-EVAL-032",
+      "id": "TC-EVAL-033",
       "capability": "eval.expression",
       "covers": [
         "EVAL_ORDER_REL_TIME/正例.同事件同单位前后比较及天与周1:7精确等价（后7天与后1周互不低于且互不高于）"
@@ -2615,7 +2638,7 @@
       }
     },
     {
-      "id": "TC-EVAL-033",
+      "id": "TC-EVAL-034",
       "capability": "eval.expression",
       "covers": [
         "EVAL_ORDER_REL_TIME/边界.后1月对28天（成立）、29天/30天（不清楚）、31天（成立）与前1月对称边界"
@@ -2632,7 +2655,7 @@
       }
     },
     {
-      "id": "TC-EVAL-034",
+      "id": "TC-EVAL-035",
       "capability": "eval.expression",
       "covers": [
         "EVAL_ORDER_REL_TIME/边界.后1月对28天（成立）、29天/30天（不清楚）、31天（成立）与前1月对称边界"
@@ -2649,7 +2672,7 @@
       }
     },
     {
-      "id": "TC-EVAL-035",
+      "id": "TC-EVAL-036",
       "capability": "eval.expression",
       "covers": [
         "EVAL_ORDER_REL_TIME/边界.后1月对28天（成立）、29天/30天（不清楚）、31天（成立）与前1月对称边界"
@@ -2666,7 +2689,7 @@
       }
     },
     {
-      "id": "TC-EVAL-036",
+      "id": "TC-EVAL-037",
       "capability": "eval.expression",
       "covers": [
         "EVAL_ORDER_REL_TIME/边界.后1月对28天（成立）、29天/30天（不清楚）、31天（成立）与前1月对称边界"
@@ -2683,7 +2706,7 @@
       }
     },
     {
-      "id": "TC-EVAL-037",
+      "id": "TC-EVAL-038",
       "capability": "eval.expression",
       "covers": [
         "EVAL_ORDER_REL_TIME/边界.后1月对28天（成立）、29天/30天（不清楚）、31天（成立）与前1月对称边界"
@@ -2700,7 +2723,7 @@
       }
     },
     {
-      "id": "TC-EVAL-038",
+      "id": "TC-EVAL-039",
       "capability": "eval.expression",
       "covers": [
         "EVAL_ORDER_REL_TIME/边界.后1月对28天（成立）、29天/30天（不清楚）、31天（成立）与前1月对称边界"
@@ -2717,7 +2740,7 @@
       }
     },
     {
-      "id": "TC-EVAL-039",
+      "id": "TC-EVAL-040",
       "capability": "eval.expression",
       "covers": [
         "EVAL_ORDER_REL_TIME/边界.后12月对365天/366天及跨整百平年2100的48月对1460天（成立）/1461天（不清楚）400年周期边界"
@@ -2734,7 +2757,7 @@
       }
     },
     {
-      "id": "TC-EVAL-040",
+      "id": "TC-EVAL-041",
       "capability": "eval.expression",
       "covers": [
         "EVAL_ORDER_REL_TIME/边界.后12月对365天/366天及跨整百平年2100的48月对1460天（成立）/1461天（不清楚）400年周期边界"
@@ -2751,7 +2774,7 @@
       }
     },
     {
-      "id": "TC-EVAL-041",
+      "id": "TC-EVAL-042",
       "capability": "eval.expression",
       "covers": [
         "EVAL_ORDER_REL_TIME/边界.后12月对365天/366天及跨整百平年2100的48月对1460天（成立）/1461天（不清楚）400年周期边界"
@@ -2768,7 +2791,7 @@
       }
     },
     {
-      "id": "TC-EVAL-042",
+      "id": "TC-EVAL-043",
       "capability": "eval.expression",
       "covers": [
         "EVAL_ORDER_REL_TIME/边界.数量达正整数上限2147483647月与天的比较无溢出正常判定"
@@ -2785,7 +2808,7 @@
       }
     },
     {
-      "id": "TC-EVAL-043",
+      "id": "TC-EVAL-044",
       "capability": "eval.expression",
       "covers": [
         "EVAL_BELONGS_SET_LIST_SPAN/正例.6种内置值类型属于与不属于集合字面量"
@@ -2802,7 +2825,7 @@
       }
     },
     {
-      "id": "TC-EVAL-044",
+      "id": "TC-EVAL-045",
       "capability": "eval.expression",
       "covers": [
         "EVAL_BELONGS_SET_LIST_SPAN/正例.普通列表、引用列表与链式引用成员判定及列表每项校验self_field绑定"
@@ -3050,7 +3073,7 @@
       }
     },
     {
-      "id": "TC-EVAL-045",
+      "id": "TC-EVAL-046",
       "capability": "eval.expression",
       "covers": [
         "EVAL_BELONGS_SET_LIST_SPAN/边界.时点属于与不属于时间段（起无时分00:00、止无时分含当天23:59全天与次日00:00、单分钟闭区间）"
@@ -3067,7 +3090,7 @@
       }
     },
     {
-      "id": "TC-EVAL-046",
+      "id": "TC-EVAL-047",
       "capability": "eval.expression",
       "covers": [
         "EVAL_BELONGS_TYPE_AND_VTD/正例.属于内置类型、静态复合类型、动态复合类型与type_ref/composite_type_def字段"
@@ -3364,7 +3387,7 @@
       }
     },
     {
-      "id": "TC-EVAL-047",
+      "id": "TC-EVAL-048",
       "capability": "eval.expression",
       "covers": [
         "EVAL_BELONGS_TYPE_AND_VTD/正例.属于value_type_def（基础不符、无限定、options限定、数值与时点min/max上下界）"
@@ -3468,12 +3491,12 @@
       }
     },
     {
-      "id": "TC-EVAL-048",
+      "id": "TC-EVAL-049",
       "capability": "eval.expression",
       "covers": [
         "EVAL_BELONGS_TYPE_AND_VTD/正例.相对时间属于/不属于带min_value/max_value的value_type_def产生成立、不成立与不清楚四值结果"
       ],
-      "title": "相对时间属于带 max_value='\"上线\" 后 1 月' 的 value_type_def 时：后 20 天成立、后 40 天不成立、后 30 天得“不清楚”",
+      "title": "相对时间属于/不属于带 max_value='\"上线\" 后 1 月' 的 value_type_def 时：后 20 天属于得“成立”、后 40 天不属于得“成立”",
       "input": {
         "expression": "\"上线\" 后 20 天 属于 {rel_def} 且 \"上线\" 后 40 天 不属于 {rel_def}",
         "bindings": {
@@ -3521,7 +3544,60 @@
       }
     },
     {
-      "id": "TC-EVAL-049",
+      "id": "TC-EVAL-050",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_BELONGS_TYPE_AND_VTD/正例.相对时间属于/不属于带min_value/max_value的value_type_def产生成立、不成立与不清楚四值结果"
+      ],
+      "title": "相对时间 \"上线\" 后 30 天 属于 max_value='\"上线\" 后 1 月' 的 value_type_def 时返回“不清楚”",
+      "input": {
+        "expression": "\"上线\" 后 30 天 属于 {rel_def}",
+        "bindings": {
+          "rel_def": {
+            "type": "def/core/value_type_def",
+            "defined_type": "dyn/s1[r01]/rel_def",
+            "fields": {
+              "readable_name": {
+                "type": "def/core/text",
+                "empty": true
+              },
+              "description": {
+                "type": "def/core/text",
+                "empty": true
+              },
+              "base": {
+                "type": "def/core/type_ref",
+                "value": "def/core/relative_time"
+              },
+              "options": {
+                "type": "def/core/relative_time",
+                "items": []
+              },
+              "options_ordered": {
+                "type": "def/core/boolean",
+                "value": "否"
+              },
+              "min_value": {
+                "type": "def/core/relative_time",
+                "empty": true
+              },
+              "max_value": {
+                "type": "def/core/relative_time",
+                "value": "\"上线\" 后 1 月"
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "result": "不清楚",
+          "passed": false
+        }
+      }
+    },
+    {
+      "id": "TC-EVAL-051",
       "capability": "eval.expression",
       "covers": [
         "EVAL_BELONGS_TYPE_AND_VTD/正例.相对时间属于/不属于带min_value/max_value的value_type_def产生成立、不成立与不清楚四值结果"
@@ -3574,7 +3650,7 @@
       }
     },
     {
-      "id": "TC-EVAL-050",
+      "id": "TC-EVAL-052",
       "capability": "eval.expression",
       "covers": [
         "EVAL_BELONGS_TYPE_AND_VTD/边界.内置def/core/value_type_def类型校验1在base=def/core/text且min/max为空时自洽通过（含或分支交换律）"
@@ -3627,7 +3703,7 @@
       }
     },
     {
-      "id": "TC-EVAL-051",
+      "id": "TC-EVAL-053",
       "capability": "eval.expression",
       "covers": [
         "EVAL_PENDING_RUNTIME_INCOMPATIBLE/错误.等于/不等于两边实际内置值类型不同（含动态单值与动态列表元素类型不同）"
@@ -3655,7 +3731,7 @@
       }
     },
     {
-      "id": "TC-EVAL-052",
+      "id": "TC-EVAL-054",
       "capability": "eval.expression",
       "covers": [
         "EVAL_PENDING_RUNTIME_INCOMPATIBLE/错误.等于/不等于两边实际内置值类型不同（含动态单值与动态列表元素类型不同）"
@@ -3681,7 +3757,7 @@
       }
     },
     {
-      "id": "TC-EVAL-053",
+      "id": "TC-EVAL-055",
       "capability": "eval.expression",
       "covers": [
         "EVAL_PENDING_RUNTIME_INCOMPATIBLE/错误.属于/不属于集合或列表（含空列表[]）时实际内置值类型不同"
@@ -3713,7 +3789,7 @@
       }
     },
     {
-      "id": "TC-EVAL-054",
+      "id": "TC-EVAL-056",
       "capability": "eval.expression",
       "covers": [
         "EVAL_PENDING_RUNTIME_INCOMPATIBLE/错误.属于/不属于单个取值待定右值非time_span或取值待定左值非time_point"
@@ -3741,7 +3817,7 @@
       }
     },
     {
-      "id": "TC-EVAL-055",
+      "id": "TC-EVAL-057",
       "capability": "eval.expression",
       "covers": [
         "EVAL_PENDING_RUNTIME_INCOMPATIBLE/错误.属于/不属于单个取值待定右值非time_span或取值待定左值非time_point"
@@ -3769,7 +3845,7 @@
       }
     },
     {
-      "id": "TC-EVAL-056",
+      "id": "TC-EVAL-058",
       "capability": "eval.expression",
       "covers": [
         "EVAL_PENDING_RUNTIME_INCOMPATIBLE/错误.不低于/不高于遇到无序基础（含value_type_def在text下填非空min/max）、不同有序内置类型、不同dyn/位置有序可选值互比或与内置类型互比"
@@ -3797,7 +3873,7 @@
       }
     },
     {
-      "id": "TC-EVAL-057",
+      "id": "TC-EVAL-059",
       "capability": "eval.expression",
       "covers": [
         "EVAL_PENDING_RUNTIME_INCOMPATIBLE/错误.不低于/不高于遇到无序基础（含value_type_def在text下填非空min/max）、不同有序内置类型、不同dyn/位置有序可选值互比或与内置类型互比"
@@ -3833,7 +3909,7 @@
       }
     },
     {
-      "id": "TC-EVAL-058",
+      "id": "TC-EVAL-060",
       "capability": "eval.expression",
       "covers": [
         "EVAL_PENDING_RUNTIME_INCOMPATIBLE/错误.不低于/不高于遇到无序基础（含value_type_def在text下填非空min/max）、不同有序内置类型、不同dyn/位置有序可选值互比或与内置类型互比"
@@ -3877,7 +3953,7 @@
       }
     },
     {
-      "id": "TC-EVAL-059",
+      "id": "TC-EVAL-061",
       "capability": "eval.expression",
       "covers": [
         "EVAL_PENDING_RUNTIME_INCOMPATIBLE/错误.不低于/不高于遇到无序基础（含value_type_def在text下填非空min/max）、不同有序内置类型、不同dyn/位置有序可选值互比或与内置类型互比"
@@ -3905,7 +3981,7 @@
       }
     },
     {
-      "id": "TC-EVAL-060",
+      "id": "TC-EVAL-062",
       "capability": "eval.expression",
       "covers": [
         "EVAL_PENDING_RUNTIME_INCOMPATIBLE/顺序.或/且另一分支已成立或不成立时非空分支上的EVAL_PENDING_TYPE_INCOMPATIBLE不短路掩盖"
@@ -3936,19 +4012,19 @@
       }
     },
     {
-      "id": "TC-EVAL-061",
+      "id": "TC-EVAL-063",
       "capability": "eval.expression",
       "covers": [
         "EVAL_ERRORS_AND_PRIORITY/错误.FORMAT_STRUCTURE_INVALID（非对象、空对象、null/{}/[]直接属性及types/dynamic_types/bindings容器类型不符）"
       ],
-      "title": "eval.expression 顶层非对象或空对象返回 FORMAT_STRUCTURE_INVALID",
+      "title": "eval.expression 顶层为空对象 {} 返回 FORMAT_STRUCTURE_INVALID",
       "input": {},
       "expect": {
         "error": "FORMAT_STRUCTURE_INVALID"
       }
     },
     {
-      "id": "TC-EVAL-062",
+      "id": "TC-EVAL-064",
       "capability": "eval.expression",
       "covers": [
         "EVAL_ERRORS_AND_PRIORITY/错误.FORMAT_STRUCTURE_INVALID（非对象、空对象、null/{}/[]直接属性及types/dynamic_types/bindings容器类型不符）"
@@ -3965,7 +4041,85 @@
       }
     },
     {
-      "id": "TC-EVAL-063",
+      "id": "TC-EVAL-065",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/错误.FORMAT_STRUCTURE_INVALID（非对象、空对象、null/{}/[]直接属性及types/dynamic_types/bindings容器类型不符）"
+      ],
+      "title": "eval.expression 顶层非对象（数组）返回 FORMAT_STRUCTURE_INVALID",
+      "input": [
+        "1 等于 1"
+      ],
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-EVAL-066",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/错误.FORMAT_STRUCTURE_INVALID（非对象、空对象、null/{}/[]直接属性及types/dynamic_types/bindings容器类型不符）"
+      ],
+      "title": "eval.expression 顶层直接属性值为 null 返回 FORMAT_STRUCTURE_INVALID",
+      "input": {
+        "expression": "1 等于 1",
+        "bindings": null
+      },
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-EVAL-067",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/错误.FORMAT_STRUCTURE_INVALID（非对象、空对象、null/{}/[]直接属性及types/dynamic_types/bindings容器类型不符）"
+      ],
+      "title": "eval.expression 顶层直接属性值为空对象 {} 返回 FORMAT_STRUCTURE_INVALID",
+      "input": {
+        "expression": "1 等于 1",
+        "bindings": {}
+      },
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-EVAL-068",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/错误.FORMAT_STRUCTURE_INVALID（非对象、空对象、null/{}/[]直接属性及types/dynamic_types/bindings容器类型不符）"
+      ],
+      "title": "eval.expression 可选顶层容器键 types 非数组（对象）返回 FORMAT_STRUCTURE_INVALID",
+      "input": {
+        "expression": "1 等于 1",
+        "types": {
+          "identifier": "def/demo/person"
+        }
+      },
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-EVAL-069",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/错误.FORMAT_STRUCTURE_INVALID（非对象、空对象、null/{}/[]直接属性及types/dynamic_types/bindings容器类型不符）"
+      ],
+      "title": "eval.expression 可选顶层容器键 dynamic_types 非对象（数组）返回 FORMAT_STRUCTURE_INVALID",
+      "input": {
+        "expression": "1 等于 1",
+        "dynamic_types": [
+          "dyn/s1[r01]/level_def"
+        ]
+      },
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-EVAL-070",
       "capability": "eval.expression",
       "covers": [
         "EVAL_ERRORS_AND_PRIORITY/错误.FORMAT_KEY_UNKNOWN（含误传state）与FORMAT_KEY_MISSING（缺expression）"
@@ -3984,7 +4138,7 @@
       }
     },
     {
-      "id": "TC-EVAL-064",
+      "id": "TC-EVAL-071",
       "capability": "eval.expression",
       "covers": [
         "EVAL_ERRORS_AND_PRIORITY/错误.FORMAT_KEY_UNKNOWN（含误传state）与FORMAT_KEY_MISSING（缺expression）"
@@ -3998,7 +4152,7 @@
       }
     },
     {
-      "id": "TC-EVAL-065",
+      "id": "TC-EVAL-072",
       "capability": "eval.expression",
       "covers": [
         "EVAL_ERRORS_AND_PRIORITY/错误.FORMAT_VALUE_INVALID（expression非字符串或self_field非合法标识符）"
@@ -4012,12 +4166,12 @@
       }
     },
     {
-      "id": "TC-EVAL-066",
+      "id": "TC-EVAL-073",
       "capability": "eval.expression",
       "covers": [
         "EVAL_ERRORS_AND_PRIORITY/错误.FORMAT_VALUE_INVALID（expression非字符串或self_field非合法标识符）"
       ],
-      "title": "eval.expression 的 self_field 不合标识符词法（如带 $ 或大写）返回 FORMAT_VALUE_INVALID",
+      "title": "eval.expression 的 self_field 带 $ 前缀（\"$bad_self\"）不合标识符词法返回 FORMAT_VALUE_INVALID",
       "input": {
         "expression": "1 等于 1",
         "self_field": "$bad_self"
@@ -4027,12 +4181,27 @@
       }
     },
     {
-      "id": "TC-EVAL-067",
+      "id": "TC-EVAL-074",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/错误.FORMAT_VALUE_INVALID（expression非字符串或self_field非合法标识符）"
+      ],
+      "title": "eval.expression 的 self_field 为非字符串（整数）在第 2 层返回 FORMAT_VALUE_INVALID",
+      "input": {
+        "expression": "1 等于 1",
+        "self_field": 123
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-EVAL-075",
       "capability": "eval.expression",
       "covers": [
         "EVAL_ERRORS_AND_PRIORITY/错误.EXPRESSION_INVALID（空串或表达式句法错误）"
       ],
-      "title": "eval.expression 的 expression 为空串 \"\" 或句法非法在第 2a 步返回 EXPRESSION_INVALID",
+      "title": "eval.expression 的 expression 为空串 \"\" 在第 2a 步返回 EXPRESSION_INVALID",
       "input": {
         "expression": ""
       },
@@ -4041,7 +4210,27 @@
       }
     },
     {
-      "id": "TC-EVAL-068",
+      "id": "TC-EVAL-076",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/错误.EXPRESSION_INVALID（空串或表达式句法错误）"
+      ],
+      "title": "eval.expression 在 bindings 合法但非空表达式句法非法（\"{x} === 1\"）时在第 2a 步返回 EXPRESSION_INVALID",
+      "input": {
+        "expression": "{x} === 1",
+        "bindings": {
+          "x": {
+            "type": "def/core/number",
+            "value": "1"
+          }
+        }
+      },
+      "expect": {
+        "error": "EXPRESSION_INVALID"
+      }
+    },
+    {
+      "id": "TC-EVAL-077",
       "capability": "eval.expression",
       "covers": [
         "EVAL_ERRORS_AND_PRIORITY/错误.EVAL_BINDING_INVALID（empty与optional冲突、self_field为列表或可选、复合缺子字段、type_ref指未声明dyn/、普通text含英文引号）"
@@ -4061,12 +4250,12 @@
       }
     },
     {
-      "id": "TC-EVAL-069",
+      "id": "TC-EVAL-078",
       "capability": "eval.expression",
       "covers": [
         "EVAL_ERRORS_AND_PRIORITY/错误.EVAL_BINDING_INVALID（empty与optional冲突、self_field为列表或可选、复合缺子字段、type_ref指未声明dyn/、普通text含英文引号）"
       ],
-      "title": "bindings[self_field] 被写为列表或 optional:true 时在第 2b 步返回 EVAL_BINDING_INVALID",
+      "title": "bindings[self_field] 声明为 optional:true 时在第 2b 步返回 EVAL_BINDING_INVALID",
       "input": {
         "expression": "{scores} 不低于 0",
         "self_field": "scores",
@@ -4083,12 +4272,211 @@
       }
     },
     {
-      "id": "TC-EVAL-070",
+      "id": "TC-EVAL-079",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/错误.EVAL_BINDING_INVALID（empty与optional冲突、self_field为列表或可选、复合缺子字段、type_ref指未声明dyn/、普通text含英文引号）"
+      ],
+      "title": "顶层绑定同时写 empty:true 与 optional:false 冲突时在第 2b 步返回 EVAL_BINDING_INVALID",
+      "input": {
+        "expression": "{x} 等于 1",
+        "bindings": {
+          "x": {
+            "type": "def/core/number",
+            "empty": true,
+            "optional": false
+          }
+        }
+      },
+      "expect": {
+        "error": "EVAL_BINDING_INVALID"
+      }
+    },
+    {
+      "id": "TC-EVAL-080",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/错误.EVAL_BINDING_INVALID（empty与optional冲突、self_field为列表或可选、复合缺子字段、type_ref指未声明dyn/、普通text含英文引号）"
+      ],
+      "title": "bindings[self_field] 写成列表绑定（含 items）时在第 2b 步返回 EVAL_BINDING_INVALID",
+      "input": {
+        "expression": "{scores} 不低于 0",
+        "self_field": "scores",
+        "bindings": {
+          "scores": {
+            "type": "def/core/number",
+            "items": [
+              {
+                "type": "def/core/number",
+                "value": "10"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "error": "EVAL_BINDING_INVALID"
+      }
+    },
+    {
+      "id": "TC-EVAL-081",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/错误.EVAL_BINDING_INVALID（empty与optional冲突、self_field为列表或可选、复合缺子字段、type_ref指未声明dyn/、普通text含英文引号）"
+      ],
+      "title": "复合实例绑定 fields 缺少类型声明的子字段 name 时在第 2b 步返回 EVAL_BINDING_INVALID",
+      "input": {
+        "expression": "{p.age} 为空",
+        "types": [
+          {
+            "identifier": "def/demo/person",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "人员",
+            "sentence": "{name}[（{age}岁） | 年龄未知][，外号{nicknames} | 无外号]。",
+            "fields": [
+              {
+                "identifier": "name",
+                "name": "姓名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "姓名"
+              },
+              {
+                "identifier": "age",
+                "name": "年龄",
+                "quantity": "可选",
+                "type": "def/core/number",
+                "description": "年龄"
+              },
+              {
+                "identifier": "nicknames",
+                "name": "外号",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "外号列表"
+              }
+            ]
+          }
+        ],
+        "bindings": {
+          "p": {
+            "type": "def/demo/person@1",
+            "fields": {
+              "age": {
+                "type": "def/core/number",
+                "empty": true
+              },
+              "nicknames": {
+                "type": "def/core/text",
+                "items": []
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "error": "EVAL_BINDING_INVALID"
+      }
+    },
+    {
+      "id": "TC-EVAL-082",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/错误.EVAL_BINDING_INVALID（empty与optional冲突、self_field为列表或可选、复合缺子字段、type_ref指未声明dyn/、普通text含英文引号）"
+      ],
+      "title": "复合实例绑定 fields 中必填子字段 name 写 empty:true 时在第 2b 步返回 EVAL_BINDING_INVALID",
+      "input": {
+        "expression": "{p.name} 等于 \"甲\"",
+        "types": [
+          {
+            "identifier": "def/demo/person",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "人员",
+            "sentence": "{name}[（{age}岁） | 年龄未知][，外号{nicknames} | 无外号]。",
+            "fields": [
+              {
+                "identifier": "name",
+                "name": "姓名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "姓名"
+              },
+              {
+                "identifier": "age",
+                "name": "年龄",
+                "quantity": "可选",
+                "type": "def/core/number",
+                "description": "年龄"
+              },
+              {
+                "identifier": "nicknames",
+                "name": "外号",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "外号列表"
+              }
+            ]
+          }
+        ],
+        "bindings": {
+          "p": {
+            "type": "def/demo/person@1",
+            "fields": {
+              "name": {
+                "type": "def/core/text",
+                "empty": true
+              },
+              "age": {
+                "type": "def/core/number",
+                "empty": true
+              },
+              "nicknames": {
+                "type": "def/core/text",
+                "items": []
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "error": "EVAL_BINDING_INVALID"
+      }
+    },
+    {
+      "id": "TC-EVAL-083",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/错误.EVAL_BINDING_INVALID（empty与optional冲突、self_field为列表或可选、复合缺子字段、type_ref指未声明dyn/、普通text含英文引号）"
+      ],
+      "title": "def/core/type_ref 绑定值指向未声明的动态类型位置 dyn/s1[r01]/undeclared 时在第 2b 步返回 EVAL_BINDING_INVALID",
+      "input": {
+        "expression": "{tr} 等于 def/core/text",
+        "bindings": {
+          "tr": {
+            "type": "def/core/type_ref",
+            "value": "dyn/s1[r01]/undeclared"
+          }
+        }
+      },
+      "expect": {
+        "error": "EVAL_BINDING_INVALID"
+      }
+    },
+    {
+      "id": "TC-EVAL-084",
       "capability": "eval.expression",
       "covers": [
         "EVAL_ERRORS_AND_PRIORITY/错误.EVAL_NAME_UNRESOLVED（未绑定名字、穿过列表、深入值类型或深入动态复合类型）"
       ],
-      "title": "表达式路径穿过列表或深入动态复合类型子字段违反 S11 返回 EVAL_NAME_UNRESOLVED",
+      "title": "表达式路径深入动态复合类型子字段 {scene_inst.title} 违反 S11 返回 EVAL_NAME_UNRESOLVED",
       "input": {
         "expression": "{scene_inst.title} 等于 \"月末对账\"",
         "bindings": {
@@ -4184,12 +4572,107 @@
       }
     },
     {
-      "id": "TC-EVAL-071",
+      "id": "TC-EVAL-085",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/错误.EVAL_NAME_UNRESOLVED（未绑定名字、穿过列表、深入值类型或深入动态复合类型）"
+      ],
+      "title": "表达式引用未绑定名字 {missing}（无静态 S12 错误混杂）在第 2c 步返回 EVAL_NAME_UNRESOLVED",
+      "input": {
+        "expression": "{missing} 等于 1",
+        "bindings": {
+          "x": {
+            "type": "def/core/number",
+            "value": "1"
+          }
+        }
+      },
+      "expect": {
+        "error": "EVAL_NAME_UNRESOLVED"
+      }
+    },
+    {
+      "id": "TC-EVAL-086",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/错误.EVAL_NAME_UNRESOLVED（未绑定名字、穿过列表、深入值类型或深入动态复合类型）"
+      ],
+      "title": "表达式路径穿过复合列表绑定 {members.name} 违反 S11 返回 EVAL_NAME_UNRESOLVED",
+      "input": {
+        "expression": "{members.name} 等于 \"张伟\"",
+        "types": [
+          {
+            "identifier": "def/demo/person",
+            "version": 1,
+            "upgrade_reason": "自身修改",
+            "name": "人员",
+            "sentence": "{name}[（{age}岁） | 年龄未知][，外号{nicknames} | 无外号]。",
+            "fields": [
+              {
+                "identifier": "name",
+                "name": "姓名",
+                "quantity": "必填",
+                "type": "def/core/text",
+                "description": "姓名"
+              },
+              {
+                "identifier": "age",
+                "name": "年龄",
+                "quantity": "可选",
+                "type": "def/core/number",
+                "description": "年龄"
+              },
+              {
+                "identifier": "nicknames",
+                "name": "外号",
+                "quantity": "列表",
+                "list_spec": {
+                  "min_items": 0
+                },
+                "type": "def/core/text",
+                "description": "外号列表"
+              }
+            ]
+          }
+        ],
+        "bindings": {
+          "members": {
+            "type": "def/demo/person@1",
+            "items": []
+          }
+        }
+      },
+      "expect": {
+        "error": "EVAL_NAME_UNRESOLVED"
+      }
+    },
+    {
+      "id": "TC-EVAL-087",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/错误.EVAL_NAME_UNRESOLVED（未绑定名字、穿过列表、深入值类型或深入动态复合类型）"
+      ],
+      "title": "表达式路径深入值类型绑定子字段 {score.sub} 违反 S11 返回 EVAL_NAME_UNRESOLVED",
+      "input": {
+        "expression": "{score.sub} 等于 1",
+        "bindings": {
+          "score": {
+            "type": "def/core/number",
+            "value": "10"
+          }
+        }
+      },
+      "expect": {
+        "error": "EVAL_NAME_UNRESOLVED"
+      }
+    },
+    {
+      "id": "TC-EVAL-088",
       "capability": "eval.expression",
       "covers": [
         "EVAL_ERRORS_AND_PRIORITY/错误.EVAL_TYPE_INVALID（必填单值或self_field写为空、静态不同内置类型比较、有序动态值类型与静态text字面量比大小）"
       ],
-      "title": "列表每项校验（self_field）对本项写 {scores} 为空 或有序动态值类型与静态非 pending 文本字面量比大小违反静态 S12 返回 EVAL_TYPE_INVALID",
+      "title": "有序动态值类型 {lv} 与静态非 pending 文本字面量比大小违反静态 S12 返回 EVAL_TYPE_INVALID",
       "input": {
         "expression": "{lv} 不高于 \"高\"",
         "dynamic_types": {
@@ -4215,7 +4698,7 @@
       }
     },
     {
-      "id": "TC-EVAL-072",
+      "id": "TC-EVAL-089",
       "capability": "eval.expression",
       "covers": [
         "EVAL_ERRORS_AND_PRIORITY/错误.EVAL_TYPE_INVALID（必填单值或self_field写为空、静态不同内置类型比较、有序动态值类型与静态text字面量比大小）"
@@ -4235,7 +4718,42 @@
       }
     },
     {
-      "id": "TC-EVAL-073",
+      "id": "TC-EVAL-090",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/错误.EVAL_TYPE_INVALID（必填单值或self_field写为空、静态不同内置类型比较、有序动态值类型与静态text字面量比大小）"
+      ],
+      "title": "列表每项校验传入 self_field='scores' 时对本项写 {scores} 为空 违反静态 S12 返回 EVAL_TYPE_INVALID",
+      "input": {
+        "expression": "{scores} 为空",
+        "self_field": "scores",
+        "bindings": {
+          "scores": {
+            "type": "def/core/number",
+            "value": "10"
+          }
+        }
+      },
+      "expect": {
+        "error": "EVAL_TYPE_INVALID"
+      }
+    },
+    {
+      "id": "TC-EVAL-091",
+      "capability": "eval.expression",
+      "covers": [
+        "EVAL_ERRORS_AND_PRIORITY/错误.EVAL_TYPE_INVALID（必填单值或self_field写为空、静态不同内置类型比较、有序动态值类型与静态text字面量比大小）"
+      ],
+      "title": "静态不同内置值类型直接比较（1 等于 \"a\"，无未绑定名字混杂）违反静态 S12 返回 EVAL_TYPE_INVALID",
+      "input": {
+        "expression": "1 等于 \"a\""
+      },
+      "expect": {
+        "error": "EVAL_TYPE_INVALID"
+      }
+    },
+    {
+      "id": "TC-EVAL-092",
       "capability": "eval.expression",
       "covers": [
         "EVAL_ERRORS_AND_PRIORITY/顺序.跨层检查优先级（第0/1层格式->第2层标量FORMAT_VALUE_INVALID->2a句法->2b绑定->2c路径S11->2c静态S12->第3层运行时相容性）"
@@ -4255,7 +4773,7 @@
       }
     },
     {
-      "id": "TC-EVAL-074",
+      "id": "TC-EVAL-093",
       "capability": "eval.expression",
       "covers": [
         "EVAL_ERRORS_AND_PRIORITY/顺序.跨层检查优先级（第0/1层格式->第2层标量FORMAT_VALUE_INVALID->2a句法->2b绑定->2c路径S11->2c静态S12->第3层运行时相容性）"
@@ -4274,7 +4792,7 @@
       }
     },
     {
-      "id": "TC-EVAL-075",
+      "id": "TC-EVAL-094",
       "capability": "eval.expression",
       "covers": [
         "EVAL_ERRORS_AND_PRIORITY/顺序.跨层检查优先级（第0/1层格式->第2层标量FORMAT_VALUE_INVALID->2a句法->2b绑定->2c路径S11->2c静态S12->第3层运行时相容性）"

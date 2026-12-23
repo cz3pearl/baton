@@ -2,12 +2,12 @@
 
 > 由 `docs/tests/tools/casecheck.py --write` 根据用例文件生成，不要手改。
 > 行是规范条目，格子是第五节要求的各种情况；每个格子列出覆盖它的用例编号。
-共 24 组、2050 个用例、1730 个格子。
+共 24 组、2150 个用例、1730 个格子。
 
 
 ## TC-AI AI 调用框架、假 AI 脚本与留痕缓存
 
-用例 59 个，格子 29 个，空格 0 个。
+用例 80 个，格子 29 个，空格 0 个。
 
 ### AI_SCRIPT_FORMAT 假 AI 脚本 baton-fake-ai/1 格式与白名单校验（六；计划 4.0、4.5）
 
@@ -17,56 +17,56 @@
 | 正例.覆盖规范第六部分全部17种合法call_kind（生成类7种+判断类10种）、match三条件与三种响应动作 | 002 |
 | 边界.times=1000上限及reply_json自身为{}、[]或含内部null值在脚本校验层合法放行 | 002 |
 | 错误.FORMAT_UNSUPPORTED（format不等于baton-fake-ai/1） | 003 |
-| 错误.FORMAT_STRUCTURE_INVALID（非法JSON、重复键、同时传script与text、null属性、动作三选一缺失或冲突、reply_json自身为null） | 004、005、006、007 |
-| 错误.FORMAT_KEY_UNKNOWN（含误传state或顶层/steps/match含多余键）与FORMAT_KEY_MISSING（缺format/steps/call_kind） | 008、009 |
-| 错误.FORMAT_VALUE_INVALID（call_kind不在17种白名单、times越界或布尔、reply_raw空串、throw_error含引号或控制字符） | 010、011 |
-| 顺序.validate_script跨层检查优先级 | 012 |
+| 错误.FORMAT_STRUCTURE_INVALID（非法JSON、重复键、同时传script与text、null属性、动作三选一缺失或冲突、reply_json自身为null） | 004、005、006、007、008、009 |
+| 错误.FORMAT_KEY_UNKNOWN（含误传state或顶层/steps/match含多余键）与FORMAT_KEY_MISSING（缺format/steps/call_kind） | 010、011、012、013、014、015 |
+| 错误.FORMAT_VALUE_INVALID（call_kind不在17种白名单、times越界或布尔、reply_raw空串、throw_error含引号或控制字符） | 016、017、018、019、020、021 |
+| 顺序.validate_script跨层检查优先级 | 022 |
 
 ### AI_EXTRACT_CONTRACT 示例调用“抽取”固定输入、固定 JSON 输出校验与拒绝不合格输出（六原则 1–4；计划 4.5、第九节）
 
 | 情况 | 用例 |
 |---|---|
-| 正例.找到值输出{found:true,value,quote}（覆盖带params、prior_fields、值类型限定options/min/max、自定义model_instance与prompt_version） | 013 |
-| 正例.找不到时明确输出{found:false,result:"没有"}通过校验并写入ai_cache与SUCCESS留痕 | 014 |
-| 错误.AI_OUTPUT_INVALID（非JSON文本、含重复键JSON、顶层空对象或数组、缺found或found非布尔如null/"true"/1）且拒绝入缓存但记FAILED留痕 | 015、016、017、018 |
-| 错误.AI_OUTPUT_INVALID（found:true缺value或quote、带多余键、value空白/控制字符或quote为空串/含NUL）且拒绝入缓存但记FAILED留痕 | 019、020、021、022 |
-| 错误.AI_OUTPUT_INVALID（found:false缺result、result写成"未找到"而非"没有"、或夹带value/quote）且拒绝入缓存但记FAILED留痕 | 023、024 |
+| 正例.找到值输出{found:true,value,quote}（覆盖带params、prior_fields、值类型限定options/min/max、自定义model_instance与prompt_version） | 023 |
+| 正例.找不到时明确输出{found:false,result:"没有"}通过校验并写入ai_cache与SUCCESS留痕 | 024 |
+| 错误.AI_OUTPUT_INVALID（非JSON文本、含重复键JSON、顶层空对象或数组、缺found或found非布尔如null/"true"/1）且拒绝入缓存但记FAILED留痕 | 025、026、027、028、029、030、031、032 |
+| 错误.AI_OUTPUT_INVALID（found:true缺value或quote、带多余键、value空白/控制字符或quote为空串/含NUL）且拒绝入缓存但记FAILED留痕 | 033、034、035、036、037、038、039 |
+| 错误.AI_OUTPUT_INVALID（found:false缺result、result写成"未找到"而非"没有"、或夹带value/quote）且拒绝入缓存但记FAILED留痕 | 040、041、042、043 |
 
 ### AI_RETRY_AND_FAILURES 脚本按序消费、重试带原因、无匹配与调用异常留痕（六原则 4、5；计划 4.5）
 
 | 情况 | 用例 |
 |---|---|
-| 正例.call_sequence首次调用与携带previous_problem重试按match.is_retry分别消费脚本步骤，指纹不同各自入缓存与留痕 | 025 |
-| 正例.同一脚本步骤times:2按次数消费完毕后自动推进到下一匹配步骤 | 026 |
-| 错误.FAKE_AI_NO_MATCH（脚本耗尽或match不匹配）不写ai_cache但写FAILED留痕 | 027、030 |
-| 错误.AI_INVOCATION_FAILED（脚本throw_error模拟底层异常）不写ai_cache但写FAILED留痕 | 028、031 |
-| 正例.call_sequence第1笔成功入缓存、第2笔调用期失败中止时完整保留第1笔缓存与两笔调用留痕 | 029 |
+| 正例.call_sequence首次调用与携带previous_problem重试按match.is_retry分别消费脚本步骤，指纹不同各自入缓存与留痕 | 044 |
+| 正例.同一脚本步骤times:2按次数消费完毕后自动推进到下一匹配步骤 | 045 |
+| 错误.FAKE_AI_NO_MATCH（脚本耗尽或match不匹配）不写ai_cache但写FAILED留痕 | 046、049 |
+| 错误.AI_INVOCATION_FAILED（脚本throw_error模拟底层异常）不写ai_cache但写FAILED留痕 | 047、050 |
+| 正例.call_sequence第1笔成功入缓存、第2笔调用期失败中止时完整保留第1笔缓存与两笔调用留痕 | 048 |
 
 ### AI_CACHE_AND_FINGERPRINT SHA-256 指纹去实例标识、二次命中缓存与复用留痕（六原则 4、6；计划 4.5、第九节）
 
 | 情况 | 用例 |
 |---|---|
-| 正例.单条times:1脚本下连续两次相同输入调用：第1次消费脚本入缓存（cache_hit:false），第2次直接命中缓存（cache_hit:true）不耗脚本且留痕2条 | 032 |
-| 正例.预置state.ai_cache配合空脚本steps:[]直接命中缓存并返回cache_hit:true | 033 |
-| 正例.跨执行与跨实例位置（含previous_problem.position、dyn/校验found_at及params/prior_fields字符串与数组中的位置路径）剥离[id]后SHA-256指纹一致命中缓存 | 034 |
-| 正例.指纹各维度敏感性（prompt_version、model_instance、materials一字之差、field描述/类型、params、prior_fields、previous_problem.reason不同均不误命中） | 035 |
+| 正例.单条times:1脚本下连续两次相同输入调用：第1次消费脚本入缓存（cache_hit:false），第2次直接命中缓存（cache_hit:true）不耗脚本且留痕2条 | 051 |
+| 正例.预置state.ai_cache配合空脚本steps:[]直接命中缓存并返回cache_hit:true | 052 |
+| 正例.跨执行与跨实例位置（含previous_problem.position、dyn/校验found_at及params/prior_fields字符串与数组中的位置路径）剥离[id]后SHA-256指纹一致命中缓存 | 053 |
+| 正例.指纹各维度敏感性（prompt_version、model_instance、materials一字之差、field描述/类型、params、prior_fields、previous_problem.reason不同均不误命中） | 054 |
 
 ### AI_ERRORS_AND_PRIORITY 调用前置错误码与跨层检查优先级（六；计划 4.5）
 
 | 情况 | 用例 |
 |---|---|
-| 错误.ai.call与ai.call_sequence外层结构非法、未知键或缺必填键（零缓存零日志变化） | 036、037、038、047、048、049 |
-| 错误.AI_CALL_KIND_UNSUPPORTED（使用不在规范17种清单内的调用名如“自由聊天”） | 039、050 |
-| 错误.EXECUTION_ID_INVALID、INSTANCE_POSITION_INVALID及FORMAT_VALUE_INVALID（固定输入不合法、无execution_id单传instance_position或stage不符） | 040、041、042、051、052、053 |
-| 错误.FAKE_AI_SCRIPT_INVALID（内嵌fake_ai格式损坏、含steps:[null]或reply_json:null在第2层统一映射） | 043、054 |
-| 错误.EXECUTION_NOT_FOUND、MODEL_INSTANCE_NOT_FOUND与MODEL_INSTANCE_DISABLED（实例停用或通道停用，前置拦截零日志新增） | 044、045、046、055、056、057 |
-| 顺序.ai.call与ai.call_sequence跨层与同层检查优先级 | 058 |
+| 错误.ai.call与ai.call_sequence外层结构非法、未知键或缺必填键（零缓存零日志变化） | 055、056、057、067、068、069 |
+| 错误.AI_CALL_KIND_UNSUPPORTED（使用不在规范17种清单内的调用名如“自由聊天”） | 058、070 |
+| 错误.EXECUTION_ID_INVALID、INSTANCE_POSITION_INVALID及FORMAT_VALUE_INVALID（固定输入不合法、无execution_id单传instance_position或stage不符） | 059、060、061、062、071、072、073 |
+| 错误.FAKE_AI_SCRIPT_INVALID（内嵌fake_ai格式损坏、含steps:[null]或reply_json:null在第2层统一映射） | 063、074 |
+| 错误.EXECUTION_NOT_FOUND、MODEL_INSTANCE_NOT_FOUND与MODEL_INSTANCE_DISABLED（实例停用或通道停用，前置拦截零日志新增） | 064、065、066、075、076、077 |
+| 顺序.ai.call与ai.call_sequence跨层与同层检查优先级 | 078、079 |
 
 ### AI_TRACE_IMMUTABILITY 调用日志只增不删与完整字段对账（六原则 4；R7；计划 4.5）
 
 | 情况 | 用例 |
 |---|---|
-| 保证.预置历史直调日志（无call_kind）与历史框架日志在新调用成功、命中缓存或失败后原样保留在前、新日志追加在后（R7） | 059 |
+| 保证.预置历史直调日志（无call_kind）与历史框架日志在新调用成功、命中缓存或失败后原样保留在前、新日志追加在后（R7） | 080 |
 
 ## TC-ARG 传参的值
 
@@ -241,7 +241,7 @@
 
 ## TC-EVAL 表达式求值
 
-用例 75 个，格子 45 个，空格 0 个。
+用例 94 个，格子 45 个，空格 0 个。
 
 ### EVAL_EMPTY_OP 为空 / 不为空 与路径空值判定（三、2；四、1 S12；五、6；计划 4.3）
 
@@ -259,84 +259,84 @@
 |---|---|
 | 正例.非对四种结果的映射（尤其非(因空不成立)=因空不成立、非(不清楚)=不清楚） | 006、007 |
 | 正例.且的四值组合优先级（不成立 > 因空不成立 > 不清楚 > 成立）与多条件连写 | 008、009 |
-| 正例.或的四值组合优先级（成立 > 不清楚 > 因空不成立 > 不成立）与{x}为空或{x}不高于100惯用法 | 010、011、012 |
-| 正例.多层括号与非>且>或运算优先级组合 | 013 |
+| 正例.或的四值组合优先级（成立 > 不清楚 > 因空不成立 > 不成立）与{x}为空或{x}不高于100惯用法 | 010、011、012、013 |
+| 正例.多层括号与非>且>或运算优先级组合 | 014 |
 
 ### EVAL_NULL_PROP 空单个值参与六种运算得 因空不成立 vs 空列表 [] 正常计算（五、6；DEC-20261220-01 第 2 条；计划 4.3）
 
 | 情况 | 用例 |
 |---|---|
-| 正例.等于、不等于、不低于、不高于、属于、不属于六种运算左空、右空、双空均得因空不成立 | 014、015、016、017、018、019 |
-| 正例.空列表items:[]参与属于/不属于/等于正常得不成立或成立（不按空单值算因空不成立） | 020 |
-| 正例.经过空可选复合或空可选引用的路径：终点为列表按空列表[]计算，终点为单值按因空不成立计算 | 021、022 |
+| 正例.等于、不等于、不低于、不高于、属于、不属于六种运算左空、右空、双空均得因空不成立 | 015、016、017、018、019、020 |
+| 正例.空列表items:[]参与属于/不属于/等于正常得不成立或成立（不按空单值算因空不成立） | 021 |
+| 正例.经过空可选复合或空可选引用的路径：终点为列表按空列表[]计算，终点为单值按因空不成立计算 | 022、023 |
 
 ### EVAL_EQ_TYPES 等于 / 不等于 在全部类型上的相等比较（E1–E3）（二、4 E1–E3；五、6；计划 4.3）
 
 | 情况 | 用例 |
 |---|---|
-| 正例.6种内置值类型相等与不等（含相对时间7天与1周规范写法不同判不相等、不同事件判不相等） | 023 |
-| 正例.类型比较（内置类型、静态同版本vs不同版本、动态同位置vs不同位置、type_ref与定义字段比较） | 024 |
-| 正例.引用比较：双边直接引用与链式引用追到底比最终项身份（E1同内容异ID不等），单边引用解引用按内容比（E2） | 025 |
-| 正例.复合实例逐字段递归比较（含双空可选子字段相等、一空一有值判不成立、内嵌定义字段按defined_type身份比较） | 026 |
-| 正例.列表按序逐项相等（空列表相等、顺序不同不等、引用列表逐项比身份） | 027 |
+| 正例.6种内置值类型相等与不等（含相对时间7天与1周规范写法不同判不相等、不同事件判不相等） | 024 |
+| 正例.类型比较（内置类型、静态同版本vs不同版本、动态同位置vs不同位置、type_ref与定义字段比较） | 025 |
+| 正例.引用比较：双边直接引用与链式引用追到底比最终项身份（E1同内容异ID不等），单边引用解引用按内容比（E2） | 026 |
+| 正例.复合实例逐字段递归比较（含双空可选子字段相等、一空一有值判不成立、内嵌定义字段按defined_type身份比较） | 027 |
+| 正例.列表按序逐项相等（空列表相等、顺序不同不等、引用列表逐项比身份） | 028 |
 
 ### EVAL_ORDER_NUM_TP_OPT 不低于 / 不高于 在数值、时点与同位置有序可选值动态类型上的比较（一、5；五、6；DEC-20261220-01 第 4 条；计划 4.3）
 
 | 情况 | 用例 |
 |---|---|
-| 正例.数值整数、负数、高精度小数边界比较 | 028 |
-| 正例.时点只写日期（按00:00）与带时分、跨年及闰日02-29先后比较 | 029 |
-| 正例.同一dyn/定义位置上options_ordered=true的动态值类型按options下标顺序比较先后 | 030 |
+| 正例.数值整数、负数、高精度小数边界比较 | 029 |
+| 正例.时点只写日期（按00:00）与带时分、跨年及闰日02-29先后比较 | 030 |
+| 正例.同一dyn/定义位置上options_ordered=true的动态值类型按options下标顺序比较先后 | 031 |
 
 ### EVAL_ORDER_REL_TIME 相对时间跨单位公历 400 年全周期比较与不同事件“不清楚”（一、5；五、6；DEC-20261220-01 第 1 条；计划 4.3）
 
 | 情况 | 用例 |
 |---|---|
-| 正例.不同事件的相对时间比较不低于/不高于恒为不清楚 | 031 |
-| 正例.同事件同单位前后比较及天与周1:7精确等价（后7天与后1周互不低于且互不高于） | 032 |
-| 边界.后1月对28天（成立）、29天/30天（不清楚）、31天（成立）与前1月对称边界 | 033、034、035、036、037、038 |
-| 边界.后12月对365天/366天及跨整百平年2100的48月对1460天（成立）/1461天（不清楚）400年周期边界 | 039、040、041 |
-| 边界.数量达正整数上限2147483647月与天的比较无溢出正常判定 | 042 |
+| 正例.不同事件的相对时间比较不低于/不高于恒为不清楚 | 032 |
+| 正例.同事件同单位前后比较及天与周1:7精确等价（后7天与后1周互不低于且互不高于） | 033 |
+| 边界.后1月对28天（成立）、29天/30天（不清楚）、31天（成立）与前1月对称边界 | 034、035、036、037、038、039 |
+| 边界.后12月对365天/366天及跨整百平年2100的48月对1460天（成立）/1461天（不清楚）400年周期边界 | 040、041、042 |
+| 边界.数量达正整数上限2147483647月与天的比较无溢出正常判定 | 043 |
 
 ### EVAL_BELONGS_SET_LIST_SPAN 属于 / 不属于 集合、列表与时间段（一、5；二、4；五、6；计划 4.3）
 
 | 情况 | 用例 |
 |---|---|
-| 正例.6种内置值类型属于与不属于集合字面量 | 043 |
-| 正例.普通列表、引用列表与链式引用成员判定及列表每项校验self_field绑定 | 044 |
-| 边界.时点属于与不属于时间段（起无时分00:00、止无时分含当天23:59全天与次日00:00、单分钟闭区间） | 045 |
+| 正例.6种内置值类型属于与不属于集合字面量 | 044 |
+| 正例.普通列表、引用列表与链式引用成员判定及列表每项校验self_field绑定 | 045 |
+| 边界.时点属于与不属于时间段（起无时分00:00、止无时分含当天23:59全天与次日00:00、单分钟闭区间） | 046 |
 
 ### EVAL_BELONGS_TYPE_AND_VTD 属于 / 不属于 内置类型、复合类型与 value_type_def 值类型定义（二、3；五、6；附录 A；计划 4.3）
 
 | 情况 | 用例 |
 |---|---|
-| 正例.属于内置类型、静态复合类型、动态复合类型与type_ref/composite_type_def字段 | 046 |
-| 正例.属于value_type_def（基础不符、无限定、options限定、数值与时点min/max上下界） | 047 |
-| 正例.相对时间属于/不属于带min_value/max_value的value_type_def产生成立、不成立与不清楚四值结果 | 048、049 |
-| 边界.内置def/core/value_type_def类型校验1在base=def/core/text且min/max为空时自洽通过（含或分支交换律） | 050 |
+| 正例.属于内置类型、静态复合类型、动态复合类型与type_ref/composite_type_def字段 | 047 |
+| 正例.属于value_type_def（基础不符、无限定、options限定、数值与时点min/max上下界） | 048 |
+| 正例.相对时间属于/不属于带min_value/max_value的value_type_def产生成立、不成立与不清楚四值结果 | 049、050、051 |
+| 边界.内置def/core/value_type_def类型校验1在base=def/core/text且min/max为空时自洽通过（含或分支交换律） | 052 |
 
 ### EVAL_PENDING_RUNTIME_INCOMPATIBLE 运行时“取值待定”实际类型不相容错误 EVAL_PENDING_TYPE_INCOMPATIBLE（五、3 D3；五、6；DEC-20261220-01 第 4 条；计划 4.3）
 
 | 情况 | 用例 |
 |---|---|
-| 错误.等于/不等于两边实际内置值类型不同（含动态单值与动态列表元素类型不同） | 051、052 |
-| 错误.属于/不属于集合或列表（含空列表[]）时实际内置值类型不同 | 053 |
-| 错误.属于/不属于单个取值待定右值非time_span或取值待定左值非time_point | 054、055 |
-| 错误.不低于/不高于遇到无序基础（含value_type_def在text下填非空min/max）、不同有序内置类型、不同dyn/位置有序可选值互比或与内置类型互比 | 056、057、058、059 |
-| 顺序.或/且另一分支已成立或不成立时非空分支上的EVAL_PENDING_TYPE_INCOMPATIBLE不短路掩盖 | 060 |
+| 错误.等于/不等于两边实际内置值类型不同（含动态单值与动态列表元素类型不同） | 053、054 |
+| 错误.属于/不属于集合或列表（含空列表[]）时实际内置值类型不同 | 055 |
+| 错误.属于/不属于单个取值待定右值非time_span或取值待定左值非time_point | 056、057 |
+| 错误.不低于/不高于遇到无序基础（含value_type_def在text下填非空min/max）、不同有序内置类型、不同dyn/位置有序可选值互比或与内置类型互比 | 058、059、060、061 |
+| 顺序.或/且另一分支已成立或不成立时非空分支上的EVAL_PENDING_TYPE_INCOMPATIBLE不短路掩盖 | 062 |
 
 ### EVAL_ERRORS_AND_PRIORITY 输入格式、句法、绑定、路径 S11、静态 S12 错误码与跨层检查优先级（三、1；四、1 S11、S12；计划 4.3）
 
 | 情况 | 用例 |
 |---|---|
-| 错误.FORMAT_STRUCTURE_INVALID（非对象、空对象、null/{}/[]直接属性及types/dynamic_types/bindings容器类型不符） | 061、062 |
-| 错误.FORMAT_KEY_UNKNOWN（含误传state）与FORMAT_KEY_MISSING（缺expression） | 063、064 |
-| 错误.FORMAT_VALUE_INVALID（expression非字符串或self_field非合法标识符） | 065、066 |
-| 错误.EXPRESSION_INVALID（空串或表达式句法错误） | 067 |
-| 错误.EVAL_BINDING_INVALID（empty与optional冲突、self_field为列表或可选、复合缺子字段、type_ref指未声明dyn/、普通text含英文引号） | 068、069 |
-| 错误.EVAL_NAME_UNRESOLVED（未绑定名字、穿过列表、深入值类型或深入动态复合类型） | 070 |
-| 错误.EVAL_TYPE_INVALID（必填单值或self_field写为空、静态不同内置类型比较、有序动态值类型与静态text字面量比大小） | 071、072 |
-| 顺序.跨层检查优先级（第0/1层格式->第2层标量FORMAT_VALUE_INVALID->2a句法->2b绑定->2c路径S11->2c静态S12->第3层运行时相容性） | 073、074、075 |
+| 错误.FORMAT_STRUCTURE_INVALID（非对象、空对象、null/{}/[]直接属性及types/dynamic_types/bindings容器类型不符） | 063、064、065、066、067、068、069 |
+| 错误.FORMAT_KEY_UNKNOWN（含误传state）与FORMAT_KEY_MISSING（缺expression） | 070、071 |
+| 错误.FORMAT_VALUE_INVALID（expression非字符串或self_field非合法标识符） | 072、073、074 |
+| 错误.EXPRESSION_INVALID（空串或表达式句法错误） | 075、076 |
+| 错误.EVAL_BINDING_INVALID（empty与optional冲突、self_field为列表或可选、复合缺子字段、type_ref指未声明dyn/、普通text含英文引号） | 077、078、079、080、081、082、083 |
+| 错误.EVAL_NAME_UNRESOLVED（未绑定名字、穿过列表、深入值类型或深入动态复合类型） | 084、085、086、087 |
+| 错误.EVAL_TYPE_INVALID（必填单值或self_field写为空、静态不同内置类型比较、有序动态值类型与静态text字面量比大小） | 088、089、090、091 |
+| 顺序.跨层检查优先级（第0/1层格式->第2层标量FORMAT_VALUE_INVALID->2a句法->2b绑定->2c路径S11->2c静态S12->第3层运行时相容性） | 092、093、094 |
 
 ## TC-EXPR 表达式
 
@@ -560,7 +560,7 @@
 
 ## TC-INST 实例、字段状态与提取结果存储
 
-用例 132 个，格子 49 个，空格 0 个。
+用例 164 个，格子 49 个，空格 0 个。
 
 ### INST_ROOT_AND_CHILD 根实例、复合子实例与 R6 定义数据实例创建及 R1 唯一标识分配（一、1；一、3；五、2；五、3；R1、R3、R6；计划 4.2）
 
@@ -569,77 +569,77 @@
 | 正例.create_root复用execution_id作根实例标识、绑定入口版本、写入初始素材并按S4初始化全部字段为待处理 | 001 |
 | 正例.create_child创建非列表复合子实例、复合列表项（item_seq=1,2）与多层嵌套实例并由外键推导位置 | 002、003 |
 | 正例.create_child创建R6内置定义数据实例（value_type_def、composite_type_def及field/check/argument/param/list_spec部件） | 004、005 |
-| 正例.get读取根实例与深层子实例完整快照 | 006 |
+| 正例.get读取根实例与深层子实例完整快照 | 006、007 |
 | 边界.无素材子实例（省略materials）与多段素材子实例 | 002、003 |
-| 错误.create_root、create_child、get外层结构非法、未知键或缺必填键 | 007、008、009、010、018、019、020、036、037、038 |
-| 错误.create_root执行标识非法、materials非数组或元素词法非法、执行不存在、重复建活跃根实例、素材不存在或越界 | 011、012、013、014、015、016、017 |
-| 错误.create_child父标识/字段名/类型名/item_seq/素材词法或取值非法，父实例不存在 | 021、022、023、024、025、026 |
-| 错误.create_child字段未声明（FIELD_NOT_DECLARED）、目标版本或内置名不存在（VERSION_NOT_FOUND优先于FIELD_KIND_MISMATCH） | 027、028 |
-| 错误.create_child在值字段/引用字段/动态{path}字段创建子实例、item_seq有无与列表不符或子类型不匹配（FIELD_KIND_MISMATCH） | 029、030、031、032 |
-| 错误.create_child素材不存在或越界、同一活跃槽位冲突或分配ident超32字符（STORAGE_CONFLICT） | 033、034、035 |
-| 错误.get实例标识词法非法（INSTANCE_ID_INVALID）或目标不存在/为LIST_ITEM_LEAF（INSTANCE_NOT_FOUND） | 039、040 |
-| 顺序.create_root与create_child跨层检查优先级（格式->词法->实例存在/G4->字段->VERSION_NOT_FOUND->FIELD_KIND_MISMATCH->素材->STORAGE_CONFLICT） | 041、042 |
+| 错误.create_root、create_child、get外层结构非法、未知键或缺必填键 | 008、009、010、011、019、020、021、044、045、046 |
+| 错误.create_root执行标识非法、materials非数组或元素词法非法、执行不存在、重复建活跃根实例、素材不存在或越界 | 012、013、014、015、016、017、018 |
+| 错误.create_child父标识/字段名/类型名/item_seq/素材词法或取值非法，父实例不存在 | 022、023、024、025、026、027、028、029 |
+| 错误.create_child字段未声明（FIELD_NOT_DECLARED）、目标版本或内置名不存在（VERSION_NOT_FOUND优先于FIELD_KIND_MISMATCH） | 030、031、032 |
+| 错误.create_child在值字段/引用字段/动态{path}字段创建子实例、item_seq有无与列表不符或子类型不匹配（FIELD_KIND_MISMATCH） | 033、034、035、036、037、038、039 |
+| 错误.create_child素材不存在或越界、同一活跃槽位冲突或分配ident超32字符（STORAGE_CONFLICT） | 040、041、042、043 |
+| 错误.get实例标识词法非法（INSTANCE_ID_INVALID）或目标不存在/为LIST_ITEM_LEAF（INSTANCE_NOT_FOUND） | 047、048、049 |
+| 顺序.create_root与create_child跨层检查优先级（格式->词法->实例存在/G4->字段->VERSION_NOT_FOUND->FIELD_KIND_MISMATCH->素材->STORAGE_CONFLICT） | 050、051 |
 
 ### INST_MATERIAL 实例素材追加与三种来源记录（一、3；五、2；五、5；五、13；R3；计划 4.2）
 
 | 情况 | 用例 |
 |---|---|
-| 正例.append_material追加回查并入片段与用户补充整份/片段文档且序号连续递增 | 043 |
-| 错误.append_material外层结构非法、未知键或缺必填键 | 044、045、046 |
-| 错误.append_material实例标识非法、素材位置非法或source非回查并入/用户补充（如误传上层传下报FORMAT_VALUE_INVALID） | 047、048、049 |
-| 错误.append_material实例不存在、素材文档不存在或切片范围越界 | 050、051、052 |
-| 顺序.append_material跨层检查优先级 | 053 |
+| 正例.append_material追加回查并入片段与用户补充整份/片段文档且序号连续递增 | 052、053 |
+| 错误.append_material外层结构非法、未知键或缺必填键 | 054、055、056 |
+| 错误.append_material实例标识非法、素材位置非法或source非回查并入/用户补充（如误传上层传下报FORMAT_VALUE_INVALID） | 057、058、059 |
+| 错误.append_material实例不存在、素材文档不存在或切片范围越界 | 060、061、062 |
+| 顺序.append_material跨层检查优先级 | 063 |
 
 ### INST_FIELD_STATES 字段级状态与空可选字段、0 项列表及 G1 未落地列表表示（五、2；五、7；五、12 G1；五、16；db-schema 第四节；计划 4.2）
 
 | 情况 | 用例 |
 |---|---|
-| 正例.可选字段已确认无值（空）、列表字段已确认0项（items:[]）与G1未落地列表置待引导（items:[]）无损区分 | 054、055、056 |
-| 正例.必填、可选与列表字段置暂缺并持久化与读回provided_by与provide_when | 057 |
-| 正例.处理中实例对未分配run_instance节点的非列表单值值字段或引用字段重复put_field干净替换旧结果（五、4） | 058 |
-| 边界.暂缺provided_by与provide_when恰好255字符列宽上限成功写入 | 057 |
-| 错误.4.2直接传status为受阻报FORMAT_VALUE_INVALID（不写悬空problem_id） | 059 |
-| 错误.暂缺缺provided_by/provide_when、非暂缺带暂缺属性、待处理带提取结果、同时给result与items或字段/结果聚合状态不一致（FORMAT_VALUE_INVALID） | 060、061、062 |
-| 错误.put_field输入result或items[*]误传系统只读键item_id/item_position/ref_position/blocked_by_problem/item_seq（FORMAT_KEY_UNKNOWN） | 063 |
-| 错误.必填字段无result却置已确认（FIELD_VALUE_INVALID）及暂缺文字超255字符整单回滚（STORAGE_CONFLICT） | 064、065 |
+| 正例.可选字段已确认无值（空）、列表字段已确认0项（items:[]）与G1未落地列表置待引导（items:[]）无损区分 | 064、065、066 |
+| 正例.必填、可选与列表字段置暂缺并持久化与读回provided_by与provide_when | 067、068、069 |
+| 正例.处理中实例对未分配run_instance节点的非列表单值值字段或引用字段重复put_field干净替换旧结果（五、4） | 070 |
+| 边界.暂缺provided_by与provide_when恰好255字符列宽上限成功写入 | 067 |
+| 错误.4.2直接传status为受阻报FORMAT_VALUE_INVALID（不写悬空problem_id） | 071 |
+| 错误.暂缺缺provided_by/provide_when、非暂缺带暂缺属性、待处理带提取结果、同时给result与items或字段/结果聚合状态不一致（FORMAT_VALUE_INVALID） | 072、073、074、075、076、077 |
+| 错误.put_field输入result或items[*]误传系统只读键item_id/item_position/ref_position/blocked_by_problem/item_seq（FORMAT_KEY_UNKNOWN） | 078 |
+| 错误.必填字段无result却置已确认（FIELD_VALUE_INVALID）及暂缺文字超255字符整单回滚（STORAGE_CONFLICT） | 079、080 |
 
 ### INST_VALUES_AND_SOURCES 四种提取结果值形态与五种出处完整往返（一、3；一、5；二、4 E1；五、2；附录 A；R1、R3、R6、G2；计划 4.2）
 
 | 情况 | 用例 |
 |---|---|
-| 正例.字面量覆盖全部6种内置值类型规范写法（普通text不带外层双引号）及R6中def/core/type_ref写法 | 066、067、068、069、070、071、072 |
-| 正例.value_type_def中{base}子字段（options/min_value/max_value）按已写入base校验及业务类型{path}动态值字段按前序base校验 | 072、073 |
-| 正例.附录A三处语言原文字段（composite_type_def#sentence、check#content、argument#value）允许包含英文双引号 | 074、075、076 |
-| 正例.值类型列表各项分配LIST_ITEM_LEAF全局唯一item_id（同文字不同标识，落实E1）与下层实例绑定 | 077 |
-| 正例.引用单值与引用列表覆盖引用复合列表项、引用值类型列表项、引用$列表参数及链式引用 | 078、079 |
-| 正例.定义数据绑定R6定义实例且R6定义/部件实例与业务定义字段均配对“定义”出处 | 072 |
-| 正例.五种出处全覆盖：原文、原文（回查）、推断（含带basis_positions与空basis_positions:[]两种）、定义、用户补充 | 066、067、068、069、070、071 |
-| 边界.literal_value恰好4000字符列宽上限成功写入 | 080 |
-| 错误.字面量不合规范写法（含普通text带英文双引号）、{base}未就绪或事后改base冲突、{path}动态复合字段传下层实例（FIELD_VALUE_INVALID） | 081、082、083、084 |
-| 错误.出处种类与宿主类型错配、已落地关联run_instance节点的列表/复合/定义字段重复put_field、child_instance_id归属错或basis_positions不存在（FIELD_VALUE_INVALID） | 085、086、087、088 |
-| 错误.引用目标不存在、已作废（违反G2）、跨执行、非列表项、列表归属不符或$参数元素类型不符（REFERENCE_TARGET_INVALID） | 089、090、091、092、093、094 |
-| 错误.put_field外层与子结构格式/词法错误、素材不存在或越界、literal_value超4000字符回滚且零run_ident消耗（STORAGE_CONFLICT） | 095、096、097、098、099、100、101、102、103、104、105 |
-| 顺序.put_field跨层与同层检查优先级 | 106 |
+| 正例.字面量覆盖全部6种内置值类型规范写法（普通text不带外层双引号）及R6中def/core/type_ref写法 | 081、082、083、084、085、086、087 |
+| 正例.value_type_def中{base}子字段（options/min_value/max_value）按已写入base校验及业务类型{path}动态值字段按前序base校验 | 087、088 |
+| 正例.附录A三处语言原文字段（composite_type_def#sentence、check#content、argument#value）允许包含英文双引号 | 089、090、091 |
+| 正例.值类型列表各项分配LIST_ITEM_LEAF全局唯一item_id（同文字不同标识，落实E1）与下层实例绑定 | 092 |
+| 正例.引用单值与引用列表覆盖引用复合列表项、引用值类型列表项、引用$列表参数及链式引用 | 093、094 |
+| 正例.定义数据绑定R6定义实例且R6定义/部件实例与业务定义字段均配对“定义”出处 | 087 |
+| 正例.五种出处全覆盖：原文、原文（回查）、推断（含带basis_positions与空basis_positions:[]两种）、定义、用户补充 | 081、082、083、084、085、086 |
+| 边界.literal_value恰好4000字符列宽上限成功写入 | 095 |
+| 错误.字面量不合规范写法（含普通text带英文双引号）、{base}未就绪或事后改base冲突、{path}动态复合字段传下层实例（FIELD_VALUE_INVALID） | 096、097、098、099、100 |
+| 错误.出处种类与宿主类型错配、已落地关联run_instance节点的列表/复合/定义字段重复put_field、child_instance_id归属错或basis_positions不存在（FIELD_VALUE_INVALID） | 101、102、103、104、105、106、107、108、109、110 |
+| 错误.引用目标不存在、已作废（违反G2）、跨执行、非列表项、列表归属不符或$参数元素类型不符（REFERENCE_TARGET_INVALID） | 111、112、113、114、115、116、117、118、119 |
+| 错误.put_field外层与子结构格式/词法错误、素材不存在或越界、literal_value超4000字符回滚且零run_ident消耗（STORAGE_CONFLICT） | 120、121、122、123、124、125、126、127、128、129、130 |
+| 顺序.put_field跨层与同层检查优先级 | 131 |
 
 ### INST_G4_IMMUTABLE G4 已处理完（或已作废）实例不可变保证（五、12 G4；五、15；R2；计划 4.2）
 
 | 情况 | 用例 |
 |---|---|
-| 正例.complete将处理中实例置为已完成 | 107 |
-| 保证.对已完成实例尝试put_field、append_material、create_child、complete全部4种操作均报INSTANCE_IMMUTABLE且状态不变 | 108、109、110、111 |
-| 保证.对已作废实例尝试put_field、append_material、create_child、complete全部4种操作均报INSTANCE_IMMUTABLE且状态不变 | 112、113、114、115 |
-| 错误.complete外层格式错误、实例标识词法非法或实例不存在 | 116、117、118、119、120 |
+| 正例.complete将处理中实例置为已完成 | 132 |
+| 保证.对已完成实例尝试put_field、append_material、create_child、complete全部4种操作均报INSTANCE_IMMUTABLE且状态不变 | 133、134、135、136 |
+| 保证.对已作废实例尝试put_field、append_material、create_child、complete全部4种操作均报INSTANCE_IMMUTABLE且状态不变 | 137、138、139、140 |
+| 错误.complete外层格式错误、实例标识词法非法或实例不存在 | 141、142、143、144、145 |
 
 ### INST_VOID_AND_G3 子树作废保留与 G3 作废标识永不复用保证（五、12 G3；五、15；R1、R2；计划 4.2）
 
 | 情况 | 用例 |
 |---|---|
-| 正例.void_subtree级联作废处理中与已完成子树（含复合子实例、复合列表项、LIST_ITEM_LEAF与R6定义实例）并支持voided_by | 121、122 |
-| 正例.子树中含此前已作废的后代实例时保留其原void_reason/voided_by不覆写且不重复列入voided_ids（R2） | 121 |
-| 保证.G3旧子实例或列表作废后同槽位可新建且顺延新标识，旧根实例作废后再次create_root分配新递增标识绝不复用已作废execution_id | 123、124 |
-| 边界.作废原因reason恰好255字符列宽上限成功写入 | 122 |
-| 错误.void_subtree外层格式错误、标识词法非法、实例不存在、重复作废已作废实例（INSTANCE_ALREADY_VOIDED） | 125、126、127、128、129、130 |
-| 错误.void_subtree的reason不合文本规则、voided_by自指/跨执行/已作废/在待作废子树内、reason超255字符回滚（STORAGE_CONFLICT） | 131、132 |
+| 正例.void_subtree级联作废处理中与已完成子树（含复合子实例、复合列表项、LIST_ITEM_LEAF与R6定义实例）并支持voided_by | 146、147 |
+| 正例.子树中含此前已作废的后代实例时保留其原void_reason/voided_by不覆写且不重复列入voided_ids（R2） | 146 |
+| 保证.G3旧子实例或列表作废后同槽位可新建且顺延新标识，旧根实例作废后再次create_root分配新递增标识绝不复用已作废execution_id | 148、149 |
+| 边界.作废原因reason恰好255字符列宽上限成功写入 | 147 |
+| 错误.void_subtree外层格式错误、标识词法非法、实例不存在、重复作废已作废实例（INSTANCE_ALREADY_VOIDED） | 150、151、152、153、154、155、156 |
+| 错误.void_subtree的reason不合文本规则、voided_by自指/跨执行/已作废/在待作废子树内、reason超255字符回滚（STORAGE_CONFLICT） | 157、158、159、160、161、162、163、164 |
 
 ## TC-LINK-EXEC 执行记录与全局标识
 
@@ -1546,7 +1546,7 @@
 
 ## TC-PROB 问题表配置、问题记录与字段状态联动
 
-用例 110 个，格子 28 个，空格 0 个。
+用例 123 个，格子 28 个，空格 0 个。
 
 ### PROB_TABLE_CONFIG 问题表全部 14 种问题的静态配置逐项核验（五、11“问题表”；计划 4.4）
 
@@ -1554,52 +1554,52 @@
 |---|---|
 | 正例.全表查询返回规范五、11全部14种问题配置且顺序与各字段（阶段、默认处理、去向、是否阻塞、目标字段状态）一致 | 001 |
 | 正例.按kind逐种单查覆盖填写期交用户（6种）、填写期交设计阻塞（3种）、填写期交设计不阻塞（2种）与链接期（3种） | 002、003、004、005、006、007、008、009、010、011、012、013、014、015 |
-| 错误.table_config外层结构非法、未知键（含误传state）或未知问题种类（PROBLEM_KIND_UNKNOWN） | 016、017、018 |
+| 错误.table_config外层结构非法、未知键（含误传state）或未知问题种类（PROBLEM_KIND_UNKNOWN） | 016、017、018、019 |
 
 ### PROB_RECORD_FORMATS 问题记录全部项目创建与约束核验（一、3；五、11“问题记录”；R3、R7；计划 4.4）
 
 | 情况 | 用例 |
 |---|---|
-| 正例.填写期实例级、字段级、已落地列表项级问题及未落地列项问题附candidate_sources候选项出处 | 019、020、021、022、023 |
-| 正例.发现于静态校验（def/…@N）、动态校验（dyn/…必附check_text校验原文）与14项核验白名单 | 019、020、021、022、023、025、026、027、028、029、030、031、032、033、034、035、036 |
-| 正例.系统表达式计算判断（覆盖不成立、不清楚、因空不成立、类型不相容4种结果）与AI/机械判断（含evidence素材依据） | 019、020、021、022、023 |
-| 正例.起因问题链cause_problem_id、链接期3种问题自动置“执行未开始”与“派发不足”自动置“设计+已交给设计” | 024、025、026、027、028、029、030、031、032、033、034、035、036 |
-| 边界.conclusion恰好128字符、found_check_text与reason恰好2000字符上限正常登记 | 037 |
-| 错误.record外层结构非法、未知键、缺必填键、执行标识或问题种类非法 | 038、039、040、041、042 |
-| 错误.record填写期传定义位置或链接期传实例位置、dyn/校验缺check_text或def/校验多传check_text、非列表位置传candidate_sources | 043、044、045、046、047 |
-| 错误.record系统计算expression句法非法（EXPRESSION_INVALID）、素材位置或cause_problem_id词法非法 | 048、049、050 |
-| 错误.record执行/实例/字段/素材/起因问题不存在、素材范围越界或文字超过列宽（STORAGE_CONFLICT） | 051、052、053、054、055、056、057 |
-| 顺序.record跨层与同层检查优先级 | 058 |
+| 正例.填写期实例级、字段级、已落地列表项级问题及未落地列项问题附candidate_sources候选项出处 | 020、021、022、023、024 |
+| 正例.发现于静态校验（def/…@N）、动态校验（dyn/…必附check_text校验原文）与14项核验白名单 | 020、021、022、023、024、026、027、028、029、030、031、032、033、034、035、036、037 |
+| 正例.系统表达式计算判断（覆盖不成立、不清楚、因空不成立、类型不相容4种结果）与AI/机械判断（含evidence素材依据） | 020、021、022、023、024 |
+| 正例.起因问题链cause_problem_id、链接期3种问题自动置“执行未开始”与“派发不足”自动置“设计+已交给设计” | 025、026、027、028、029、030、031、032、033、034、035、036、037 |
+| 边界.conclusion恰好128字符、found_check_text与reason恰好2000字符上限正常登记 | 038 |
+| 错误.record外层结构非法、未知键、缺必填键、执行标识或问题种类非法 | 039、040、041、042、043 |
+| 错误.record填写期传定义位置或链接期传实例位置、dyn/校验缺check_text或def/校验多传check_text、非列表位置传candidate_sources | 044、045、046、047、048 |
+| 错误.record系统计算expression句法非法（EXPRESSION_INVALID）、素材位置或cause_problem_id词法非法 | 049、050、051 |
+| 错误.record执行/实例/字段/素材/起因问题不存在、素材范围越界或文字超过列宽（STORAGE_CONFLICT） | 052、053、054、055、056、057、058 |
+| 顺序.record跨层与同层检查优先级 | 059 |
 
 ### PROB_STEPS 处理经过步骤追加与只增不删（五、11“问题记录·经过”；R7；计划 4.4）
 
 | 情况 | 用例 |
 |---|---|
-| 正例.对未结问题单步与多步连续追加经过步骤（如重新定义后排查原因），step_no从1连续递增 | 059 |
-| 边界.action恰好64字符且result恰好2000字符上限成功追加 | 059 |
-| 错误.append_step对已得出终局outcome的问题追加步骤报PROBLEM_ALREADY_RESOLVED | 060 |
-| 错误.append_step外层格式错误、词法非法、取值为空白/含引号、执行或问题不存在、超列宽STORAGE_CONFLICT及优先级 | 061、062、063、064、065、066、067、068、069 |
+| 正例.对未结问题单步与多步连续追加经过步骤（如重新定义后排查原因），step_no从1连续递增 | 060 |
+| 边界.action恰好64字符且result恰好2000字符上限成功追加 | 060 |
+| 错误.append_step对已得出终局outcome的问题追加步骤报PROBLEM_ALREADY_RESOLVED | 061 |
+| 错误.append_step外层格式错误、词法非法、取值为空白/含引号、执行或问题不存在、超列宽STORAGE_CONFLICT及优先级 | 062、063、064、065、066、067、068、069、070、071、072 |
 
 ### PROB_RESOLVE_AND_FIELD_LINK 六种完结/交出流转与字段状态（待引导、受阻、暂缺）原子联动（五、11；五、13；五、16；五、12 G4；计划 4.4）
 
 | 情况 | 用例 |
 |---|---|
-| 正例.“自动解决”置已解决（自动），“转为其他问题”将定义失败置已转为其他问题并衔接带cause_problem_id新问题 | 070、071 |
-| 正例.“交给用户”保持未结并将涉及字段（无结果字段、已有结果单值字段、已落地列表项）同步置为待引导，随后“用户补充解决”完结 | 072、073 |
-| 正例.已交用户问题“记为暂缺”同步将run_field_state与run_field_value置为暂缺并写入provided_by与provide_when | 074 |
-| 正例.阻塞类问题（定义失败、重复、不收敛）“交给设计”将无结果字段、已有结果单值字段与已落地列表项同步置为受阻并绑定blocked_by_problem外键 | 075 |
-| 正例.非阻塞类问题“未归属”执行“交给设计”置已交给设计且不修改不阻塞任何字段 | 076 |
-| 保证.G4目标字段所属复合实例为已完成或已作废时prob.resolve返回INSTANCE_IMMUTABLE并整单回滚问题与字段状态 | 077、078 |
-| 错误.resolve外层格式错误、词法非法、静态动作参数错配（FORMAT_VALUE_INVALID）与二次完结（PROBLEM_ALREADY_RESOLVED） | 079、080、081、082、083、084、085、086 |
-| 错误.resolve流转方向非法（如缺失交设计、重复交用户、未先交用户直接暂缺/补充解决、阻塞交设计缺字段、未归属误传字段 -> PROBLEM_TRANSITION_INVALID） | 087、088、089、090 |
-| 错误.resolve执行/问题/实例/字段不存在、列表整字段与子项混传或暂缺超255列宽（STORAGE_CONFLICT）及优先级 | 091、092、093、094、095 |
+| 正例.“自动解决”置已解决（自动），“转为其他问题”将定义失败置已转为其他问题并衔接带cause_problem_id新问题 | 073、074 |
+| 正例.“交给用户”保持未结并将涉及字段（无结果字段、已有结果单值字段、已落地列表项）同步置为待引导，随后“用户补充解决”完结 | 075、076 |
+| 正例.已交用户问题“记为暂缺”同步将run_field_state与run_field_value置为暂缺并写入provided_by与provide_when | 077 |
+| 正例.阻塞类问题（定义失败、重复、不收敛）“交给设计”将无结果字段、已有结果单值字段与已落地列表项同步置为受阻并绑定blocked_by_problem外键 | 078 |
+| 正例.非阻塞类问题“未归属”执行“交给设计”置已交给设计且不修改不阻塞任何字段 | 079 |
+| 保证.G4目标字段所属复合实例为已完成或已作废时prob.resolve返回INSTANCE_IMMUTABLE并整单回滚问题与字段状态 | 080、081 |
+| 错误.resolve外层格式错误、词法非法、静态动作参数错配（FORMAT_VALUE_INVALID）与二次完结（PROBLEM_ALREADY_RESOLVED） | 082、083、084、085、086、087、088、089、090、091、092 |
+| 错误.resolve流转方向非法（如缺失交设计、重复交用户、未先交用户直接暂缺/补充解决、阻塞交设计缺字段、未归属误传字段 -> PROBLEM_TRANSITION_INVALID） | 093、094、095、096、097、098、099 |
+| 错误.resolve执行/问题/实例/字段不存在、列表整字段与子项混传或暂缺超255列宽（STORAGE_CONFLICT）及优先级 | 100、101、102、103、104、105、106、107、108 |
 
 ### PROB_QUERY prob.get 与 prob.list 查询及单调保序核对（五、11；R7；计划 4.4）
 
 | 情况 | 用例 |
 |---|---|
-| 正例.prob.get单条详情读取（含预置受阻外键状态）与prob.list空列表及多条混合状态问题按problem_no升序导出 | 096、097、098 |
-| 错误.prob.get与prob.list全部格式、词法与执行/问题不存在错误码及只读零状态变化 | 099、100、101、102、103、104、105、106、107、108、109、110 |
+| 正例.prob.get单条详情读取（含预置受阻外键状态）与prob.list空列表及多条混合状态问题按problem_no升序导出 | 109、110、111 |
+| 错误.prob.get与prob.list全部格式、词法与执行/问题不存在错误码及只读零状态变化 | 112、113、114、115、116、117、118、119、120、121、122、123 |
 
 ## TC-S-ARG 静态检查：传参规则
 
@@ -2091,7 +2091,7 @@
 
 ## TC-SRC-LOC 原文引文机械定位与素材位置生成
 
-用例 33 个，格子 23 个，空格 0 个。
+用例 39 个，格子 23 个，空格 0 个。
 
 ### LOC_UNIQUE_MATCH 原文引文唯一机械命中与绝对素材位置换算（一、3“素材位置”；计划 4.6、第九节）
 
@@ -2110,30 +2110,30 @@
 | 情况 | 用例 |
 |---|---|
 | 错误.引文在文档全文中不存在（QUOTE_NOT_FOUND） | 012 |
-| 错误.引文存在于文档中但完全落在scope之外或跨越scope边界（QUOTE_NOT_FOUND） | 013 |
-| 错误.引文跨越两个相邻但未合并的scope片段拼接处（单片段均未完整包含，QUOTE_NOT_FOUND） | 014 |
-| 错误.引文与原文存在大小写、全半角空格或标点一字之差不模糊匹配（QUOTE_NOT_FOUND） | 015 |
-| 错误.同一scope片段内非重叠出现两处命中（QUOTE_AMBIGUOUS） | 016 |
-| 错误.同一scope片段内自重叠出现两处命中如ababa中的aba（QUOTE_AMBIGUOUS，附子窗口单处锁定正例对照） | 010、011、017 |
-| 错误.同一文档两个不重叠scope片段各命中一处或跨两份文档各命中一处（QUOTE_AMBIGUOUS） | 018、019 |
+| 错误.引文存在于文档中但完全落在scope之外或跨越scope边界（QUOTE_NOT_FOUND） | 013、014 |
+| 错误.引文跨越两个相邻但未合并的scope片段拼接处（单片段均未完整包含，QUOTE_NOT_FOUND） | 015 |
+| 错误.引文与原文存在大小写、全半角空格或标点一字之差不模糊匹配（QUOTE_NOT_FOUND） | 016、017、018 |
+| 错误.同一scope片段内非重叠出现两处命中（QUOTE_AMBIGUOUS） | 019 |
+| 错误.同一scope片段内自重叠出现两处命中如ababa中的aba（QUOTE_AMBIGUOUS，附子窗口单处锁定正例对照） | 010、011、020 |
+| 错误.同一文档两个不重叠scope片段各命中一处或跨两份文档各命中一处（QUOTE_AMBIGUOUS） | 021、022 |
 
 ### LOC_ERRORS_AND_PRIORITY 定位参数校验错误码与跨层检查优先级（一、3“素材位置”；计划 4.6）
 
 | 情况 | 用例 |
 |---|---|
-| 错误.locate_quote外层结构非法（非对象、空对象、null、空scope:[]或scope非数组） | 020、021、022 |
-| 错误.locate_quote含未知键或缺必填键 | 023、024 |
-| 错误.locate_quote执行标识词法非法（EXECUTION_ID_INVALID） | 025 |
-| 错误.locate_quote的scope元素词法非法（MATERIAL_POSITION_INVALID） | 026 |
-| 错误.locate_quote的quote非字符串、空串或含NUL字节（QUOTE_INVALID） | 027、028 |
-| 错误.locate_quote执行不存在（EXECUTION_NOT_FOUND） | 029 |
-| 错误.locate_quote的scope中任一文档未登记（MATERIAL_DOC_NOT_FOUND，含前序scope已命中时不短路放行） | 030 |
-| 错误.locate_quote的scope中任一片段终点超过char_count（MATERIAL_RANGE_OUT_OF_BOUNDS） | 031 |
-| 顺序.locate_quote跨层检查优先级（第1层格式->第2层词法->第3层全量scope存在/越界->扫描计数） | 032、033 |
+| 错误.locate_quote外层结构非法（非对象、空对象、null、空scope:[]或scope非数组） | 023、024、025、026、027 |
+| 错误.locate_quote含未知键或缺必填键 | 028、029 |
+| 错误.locate_quote执行标识词法非法（EXECUTION_ID_INVALID） | 030 |
+| 错误.locate_quote的scope元素词法非法（MATERIAL_POSITION_INVALID） | 031 |
+| 错误.locate_quote的quote非字符串、空串或含NUL字节（QUOTE_INVALID） | 032、033、034 |
+| 错误.locate_quote执行不存在（EXECUTION_NOT_FOUND） | 035 |
+| 错误.locate_quote的scope中任一文档未登记（MATERIAL_DOC_NOT_FOUND，含前序scope已命中时不短路放行） | 036 |
+| 错误.locate_quote的scope中任一片段终点超过char_count（MATERIAL_RANGE_OUT_OF_BOUNDS） | 037 |
+| 顺序.locate_quote跨层检查优先级（第1层格式->第2层词法->第3层全量scope存在/越界->扫描计数） | 038、039 |
 
 ## TC-SRC 素材文档登记与字符位置读取
 
-用例 73 个，格子 43 个，空格 0 个。
+用例 82 个，格子 43 个，空格 0 个。
 
 ### SRC_REGISTER 素材文档按序登记、来源分类与 R4 替换链（一、3“素材位置”；五、3“初始化”；五、13；五、15；R4、R7；计划 4.1）
 
@@ -2149,54 +2149,54 @@
 | 错误.register_doc外层结构非法、未知键或缺必填键 | 008、009、010、011 |
 | 错误.register_doc执行标识词法非法（EXECUTION_ID_INVALID） | 012 |
 | 错误.register_doc来源枚举非法（FORMAT_VALUE_INVALID） | 013 |
-| 错误.register_doc的replaces_doc词法非法或带起止片段（MATERIAL_POSITION_INVALID） | 014 |
-| 错误.register_doc正文非字符串、空串、纯空白或含NUL字符（MATERIAL_CONTENT_EMPTY） | 015、016、017 |
-| 错误.register_doc执行不存在（EXECUTION_NOT_FOUND） | 018 |
-| 错误.register_doc的replaces_doc在本执行不存在或仅在另一执行存在（MATERIAL_DOC_NOT_FOUND） | 019 |
-| 错误.register_doc用户补充带replaces_doc、替换目标非原始数据或已被替换过（MATERIAL_REPLACE_INVALID） | 020、021、022 |
-| 顺序.register_doc外层格式错误先于词法，词法先于执行与替换规则检查 | 023、024 |
+| 错误.register_doc的replaces_doc词法非法或带起止片段（MATERIAL_POSITION_INVALID） | 014、015 |
+| 错误.register_doc正文非字符串、空串、纯空白或含NUL字符（MATERIAL_CONTENT_EMPTY） | 016、017、018、019 |
+| 错误.register_doc执行不存在（EXECUTION_NOT_FOUND） | 020 |
+| 错误.register_doc的replaces_doc在本执行不存在或仅在另一执行存在（MATERIAL_DOC_NOT_FOUND） | 021 |
+| 错误.register_doc用户补充带replaces_doc、替换目标非原始数据或已被替换过（MATERIAL_REPLACE_INVALID） | 022、023、024 |
+| 顺序.register_doc外层格式错误先于词法，词法先于执行与替换规则检查 | 025、026 |
 
 ### SRC_READ_SLICE 整份文档读取与 1-based Unicode 码点闭区间切片（一、1；一、3“素材位置”；R4；计划 4.1）
 
 | 情况 | 用例 |
 |---|---|
-| 正例.读取整份文档src/dN返回全文与元数据 | 025 |
-| 正例.读取头部、中部、尾部1-based闭区间切片src/dN/起~止 | 026 |
-| 正例.读取已被替换的旧文档仍返回原内容并附replaced_by，新文档附replaces_doc（R4） | 027 |
-| 边界.首码点单字符切片（1~1）、末码点单字符切片（N~N）与全长切片（1~N） | 028、029、030 |
-| 边界.跨四字节增补平面Unicode字符前中后的精确码点切片（非UTF-16代码单元偏移） | 031 |
-| 错误.read_doc外层结构非法、未知键或缺必填键 | 032、033、034 |
-| 错误.read_doc执行标识词法非法（EXECUTION_ID_INVALID） | 035 |
-| 错误.read_doc素材位置词法非法如d0、0~1、起大于止、前导零、超2147483647（MATERIAL_POSITION_INVALID） | 036、037 |
-| 错误.read_doc执行不存在（EXECUTION_NOT_FOUND） | 038 |
-| 错误.read_doc文档号未登记（MATERIAL_DOC_NOT_FOUND） | 039 |
-| 错误.read_doc切片终点超过文档char_count（MATERIAL_RANGE_OUT_OF_BOUNDS） | 040 |
-| 顺序.read_doc词法错误先于文档存在性，文档不存在先于越界检查 | 041、042 |
+| 正例.读取整份文档src/dN返回全文与元数据 | 027 |
+| 正例.读取头部、中部、尾部1-based闭区间切片src/dN/起~止 | 028 |
+| 正例.读取已被替换的旧文档仍返回原内容并附replaced_by，新文档附replaces_doc（R4） | 029 |
+| 边界.首码点单字符切片（1~1）、末码点单字符切片（N~N）与全长切片（1~N） | 030、031、032 |
+| 边界.跨四字节增补平面Unicode字符前中后的精确码点切片（非UTF-16代码单元偏移） | 033 |
+| 错误.read_doc外层结构非法、未知键或缺必填键 | 034、035、036 |
+| 错误.read_doc执行标识词法非法（EXECUTION_ID_INVALID） | 037 |
+| 错误.read_doc素材位置词法非法如d0、0~1、起大于止、前导零、超2147483647（MATERIAL_POSITION_INVALID） | 038、039、040、041、042、043 |
+| 错误.read_doc执行不存在（EXECUTION_NOT_FOUND） | 044 |
+| 错误.read_doc文档号未登记（MATERIAL_DOC_NOT_FOUND） | 045 |
+| 错误.read_doc切片终点超过文档char_count（MATERIAL_RANGE_OUT_OF_BOUNDS） | 046 |
+| 顺序.read_doc词法错误先于文档存在性，文档不存在先于越界检查 | 047、048 |
 
 ### SRC_LIST 执行素材文档有序清单查询（一、3“素材位置”；R4；计划 4.1）
 
 | 情况 | 用例 |
 |---|---|
-| 正例.尚无素材文档的执行返回空数组docs:[] | 043 |
-| 正例.含原始数据、用户补充与替换链的执行按doc_no升序返回完整摘要列表 | 044 |
-| 错误.list_docs外层结构非法、未知键或缺必填键 | 045、046、047 |
-| 错误.list_docs执行标识词法非法（EXECUTION_ID_INVALID） | 048 |
-| 错误.list_docs执行不存在（EXECUTION_NOT_FOUND） | 049 |
-| 顺序.list_docs外层格式错误先于执行标识词法与存在性检查 | 050 |
+| 正例.尚无素材文档的执行返回空数组docs:[] | 049 |
+| 正例.含原始数据、用户补充与替换链的执行按doc_no升序返回完整摘要列表 | 050 |
+| 错误.list_docs外层结构非法、未知键或缺必填键 | 051、052、053 |
+| 错误.list_docs执行标识词法非法（EXECUTION_ID_INVALID） | 054 |
+| 错误.list_docs执行不存在（EXECUTION_NOT_FOUND） | 055 |
+| 顺序.list_docs外层格式错误先于执行标识词法与存在性检查 | 056 |
 
 ### SRC_IMMUTABLE 已登记素材文档不可修改、不可删除机制保证（一、3“素材位置”；R4、R7；计划 4.1）
 
 | 情况 | 用例 |
 |---|---|
-| 保证.对已登记原始数据、已被替换旧文档与用户补充文档调用update_doc恒报MATERIAL_DOC_IMMUTABLE且状态不变 | 051、053、055 |
-| 保证.对已登记原始数据、已被替换旧文档与用户补充文档调用delete_doc恒报MATERIAL_DOC_IMMUTABLE且状态不变 | 052、054、056 |
-| 错误.update_doc外层结构非法、未知键或缺必填键 | 057、058、059 |
-| 错误.update_doc执行标识词法非法、doc位置非法（含带片段）或正文为空白/NUL | 060、061、062 |
-| 错误.update_doc执行不存在或文档未登记（先于MATERIAL_DOC_IMMUTABLE） | 063、064 |
-| 错误.delete_doc外层结构非法、未知键或缺必填键 | 065、066、067 |
-| 错误.delete_doc执行标识词法非法或doc位置非法（含带片段） | 068、069 |
-| 错误.delete_doc执行不存在或文档未登记（先于MATERIAL_DOC_IMMUTABLE） | 070、071 |
-| 顺序.update_doc与delete_doc跨层检查优先级（格式->词法->存在性->不可变） | 072、073 |
+| 保证.对已登记原始数据、已被替换旧文档与用户补充文档调用update_doc恒报MATERIAL_DOC_IMMUTABLE且状态不变 | 057、059、061 |
+| 保证.对已登记原始数据、已被替换旧文档与用户补充文档调用delete_doc恒报MATERIAL_DOC_IMMUTABLE且状态不变 | 058、060、062 |
+| 错误.update_doc外层结构非法、未知键或缺必填键 | 063、064、065 |
+| 错误.update_doc执行标识词法非法、doc位置非法（含带片段）或正文为空白/NUL | 066、067、068、069、070 |
+| 错误.update_doc执行不存在或文档未登记（先于MATERIAL_DOC_IMMUTABLE） | 071、072 |
+| 错误.delete_doc外层结构非法、未知键或缺必填键 | 073、074、075 |
+| 错误.delete_doc执行标识词法非法或doc位置非法（含带片段） | 076、077、078 |
+| 错误.delete_doc执行不存在或文档未登记（先于MATERIAL_DOC_IMMUTABLE） | 079、080 |
+| 顺序.update_doc与delete_doc跨层检查优先级（格式->词法->存在性->不可变） | 081、082 |
 
 ## TC-TMPL 定义句
 

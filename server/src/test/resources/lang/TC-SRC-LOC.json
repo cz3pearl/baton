@@ -871,6 +871,63 @@
       "id": "TC-SRC-LOC-014",
       "capability": "src.locate_quote",
       "covers": [
+        "LOC_NOT_FOUND_AND_AMBIGUOUS/错误.引文存在于文档中但完全落在scope之外或跨越scope边界（QUOTE_NOT_FOUND）"
+      ],
+      "title": "引文位于 src/d1/15~22 但完全落在限定 scope src/d1/1~10 之外时返回 QUOTE_NOT_FOUND",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "第一章总则：系统月底对账耗时不超过0.5小时；第二章附则：月底对账耗时按月考核。"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1/1~10"
+        ],
+        "quote": "不超过0.5小时"
+      },
+      "expect": {
+        "error": "QUOTE_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-015",
+      "capability": "src.locate_quote",
+      "covers": [
         "LOC_NOT_FOUND_AND_AMBIGUOUS/错误.引文跨越两个相邻但未合并的scope片段拼接处（单片段均未完整包含，QUOTE_NOT_FOUND）"
       ],
       "title": "两个相邻但未合并的 scope 片段 src/d1/1~5 与 src/d1/6~10 不跨段拼接，跨界引文返回 QUOTE_NOT_FOUND",
@@ -926,12 +983,12 @@
       }
     },
     {
-      "id": "TC-SRC-LOC-015",
+      "id": "TC-SRC-LOC-016",
       "capability": "src.locate_quote",
       "covers": [
         "LOC_NOT_FOUND_AND_AMBIGUOUS/错误.引文与原文存在大小写、全半角空格或标点一字之差不模糊匹配（QUOTE_NOT_FOUND）"
       ],
-      "title": "引文将原文中文冒号改为英文冒号或改大小写时不模糊匹配，返回 QUOTE_NOT_FOUND",
+      "title": "引文将原文大写字母改为小写（\"HTTP/2\" -> \"http/2\"）时不模糊匹配，返回 QUOTE_NOT_FOUND",
       "input": {
         "state": {
           "finalized": [
@@ -983,7 +1040,121 @@
       }
     },
     {
-      "id": "TC-SRC-LOC-016",
+      "id": "TC-SRC-LOC-017",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_NOT_FOUND_AND_AMBIGUOUS/错误.引文与原文存在大小写、全半角空格或标点一字之差不模糊匹配（QUOTE_NOT_FOUND）"
+      ],
+      "title": "引文将原文中文冒号改为英文冒号（\"接口版本:HTTP/2\"）时不模糊匹配，返回 QUOTE_NOT_FOUND",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "接口版本：HTTP/2"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1"
+        ],
+        "quote": "接口版本:HTTP/2"
+      },
+      "expect": {
+        "error": "QUOTE_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-018",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_NOT_FOUND_AND_AMBIGUOUS/错误.引文与原文存在大小写、全半角空格或标点一字之差不模糊匹配（QUOTE_NOT_FOUND）"
+      ],
+      "title": "引文将原文半角空格改为全角空格时不模糊匹配，返回 QUOTE_NOT_FOUND",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "接口版本 HTTP/2"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1"
+        ],
+        "quote": "接口版本　HTTP/2"
+      },
+      "expect": {
+        "error": "QUOTE_NOT_FOUND"
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-019",
       "capability": "src.locate_quote",
       "covers": [
         "LOC_NOT_FOUND_AND_AMBIGUOUS/错误.同一scope片段内非重叠出现两处命中（QUOTE_AMBIGUOUS）"
@@ -1040,7 +1211,7 @@
       }
     },
     {
-      "id": "TC-SRC-LOC-017",
+      "id": "TC-SRC-LOC-020",
       "capability": "src.locate_quote",
       "covers": [
         "LOC_NOT_FOUND_AND_AMBIGUOUS/错误.同一scope片段内自重叠出现两处命中如ababa中的aba（QUOTE_AMBIGUOUS，附子窗口单处锁定正例对照）"
@@ -1097,7 +1268,7 @@
       }
     },
     {
-      "id": "TC-SRC-LOC-018",
+      "id": "TC-SRC-LOC-021",
       "capability": "src.locate_quote",
       "covers": [
         "LOC_NOT_FOUND_AND_AMBIGUOUS/错误.同一文档两个不重叠scope片段各命中一处或跨两份文档各命中一处（QUOTE_AMBIGUOUS）"
@@ -1155,7 +1326,7 @@
       }
     },
     {
-      "id": "TC-SRC-LOC-019",
+      "id": "TC-SRC-LOC-022",
       "capability": "src.locate_quote",
       "covers": [
         "LOC_NOT_FOUND_AND_AMBIGUOUS/错误.同一文档两个不重叠scope片段各命中一处或跨两份文档各命中一处（QUOTE_AMBIGUOUS）"
@@ -1219,19 +1390,88 @@
       }
     },
     {
-      "id": "TC-SRC-LOC-020",
+      "id": "TC-SRC-LOC-023",
       "capability": "src.locate_quote",
       "covers": [
         "LOC_ERRORS_AND_PRIORITY/错误.locate_quote外层结构非法（非对象、空对象、null、空scope:[]或scope非数组）"
       ],
-      "title": "locate_quote 顶层非对象返回 FORMAT_STRUCTURE_INVALID",
+      "title": "locate_quote 顶层为 null（非对象）返回 FORMAT_STRUCTURE_INVALID",
       "input": null,
       "expect": {
         "error": "FORMAT_STRUCTURE_INVALID"
       }
     },
     {
-      "id": "TC-SRC-LOC-021",
+      "id": "TC-SRC-LOC-024",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_ERRORS_AND_PRIORITY/错误.locate_quote外层结构非法（非对象、空对象、null、空scope:[]或scope非数组）"
+      ],
+      "title": "locate_quote 顶层为空对象 {} 返回 FORMAT_STRUCTURE_INVALID",
+      "input": {},
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-025",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_ERRORS_AND_PRIORITY/错误.locate_quote外层结构非法（非对象、空对象、null、空scope:[]或scope非数组）"
+      ],
+      "title": "locate_quote 直接属性 quote 为 null 返回 FORMAT_STRUCTURE_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "正文"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1"
+        ],
+        "quote": null
+      },
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-026",
       "capability": "src.locate_quote",
       "covers": [
         "LOC_ERRORS_AND_PRIORITY/错误.locate_quote外层结构非法（非对象、空对象、null、空scope:[]或scope非数组）"
@@ -1278,7 +1518,7 @@
       }
     },
     {
-      "id": "TC-SRC-LOC-022",
+      "id": "TC-SRC-LOC-027",
       "capability": "src.locate_quote",
       "covers": [
         "LOC_ERRORS_AND_PRIORITY/错误.locate_quote外层结构非法（非对象、空对象、null、空scope:[]或scope非数组）"
@@ -1325,7 +1565,7 @@
       }
     },
     {
-      "id": "TC-SRC-LOC-023",
+      "id": "TC-SRC-LOC-028",
       "capability": "src.locate_quote",
       "covers": [
         "LOC_ERRORS_AND_PRIORITY/错误.locate_quote含未知键或缺必填键"
@@ -1375,7 +1615,7 @@
       }
     },
     {
-      "id": "TC-SRC-LOC-024",
+      "id": "TC-SRC-LOC-029",
       "capability": "src.locate_quote",
       "covers": [
         "LOC_ERRORS_AND_PRIORITY/错误.locate_quote含未知键或缺必填键"
@@ -1423,7 +1663,7 @@
       }
     },
     {
-      "id": "TC-SRC-LOC-025",
+      "id": "TC-SRC-LOC-030",
       "capability": "src.locate_quote",
       "covers": [
         "LOC_ERRORS_AND_PRIORITY/错误.locate_quote执行标识词法非法（EXECUTION_ID_INVALID）"
@@ -1472,7 +1712,7 @@
       }
     },
     {
-      "id": "TC-SRC-LOC-026",
+      "id": "TC-SRC-LOC-031",
       "capability": "src.locate_quote",
       "covers": [
         "LOC_ERRORS_AND_PRIORITY/错误.locate_quote的scope元素词法非法（MATERIAL_POSITION_INVALID）"
@@ -1522,7 +1762,7 @@
       }
     },
     {
-      "id": "TC-SRC-LOC-027",
+      "id": "TC-SRC-LOC-032",
       "capability": "src.locate_quote",
       "covers": [
         "LOC_ERRORS_AND_PRIORITY/错误.locate_quote的quote非字符串、空串或含NUL字节（QUOTE_INVALID）"
@@ -1579,7 +1819,64 @@
       }
     },
     {
-      "id": "TC-SRC-LOC-028",
+      "id": "TC-SRC-LOC-033",
+      "capability": "src.locate_quote",
+      "covers": [
+        "LOC_ERRORS_AND_PRIORITY/错误.locate_quote的quote非字符串、空串或含NUL字节（QUOTE_INVALID）"
+      ],
+      "title": "locate_quote 的 quote 为非字符串（整数 123）在第 2 层返回 QUOTE_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/item",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "条目",
+              "sentence": "条目为{title}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "条目标题"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/item@1",
+              "status": "已创建"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "正文"
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "scope": [
+          "src/d1"
+        ],
+        "quote": 123
+      },
+      "expect": {
+        "error": "QUOTE_INVALID"
+      }
+    },
+    {
+      "id": "TC-SRC-LOC-034",
       "capability": "src.locate_quote",
       "covers": [
         "LOC_ERRORS_AND_PRIORITY/错误.locate_quote的quote非字符串、空串或含NUL字节（QUOTE_INVALID）"
@@ -1636,7 +1933,7 @@
       }
     },
     {
-      "id": "TC-SRC-LOC-029",
+      "id": "TC-SRC-LOC-035",
       "capability": "src.locate_quote",
       "covers": [
         "LOC_ERRORS_AND_PRIORITY/错误.locate_quote执行不存在（EXECUTION_NOT_FOUND）"
@@ -1685,7 +1982,7 @@
       }
     },
     {
-      "id": "TC-SRC-LOC-030",
+      "id": "TC-SRC-LOC-036",
       "capability": "src.locate_quote",
       "covers": [
         "LOC_ERRORS_AND_PRIORITY/错误.locate_quote的scope中任一文档未登记（MATERIAL_DOC_NOT_FOUND，含前序scope已命中时不短路放行）"
@@ -1743,7 +2040,7 @@
       }
     },
     {
-      "id": "TC-SRC-LOC-031",
+      "id": "TC-SRC-LOC-037",
       "capability": "src.locate_quote",
       "covers": [
         "LOC_ERRORS_AND_PRIORITY/错误.locate_quote的scope中任一片段终点超过char_count（MATERIAL_RANGE_OUT_OF_BOUNDS）"
@@ -1801,7 +2098,7 @@
       }
     },
     {
-      "id": "TC-SRC-LOC-032",
+      "id": "TC-SRC-LOC-038",
       "capability": "src.locate_quote",
       "covers": [
         "LOC_ERRORS_AND_PRIORITY/顺序.locate_quote跨层检查优先级（第1层格式->第2层词法->第3层全量scope存在/越界->扫描计数）"
@@ -1850,7 +2147,7 @@
       }
     },
     {
-      "id": "TC-SRC-LOC-033",
+      "id": "TC-SRC-LOC-039",
       "capability": "src.locate_quote",
       "covers": [
         "LOC_ERRORS_AND_PRIORITY/顺序.locate_quote跨层检查优先级（第1层格式->第2层词法->第3层全量scope存在/越界->扫描计数）"

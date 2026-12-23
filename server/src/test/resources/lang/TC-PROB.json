@@ -570,7 +570,7 @@
       "covers": [
         "PROB_TABLE_CONFIG/错误.table_config外层结构非法、未知键（含误传state）或未知问题种类（PROBLEM_KIND_UNKNOWN）"
       ],
-      "title": "prob.table_config 顶层非对象或属性为 null 返回 FORMAT_STRUCTURE_INVALID",
+      "title": "prob.table_config 直接属性 kind 为 null 返回 FORMAT_STRUCTURE_INVALID",
       "input": {
         "kind": null
       },
@@ -580,6 +580,20 @@
     },
     {
       "id": "TC-PROB-017",
+      "capability": "prob.table_config",
+      "covers": [
+        "PROB_TABLE_CONFIG/错误.table_config外层结构非法、未知键（含误传state）或未知问题种类（PROBLEM_KIND_UNKNOWN）"
+      ],
+      "title": "prob.table_config 顶层非对象（数组）返回 FORMAT_STRUCTURE_INVALID",
+      "input": [
+        "缺失"
+      ],
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-PROB-018",
       "capability": "prob.table_config",
       "covers": [
         "PROB_TABLE_CONFIG/错误.table_config外层结构非法、未知键（含误传state）或未知问题种类（PROBLEM_KIND_UNKNOWN）"
@@ -598,7 +612,7 @@
       }
     },
     {
-      "id": "TC-PROB-018",
+      "id": "TC-PROB-019",
       "capability": "prob.table_config",
       "covers": [
         "PROB_TABLE_CONFIG/错误.table_config外层结构非法、未知键（含误传state）或未知问题种类（PROBLEM_KIND_UNKNOWN）"
@@ -612,7 +626,7 @@
       }
     },
     {
-      "id": "TC-PROB-019",
+      "id": "TC-PROB-020",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/正例.填写期实例级、字段级、已落地列表项级问题及未落地列项问题附candidate_sources候选项出处",
@@ -796,7 +810,7 @@
       }
     },
     {
-      "id": "TC-PROB-020",
+      "id": "TC-PROB-021",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/正例.填写期实例级、字段级、已落地列表项级问题及未落地列项问题附candidate_sources候选项出处",
@@ -968,7 +982,7 @@
       }
     },
     {
-      "id": "TC-PROB-021",
+      "id": "TC-PROB-022",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/正例.填写期实例级、字段级、已落地列表项级问题及未落地列项问题附candidate_sources候选项出处",
@@ -1138,7 +1152,7 @@
       }
     },
     {
-      "id": "TC-PROB-022",
+      "id": "TC-PROB-023",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/正例.填写期实例级、字段级、已落地列表项级问题及未落地列项问题附candidate_sources候选项出处",
@@ -1308,7 +1322,7 @@
       }
     },
     {
-      "id": "TC-PROB-023",
+      "id": "TC-PROB-024",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/正例.填写期实例级、字段级、已落地列表项级问题及未落地列项问题附candidate_sources候选项出处",
@@ -1478,7 +1492,7 @@
       }
     },
     {
-      "id": "TC-PROB-024",
+      "id": "TC-PROB-025",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/正例.起因问题链cause_problem_id、链接期3种问题自动置“执行未开始”与“派发不足”自动置“设计+已交给设计”"
@@ -1666,7 +1680,7 @@
       }
     },
     {
-      "id": "TC-PROB-025",
+      "id": "TC-PROB-026",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/正例.发现于静态校验（def/…@N）、动态校验（dyn/…必附check_text校验原文）与14项核验白名单",
@@ -1835,7 +1849,7 @@
       }
     },
     {
-      "id": "TC-PROB-026",
+      "id": "TC-PROB-027",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/正例.发现于静态校验（def/…@N）、动态校验（dyn/…必附check_text校验原文）与14项核验白名单",
@@ -2004,7 +2018,7 @@
       }
     },
     {
-      "id": "TC-PROB-027",
+      "id": "TC-PROB-028",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/正例.发现于静态校验（def/…@N）、动态校验（dyn/…必附check_text校验原文）与14项核验白名单",
@@ -2173,7 +2187,7 @@
       }
     },
     {
-      "id": "TC-PROB-028",
+      "id": "TC-PROB-029",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/正例.发现于静态校验（def/…@N）、动态校验（dyn/…必附check_text校验原文）与14项核验白名单",
@@ -2342,7 +2356,7 @@
       }
     },
     {
-      "id": "TC-PROB-029",
+      "id": "TC-PROB-030",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/正例.发现于静态校验（def/…@N）、动态校验（dyn/…必附check_text校验原文）与14项核验白名单",
@@ -2511,7 +2525,7 @@
       }
     },
     {
-      "id": "TC-PROB-030",
+      "id": "TC-PROB-031",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/正例.发现于静态校验（def/…@N）、动态校验（dyn/…必附check_text校验原文）与14项核验白名单",
@@ -2680,7 +2694,7 @@
       }
     },
     {
-      "id": "TC-PROB-031",
+      "id": "TC-PROB-032",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/正例.发现于静态校验（def/…@N）、动态校验（dyn/…必附check_text校验原文）与14项核验白名单",
@@ -2849,7 +2863,7 @@
       }
     },
     {
-      "id": "TC-PROB-032",
+      "id": "TC-PROB-033",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/正例.发现于静态校验（def/…@N）、动态校验（dyn/…必附check_text校验原文）与14项核验白名单",
@@ -3018,7 +3032,7 @@
       }
     },
     {
-      "id": "TC-PROB-033",
+      "id": "TC-PROB-034",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/正例.发现于静态校验（def/…@N）、动态校验（dyn/…必附check_text校验原文）与14项核验白名单",
@@ -3189,7 +3203,7 @@
       }
     },
     {
-      "id": "TC-PROB-034",
+      "id": "TC-PROB-035",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/正例.发现于静态校验（def/…@N）、动态校验（dyn/…必附check_text校验原文）与14项核验白名单",
@@ -3360,7 +3374,7 @@
       }
     },
     {
-      "id": "TC-PROB-035",
+      "id": "TC-PROB-036",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/正例.发现于静态校验（def/…@N）、动态校验（dyn/…必附check_text校验原文）与14项核验白名单",
@@ -3531,7 +3545,7 @@
       }
     },
     {
-      "id": "TC-PROB-036",
+      "id": "TC-PROB-037",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/正例.发现于静态校验（def/…@N）、动态校验（dyn/…必附check_text校验原文）与14项核验白名单",
@@ -3702,7 +3716,7 @@
       }
     },
     {
-      "id": "TC-PROB-037",
+      "id": "TC-PROB-038",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/边界.conclusion恰好128字符、found_check_text与reason恰好2000字符上限正常登记"
@@ -3872,7 +3886,7 @@
       }
     },
     {
-      "id": "TC-PROB-038",
+      "id": "TC-PROB-039",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/错误.record外层结构非法、未知键、缺必填键、执行标识或问题种类非法"
@@ -3884,7 +3898,7 @@
       }
     },
     {
-      "id": "TC-PROB-039",
+      "id": "TC-PROB-040",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/错误.record外层结构非法、未知键、缺必填键、执行标识或问题种类非法"
@@ -4034,7 +4048,7 @@
       }
     },
     {
-      "id": "TC-PROB-040",
+      "id": "TC-PROB-041",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/错误.record外层结构非法、未知键、缺必填键、执行标识或问题种类非法"
@@ -4178,7 +4192,7 @@
       }
     },
     {
-      "id": "TC-PROB-041",
+      "id": "TC-PROB-042",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/错误.record外层结构非法、未知键、缺必填键、执行标识或问题种类非法"
@@ -4327,7 +4341,7 @@
       }
     },
     {
-      "id": "TC-PROB-042",
+      "id": "TC-PROB-043",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/错误.record外层结构非法、未知键、缺必填键、执行标识或问题种类非法"
@@ -4476,7 +4490,7 @@
       }
     },
     {
-      "id": "TC-PROB-043",
+      "id": "TC-PROB-044",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/错误.record填写期传定义位置或链接期传实例位置、dyn/校验缺check_text或def/校验多传check_text、非列表位置传candidate_sources"
@@ -4625,7 +4639,7 @@
       }
     },
     {
-      "id": "TC-PROB-044",
+      "id": "TC-PROB-045",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/错误.record填写期传定义位置或链接期传实例位置、dyn/校验缺check_text或def/校验多传check_text、非列表位置传candidate_sources"
@@ -4774,7 +4788,7 @@
       }
     },
     {
-      "id": "TC-PROB-045",
+      "id": "TC-PROB-046",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/错误.record填写期传定义位置或链接期传实例位置、dyn/校验缺check_text或def/校验多传check_text、非列表位置传candidate_sources"
@@ -4923,7 +4937,7 @@
       }
     },
     {
-      "id": "TC-PROB-046",
+      "id": "TC-PROB-047",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/错误.record填写期传定义位置或链接期传实例位置、dyn/校验缺check_text或def/校验多传check_text、非列表位置传candidate_sources"
@@ -5073,7 +5087,7 @@
       }
     },
     {
-      "id": "TC-PROB-047",
+      "id": "TC-PROB-048",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/错误.record填写期传定义位置或链接期传实例位置、dyn/校验缺check_text或def/校验多传check_text、非列表位置传candidate_sources"
@@ -5225,7 +5239,7 @@
       }
     },
     {
-      "id": "TC-PROB-048",
+      "id": "TC-PROB-049",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/错误.record系统计算expression句法非法（EXPRESSION_INVALID）、素材位置或cause_problem_id词法非法"
@@ -5374,7 +5388,7 @@
       }
     },
     {
-      "id": "TC-PROB-049",
+      "id": "TC-PROB-050",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/错误.record系统计算expression句法非法（EXPRESSION_INVALID）、素材位置或cause_problem_id词法非法"
@@ -5526,7 +5540,7 @@
       }
     },
     {
-      "id": "TC-PROB-050",
+      "id": "TC-PROB-051",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/错误.record系统计算expression句法非法（EXPRESSION_INVALID）、素材位置或cause_problem_id词法非法"
@@ -5676,7 +5690,7 @@
       }
     },
     {
-      "id": "TC-PROB-051",
+      "id": "TC-PROB-052",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/错误.record执行/实例/字段/素材/起因问题不存在、素材范围越界或文字超过列宽（STORAGE_CONFLICT）"
@@ -5825,7 +5839,7 @@
       }
     },
     {
-      "id": "TC-PROB-052",
+      "id": "TC-PROB-053",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/错误.record执行/实例/字段/素材/起因问题不存在、素材范围越界或文字超过列宽（STORAGE_CONFLICT）"
@@ -5974,7 +5988,7 @@
       }
     },
     {
-      "id": "TC-PROB-053",
+      "id": "TC-PROB-054",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/错误.record执行/实例/字段/素材/起因问题不存在、素材范围越界或文字超过列宽（STORAGE_CONFLICT）"
@@ -6123,7 +6137,7 @@
       }
     },
     {
-      "id": "TC-PROB-054",
+      "id": "TC-PROB-055",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/错误.record执行/实例/字段/素材/起因问题不存在、素材范围越界或文字超过列宽（STORAGE_CONFLICT）"
@@ -6275,7 +6289,7 @@
       }
     },
     {
-      "id": "TC-PROB-055",
+      "id": "TC-PROB-056",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/错误.record执行/实例/字段/素材/起因问题不存在、素材范围越界或文字超过列宽（STORAGE_CONFLICT）"
@@ -6427,7 +6441,7 @@
       }
     },
     {
-      "id": "TC-PROB-056",
+      "id": "TC-PROB-057",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/错误.record执行/实例/字段/素材/起因问题不存在、素材范围越界或文字超过列宽（STORAGE_CONFLICT）"
@@ -6577,7 +6591,7 @@
       }
     },
     {
-      "id": "TC-PROB-057",
+      "id": "TC-PROB-058",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/错误.record执行/实例/字段/素材/起因问题不存在、素材范围越界或文字超过列宽（STORAGE_CONFLICT）"
@@ -6726,7 +6740,7 @@
       }
     },
     {
-      "id": "TC-PROB-058",
+      "id": "TC-PROB-059",
       "capability": "prob.record",
       "covers": [
         "PROB_RECORD_FORMATS/顺序.record跨层与同层检查优先级"
@@ -6876,7 +6890,7 @@
       }
     },
     {
-      "id": "TC-PROB-059",
+      "id": "TC-PROB-060",
       "capability": "prob.append_step",
       "covers": [
         "PROB_STEPS/正例.对未结问题单步与多步连续追加经过步骤（如重新定义后排查原因），step_no从1连续递增",
@@ -7072,7 +7086,7 @@
       }
     },
     {
-      "id": "TC-PROB-060",
+      "id": "TC-PROB-061",
       "capability": "prob.append_step",
       "covers": [
         "PROB_STEPS/错误.append_step对已得出终局outcome的问题追加步骤报PROBLEM_ALREADY_RESOLVED"
@@ -7231,7 +7245,7 @@
       }
     },
     {
-      "id": "TC-PROB-061",
+      "id": "TC-PROB-062",
       "capability": "prob.append_step",
       "covers": [
         "PROB_STEPS/错误.append_step外层格式错误、词法非法、取值为空白/含引号、执行或问题不存在、超列宽STORAGE_CONFLICT及优先级"
@@ -7243,7 +7257,7 @@
       }
     },
     {
-      "id": "TC-PROB-062",
+      "id": "TC-PROB-063",
       "capability": "prob.append_step",
       "covers": [
         "PROB_STEPS/错误.append_step外层格式错误、词法非法、取值为空白/含引号、执行或问题不存在、超列宽STORAGE_CONFLICT及优先级"
@@ -7409,7 +7423,7 @@
       }
     },
     {
-      "id": "TC-PROB-063",
+      "id": "TC-PROB-064",
       "capability": "prob.append_step",
       "covers": [
         "PROB_STEPS/错误.append_step外层格式错误、词法非法、取值为空白/含引号、执行或问题不存在、超列宽STORAGE_CONFLICT及优先级"
@@ -7573,7 +7587,7 @@
       }
     },
     {
-      "id": "TC-PROB-064",
+      "id": "TC-PROB-065",
       "capability": "prob.append_step",
       "covers": [
         "PROB_STEPS/错误.append_step外层格式错误、词法非法、取值为空白/含引号、执行或问题不存在、超列宽STORAGE_CONFLICT及优先级"
@@ -7738,7 +7752,7 @@
       }
     },
     {
-      "id": "TC-PROB-065",
+      "id": "TC-PROB-066",
       "capability": "prob.append_step",
       "covers": [
         "PROB_STEPS/错误.append_step外层格式错误、词法非法、取值为空白/含引号、执行或问题不存在、超列宽STORAGE_CONFLICT及优先级"
@@ -7903,12 +7917,12 @@
       }
     },
     {
-      "id": "TC-PROB-066",
+      "id": "TC-PROB-067",
       "capability": "prob.append_step",
       "covers": [
         "PROB_STEPS/错误.append_step外层格式错误、词法非法、取值为空白/含引号、执行或问题不存在、超列宽STORAGE_CONFLICT及优先级"
       ],
-      "title": "append_step 的 action 为空白或含英文引号返回 FORMAT_VALUE_INVALID",
+      "title": "append_step 的 action 为纯空白字符串返回 FORMAT_VALUE_INVALID",
       "input": {
         "state": {
           "finalized": [
@@ -8068,7 +8082,172 @@
       }
     },
     {
-      "id": "TC-PROB-067",
+      "id": "TC-PROB-068",
+      "capability": "prob.append_step",
+      "covers": [
+        "PROB_STEPS/错误.append_step外层格式错误、词法非法、取值为空白/含引号、执行或问题不存在、超列宽STORAGE_CONFLICT及优先级"
+      ],
+      "title": "append_step 的 action 含英文双引号不合普通文本规则返回 FORMAT_VALUE_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/prob_hub",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "问题宿主",
+              "sentence": "标题{title}，[备注{note} | 无备注]，标签{tags}，值定义{val_def}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题"
+                },
+                {
+                  "identifier": "note",
+                  "name": "备注",
+                  "quantity": "可选",
+                  "type": "def/core/text",
+                  "description": "备注"
+                },
+                {
+                  "identifier": "tags",
+                  "name": "标签",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "标签列表"
+                },
+                {
+                  "identifier": "val_def",
+                  "name": "值定义",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "动态值定义"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/prob_hub@1",
+              "status": "执行中"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "初始标题，标签甲、标签乙，补充核对片段。"
+            }
+          ],
+          "instances": [
+            {
+              "instance_id": "r01",
+              "execution_id": "r01",
+              "type": "def/demo/prob_hub@1",
+              "status": "处理中",
+              "materials": [
+                {
+                  "position": "src/d1",
+                  "source": "上层传下"
+                }
+              ],
+              "fields": [
+                {
+                  "field": "title",
+                  "status": "已确认",
+                  "result": {
+                    "value_kind": "字面量",
+                    "value": "初始标题",
+                    "source": {
+                      "kind": "原文",
+                      "materials": [
+                        "src/d1/1~4"
+                      ]
+                    },
+                    "status": "已确认"
+                  }
+                },
+                {
+                  "field": "tags",
+                  "status": "已确认",
+                  "items": [
+                    {
+                      "item_id": "r02",
+                      "value_kind": "字面量",
+                      "value": "标签甲",
+                      "source": {
+                        "kind": "原文",
+                        "materials": [
+                          "src/d1/6~8"
+                        ]
+                      },
+                      "status": "已确认"
+                    },
+                    {
+                      "item_id": "r03",
+                      "value_kind": "字面量",
+                      "value": "标签乙",
+                      "source": {
+                        "kind": "原文",
+                        "materials": [
+                          "src/d1/10~12"
+                        ]
+                      },
+                      "status": "已确认"
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "problems": [
+            {
+              "problem_id": "p1",
+              "execution_id": "r01",
+              "kind": "定义失败",
+              "position": "inst/s1[r01]/val_def",
+              "found_at": {
+                "kind": "核验",
+                "name": "动态定义静态检查"
+              },
+              "judgment": {
+                "kind": "判断",
+                "conclusion": "S5 缺描述",
+                "reason": "生成的定义字段缺描述"
+              },
+              "steps": [
+                {
+                  "step_no": 1,
+                  "action": "重新定义",
+                  "result": "带原因重试仍未通过 S5"
+                }
+              ]
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "problem_id": "p1",
+        "action": "重试\"抽取\"",
+        "result": "失败"
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-PROB-069",
       "capability": "prob.append_step",
       "covers": [
         "PROB_STEPS/错误.append_step外层格式错误、词法非法、取值为空白/含引号、执行或问题不存在、超列宽STORAGE_CONFLICT及优先级"
@@ -8233,7 +8412,7 @@
       }
     },
     {
-      "id": "TC-PROB-068",
+      "id": "TC-PROB-070",
       "capability": "prob.append_step",
       "covers": [
         "PROB_STEPS/错误.append_step外层格式错误、词法非法、取值为空白/含引号、执行或问题不存在、超列宽STORAGE_CONFLICT及优先级"
@@ -8398,7 +8577,7 @@
       }
     },
     {
-      "id": "TC-PROB-069",
+      "id": "TC-PROB-071",
       "capability": "prob.append_step",
       "covers": [
         "PROB_STEPS/错误.append_step外层格式错误、词法非法、取值为空白/含引号、执行或问题不存在、超列宽STORAGE_CONFLICT及优先级"
@@ -8563,7 +8742,172 @@
       }
     },
     {
-      "id": "TC-PROB-070",
+      "id": "TC-PROB-072",
+      "capability": "prob.append_step",
+      "covers": [
+        "PROB_STEPS/错误.append_step外层格式错误、词法非法、取值为空白/含引号、执行或问题不存在、超列宽STORAGE_CONFLICT及优先级"
+      ],
+      "title": "append_step 同时存在执行不存在与 action 为空白时按层级优先报第 2 层 FORMAT_VALUE_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/prob_hub",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "问题宿主",
+              "sentence": "标题{title}，[备注{note} | 无备注]，标签{tags}，值定义{val_def}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题"
+                },
+                {
+                  "identifier": "note",
+                  "name": "备注",
+                  "quantity": "可选",
+                  "type": "def/core/text",
+                  "description": "备注"
+                },
+                {
+                  "identifier": "tags",
+                  "name": "标签",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "标签列表"
+                },
+                {
+                  "identifier": "val_def",
+                  "name": "值定义",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "动态值定义"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/prob_hub@1",
+              "status": "执行中"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "初始标题，标签甲、标签乙，补充核对片段。"
+            }
+          ],
+          "instances": [
+            {
+              "instance_id": "r01",
+              "execution_id": "r01",
+              "type": "def/demo/prob_hub@1",
+              "status": "处理中",
+              "materials": [
+                {
+                  "position": "src/d1",
+                  "source": "上层传下"
+                }
+              ],
+              "fields": [
+                {
+                  "field": "title",
+                  "status": "已确认",
+                  "result": {
+                    "value_kind": "字面量",
+                    "value": "初始标题",
+                    "source": {
+                      "kind": "原文",
+                      "materials": [
+                        "src/d1/1~4"
+                      ]
+                    },
+                    "status": "已确认"
+                  }
+                },
+                {
+                  "field": "tags",
+                  "status": "已确认",
+                  "items": [
+                    {
+                      "item_id": "r02",
+                      "value_kind": "字面量",
+                      "value": "标签甲",
+                      "source": {
+                        "kind": "原文",
+                        "materials": [
+                          "src/d1/6~8"
+                        ]
+                      },
+                      "status": "已确认"
+                    },
+                    {
+                      "item_id": "r03",
+                      "value_kind": "字面量",
+                      "value": "标签乙",
+                      "source": {
+                        "kind": "原文",
+                        "materials": [
+                          "src/d1/10~12"
+                        ]
+                      },
+                      "status": "已确认"
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "problems": [
+            {
+              "problem_id": "p1",
+              "execution_id": "r01",
+              "kind": "定义失败",
+              "position": "inst/s1[r01]/val_def",
+              "found_at": {
+                "kind": "核验",
+                "name": "动态定义静态检查"
+              },
+              "judgment": {
+                "kind": "判断",
+                "conclusion": "S5 缺描述",
+                "reason": "生成的定义字段缺描述"
+              },
+              "steps": [
+                {
+                  "step_no": 1,
+                  "action": "重新定义",
+                  "result": "带原因重试仍未通过 S5"
+                }
+              ]
+            }
+          ]
+        },
+        "execution_id": "r99",
+        "problem_id": "p9",
+        "action": "   ",
+        "result": "说明"
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-PROB-073",
       "capability": "prob.resolve",
       "covers": [
         "PROB_RESOLVE_AND_FIELD_LINK/正例.“自动解决”置已解决（自动），“转为其他问题”将定义失败置已转为其他问题并衔接带cause_problem_id新问题"
@@ -8741,7 +9085,7 @@
       }
     },
     {
-      "id": "TC-PROB-071",
+      "id": "TC-PROB-074",
       "capability": "prob.resolve",
       "covers": [
         "PROB_RESOLVE_AND_FIELD_LINK/正例.“自动解决”置已解决（自动），“转为其他问题”将定义失败置已转为其他问题并衔接带cause_problem_id新问题"
@@ -8932,7 +9276,7 @@
       }
     },
     {
-      "id": "TC-PROB-072",
+      "id": "TC-PROB-075",
       "capability": "prob.resolve",
       "covers": [
         "PROB_RESOLVE_AND_FIELD_LINK/正例.“交给用户”保持未结并将涉及字段（无结果字段、已有结果单值字段、已落地列表项）同步置为待引导，随后“用户补充解决”完结"
@@ -9134,7 +9478,7 @@
       }
     },
     {
-      "id": "TC-PROB-073",
+      "id": "TC-PROB-076",
       "capability": "prob.resolve",
       "covers": [
         "PROB_RESOLVE_AND_FIELD_LINK/正例.“交给用户”保持未结并将涉及字段（无结果字段、已有结果单值字段、已落地列表项）同步置为待引导，随后“用户补充解决”完结"
@@ -9314,7 +9658,7 @@
       }
     },
     {
-      "id": "TC-PROB-074",
+      "id": "TC-PROB-077",
       "capability": "prob.resolve",
       "covers": [
         "PROB_RESOLVE_AND_FIELD_LINK/正例.已交用户问题“记为暂缺”同步将run_field_state与run_field_value置为暂缺并写入provided_by与provide_when"
@@ -9526,7 +9870,7 @@
       }
     },
     {
-      "id": "TC-PROB-075",
+      "id": "TC-PROB-078",
       "capability": "prob.resolve",
       "covers": [
         "PROB_RESOLVE_AND_FIELD_LINK/正例.阻塞类问题（定义失败、重复、不收敛）“交给设计”将无结果字段、已有结果单值字段与已落地列表项同步置为受阻并绑定blocked_by_problem外键"
@@ -9745,7 +10089,7 @@
       }
     },
     {
-      "id": "TC-PROB-076",
+      "id": "TC-PROB-079",
       "capability": "prob.resolve",
       "covers": [
         "PROB_RESOLVE_AND_FIELD_LINK/正例.非阻塞类问题“未归属”执行“交给设计”置已交给设计且不修改不阻塞任何字段"
@@ -9924,7 +10268,7 @@
       }
     },
     {
-      "id": "TC-PROB-077",
+      "id": "TC-PROB-080",
       "capability": "prob.resolve",
       "covers": [
         "PROB_RESOLVE_AND_FIELD_LINK/保证.G4目标字段所属复合实例为已完成或已作废时prob.resolve返回INSTANCE_IMMUTABLE并整单回滚问题与字段状态"
@@ -10031,7 +10375,7 @@
       }
     },
     {
-      "id": "TC-PROB-078",
+      "id": "TC-PROB-081",
       "capability": "prob.resolve",
       "covers": [
         "PROB_RESOLVE_AND_FIELD_LINK/保证.G4目标字段所属复合实例为已完成或已作废时prob.resolve返回INSTANCE_IMMUTABLE并整单回滚问题与字段状态"
@@ -10140,12 +10484,12 @@
       }
     },
     {
-      "id": "TC-PROB-079",
+      "id": "TC-PROB-082",
       "capability": "prob.resolve",
       "covers": [
         "PROB_RESOLVE_AND_FIELD_LINK/错误.resolve外层格式错误、词法非法、静态动作参数错配（FORMAT_VALUE_INVALID）与二次完结（PROBLEM_ALREADY_RESOLVED）"
       ],
-      "title": "prob.resolve 的 involved_fields 为空数组 [] 或非数组返回 FORMAT_STRUCTURE_INVALID",
+      "title": "prob.resolve 的 involved_fields 非数组（字符串）返回 FORMAT_STRUCTURE_INVALID",
       "input": {
         "state": {
           "finalized": [
@@ -10298,7 +10642,165 @@
       }
     },
     {
-      "id": "TC-PROB-080",
+      "id": "TC-PROB-083",
+      "capability": "prob.resolve",
+      "covers": [
+        "PROB_RESOLVE_AND_FIELD_LINK/错误.resolve外层格式错误、词法非法、静态动作参数错配（FORMAT_VALUE_INVALID）与二次完结（PROBLEM_ALREADY_RESOLVED）"
+      ],
+      "title": "prob.resolve 的 involved_fields 为空数组 [] 在第 1 层返回 FORMAT_STRUCTURE_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/prob_hub",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "问题宿主",
+              "sentence": "标题{title}，[备注{note} | 无备注]，标签{tags}，值定义{val_def}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题"
+                },
+                {
+                  "identifier": "note",
+                  "name": "备注",
+                  "quantity": "可选",
+                  "type": "def/core/text",
+                  "description": "备注"
+                },
+                {
+                  "identifier": "tags",
+                  "name": "标签",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "标签列表"
+                },
+                {
+                  "identifier": "val_def",
+                  "name": "值定义",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "动态值定义"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/prob_hub@1",
+              "status": "执行中"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "初始标题，标签甲、标签乙，补充核对片段。"
+            }
+          ],
+          "instances": [
+            {
+              "instance_id": "r01",
+              "execution_id": "r01",
+              "type": "def/demo/prob_hub@1",
+              "status": "处理中",
+              "materials": [
+                {
+                  "position": "src/d1",
+                  "source": "上层传下"
+                }
+              ],
+              "fields": [
+                {
+                  "field": "title",
+                  "status": "已确认",
+                  "result": {
+                    "value_kind": "字面量",
+                    "value": "初始标题",
+                    "source": {
+                      "kind": "原文",
+                      "materials": [
+                        "src/d1/1~4"
+                      ]
+                    },
+                    "status": "已确认"
+                  }
+                },
+                {
+                  "field": "tags",
+                  "status": "已确认",
+                  "items": [
+                    {
+                      "item_id": "r02",
+                      "value_kind": "字面量",
+                      "value": "标签甲",
+                      "source": {
+                        "kind": "原文",
+                        "materials": [
+                          "src/d1/6~8"
+                        ]
+                      },
+                      "status": "已确认"
+                    },
+                    {
+                      "item_id": "r03",
+                      "value_kind": "字面量",
+                      "value": "标签乙",
+                      "source": {
+                        "kind": "原文",
+                        "materials": [
+                          "src/d1/10~12"
+                        ]
+                      },
+                      "status": "已确认"
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "problems": [
+            {
+              "problem_id": "p1",
+              "execution_id": "r01",
+              "kind": "缺失",
+              "position": "inst/s1[r01]/note",
+              "found_at": {
+                "kind": "核验",
+                "name": "抽取查找"
+              },
+              "judgment": {
+                "kind": "判断",
+                "conclusion": "本段未见",
+                "reason": "待回查"
+              }
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "problem_id": "p1",
+        "action": "交给用户",
+        "involved_fields": []
+      },
+      "expect": {
+        "error": "FORMAT_STRUCTURE_INVALID"
+      }
+    },
+    {
+      "id": "TC-PROB-084",
       "capability": "prob.resolve",
       "covers": [
         "PROB_RESOLVE_AND_FIELD_LINK/错误.resolve外层格式错误、词法非法、静态动作参数错配（FORMAT_VALUE_INVALID）与二次完结（PROBLEM_ALREADY_RESOLVED）"
@@ -10456,7 +10958,7 @@
       }
     },
     {
-      "id": "TC-PROB-081",
+      "id": "TC-PROB-085",
       "capability": "prob.resolve",
       "covers": [
         "PROB_RESOLVE_AND_FIELD_LINK/错误.resolve外层格式错误、词法非法、静态动作参数错配（FORMAT_VALUE_INVALID）与二次完结（PROBLEM_ALREADY_RESOLVED）"
@@ -10612,7 +11114,7 @@
       }
     },
     {
-      "id": "TC-PROB-082",
+      "id": "TC-PROB-086",
       "capability": "prob.resolve",
       "covers": [
         "PROB_RESOLVE_AND_FIELD_LINK/错误.resolve外层格式错误、词法非法、静态动作参数错配（FORMAT_VALUE_INVALID）与二次完结（PROBLEM_ALREADY_RESOLVED）"
@@ -10769,7 +11271,7 @@
       }
     },
     {
-      "id": "TC-PROB-083",
+      "id": "TC-PROB-087",
       "capability": "prob.resolve",
       "covers": [
         "PROB_RESOLVE_AND_FIELD_LINK/错误.resolve外层格式错误、词法非法、静态动作参数错配（FORMAT_VALUE_INVALID）与二次完结（PROBLEM_ALREADY_RESOLVED）"
@@ -10926,7 +11428,7 @@
       }
     },
     {
-      "id": "TC-PROB-084",
+      "id": "TC-PROB-088",
       "capability": "prob.resolve",
       "covers": [
         "PROB_RESOLVE_AND_FIELD_LINK/错误.resolve外层格式错误、词法非法、静态动作参数错配（FORMAT_VALUE_INVALID）与二次完结（PROBLEM_ALREADY_RESOLVED）"
@@ -11086,7 +11588,7 @@
       }
     },
     {
-      "id": "TC-PROB-085",
+      "id": "TC-PROB-089",
       "capability": "prob.resolve",
       "covers": [
         "PROB_RESOLVE_AND_FIELD_LINK/错误.resolve外层格式错误、词法非法、静态动作参数错配（FORMAT_VALUE_INVALID）与二次完结（PROBLEM_ALREADY_RESOLVED）"
@@ -11246,7 +11748,329 @@
       }
     },
     {
-      "id": "TC-PROB-086",
+      "id": "TC-PROB-090",
+      "capability": "prob.resolve",
+      "covers": [
+        "PROB_RESOLVE_AND_FIELD_LINK/错误.resolve外层格式错误、词法非法、静态动作参数错配（FORMAT_VALUE_INVALID）与二次完结（PROBLEM_ALREADY_RESOLVED）"
+      ],
+      "title": "prob.resolve 非“记为暂缺”动作（交给用户）误传 provided_by 在第 2 层返回 FORMAT_VALUE_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/prob_hub",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "问题宿主",
+              "sentence": "标题{title}，[备注{note} | 无备注]，标签{tags}，值定义{val_def}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题"
+                },
+                {
+                  "identifier": "note",
+                  "name": "备注",
+                  "quantity": "可选",
+                  "type": "def/core/text",
+                  "description": "备注"
+                },
+                {
+                  "identifier": "tags",
+                  "name": "标签",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "标签列表"
+                },
+                {
+                  "identifier": "val_def",
+                  "name": "值定义",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "动态值定义"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/prob_hub@1",
+              "status": "执行中"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "初始标题，标签甲、标签乙，补充核对片段。"
+            }
+          ],
+          "instances": [
+            {
+              "instance_id": "r01",
+              "execution_id": "r01",
+              "type": "def/demo/prob_hub@1",
+              "status": "处理中",
+              "materials": [
+                {
+                  "position": "src/d1",
+                  "source": "上层传下"
+                }
+              ],
+              "fields": [
+                {
+                  "field": "title",
+                  "status": "已确认",
+                  "result": {
+                    "value_kind": "字面量",
+                    "value": "初始标题",
+                    "source": {
+                      "kind": "原文",
+                      "materials": [
+                        "src/d1/1~4"
+                      ]
+                    },
+                    "status": "已确认"
+                  }
+                },
+                {
+                  "field": "tags",
+                  "status": "已确认",
+                  "items": [
+                    {
+                      "item_id": "r02",
+                      "value_kind": "字面量",
+                      "value": "标签甲",
+                      "source": {
+                        "kind": "原文",
+                        "materials": [
+                          "src/d1/6~8"
+                        ]
+                      },
+                      "status": "已确认"
+                    },
+                    {
+                      "item_id": "r03",
+                      "value_kind": "字面量",
+                      "value": "标签乙",
+                      "source": {
+                        "kind": "原文",
+                        "materials": [
+                          "src/d1/10~12"
+                        ]
+                      },
+                      "status": "已确认"
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "problems": [
+            {
+              "problem_id": "p1",
+              "execution_id": "r01",
+              "kind": "缺失",
+              "position": "inst/s1[r01]/note",
+              "found_at": {
+                "kind": "核验",
+                "name": "抽取查找"
+              },
+              "judgment": {
+                "kind": "判断",
+                "conclusion": "本段未见",
+                "reason": "待回查"
+              }
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "problem_id": "p1",
+        "action": "交给用户",
+        "involved_fields": [
+          "inst/s1[r01]/note"
+        ],
+        "provided_by": "财务部"
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-PROB-091",
+      "capability": "prob.resolve",
+      "covers": [
+        "PROB_RESOLVE_AND_FIELD_LINK/错误.resolve外层格式错误、词法非法、静态动作参数错配（FORMAT_VALUE_INVALID）与二次完结（PROBLEM_ALREADY_RESOLVED）"
+      ],
+      "title": "prob.resolve 非“记为暂缺”动作（交给用户）误传 provide_when 在第 2 层返回 FORMAT_VALUE_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/prob_hub",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "问题宿主",
+              "sentence": "标题{title}，[备注{note} | 无备注]，标签{tags}，值定义{val_def}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题"
+                },
+                {
+                  "identifier": "note",
+                  "name": "备注",
+                  "quantity": "可选",
+                  "type": "def/core/text",
+                  "description": "备注"
+                },
+                {
+                  "identifier": "tags",
+                  "name": "标签",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "标签列表"
+                },
+                {
+                  "identifier": "val_def",
+                  "name": "值定义",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "动态值定义"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/prob_hub@1",
+              "status": "执行中"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "初始标题，标签甲、标签乙，补充核对片段。"
+            }
+          ],
+          "instances": [
+            {
+              "instance_id": "r01",
+              "execution_id": "r01",
+              "type": "def/demo/prob_hub@1",
+              "status": "处理中",
+              "materials": [
+                {
+                  "position": "src/d1",
+                  "source": "上层传下"
+                }
+              ],
+              "fields": [
+                {
+                  "field": "title",
+                  "status": "已确认",
+                  "result": {
+                    "value_kind": "字面量",
+                    "value": "初始标题",
+                    "source": {
+                      "kind": "原文",
+                      "materials": [
+                        "src/d1/1~4"
+                      ]
+                    },
+                    "status": "已确认"
+                  }
+                },
+                {
+                  "field": "tags",
+                  "status": "已确认",
+                  "items": [
+                    {
+                      "item_id": "r02",
+                      "value_kind": "字面量",
+                      "value": "标签甲",
+                      "source": {
+                        "kind": "原文",
+                        "materials": [
+                          "src/d1/6~8"
+                        ]
+                      },
+                      "status": "已确认"
+                    },
+                    {
+                      "item_id": "r03",
+                      "value_kind": "字面量",
+                      "value": "标签乙",
+                      "source": {
+                        "kind": "原文",
+                        "materials": [
+                          "src/d1/10~12"
+                        ]
+                      },
+                      "status": "已确认"
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "problems": [
+            {
+              "problem_id": "p1",
+              "execution_id": "r01",
+              "kind": "缺失",
+              "position": "inst/s1[r01]/note",
+              "found_at": {
+                "kind": "核验",
+                "name": "抽取查找"
+              },
+              "judgment": {
+                "kind": "判断",
+                "conclusion": "本段未见",
+                "reason": "待回查"
+              }
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "problem_id": "p1",
+        "action": "交给用户",
+        "involved_fields": [
+          "inst/s1[r01]/note"
+        ],
+        "provide_when": "下周一"
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-PROB-092",
       "capability": "prob.resolve",
       "covers": [
         "PROB_RESOLVE_AND_FIELD_LINK/错误.resolve外层格式错误、词法非法、静态动作参数错配（FORMAT_VALUE_INVALID）与二次完结（PROBLEM_ALREADY_RESOLVED）"
@@ -11404,7 +12228,7 @@
       }
     },
     {
-      "id": "TC-PROB-087",
+      "id": "TC-PROB-093",
       "capability": "prob.resolve",
       "covers": [
         "PROB_RESOLVE_AND_FIELD_LINK/错误.resolve流转方向非法（如缺失交设计、重复交用户、未先交用户直接暂缺/补充解决、阻塞交设计缺字段、未归属误传字段 -> PROBLEM_TRANSITION_INVALID）"
@@ -11564,7 +12388,7 @@
       }
     },
     {
-      "id": "TC-PROB-088",
+      "id": "TC-PROB-094",
       "capability": "prob.resolve",
       "covers": [
         "PROB_RESOLVE_AND_FIELD_LINK/错误.resolve流转方向非法（如缺失交设计、重复交用户、未先交用户直接暂缺/补充解决、阻塞交设计缺字段、未归属误传字段 -> PROBLEM_TRANSITION_INVALID）"
@@ -11726,7 +12550,7 @@
       }
     },
     {
-      "id": "TC-PROB-089",
+      "id": "TC-PROB-095",
       "capability": "prob.resolve",
       "covers": [
         "PROB_RESOLVE_AND_FIELD_LINK/错误.resolve流转方向非法（如缺失交设计、重复交用户、未先交用户直接暂缺/补充解决、阻塞交设计缺字段、未归属误传字段 -> PROBLEM_TRANSITION_INVALID）"
@@ -11890,7 +12714,7 @@
       }
     },
     {
-      "id": "TC-PROB-090",
+      "id": "TC-PROB-096",
       "capability": "prob.resolve",
       "covers": [
         "PROB_RESOLVE_AND_FIELD_LINK/错误.resolve流转方向非法（如缺失交设计、重复交用户、未先交用户直接暂缺/补充解决、阻塞交设计缺字段、未归属误传字段 -> PROBLEM_TRANSITION_INVALID）"
@@ -12050,7 +12874,481 @@
       }
     },
     {
-      "id": "TC-PROB-091",
+      "id": "TC-PROB-097",
+      "capability": "prob.resolve",
+      "covers": [
+        "PROB_RESOLVE_AND_FIELD_LINK/错误.resolve流转方向非法（如缺失交设计、重复交用户、未先交用户直接暂缺/补充解决、阻塞交设计缺字段、未归属误传字段 -> PROBLEM_TRANSITION_INVALID）"
+      ],
+      "title": "配置去向为“设计”的“重复”问题尝试执行“交给用户”返回 PROBLEM_TRANSITION_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/prob_hub",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "问题宿主",
+              "sentence": "标题{title}，[备注{note} | 无备注]，标签{tags}，值定义{val_def}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题"
+                },
+                {
+                  "identifier": "note",
+                  "name": "备注",
+                  "quantity": "可选",
+                  "type": "def/core/text",
+                  "description": "备注"
+                },
+                {
+                  "identifier": "tags",
+                  "name": "标签",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "标签列表"
+                },
+                {
+                  "identifier": "val_def",
+                  "name": "值定义",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "动态值定义"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/prob_hub@1",
+              "status": "执行中"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "初始标题，标签甲、标签乙，补充核对片段。"
+            }
+          ],
+          "instances": [
+            {
+              "instance_id": "r01",
+              "execution_id": "r01",
+              "type": "def/demo/prob_hub@1",
+              "status": "处理中",
+              "materials": [
+                {
+                  "position": "src/d1",
+                  "source": "上层传下"
+                }
+              ],
+              "fields": [
+                {
+                  "field": "title",
+                  "status": "已确认",
+                  "result": {
+                    "value_kind": "字面量",
+                    "value": "初始标题",
+                    "source": {
+                      "kind": "原文",
+                      "materials": [
+                        "src/d1/1~4"
+                      ]
+                    },
+                    "status": "已确认"
+                  }
+                },
+                {
+                  "field": "tags",
+                  "status": "已确认",
+                  "items": [
+                    {
+                      "item_id": "r02",
+                      "value_kind": "字面量",
+                      "value": "标签甲",
+                      "source": {
+                        "kind": "原文",
+                        "materials": [
+                          "src/d1/6~8"
+                        ]
+                      },
+                      "status": "已确认"
+                    },
+                    {
+                      "item_id": "r03",
+                      "value_kind": "字面量",
+                      "value": "标签乙",
+                      "source": {
+                        "kind": "原文",
+                        "materials": [
+                          "src/d1/10~12"
+                        ]
+                      },
+                      "status": "已确认"
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "problems": [
+            {
+              "problem_id": "p1",
+              "execution_id": "r01",
+              "kind": "重复",
+              "position": "inst/s1[r01]/tags",
+              "found_at": {
+                "kind": "核验",
+                "name": "列全核验"
+              },
+              "judgment": {
+                "kind": "判断",
+                "conclusion": "发现重复项",
+                "reason": "两项同指一事"
+              }
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "problem_id": "p1",
+        "action": "交给用户",
+        "involved_fields": [
+          "inst/s1[r01]/tags"
+        ]
+      },
+      "expect": {
+        "error": "PROBLEM_TRANSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-PROB-098",
+      "capability": "prob.resolve",
+      "covers": [
+        "PROB_RESOLVE_AND_FIELD_LINK/错误.resolve流转方向非法（如缺失交设计、重复交用户、未先交用户直接暂缺/补充解决、阻塞交设计缺字段、未归属误传字段 -> PROBLEM_TRANSITION_INVALID）"
+      ],
+      "title": "尚未“交给用户”的问题直接执行“用户补充解决”返回 PROBLEM_TRANSITION_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/prob_hub",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "问题宿主",
+              "sentence": "标题{title}，[备注{note} | 无备注]，标签{tags}，值定义{val_def}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题"
+                },
+                {
+                  "identifier": "note",
+                  "name": "备注",
+                  "quantity": "可选",
+                  "type": "def/core/text",
+                  "description": "备注"
+                },
+                {
+                  "identifier": "tags",
+                  "name": "标签",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "标签列表"
+                },
+                {
+                  "identifier": "val_def",
+                  "name": "值定义",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "动态值定义"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/prob_hub@1",
+              "status": "执行中"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "初始标题，标签甲、标签乙，补充核对片段。"
+            }
+          ],
+          "instances": [
+            {
+              "instance_id": "r01",
+              "execution_id": "r01",
+              "type": "def/demo/prob_hub@1",
+              "status": "处理中",
+              "materials": [
+                {
+                  "position": "src/d1",
+                  "source": "上层传下"
+                }
+              ],
+              "fields": [
+                {
+                  "field": "title",
+                  "status": "已确认",
+                  "result": {
+                    "value_kind": "字面量",
+                    "value": "初始标题",
+                    "source": {
+                      "kind": "原文",
+                      "materials": [
+                        "src/d1/1~4"
+                      ]
+                    },
+                    "status": "已确认"
+                  }
+                },
+                {
+                  "field": "tags",
+                  "status": "已确认",
+                  "items": [
+                    {
+                      "item_id": "r02",
+                      "value_kind": "字面量",
+                      "value": "标签甲",
+                      "source": {
+                        "kind": "原文",
+                        "materials": [
+                          "src/d1/6~8"
+                        ]
+                      },
+                      "status": "已确认"
+                    },
+                    {
+                      "item_id": "r03",
+                      "value_kind": "字面量",
+                      "value": "标签乙",
+                      "source": {
+                        "kind": "原文",
+                        "materials": [
+                          "src/d1/10~12"
+                        ]
+                      },
+                      "status": "已确认"
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "problems": [
+            {
+              "problem_id": "p1",
+              "execution_id": "r01",
+              "kind": "缺失",
+              "position": "inst/s1[r01]/note",
+              "found_at": {
+                "kind": "核验",
+                "name": "抽取查找"
+              },
+              "judgment": {
+                "kind": "判断",
+                "conclusion": "本段未见",
+                "reason": "待回查"
+              }
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "problem_id": "p1",
+        "action": "用户补充解决"
+      },
+      "expect": {
+        "error": "PROBLEM_TRANSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-PROB-099",
+      "capability": "prob.resolve",
+      "covers": [
+        "PROB_RESOLVE_AND_FIELD_LINK/错误.resolve流转方向非法（如缺失交设计、重复交用户、未先交用户直接暂缺/补充解决、阻塞交设计缺字段、未归属误传字段 -> PROBLEM_TRANSITION_INVALID）"
+      ],
+      "title": "非“定义失败”问题（“缺失”）尝试执行“转为其他问题”返回 PROBLEM_TRANSITION_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/prob_hub",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "问题宿主",
+              "sentence": "标题{title}，[备注{note} | 无备注]，标签{tags}，值定义{val_def}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题"
+                },
+                {
+                  "identifier": "note",
+                  "name": "备注",
+                  "quantity": "可选",
+                  "type": "def/core/text",
+                  "description": "备注"
+                },
+                {
+                  "identifier": "tags",
+                  "name": "标签",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "标签列表"
+                },
+                {
+                  "identifier": "val_def",
+                  "name": "值定义",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "动态值定义"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/prob_hub@1",
+              "status": "执行中"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "初始标题，标签甲、标签乙，补充核对片段。"
+            }
+          ],
+          "instances": [
+            {
+              "instance_id": "r01",
+              "execution_id": "r01",
+              "type": "def/demo/prob_hub@1",
+              "status": "处理中",
+              "materials": [
+                {
+                  "position": "src/d1",
+                  "source": "上层传下"
+                }
+              ],
+              "fields": [
+                {
+                  "field": "title",
+                  "status": "已确认",
+                  "result": {
+                    "value_kind": "字面量",
+                    "value": "初始标题",
+                    "source": {
+                      "kind": "原文",
+                      "materials": [
+                        "src/d1/1~4"
+                      ]
+                    },
+                    "status": "已确认"
+                  }
+                },
+                {
+                  "field": "tags",
+                  "status": "已确认",
+                  "items": [
+                    {
+                      "item_id": "r02",
+                      "value_kind": "字面量",
+                      "value": "标签甲",
+                      "source": {
+                        "kind": "原文",
+                        "materials": [
+                          "src/d1/6~8"
+                        ]
+                      },
+                      "status": "已确认"
+                    },
+                    {
+                      "item_id": "r03",
+                      "value_kind": "字面量",
+                      "value": "标签乙",
+                      "source": {
+                        "kind": "原文",
+                        "materials": [
+                          "src/d1/10~12"
+                        ]
+                      },
+                      "status": "已确认"
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "problems": [
+            {
+              "problem_id": "p1",
+              "execution_id": "r01",
+              "kind": "缺失",
+              "position": "inst/s1[r01]/note",
+              "found_at": {
+                "kind": "核验",
+                "name": "抽取查找"
+              },
+              "judgment": {
+                "kind": "判断",
+                "conclusion": "本段未见",
+                "reason": "待回查"
+              }
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "problem_id": "p1",
+        "action": "转为其他问题"
+      },
+      "expect": {
+        "error": "PROBLEM_TRANSITION_INVALID"
+      }
+    },
+    {
+      "id": "TC-PROB-100",
       "capability": "prob.resolve",
       "covers": [
         "PROB_RESOLVE_AND_FIELD_LINK/错误.resolve执行/问题/实例/字段不存在、列表整字段与子项混传或暂缺超255列宽（STORAGE_CONFLICT）及优先级"
@@ -12207,7 +13505,7 @@
       }
     },
     {
-      "id": "TC-PROB-092",
+      "id": "TC-PROB-101",
       "capability": "prob.resolve",
       "covers": [
         "PROB_RESOLVE_AND_FIELD_LINK/错误.resolve执行/问题/实例/字段不存在、列表整字段与子项混传或暂缺超255列宽（STORAGE_CONFLICT）及优先级"
@@ -12364,7 +13662,7 @@
       }
     },
     {
-      "id": "TC-PROB-093",
+      "id": "TC-PROB-102",
       "capability": "prob.resolve",
       "covers": [
         "PROB_RESOLVE_AND_FIELD_LINK/错误.resolve执行/问题/实例/字段不存在、列表整字段与子项混传或暂缺超255列宽（STORAGE_CONFLICT）及优先级"
@@ -12524,7 +13822,7 @@
       }
     },
     {
-      "id": "TC-PROB-094",
+      "id": "TC-PROB-103",
       "capability": "prob.resolve",
       "covers": [
         "PROB_RESOLVE_AND_FIELD_LINK/错误.resolve执行/问题/实例/字段不存在、列表整字段与子项混传或暂缺超255列宽（STORAGE_CONFLICT）及优先级"
@@ -12684,7 +13982,489 @@
       }
     },
     {
-      "id": "TC-PROB-095",
+      "id": "TC-PROB-104",
+      "capability": "prob.resolve",
+      "covers": [
+        "PROB_RESOLVE_AND_FIELD_LINK/错误.resolve执行/问题/实例/字段不存在、列表整字段与子项混传或暂缺超255列宽（STORAGE_CONFLICT）及优先级"
+      ],
+      "title": "prob.resolve 的 involved_fields 先传整列表字段 inst/s1[r01]/tags 再混传其子项 inst/s1[r01]/tags[r02] 返回 FORMAT_VALUE_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/prob_hub",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "问题宿主",
+              "sentence": "标题{title}，[备注{note} | 无备注]，标签{tags}，值定义{val_def}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题"
+                },
+                {
+                  "identifier": "note",
+                  "name": "备注",
+                  "quantity": "可选",
+                  "type": "def/core/text",
+                  "description": "备注"
+                },
+                {
+                  "identifier": "tags",
+                  "name": "标签",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "标签列表"
+                },
+                {
+                  "identifier": "val_def",
+                  "name": "值定义",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "动态值定义"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/prob_hub@1",
+              "status": "执行中"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "初始标题，标签甲、标签乙，补充核对片段。"
+            }
+          ],
+          "instances": [
+            {
+              "instance_id": "r01",
+              "execution_id": "r01",
+              "type": "def/demo/prob_hub@1",
+              "status": "处理中",
+              "materials": [
+                {
+                  "position": "src/d1",
+                  "source": "上层传下"
+                }
+              ],
+              "fields": [
+                {
+                  "field": "title",
+                  "status": "已确认",
+                  "result": {
+                    "value_kind": "字面量",
+                    "value": "初始标题",
+                    "source": {
+                      "kind": "原文",
+                      "materials": [
+                        "src/d1/1~4"
+                      ]
+                    },
+                    "status": "已确认"
+                  }
+                },
+                {
+                  "field": "tags",
+                  "status": "已确认",
+                  "items": [
+                    {
+                      "item_id": "r02",
+                      "value_kind": "字面量",
+                      "value": "标签甲",
+                      "source": {
+                        "kind": "原文",
+                        "materials": [
+                          "src/d1/6~8"
+                        ]
+                      },
+                      "status": "已确认"
+                    },
+                    {
+                      "item_id": "r03",
+                      "value_kind": "字面量",
+                      "value": "标签乙",
+                      "source": {
+                        "kind": "原文",
+                        "materials": [
+                          "src/d1/10~12"
+                        ]
+                      },
+                      "status": "已确认"
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "problems": [
+            {
+              "problem_id": "p1",
+              "execution_id": "r01",
+              "kind": "缺失",
+              "position": "inst/s1[r01]/note",
+              "found_at": {
+                "kind": "核验",
+                "name": "抽取查找"
+              },
+              "judgment": {
+                "kind": "判断",
+                "conclusion": "本段未见",
+                "reason": "待回查"
+              }
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "problem_id": "p1",
+        "action": "交给用户",
+        "involved_fields": [
+          "inst/s1[r01]/tags",
+          "inst/s1[r01]/tags[r02]"
+        ]
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-PROB-105",
+      "capability": "prob.resolve",
+      "covers": [
+        "PROB_RESOLVE_AND_FIELD_LINK/错误.resolve执行/问题/实例/字段不存在、列表整字段与子项混传或暂缺超255列宽（STORAGE_CONFLICT）及优先级"
+      ],
+      "title": "prob.resolve 的 involved_fields 先传列表子项 inst/s1[r01]/tags[r02] 再混传整列表字段 inst/s1[r01]/tags 返回 FORMAT_VALUE_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/prob_hub",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "问题宿主",
+              "sentence": "标题{title}，[备注{note} | 无备注]，标签{tags}，值定义{val_def}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题"
+                },
+                {
+                  "identifier": "note",
+                  "name": "备注",
+                  "quantity": "可选",
+                  "type": "def/core/text",
+                  "description": "备注"
+                },
+                {
+                  "identifier": "tags",
+                  "name": "标签",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "标签列表"
+                },
+                {
+                  "identifier": "val_def",
+                  "name": "值定义",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "动态值定义"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/prob_hub@1",
+              "status": "执行中"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "初始标题，标签甲、标签乙，补充核对片段。"
+            }
+          ],
+          "instances": [
+            {
+              "instance_id": "r01",
+              "execution_id": "r01",
+              "type": "def/demo/prob_hub@1",
+              "status": "处理中",
+              "materials": [
+                {
+                  "position": "src/d1",
+                  "source": "上层传下"
+                }
+              ],
+              "fields": [
+                {
+                  "field": "title",
+                  "status": "已确认",
+                  "result": {
+                    "value_kind": "字面量",
+                    "value": "初始标题",
+                    "source": {
+                      "kind": "原文",
+                      "materials": [
+                        "src/d1/1~4"
+                      ]
+                    },
+                    "status": "已确认"
+                  }
+                },
+                {
+                  "field": "tags",
+                  "status": "已确认",
+                  "items": [
+                    {
+                      "item_id": "r02",
+                      "value_kind": "字面量",
+                      "value": "标签甲",
+                      "source": {
+                        "kind": "原文",
+                        "materials": [
+                          "src/d1/6~8"
+                        ]
+                      },
+                      "status": "已确认"
+                    },
+                    {
+                      "item_id": "r03",
+                      "value_kind": "字面量",
+                      "value": "标签乙",
+                      "source": {
+                        "kind": "原文",
+                        "materials": [
+                          "src/d1/10~12"
+                        ]
+                      },
+                      "status": "已确认"
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "problems": [
+            {
+              "problem_id": "p1",
+              "execution_id": "r01",
+              "kind": "缺失",
+              "position": "inst/s1[r01]/note",
+              "found_at": {
+                "kind": "核验",
+                "name": "抽取查找"
+              },
+              "judgment": {
+                "kind": "判断",
+                "conclusion": "本段未见",
+                "reason": "待回查"
+              }
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "problem_id": "p1",
+        "action": "交给用户",
+        "involved_fields": [
+          "inst/s1[r01]/tags[r02]",
+          "inst/s1[r01]/tags"
+        ]
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-PROB-106",
+      "capability": "prob.resolve",
+      "covers": [
+        "PROB_RESOLVE_AND_FIELD_LINK/错误.resolve执行/问题/实例/字段不存在、列表整字段与子项混传或暂缺超255列宽（STORAGE_CONFLICT）及优先级"
+      ],
+      "title": "prob.resolve 的 involved_fields 在非列表字段 note 末段误带项标识 [r02] 返回 FORMAT_VALUE_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/prob_hub",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "问题宿主",
+              "sentence": "标题{title}，[备注{note} | 无备注]，标签{tags}，值定义{val_def}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题"
+                },
+                {
+                  "identifier": "note",
+                  "name": "备注",
+                  "quantity": "可选",
+                  "type": "def/core/text",
+                  "description": "备注"
+                },
+                {
+                  "identifier": "tags",
+                  "name": "标签",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "标签列表"
+                },
+                {
+                  "identifier": "val_def",
+                  "name": "值定义",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "动态值定义"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/prob_hub@1",
+              "status": "执行中"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "初始标题，标签甲、标签乙，补充核对片段。"
+            }
+          ],
+          "instances": [
+            {
+              "instance_id": "r01",
+              "execution_id": "r01",
+              "type": "def/demo/prob_hub@1",
+              "status": "处理中",
+              "materials": [
+                {
+                  "position": "src/d1",
+                  "source": "上层传下"
+                }
+              ],
+              "fields": [
+                {
+                  "field": "title",
+                  "status": "已确认",
+                  "result": {
+                    "value_kind": "字面量",
+                    "value": "初始标题",
+                    "source": {
+                      "kind": "原文",
+                      "materials": [
+                        "src/d1/1~4"
+                      ]
+                    },
+                    "status": "已确认"
+                  }
+                },
+                {
+                  "field": "tags",
+                  "status": "已确认",
+                  "items": [
+                    {
+                      "item_id": "r02",
+                      "value_kind": "字面量",
+                      "value": "标签甲",
+                      "source": {
+                        "kind": "原文",
+                        "materials": [
+                          "src/d1/6~8"
+                        ]
+                      },
+                      "status": "已确认"
+                    },
+                    {
+                      "item_id": "r03",
+                      "value_kind": "字面量",
+                      "value": "标签乙",
+                      "source": {
+                        "kind": "原文",
+                        "materials": [
+                          "src/d1/10~12"
+                        ]
+                      },
+                      "status": "已确认"
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "problems": [
+            {
+              "problem_id": "p1",
+              "execution_id": "r01",
+              "kind": "缺失",
+              "position": "inst/s1[r01]/note",
+              "found_at": {
+                "kind": "核验",
+                "name": "抽取查找"
+              },
+              "judgment": {
+                "kind": "判断",
+                "conclusion": "本段未见",
+                "reason": "待回查"
+              }
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "problem_id": "p1",
+        "action": "交给用户",
+        "involved_fields": [
+          "inst/s1[r01]/note[r02]"
+        ]
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-PROB-107",
       "capability": "prob.resolve",
       "covers": [
         "PROB_RESOLVE_AND_FIELD_LINK/错误.resolve执行/问题/实例/字段不存在、列表整字段与子项混传或暂缺超255列宽（STORAGE_CONFLICT）及优先级"
@@ -12847,7 +14627,167 @@
       }
     },
     {
-      "id": "TC-PROB-096",
+      "id": "TC-PROB-108",
+      "capability": "prob.resolve",
+      "covers": [
+        "PROB_RESOLVE_AND_FIELD_LINK/错误.resolve执行/问题/实例/字段不存在、列表整字段与子项混传或暂缺超255列宽（STORAGE_CONFLICT）及优先级"
+      ],
+      "title": "prob.resolve 同时存在执行不存在与动作静态参数错配时按层级优先报第 2 层 FORMAT_VALUE_INVALID",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/demo/prob_hub",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "问题宿主",
+              "sentence": "标题{title}，[备注{note} | 无备注]，标签{tags}，值定义{val_def}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "标题",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "标题"
+                },
+                {
+                  "identifier": "note",
+                  "name": "备注",
+                  "quantity": "可选",
+                  "type": "def/core/text",
+                  "description": "备注"
+                },
+                {
+                  "identifier": "tags",
+                  "name": "标签",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/core/text",
+                  "description": "标签列表"
+                },
+                {
+                  "identifier": "val_def",
+                  "name": "值定义",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "动态值定义"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "s1",
+              "entry_type": "def/demo/prob_hub@1",
+              "status": "执行中"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "初始标题，标签甲、标签乙，补充核对片段。"
+            }
+          ],
+          "instances": [
+            {
+              "instance_id": "r01",
+              "execution_id": "r01",
+              "type": "def/demo/prob_hub@1",
+              "status": "处理中",
+              "materials": [
+                {
+                  "position": "src/d1",
+                  "source": "上层传下"
+                }
+              ],
+              "fields": [
+                {
+                  "field": "title",
+                  "status": "已确认",
+                  "result": {
+                    "value_kind": "字面量",
+                    "value": "初始标题",
+                    "source": {
+                      "kind": "原文",
+                      "materials": [
+                        "src/d1/1~4"
+                      ]
+                    },
+                    "status": "已确认"
+                  }
+                },
+                {
+                  "field": "tags",
+                  "status": "已确认",
+                  "items": [
+                    {
+                      "item_id": "r02",
+                      "value_kind": "字面量",
+                      "value": "标签甲",
+                      "source": {
+                        "kind": "原文",
+                        "materials": [
+                          "src/d1/6~8"
+                        ]
+                      },
+                      "status": "已确认"
+                    },
+                    {
+                      "item_id": "r03",
+                      "value_kind": "字面量",
+                      "value": "标签乙",
+                      "source": {
+                        "kind": "原文",
+                        "materials": [
+                          "src/d1/10~12"
+                        ]
+                      },
+                      "status": "已确认"
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "problems": [
+            {
+              "problem_id": "p1",
+              "execution_id": "r01",
+              "kind": "缺失",
+              "position": "inst/s1[r01]/note",
+              "found_at": {
+                "kind": "核验",
+                "name": "抽取查找"
+              },
+              "judgment": {
+                "kind": "判断",
+                "conclusion": "本段未见",
+                "reason": "待回查"
+              }
+            }
+          ]
+        },
+        "execution_id": "r99",
+        "problem_id": "p9",
+        "action": "自动解决",
+        "involved_fields": [
+          "inst/s1[r01]/note"
+        ]
+      },
+      "expect": {
+        "error": "FORMAT_VALUE_INVALID"
+      }
+    },
+    {
+      "id": "TC-PROB-109",
       "capability": "prob.get",
       "covers": [
         "PROB_QUERY/正例.prob.get单条详情读取（含预置受阻外键状态）与prob.list空列表及多条混合状态问题按problem_no升序导出"
@@ -12995,7 +14935,7 @@
       }
     },
     {
-      "id": "TC-PROB-097",
+      "id": "TC-PROB-110",
       "capability": "prob.list",
       "covers": [
         "PROB_QUERY/正例.prob.get单条详情读取（含预置受阻外键状态）与prob.list空列表及多条混合状态问题按problem_no升序导出"
@@ -13164,7 +15104,7 @@
       }
     },
     {
-      "id": "TC-PROB-098",
+      "id": "TC-PROB-111",
       "capability": "prob.list",
       "covers": [
         "PROB_QUERY/正例.prob.get单条详情读取（含预置受阻外键状态）与prob.list空列表及多条混合状态问题按problem_no升序导出"
@@ -13305,7 +15245,7 @@
       }
     },
     {
-      "id": "TC-PROB-099",
+      "id": "TC-PROB-112",
       "capability": "prob.get",
       "covers": [
         "PROB_QUERY/错误.prob.get与prob.list全部格式、词法与执行/问题不存在错误码及只读零状态变化"
@@ -13317,7 +15257,7 @@
       }
     },
     {
-      "id": "TC-PROB-100",
+      "id": "TC-PROB-113",
       "capability": "prob.get",
       "covers": [
         "PROB_QUERY/错误.prob.get与prob.list全部格式、词法与执行/问题不存在错误码及只读零状态变化"
@@ -13445,7 +15385,7 @@
       }
     },
     {
-      "id": "TC-PROB-101",
+      "id": "TC-PROB-114",
       "capability": "prob.get",
       "covers": [
         "PROB_QUERY/错误.prob.get与prob.list全部格式、词法与执行/问题不存在错误码及只读零状态变化"
@@ -13571,7 +15511,7 @@
       }
     },
     {
-      "id": "TC-PROB-102",
+      "id": "TC-PROB-115",
       "capability": "prob.get",
       "covers": [
         "PROB_QUERY/错误.prob.get与prob.list全部格式、词法与执行/问题不存在错误码及只读零状态变化"
@@ -13698,7 +15638,7 @@
       }
     },
     {
-      "id": "TC-PROB-103",
+      "id": "TC-PROB-116",
       "capability": "prob.get",
       "covers": [
         "PROB_QUERY/错误.prob.get与prob.list全部格式、词法与执行/问题不存在错误码及只读零状态变化"
@@ -13825,7 +15765,7 @@
       }
     },
     {
-      "id": "TC-PROB-104",
+      "id": "TC-PROB-117",
       "capability": "prob.get",
       "covers": [
         "PROB_QUERY/错误.prob.get与prob.list全部格式、词法与执行/问题不存在错误码及只读零状态变化"
@@ -13952,7 +15892,7 @@
       }
     },
     {
-      "id": "TC-PROB-105",
+      "id": "TC-PROB-118",
       "capability": "prob.get",
       "covers": [
         "PROB_QUERY/错误.prob.get与prob.list全部格式、词法与执行/问题不存在错误码及只读零状态变化"
@@ -14079,7 +16019,7 @@
       }
     },
     {
-      "id": "TC-PROB-106",
+      "id": "TC-PROB-119",
       "capability": "prob.list",
       "covers": [
         "PROB_QUERY/错误.prob.get与prob.list全部格式、词法与执行/问题不存在错误码及只读零状态变化"
@@ -14091,7 +16031,7 @@
       }
     },
     {
-      "id": "TC-PROB-107",
+      "id": "TC-PROB-120",
       "capability": "prob.list",
       "covers": [
         "PROB_QUERY/错误.prob.get与prob.list全部格式、词法与执行/问题不存在错误码及只读零状态变化"
@@ -14218,7 +16158,7 @@
       }
     },
     {
-      "id": "TC-PROB-108",
+      "id": "TC-PROB-121",
       "capability": "prob.list",
       "covers": [
         "PROB_QUERY/错误.prob.get与prob.list全部格式、词法与执行/问题不存在错误码及只读零状态变化"
@@ -14343,7 +16283,7 @@
       }
     },
     {
-      "id": "TC-PROB-109",
+      "id": "TC-PROB-122",
       "capability": "prob.list",
       "covers": [
         "PROB_QUERY/错误.prob.get与prob.list全部格式、词法与执行/问题不存在错误码及只读零状态变化"
@@ -14469,7 +16409,7 @@
       }
     },
     {
-      "id": "TC-PROB-110",
+      "id": "TC-PROB-123",
       "capability": "prob.list",
       "covers": [
         "PROB_QUERY/错误.prob.get与prob.list全部格式、词法与执行/问题不存在错误码及只读零状态变化"

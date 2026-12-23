@@ -318,6 +318,46 @@ class InstRuntime(SRC.SrcRuntime):
             return dt
         return None
 
+    def _root_ancestor_ident(self, row):
+        """沿 parent_instance_id 向上求所属根复合实例的 ident。"""
+        cur = row
+        seen = set()
+        while cur is not None and cur["parent_instance_id"] is not None:
+            if cur["ident"] in seen:
+                return None
+            seen.add(cur["ident"])
+            cur = self._find_composite_instance(cur["parent_instance_id"])
+        return cur["ident"] if cur is not None else None
+
+    def _ref_chain_within_root(self, target_row, root_ident):
+        """核对引用链上每一跳节点均归属于同一根实例树 root_ident（可由同树先 put_field 再局部 void_subtree 到达）。"""
+        if root_ident is None or target_row is None:
+            return False
+        cur = target_row
+        seen = set()
+        while True:
+            if cur["ident"] in seen:
+                return False
+            seen.add(cur["ident"])
+            if self._root_ancestor_ident(cur) != root_ident:
+                return False
+            parent = self._find_composite_instance(cur["parent_instance_id"])
+            if parent is None:
+                return False
+            p_field_rec = parent["fields"].get(cur["parent_field"])
+            if p_field_rec is None or "items" not in p_field_rec:
+                return False
+            landed = next((it for it in p_field_rec["items"] if it["item_id"] == cur["ident"]), None)
+            if landed is None:
+                return False
+            if landed["value_kind"] == "引用":
+                nxt = self._find_any_instance(landed["ref_target_id"])
+                if nxt is None:
+                    return False
+                cur = nxt
+                continue
+            return True
+
     def _chase_ref_to_ultimate_row(self, item_row, seen=None, require_active=True):
         """沿链式引用追到最终非引用列表项的 (run_instance 行, 其在父字段 items 中的条目或 None)。
 
@@ -1127,8 +1167,12 @@ class InstRuntime(SRC.SrcRuntime):
             raw_ref_pos = raw_er.get("ref_position")
 
             def _check_ref(ew=ewhere, cr=comp_row, te=t_entry, fd=f_def, r_id=rid, r_pos=raw_ref_pos):
-                if not self._validate_reference_target(cr, te, fd, r_id, require_active=(not cr["voided"])):
+                if not self._validate_reference_target(cr, te, fd, r_id, require_active=False):
                     raise CaseStateError(f"{ew}.ref_target_id 引用目标无效或违反 G2：{r_id!r}")
+                if not cr["voided"]:
+                    cr_root = self._root_ancestor_ident(cr)
+                    if not self._ref_chain_within_root(self._inst_by_ident[r_id], cr_root):
+                        raise CaseStateError(f"{ew}.ref_target_id 活跃实例不能持有跨旧作废根树的引用：{r_id!r}")
                 if r_pos is not None:
                     expected_rpos = self._derive_instance_position(self._inst_by_ident[r_id])
                     if r_pos != expected_rpos:
@@ -1151,7 +1195,6 @@ class InstRuntime(SRC.SrcRuntime):
                     or child["parent_field"] != f_def["identifier"]
                     or child["item_seq"] is not None
                     or child["type"] != ft
-                    or (not comp_row["voided"] and child["voided"])
                     or cid in seen_bound_children):
                 raise CaseStateError(f"{ewhere}.child_instance_id 归属或状态不合法：{cid!r}")
             seen_bound_children.add(cid)
@@ -1169,7 +1212,6 @@ class InstRuntime(SRC.SrcRuntime):
                     or child["parent_field"] != f_def["identifier"]
                     or child["item_seq"] != expected_seq
                     or child["type"] != ft
-                    or (not comp_row["voided"] and child["voided"])
                     or cid in seen_bound_children):
                 raise CaseStateError(f"{ewhere}.child_instance_id 归属或状态不合法：{cid!r}")
             seen_bound_children.add(cid)
@@ -1196,7 +1238,7 @@ class InstRuntime(SRC.SrcRuntime):
         else:
             def _check_dyn_val(ew=ewhere, cr=comp_row, te=t_entry, fi=f_idx, f_ty=ft, v=val):
                 dyn_base = self._resolve_runtime_dynamic_value_base(
-                    cr, te, fi, f_ty, require_active=(not cr["voided"])
+                    cr, te, fi, f_ty, require_active=False
                 )
                 if dyn_base is None or not _valid_builtin_literal_value(dyn_base, v, allow_quotes=False):
                     raise CaseStateError(f"{ew}.value 动态类型前序定义未就绪或字面量不合规范：{v!r}")
