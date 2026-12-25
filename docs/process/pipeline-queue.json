@@ -117,6 +117,68 @@
       "id": "milestone-4",
       "kind": "MILESTONE_GATE",
       "title": "阶段 4 里程碑验证与复盘",
+      "status": "RESOLVED",
+      "note": "阶段 4（含前置阶段 P）里程碑验证与复盘已完成并记录于 docs/milestones/stage-4.md（2026-12-24）。"
+    },
+    {
+      "id": "5.0",
+      "kind": "PLAN_STEP",
+      "title": "阶段 5（最小抽取闭环）测试用例设计与评审（运行场景：素材 + 定义 + 假 AI 脚本 → 期望的实例树、问题、状态）",
+      "allow_paths": [
+        "docs/tests/**",
+        "server/src/test/resources/lang/TC-RUN*.json",
+        "server/src/test/resources/lang/TC-RENDER*.json"
+      ]
+    },
+    {
+      "id": "5.1",
+      "kind": "PLAN_STEP",
+      "title": "执行器骨架：按执行计划逐字段推进、状态流转、出问题停下相关字段、从中断处继续与启动继续接口"
+    },
+    {
+      "id": "5.2",
+      "kind": "PLAN_STEP",
+      "title": "值字段：本实例原文抽取并规范化、类型检查、字段校验、可枚举字段按选择填写与“不清楚”重试 1 次"
+    },
+    {
+      "id": "5.3",
+      "kind": "PLAN_STEP",
+      "title": "复合字段：定位出处、下层素材与带传参进入下层"
+    },
+    {
+      "id": "5.4",
+      "kind": "PLAN_STEP",
+      "title": "列表与引用：列项、列全核验、重新列项与引用字段按选择填写"
+    },
+    {
+      "id": "5.5",
+      "kind": "PLAN_STEP",
+      "title": "类型校验：按判定时机判定与矛盾处理"
+    },
+    {
+      "id": "5.6",
+      "kind": "PLAN_STEP",
+      "title": "重新生成：以本实例为起点作废重建、沿依赖关系传播、上层重新判定校验、G2 与矛盾重新生成"
+    },
+    {
+      "id": "5.7",
+      "kind": "PLAN_STEP",
+      "title": "按值渲染：片段、为空写法、列表、引用与定义数据"
+    },
+    {
+      "id": "5.8",
+      "kind": "PLAN_STEP",
+      "title": "还原检查：三类划分、遗漏触发重新生成与未归属逐层汇总"
+    },
+    {
+      "id": "5.9",
+      "kind": "PLAN_STEP",
+      "title": "执行查看页：实例树、出处原文高亮、状态、问题清单与 AI 调用记录"
+    },
+    {
+      "id": "milestone-5",
+      "kind": "MILESTONE_GATE",
+      "title": "阶段 5 里程碑验证与复盘",
       "status": "OPEN"
     }
   ]
