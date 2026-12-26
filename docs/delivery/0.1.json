@@ -10,7 +10,7 @@
       "title": "规范入库与规范依据约定",
       "description": "把概念定义语言（元逻辑）规范放入仓库 docs 目录，并在 AGENTS.md 中写入规范依据约定：语言实现以仓库内当前规范文档为唯一依据，代码中的规则编号沿用规范编号，规范升级时同步更新。",
       "files": [
-        "docs/meta-logic-v9.18.md",
+        "docs/meta-logic-v9.19.md",
         "AGENTS.md"
       ]
     }
