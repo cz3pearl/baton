@@ -1,0 +1,36 @@
+{
+  "format": "baton-delivery/1",
+  "step": "5.0",
+  "summary": "完成阶段 5（最小抽取闭环 5.1–5.8）八组测试用例设计、7 种新增 AI 调用契约、未归属信息表 DDL 与参考实现",
+  "case_groups": [],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "document",
+      "title": "阶段 5 最小抽取闭环用例、契约与参考实现",
+      "description": "在测试说明第三节第 9 小节定义阶段 5 全部 13 个第 7/8 层能力契约、7 种新增 AI 调用固定输入输出与步骤 5.8 run_unassigned 表 DDL，交付与 5.1–5.8 一一对应的八组用例（TC-RUN-EXEC、TC-RUN-VAL、TC-RUN-COMP、TC-RUN-LIST、TC-RUN-CHK、TC-RUN-REGEN、TC-RENDER、TC-RUN-RECON），编写参考实现并扩展 casecheck.py 与覆盖矩阵。",
+      "files": [
+        "docs/tests/README.md",
+        "docs/tests/coverage.md",
+        "docs/tests/tools/casecheck.py",
+        "docs/tests/tools/reference_ai.py",
+        "docs/tests/tools/reference_render.py",
+        "docs/tests/tools/reference_unit.py",
+        "docs/tests/tools/reference_run.py",
+        "server/src/test/resources/lang/TC-RUN-EXEC.json",
+        "server/src/test/resources/lang/TC-RUN-VAL.json",
+        "server/src/test/resources/lang/TC-RUN-COMP.json",
+        "server/src/test/resources/lang/TC-RUN-LIST.json",
+        "server/src/test/resources/lang/TC-RUN-CHK.json",
+        "server/src/test/resources/lang/TC-RUN-REGEN.json",
+        "server/src/test/resources/lang/TC-RENDER.json",
+        "server/src/test/resources/lang/TC-RUN-RECON.json"
+      ]
+    }
+  ],
+  "not_included": [
+    "不在 Java 服务端实现 5.1–5.8 的执行器、运行单元、AI 调用契约与 run_unassigned 迁移代码",
+    "不提供 5.1 启动继续执行业务接口与 5.9 执行查看页面",
+    "不在本步设计阶段 6–8 的回查推断、人工引导、动态类型与多环节执行链用例"
+  ]
+}
