@@ -409,3 +409,38 @@
   - `docs/process/decisions.md`
   - 规范文件（五、4、五、7、五、9、五、11、五、14、五、15、五、16、六与变更记录）
   - `AGENTS.md`、`docs/delivery/0.1.json`、`docs/design/exchange-format.md`、`docs/design/import-export.md`、`docs/design/types/tools/ai_instructions.py`、`docs/tests/README.md`（规范文件名同步）
+
+---
+
+## DEC-20261227-01：5.1 上报的跨 5.1–5.9 业务 HTTP 接口落地步骤、安全契约与执行查看页交互范围决定
+
+- **日期**：`2026-12-27`
+- **事项**：自动推进在 `5.1`（执行器骨架）的 `GEN_PLAN_PROMPT` 阶段（运行目录 `20261221-085539`，`steps/5.1/01-gen-plan-prompt.out.json`）就计划 `5.1`“启动和继续执行的接口”与 `5.9`“执行查看页”上报三项跨步产品与架构边界取舍（无需修改规范）——Q1 业务 `/api/executions` 启动与继续 HTTP 接口落地步骤、Q2 业务接口安全与防并发契约、Q3 `5.9` `#executions` 页签交互范围，由用户拍板
+- **用户原话**：
+  > 【2. 当前步骤与阶段】 (运行目录: /Users/miao/baton-runs/20261221-085539)
+  >   • 当前步骤 : 5.1 — 执行器骨架：按执行计划逐字段推进、状态流转、出问题停下相关字段、从中断处继续与启动继续接口  (需求单: REQ-20261227-002, 模式: run)
+  >   • 运行状态 : HALTED_FOR_USER  |  当前阶段: GEN_PLAN_PROMPT (阶段 1（第一阶段）：审查者生成方案调研提示词)
+  >   • 轮次计数 : 方案修订 0/2 轮  |  代码修正 0/2 轮  |  基线 main: 10febac536a1
+  >   • 停机原因 : [类别 2 · ESCALATE_TO_USER] GEN_PLAN_PROMPT 上报需用户裁决: 5.1「启动和继续执行的接口」需拍板三项跨5.1–5.9产品取舍（写入decisions.md合入main后可直接--resume latest）：【Q1 业务HTTP落地步】A(推荐)5.1只做内核骨架+验证台第8层TC-RUN-EXEC，业务/api/executions启动继续与查看接口待5.8闭环后在5.9统一落地；B在5.1先建业务HTTP接口。【Q2 业务接口契约】A(推荐)禁传测试脚本、带expected_current防409覆盖、遇未实现动态字段409回滚；B不带依据或跳过留待处理。【Q3 5.9页面】A(推荐)含录入素材启动+查看；B纯只读。
+
+  对三项澄清问题的选择（问题与所选项原样引用）：
+  - 「Q1 计划 5.1 中「启动和继续执行的接口」在步骤与架构上如何归属？」→「(Recommended) Q1-A：5.1 聚焦纯内核执行器骨架与验证台第 8 层 TC-RUN-EXEC；业务 /api/executions 启动、继续与运行查看 HTTP 接口待 5.8 闭环后在 5.9 一次性落地」
+  - 「Q2 业务 /api/executions 启动与继续执行 HTTP 接口采用哪套安全契约？」→「(Recommended) Q2-A：禁传 state/step_script/fake_ai 测试键（报 400）；写操作必带 expected_current 防并发覆盖（报 409）；遇未实现动态类型构件前置 409 整单回滚」
+  - 「Q3 5.9 执行查看页（#executions）交互范围怎么定，是否写入 decisions.md 合入后自动续跑？」→「(Recommended) Q3-A：在 #executions「已就绪」执行详情提供录入原始数据素材（及可选模型实例）启动执行入口，同页展示实例树、渲染句、出处高亮、问题与 AI 记录；写入 decisions.md 合入后自动续跑」
+- **结论**：
+  1. **步骤分工与业务 HTTP 接口落地时机（Q1-A）**：
+     - 步骤 `5.1` 聚焦 `me.mzj.baton.lang.*` 纯内核层执行器骨架（Java 编程式启动与继续执行调度接口 + `baton-step-script/1` 骨架步骤脚本驱动）与验证台第 8 层（`8 实例与环节`）的 `TC-RUN-EXEC` 三个能力（`run.start_skeleton`、`run.resume_skeleton`、`run.get_state`），**不在 `5.1` 提前暴露无真实字段处理器支撑的 `/api/executions/*` 业务 HTTP 写接口**；
+     - 步骤 `5.2`–`5.8` 按 `DEC-20261226-01` 第 6 条依次实现第 7 层（`7 运行单元`）各独立运行单元能力、`run_unassigned` 表与第 8 层完整端到端执行器（`run.execute`、`run.resume`）；
+     - 待 `5.8` 内核最小抽取闭环全部就绪后，**在步骤 `5.9` 连同执行查看页及实例树/问题清单/AI 调用记录读取接口，于 `/api/executions/*` 一次性落地业务启动与继续执行 HTTP 接口**（沿用阶段 3 中 `3.1`–`3.3` 先做内核与验证台能力、`3.4` 统一落地业务 HTTP 接口与页面的做法，同步更新 `docs/design/` 下执行接口与页面设计文档）。
+  2. **业务 `/api/executions/*` 启动与继续执行 HTTP 接口安全契约（Q2-A）**：
+     - **测试脚本与沙盒状态严格隔离**：业务 `/api/executions/*` 严禁接受 `"state"`、`"step_script"`、`"fake_ai"` 等测试专用键（出现即报 `400 FORMAT_KEY_UNKNOWN`；假 AI 脚本与骨架步骤脚本仅走验证台 `/api/workbench/*`）；业务启动接口接收内联原始数据文档 `raw_docs`（或已登记素材）及可选启用模型实例 `model_instance`（省略时取库中配置的默认启用模型实例，无可用启用模型时报错回滚），并与 `TypeLibraryLock` 共用同一把模块级公平锁串行执行；
+     - **确认依据防并发覆盖**：启动与继续执行写接口均必须携带当前执行元数据确认依据 `expected_current: {stage, entry_type, status}`，在锁与同一写事务内以行锁比对，不一致时无条件回滚并报 `409 EXECUTION_STATE_CHANGED`；
+     - **未实现特性前置整单回滚保护**：在阶段 7 实现动态类型之前，业务启动接口若遇到含动态定义字段或动态类型的执行计划，必须在启动前前置校验并以 `409` 明确错误码整单回滚拒绝，绝不在正式库留下半截未实现实例或跳过字段。
+  3. **`5.9` 执行查看页（`#executions` 页签）交互范围（Q3-A）**：
+     - 在顶栏 `执行` 页签（`#executions`）的 `"已就绪"` 执行详情视图中，一并提供录入原始数据素材（及可选选择启用模型实例）并点击启动执行的入口；
+     - 执行启动后在同一详情视图完整展示实例树、按值渲染句子、出处原文高亮、实例与字段状态、问题清单及 AI 调用记录（直接支撑阶段 5 里程碑在隔离演示实例页面上用样例素材跑通不含动态类型的样例并停在 `"待引导"`，后续 `6.2` 再在同页接上人工引导回答触发继续执行）。
+- **影响的文件**：
+  - `docs/process/decisions.md`
+  - `docs/design/`（`5.9` 更新的执行接口与执行页面设计文档）
+  - `server/src/main/java/me/mzj/baton/**` 及 `server/src/test/java/me/mzj/baton/**`（`5.1`–`5.9`）
+  - `web/**`（`5.9`）
