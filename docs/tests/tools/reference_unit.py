@@ -4296,8 +4296,8 @@ class UnitAiRuntime(PROB.ProbRuntime):
             f"预置 state 缺少与实例级遗漏问题 ({target_pos}) 匹配的非空 omitted 还原检查 ai_call_logs 记录"
         )
 
-    def _void_field_existing_children_for_propagation(self, parent_inst, fid, void_reason, newly_voided_rows):
-        """将父实例受依赖传播波及字段下已落地的旧复合子实例子树及旧 LIST_ITEM_LEAF 节点置 voided=True（暂不填 voided_by）。"""
+    def _void_field_existing_children_for_propagation(self, parent_inst, fid, void_reason, newly_voided_rows, voided_by=None):
+        """将父实例受依赖传播波及字段下已落地的旧复合子实例子树及旧 LIST_ITEM_LEAF 节点置 voided=True。"""
         f_rec = parent_inst["fields"][fid]
         target_roots = []
         if f_rec["quantity"] != "列表":
@@ -4319,7 +4319,7 @@ class UnitAiRuntime(PROB.ProbRuntime):
             if row["ident"] in all_sub_ids and not row["voided"]:
                 row["voided"] = True
                 row["void_reason"] = void_reason
-                row["voided_by"] = None
+                row["voided_by"] = voided_by
                 newly_voided_rows.append(row)
 
         # 重置字段状态回 '待处理'
@@ -4451,6 +4451,55 @@ class UnitAiRuntime(PROB.ProbRuntime):
                 pf1_rec["provided_by"] = agg_item["provided_by"] if agg_st == "暂缺" else None
                 pf1_rec["provide_when"] = agg_item["provide_when"] if agg_st == "暂缺" else None
 
+        # 在发起任何重跑 AI 调用前，先沿活跃祖先链把受依赖波及的后序字段旧子节点同步作废并重置为待处理（落实 G2），
+        # 并执行第 ③ 步将本次新置作废行的 voided_by 统一回填指向 new_id（保证后续任意 AI 调用期失败均满足 G2 与不变量 4/6）
+        pre_level_records_by_anc = []
+        child_whole_regenerated = True
+        child_affected_fields = None
+        origin_fid_in_parent = target_inst["parent_field"]
+        for p_idx, p_inst in enumerate(ancestors):
+            p_tp = tp_map[p_inst["type"]]
+            level_records = OrderedDict()
+            if p_idx == 0:
+                level_records[origin_fid_in_parent] = "起点换绑"
+            affected_fields = {origin_fid_in_parent}
+            origin_fo_idx = p_tp["field_order"].index(origin_fid_in_parent)
+            for f_after in p_tp["field_order"][origin_fo_idx + 1:]:
+                is_affected = False
+                for dep in p_tp["dependencies"]:
+                    if dep["to_field"] != f_after or dep["from_kind"] != "字段":
+                        continue
+                    ff = dep["from_field"]
+                    if ff not in affected_fields:
+                        continue
+                    if ff == origin_fid_in_parent and not child_whole_regenerated:
+                        fp_segs = dep["from_path"]
+                        if len(fp_segs) >= 2 and fp_segs[1] not in child_affected_fields:
+                            continue
+                    is_affected = True
+                    break
+                if not is_affected:
+                    continue
+                cur_rec = p_inst["fields"][f_after]
+                was_untouched_pending = (
+                    cur_rec["status"] == "待处理"
+                    and cur_rec.get("result") is None
+                    and not cur_rec.get("items")
+                )
+                if not was_untouched_pending:
+                    self._void_field_existing_children_for_propagation(
+                        p_inst, f_after, prop_void_reason, newly_voided_rows, voided_by=new_id
+                    )
+                affected_fields.add(f_after)
+                level_records[f_after] = "依赖传播"
+            pre_level_records_by_anc.append((origin_fid_in_parent, affected_fields, level_records))
+            child_whole_regenerated = False
+            child_affected_fields = set(affected_fields)
+            origin_fid_in_parent = p_inst["parent_field"]
+
+        for r in newly_voided_rows:
+            r["voided_by"] = new_id
+
         # 推进 C' 子树
         target_bound_params = params_by_inst[target_inst["ident"]]
         params_by_inst[new_id] = target_bound_params
@@ -4459,50 +4508,44 @@ class UnitAiRuntime(PROB.ProbRuntime):
             if (inject_prob_snap is not None and inject_fields)
             else None
         )
-        self._advance_instance_by_mode(
-            plan, tp_map, new_inst, target_bound_params, child_recurse_mode,
-            model_instance, prompt_version, provider_info, script_slots,
-            inject_problem_map=inject_map,
-        )
-
-        # 若本次由类型校验矛盾 p1 触发整实例重建，按 C' 类型校验终态更新 p1
-        if contradiction_p1_for_outcome is not None and not new_inst.get("_regen_contradiction_failed"):
-            tc_defs = t_entry.get("type_checks", ())
-            tc_plans = [c for c in t_plan["checks"] if c["kind"] == "类型校验"]
-            any_deferred = any(
-                not self.is_type_check_ready(new_inst, t_entry, t_plan, target_bound_params, tcd, tcp)
-                for tcd, tcp in zip(tc_defs, tc_plans)
+        try:
+            self._advance_instance_by_mode(
+                plan, tp_map, new_inst, target_bound_params, child_recurse_mode,
+                model_instance, prompt_version, provider_info, script_slots,
+                inject_problem_map=inject_map,
             )
-            p1_id = contradiction_p1_for_outcome["problem_id"]
-            if any_deferred:
-                self._append_step_internal(
-                    eid, p1_id, "重新生成实例",
-                    "已触发本实例重新生成，新实例存在未完结字段暂缓类型校验复核",
+
+            # 若本次由类型校验矛盾 p1 触发整实例重建，按 C' 类型校验终态更新 p1
+            if contradiction_p1_for_outcome is not None and not new_inst.get("_regen_contradiction_failed"):
+                tc_defs = t_entry.get("type_checks", ())
+                tc_plans = [c for c in t_plan["checks"] if c["kind"] == "类型校验"]
+                any_deferred = any(
+                    not self.is_type_check_ready(new_inst, t_entry, t_plan, target_bound_params, tcd, tcp)
+                    for tcd, tcp in zip(tc_defs, tc_plans)
                 )
-            else:
-                self._append_step_internal(eid, p1_id, "重新生成实例", "自动重试通过")
-                self._resolve_problem_internal(eid, p1_id, "自动解决")
+                p1_id = contradiction_p1_for_outcome["problem_id"]
+                if any_deferred:
+                    self._append_step_internal(
+                        eid, p1_id, "重新生成实例",
+                        "已触发本实例重新生成，新实例存在未完结字段暂缓类型校验复核",
+                    )
+                else:
+                    self._append_step_internal(eid, p1_id, "重新生成实例", "自动重试通过")
+                    self._resolve_problem_internal(eid, p1_id, "自动解决")
+        finally:
+            new_inst.pop("_regen_cause_contradiction_p1", None)
+            new_inst.pop("_regen_contradiction_failed", None)
 
-        new_inst.pop("_regen_cause_contradiction_p1", None)
-        new_inst.pop("_regen_contradiction_failed", None)
-
-        # 沿活跃祖先链逐层向上做依赖传播与受影响校验复核
+        # 沿活跃祖先链逐层向上重跑受依赖传播字段与受影响校验复核
         regenerated_fields_out = []
-        child_whole_regenerated = True
-        child_affected_fields = None
-        origin_fid_in_parent = target_inst["parent_field"]
 
-        for p_idx, p_inst in enumerate(ancestors):
+        for p_inst, (origin_fid_in_parent, affected_fields, level_records) in zip(ancestors, pre_level_records_by_anc):
             p_entry = self._get_composite_type_entry(p_inst["type"])
             p_tp = tp_map[p_inst["type"]]
             p_bound = params_by_inst[p_inst["ident"]]
             p_pos = self._derive_instance_position(p_inst)
             pf_def_map = {f["identifier"]: f for f in p_entry["fields"]}
             pf_plan_map = {f["identifier"]: f for f in p_tp["fields"]}
-
-            level_records = OrderedDict()  # fid -> reason ("起点换绑" | "依赖传播")
-            if p_idx == 0:
-                level_records[origin_fid_in_parent] = "起点换绑"
 
             # 复核 origin_fid_in_parent 上子实例落地完结后才判定的表达式或 {本字段.子字段} 延后自然语言 field_checks
             origin_fdef = pf_def_map[origin_fid_in_parent]
@@ -4527,39 +4570,12 @@ class UnitAiRuntime(PROB.ProbRuntime):
                         eid, f"{p_pos}/{origin_fid_in_parent}", post_fail
                     )
 
-            affected_fields = {origin_fid_in_parent}
             origin_fo_idx = p_tp["field_order"].index(origin_fid_in_parent)
 
-            # 按 S4 顺序找出受依赖波及的后序字段，先作废旧子节点重置为待处理，再按解锁情况重跑
+            # 按 S4 顺序重跑此前已标记依赖传播的后序字段
             for f_after in p_tp["field_order"][origin_fo_idx + 1:]:
-                is_affected = False
-                for dep in p_tp["dependencies"]:
-                    if dep["to_field"] != f_after or dep["from_kind"] != "字段":
-                        continue
-                    ff = dep["from_field"]
-                    if ff not in affected_fields:
-                        continue
-                    if ff == origin_fid_in_parent and not child_whole_regenerated:
-                        fp_segs = dep["from_path"]
-                        if len(fp_segs) >= 2 and fp_segs[1] not in child_affected_fields:
-                            continue
-                    is_affected = True
-                    break
-                if not is_affected:
+                if level_records.get(f_after) != "依赖传播":
                     continue
-
-                cur_rec = p_inst["fields"][f_after]
-                was_untouched_pending = (
-                    cur_rec["status"] == "待处理"
-                    and cur_rec.get("result") is None
-                    and not cur_rec.get("items")
-                )
-                if not was_untouched_pending:
-                    self._void_field_existing_children_for_propagation(
-                        p_inst, f_after, prop_void_reason, newly_voided_rows
-                    )
-                affected_fields.add(f_after)
-                level_records[f_after] = "依赖传播"
 
                 f_def = pf_def_map[f_after]
                 f_plan = pf_plan_map[f_after]
@@ -4634,7 +4650,7 @@ class UnitAiRuntime(PROB.ProbRuntime):
                             drec = p_inst["fields"][dep_f]
                             if drec["status"] != "待处理" or drec.get("result") is not None or drec.get("items"):
                                 self._void_field_existing_children_for_propagation(
-                                    p_inst, dep_f, prop_void_reason, newly_voided_rows
+                                    p_inst, dep_f, prop_void_reason, newly_voided_rows, voided_by=new_id
                                 )
                                 affected_fields.add(dep_f)
                                 level_records[dep_f] = "依赖传播"
@@ -6480,9 +6496,11 @@ def verify_stage5_invariants(capability, inp, res, before, after, is_layer8=Fals
                 (x for x in active_comps if x["execution_id"] == eid and "parent_instance_id" not in x),
                 None,
             )
+            exec_probs = [p for p in after["problems"] if p["execution_id"] == eid]
+            superseded_pids = {p["cause_problem_id"] for p in exec_probs if "cause_problem_id" in p}
             has_unresolved_prob = any(
-                p["execution_id"] == eid and "outcome" not in p
-                for p in after["problems"]
+                "outcome" not in p and p["problem_id"] not in superseded_pids
+                for p in exec_probs
             )
             has_unconfirmed_field = any(
                 f["status"] != "已确认"

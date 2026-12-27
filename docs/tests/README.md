@@ -1499,7 +1499,7 @@ CREATE TABLE run_unassigned (
   5. **`G1` 未落地列表零脏项**：`after["instances"]` 中未确认落地的列表字段（因 `"重复"` 受阻或 `"未列全"`/`"缺失"`/`"不清楚"` 待引导或 `"待处理"`）其 `items` 必为 `[]`；
   6. **`G2` 零作废引用与零作废子绑定**：`after["instances"]` 中所有 `voided == false` 实例的活跃 `REF`（含链式引用全链路）与 `COMPOSITE` `child_instance_id` 所指向的目标节点均存在且 `voided == false`；
   7. **实例完成与祖先联动守恒（规范 `五、16`）**：`5.2`–`5.7` 的第 7 层单元均不将任何实例新置为 `"已完成"`（`5.6` `unit.regenerate` 中新建子树与切回 `"处理中"` 的活跃祖先链均保持 `"处理中"`）；本次新变为 `status == "已完成"` 的活跃实例自身无 `"待处理"` / `"待引导"` / `"受阻"` / `"暂缺"` 字段、在 `5.8` 中本实例无尚未判定的暂缓 `field_check` 与暂缓 `type_check` 且已完成终态还原检查，并且其全部活跃 `COMPOSITE` 子实例亦均为 `"已完成"`；任何子实例含未结问题、含尚未判定的暂缓校验或处于 `"处理中"` 时，其各级上层祖先必保持 `"处理中"`；
-  8. **执行状态机对齐**：第 8 层能力返回 `ok` 时，`after["executions"]` 目标记录与 `ok["execution"]` 逐字一致；流转为 `"已结束"` / `"完成"` 当且仅当活跃根实例为 `"已完成"` 且本执行无未结问题；
+  8. **执行状态机对齐**：第 8 层能力返回 `ok` 时，`after["executions"]` 目标记录与 `ok["execution"]` 逐字一致；流转为 `"已结束"` / `"完成"` 当且仅当活跃根实例为 `"已完成"` 且本执行无未结问题（即不存在未赋值 `outcome` 且未被同执行后续 `cause_problem_id` 问题接替的问题记录）；
   9. **输出与库表同源一致**：`ok` 中返回的 `instance` 与 `after["instances"]` 对应实例记录逐字相等；第 8 层 `run.*` 与 `unit.regenerate` 的 `ok["instances"]`、`ok["problems"]` 及 `unit.reconstruct`、`run.execute`、`run.resume` 的 `ok["unassigned"]` 分别与 `after` 导出快照中按目标 `execution_id` 过滤后的对应完整列表逐字相等；单实例第 7 层单元（`unit.value_field`、`unit.composite_field`、`unit.list_field`、`unit.ref_field`、`unit.type_check`、`unit.reconstruct`）的 `ok["problems"]` 与 `after["problems"]` 中该执行在本次调用新增的问题切片逐字相等；
   10. **未归属收敛完整（`5.8`）**：在根树无 `"待处理"` 字段（未暂缓还原检查）的 `run.execute` / `run.resume` 正常返回后，所有活跃实例产生的 `after["unassigned"]` 记录状态均收敛为 `"已消去"` 或 `"已上报"`（无悬空 `"待汇总"`）。
 

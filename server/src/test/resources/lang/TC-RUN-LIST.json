@@ -42059,6 +42059,1251 @@
       "expect": {
         "error": "FORMAT_STRUCTURE_INVALID"
       }
+    },
+    {
+      "id": "TC-RUN-LIST-092",
+      "capability": "unit.list_field",
+      "covers": [
+        "LIST_FLOW_AND_COMPLETENESS/边界.0项列表（值列表、引用列表、静态复合列表）照常执行列全核验、跳过每项校验、照判整体校验并确认落地items:[]（零标识消耗）",
+        "LIST_RELIST_AND_G1/正例.列全核验未列全（独立覆盖missing_items与explicit_more_quote两分支）及同轮同时has_duplicate:true与complete:false严格优先记重复"
+      ],
+      "title": "0 项值列表（nums）照常执行列全核验检出未列全：首轮列项 0 项被列全核验判 complete:false 记 p1 未列全（省略 candidate_sources），自动重新列项 1 次后通过落地",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/list/ext_member",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "扩展成员",
+              "sentence": "成员{mname}[，别名{aliases} | ，无别名][，代表名{primary_alias} | ，无代表名]，特长按{skill_def}记为{skill_val}。",
+              "fields": [
+                {
+                  "identifier": "mname",
+                  "name": "姓名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "成员姓名"
+                },
+                {
+                  "identifier": "aliases",
+                  "name": "别名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0
+                  },
+                  "type": "def/core/text",
+                  "description": "成员别名列表"
+                },
+                {
+                  "identifier": "primary_alias",
+                  "name": "代表名",
+                  "quantity": "可选",
+                  "ref_target": "aliases",
+                  "description": "从别名列表中选代表名"
+                },
+                {
+                  "identifier": "skill_def",
+                  "name": "特长定义",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "动态值类型定义"
+                },
+                {
+                  "identifier": "skill_val",
+                  "name": "特长值",
+                  "quantity": "必填",
+                  "type": "{skill_def}",
+                  "description": "动态特长值"
+                }
+              ]
+            },
+            {
+              "identifier": "def/list/kpi_row",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "指标行",
+              "sentence": "指标{kname}权重{weight}。",
+              "fields": [
+                {
+                  "identifier": "kname",
+                  "name": "指标名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "指标名称"
+                },
+                {
+                  "identifier": "weight",
+                  "name": "权重",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "权重分值"
+                }
+              ]
+            },
+            {
+              "identifier": "def/list/req_ref_card",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "必引卡",
+              "sentence": "[候选：{cands} | 无候选]，主选：{main_pick}。",
+              "fields": [
+                {
+                  "identifier": "cands",
+                  "name": "候选列表",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0
+                  },
+                  "type": "def/core/text",
+                  "description": "允许0项的候选列表"
+                },
+                {
+                  "identifier": "main_pick",
+                  "name": "主选",
+                  "quantity": "必填",
+                  "ref_target": "cands",
+                  "description": "必填单值引用",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{main_pick} 不等于 \"淘汰项\""
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "identifier": "def/list/workbench_box",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "列表引用实验台",
+              "params": [
+                {
+                  "identifier": "ext_pool",
+                  "name": "外部候选池",
+                  "quantity": "列表",
+                  "type": "def/core/text"
+                }
+              ],
+              "sentence": "[基准文本：{anchor_txt} | 无基准][，基准时点：{base_rel} | ，无时点][，扩展成员：{ext_members} | ，无扩展成员][，指标表：{kpis} | ，无指标][，零容指标：{nonempty_kpis} | ，指标为空][，受检数值表：{nums} | ，无数值][，相对时点表：{rels} | ，无时点表][，外部引用表：{from_param_refs} | ，无外部引用][，链式单引：{chained_ref} | ，无链式单引][，必选单引：{must_ref} | ，无必选单引][，带检单引：{checked_ref} | ，无带检单引][，时点单引：{rel_ref} | ，无时点单引]。",
+              "fields": [
+                {
+                  "identifier": "anchor_txt",
+                  "name": "基准文本",
+                  "quantity": "可选",
+                  "type": "def/core/text",
+                  "description": "用于列表整体校验对照"
+                },
+                {
+                  "identifier": "base_rel",
+                  "name": "基准相对时间",
+                  "quantity": "可选",
+                  "type": "def/core/relative_time",
+                  "description": "用于相对时间比较"
+                },
+                {
+                  "identifier": "ext_members",
+                  "name": "扩展成员组",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0
+                  },
+                  "type": "def/list/ext_member@1"
+                },
+                {
+                  "identifier": "kpis",
+                  "name": "指标表",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0,
+                    "max_items": 3
+                  },
+                  "type": "def/list/kpi_row@1",
+                  "field_checks": [
+                    {
+                      "scope": "每项",
+                      "form": "自然语言",
+                      "content": "出处 {kpis} 属于正式考核条目"
+                    },
+                    {
+                      "scope": "每项",
+                      "form": "表达式",
+                      "content": "{kpis.weight} 不低于 10"
+                    },
+                    {
+                      "scope": "每项",
+                      "form": "自然语言",
+                      "content": "{kpis} 中 {kpis.kname} 的权重 {kpis.weight} 合理"
+                    },
+                    {
+                      "scope": "整体",
+                      "form": "自然语言",
+                      "content": "全部指标 {kpis} 与 {anchor_txt} 口径一致"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "nonempty_kpis",
+                  "name": "非空校验指标表",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0
+                  },
+                  "type": "def/list/kpi_row@1",
+                  "field_checks": [
+                    {
+                      "scope": "整体",
+                      "form": "表达式",
+                      "content": "{anchor_txt} 为空 或 {nonempty_kpis} 不为空"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "nums",
+                  "name": "受检数值表",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0,
+                    "max_items": 2
+                  },
+                  "type": "def/core/number",
+                  "description": "测试第3步先1..k提取/类型检查再1..m每项/整体校验",
+                  "field_checks": [
+                    {
+                      "scope": "每项",
+                      "form": "自然语言",
+                      "content": "数值 {nums} 经人工复核合理"
+                    },
+                    {
+                      "scope": "整体",
+                      "form": "表达式",
+                      "content": "{anchor_txt} 为空 或 {nums} 不为空"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "rels",
+                  "name": "相对时点表",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0
+                  },
+                  "type": "def/core/relative_time",
+                  "description": "测试列表相对时间无法比较不重列",
+                  "field_checks": [
+                    {
+                      "scope": "每项",
+                      "form": "表达式",
+                      "content": "{rels} 不高于 {base_rel}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "from_param_refs",
+                  "name": "外部引用表",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0
+                  },
+                  "ref_target": "$ext_pool",
+                  "description": "从外部候选池选择多项"
+                },
+                {
+                  "identifier": "chained_ref",
+                  "name": "链式单引",
+                  "quantity": "可选",
+                  "ref_target": "from_param_refs",
+                  "description": "链式引用前序引用列表"
+                },
+                {
+                  "identifier": "must_ref",
+                  "name": "必选单引",
+                  "quantity": "可选",
+                  "ref_target": "$ext_pool",
+                  "description": "可选引用外部池"
+                },
+                {
+                  "identifier": "checked_ref",
+                  "name": "带检单引",
+                  "quantity": "可选",
+                  "ref_target": "$ext_pool",
+                  "description": "带表达式与自然语言校验及外部未确认依赖的单值引用",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{checked_ref} 不等于 \"禁用项\""
+                    },
+                    {
+                      "scope": "本身",
+                      "form": "自然语言",
+                      "content": "所选项 {checked_ref} 符合 {anchor_txt} 要求"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "rel_ref",
+                  "name": "时点单引",
+                  "quantity": "可选",
+                  "ref_target": "rels",
+                  "description": "引用相对时点列表并做相对时间比较",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{rel_ref} 不高于 {base_rel}"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "identifier": "def/list/pool_parent",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "外部池宿主",
+              "sentence": "[池：{pool} | 空池]，台：{box}。",
+              "fields": [
+                {
+                  "identifier": "pool",
+                  "name": "池",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0
+                  },
+                  "type": "def/core/text",
+                  "description": "外部文本池"
+                },
+                {
+                  "identifier": "box",
+                  "name": "台",
+                  "quantity": "必填",
+                  "type": "def/list/workbench_box@1",
+                  "arguments": [
+                    {
+                      "param": "ext_pool",
+                      "value": "{pool}"
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01",
+            "r02"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "wb",
+              "entry_type": "def/list/pool_parent@1",
+              "status": "执行中"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "锚点空，隐藏数值15。"
+            }
+          ],
+          "instances": [
+            {
+              "instance_id": "r01",
+              "execution_id": "r01",
+              "type": "def/list/pool_parent@1",
+              "status": "处理中",
+              "materials": [
+                {
+                  "position": "src/d1",
+                  "source": "上层传下"
+                }
+              ],
+              "fields": [
+                {
+                  "field": "pool",
+                  "status": "已确认",
+                  "items": []
+                },
+                {
+                  "field": "box",
+                  "status": "已确认",
+                  "result": {
+                    "value_kind": "下层实例",
+                    "child_instance_id": "r02",
+                    "source": {
+                      "kind": "原文",
+                      "materials": [
+                        "src/d1"
+                      ]
+                    },
+                    "status": "已确认"
+                  }
+                }
+              ]
+            },
+            {
+              "instance_id": "r02",
+              "execution_id": "r01",
+              "type": "def/list/workbench_box@1",
+              "parent_instance_id": "r01",
+              "parent_field": "box",
+              "status": "处理中",
+              "materials": [
+                {
+                  "position": "src/d1",
+                  "source": "上层传下"
+                }
+              ],
+              "fields": [
+                {
+                  "field": "anchor_txt",
+                  "status": "已确认"
+                }
+              ]
+            }
+          ]
+        },
+        "instance_id": "r02",
+        "field": "nums",
+        "params": {
+          "ext_pool": {
+            "kind": "ref_list",
+            "item_ids": []
+          }
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "列项",
+              "match": {
+                "is_retry": false
+              },
+              "reply_json": {
+                "items": []
+              }
+            },
+            {
+              "call_kind": "列全核验",
+              "reply_json": {
+                "complete": false,
+                "explicit_more_quote": "隐藏数值15",
+                "has_duplicate": false,
+                "reason": "0项列全核验发现漏列15"
+              }
+            },
+            {
+              "call_kind": "列项",
+              "match": {
+                "is_retry": true
+              },
+              "reply_json": {
+                "items": [
+                  {
+                    "quote": "隐藏数值15"
+                  }
+                ]
+              }
+            },
+            {
+              "call_kind": "列全核验",
+              "reply_json": {
+                "complete": true,
+                "has_duplicate": false,
+                "reason": "已列全"
+              }
+            },
+            {
+              "call_kind": "抽取",
+              "reply_json": {
+                "found": true,
+                "value": "15",
+                "quote": "15"
+              }
+            },
+            {
+              "call_kind": "字段校验（自然语言）",
+              "reply_json": {
+                "conclusion": "是",
+                "evidence_quotes": [],
+                "reason": "复核合理"
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "instance": {
+            "instance_id": "r02",
+            "execution_id": "r01",
+            "position": "inst/wb[r01]/box[r02]",
+            "node_kind": "COMPOSITE",
+            "type_kind": "STATIC_OR_BUILTIN",
+            "type": "def/list/workbench_box@1",
+            "parent_instance_id": "r01",
+            "parent_field": "box",
+            "status": "处理中",
+            "voided": false,
+            "materials": [
+              {
+                "position": "src/d1",
+                "source": "上层传下"
+              }
+            ],
+            "fields": [
+              {
+                "field": "anchor_txt",
+                "quantity": "可选",
+                "status": "已确认"
+              },
+              {
+                "field": "base_rel",
+                "quantity": "可选",
+                "status": "待处理"
+              },
+              {
+                "field": "ext_members",
+                "quantity": "列表",
+                "status": "待处理",
+                "items": []
+              },
+              {
+                "field": "kpis",
+                "quantity": "列表",
+                "status": "待处理",
+                "items": []
+              },
+              {
+                "field": "nonempty_kpis",
+                "quantity": "列表",
+                "status": "待处理",
+                "items": []
+              },
+              {
+                "field": "nums",
+                "quantity": "列表",
+                "status": "已确认",
+                "items": [
+                  {
+                    "item_seq": 1,
+                    "item_id": "r03",
+                    "item_position": "inst/wb[r01]/box[r02]/nums[r03]",
+                    "value_kind": "字面量",
+                    "value": "15",
+                    "source": {
+                      "kind": "原文",
+                      "materials": [
+                        "src/d1/9~10"
+                      ]
+                    },
+                    "status": "已确认"
+                  }
+                ]
+              },
+              {
+                "field": "rels",
+                "quantity": "列表",
+                "status": "待处理",
+                "items": []
+              },
+              {
+                "field": "from_param_refs",
+                "quantity": "列表",
+                "status": "待处理",
+                "items": []
+              },
+              {
+                "field": "chained_ref",
+                "quantity": "可选",
+                "status": "待处理"
+              },
+              {
+                "field": "must_ref",
+                "quantity": "可选",
+                "status": "待处理"
+              },
+              {
+                "field": "checked_ref",
+                "quantity": "可选",
+                "status": "待处理"
+              },
+              {
+                "field": "rel_ref",
+                "quantity": "可选",
+                "status": "待处理"
+              }
+            ]
+          },
+          "deferred_checks": [],
+          "problems": [
+            {
+              "problem_id": "p1",
+              "problem_no": 1,
+              "execution_id": "r01",
+              "kind": "未列全",
+              "position_kind": "实例位置",
+              "position": "inst/wb[r01]/box[r02]/nums",
+              "found_at": {
+                "kind": "核验",
+                "name": "列全核验"
+              },
+              "judgment": {
+                "kind": "判断",
+                "conclusion": "未列全",
+                "evidence": [
+                  "src/d1/5~10"
+                ],
+                "reason": "0项列全核验发现漏列15"
+              },
+              "steps": [
+                {
+                  "step_no": 1,
+                  "action": "重新列项",
+                  "result": "自动重试通过"
+                }
+              ],
+              "outcome": "已解决（自动）"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "TC-RUN-LIST-093",
+      "capability": "unit.list_field",
+      "covers": [
+        "LIST_FLOW_AND_COMPLETENESS/边界.0项列表（值列表、引用列表、静态复合列表）照常执行列全核验、跳过每项校验、照判整体校验并确认落地items:[]（零标识消耗）"
+      ],
+      "title": "0 项值列表（nums）跳过每项校验后照常判定整体表达式校验不成立：记 p1 不清楚并自动重新列项 1 次提取数值后通过落地",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/list/ext_member",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "扩展成员",
+              "sentence": "成员{mname}[，别名{aliases} | ，无别名][，代表名{primary_alias} | ，无代表名]，特长按{skill_def}记为{skill_val}。",
+              "fields": [
+                {
+                  "identifier": "mname",
+                  "name": "姓名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "成员姓名"
+                },
+                {
+                  "identifier": "aliases",
+                  "name": "别名",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0
+                  },
+                  "type": "def/core/text",
+                  "description": "成员别名列表"
+                },
+                {
+                  "identifier": "primary_alias",
+                  "name": "代表名",
+                  "quantity": "可选",
+                  "ref_target": "aliases",
+                  "description": "从别名列表中选代表名"
+                },
+                {
+                  "identifier": "skill_def",
+                  "name": "特长定义",
+                  "quantity": "必填",
+                  "type": "def/core/value_type_def",
+                  "description": "动态值类型定义"
+                },
+                {
+                  "identifier": "skill_val",
+                  "name": "特长值",
+                  "quantity": "必填",
+                  "type": "{skill_def}",
+                  "description": "动态特长值"
+                }
+              ]
+            },
+            {
+              "identifier": "def/list/kpi_row",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "指标行",
+              "sentence": "指标{kname}权重{weight}。",
+              "fields": [
+                {
+                  "identifier": "kname",
+                  "name": "指标名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "指标名称"
+                },
+                {
+                  "identifier": "weight",
+                  "name": "权重",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "权重分值"
+                }
+              ]
+            },
+            {
+              "identifier": "def/list/req_ref_card",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "必引卡",
+              "sentence": "[候选：{cands} | 无候选]，主选：{main_pick}。",
+              "fields": [
+                {
+                  "identifier": "cands",
+                  "name": "候选列表",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0
+                  },
+                  "type": "def/core/text",
+                  "description": "允许0项的候选列表"
+                },
+                {
+                  "identifier": "main_pick",
+                  "name": "主选",
+                  "quantity": "必填",
+                  "ref_target": "cands",
+                  "description": "必填单值引用",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{main_pick} 不等于 \"淘汰项\""
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "identifier": "def/list/workbench_box",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "列表引用实验台",
+              "params": [
+                {
+                  "identifier": "ext_pool",
+                  "name": "外部候选池",
+                  "quantity": "列表",
+                  "type": "def/core/text"
+                }
+              ],
+              "sentence": "[基准文本：{anchor_txt} | 无基准][，基准时点：{base_rel} | ，无时点][，扩展成员：{ext_members} | ，无扩展成员][，指标表：{kpis} | ，无指标][，零容指标：{nonempty_kpis} | ，指标为空][，受检数值表：{nums} | ，无数值][，相对时点表：{rels} | ，无时点表][，外部引用表：{from_param_refs} | ，无外部引用][，链式单引：{chained_ref} | ，无链式单引][，必选单引：{must_ref} | ，无必选单引][，带检单引：{checked_ref} | ，无带检单引][，时点单引：{rel_ref} | ，无时点单引]。",
+              "fields": [
+                {
+                  "identifier": "anchor_txt",
+                  "name": "基准文本",
+                  "quantity": "可选",
+                  "type": "def/core/text",
+                  "description": "用于列表整体校验对照"
+                },
+                {
+                  "identifier": "base_rel",
+                  "name": "基准相对时间",
+                  "quantity": "可选",
+                  "type": "def/core/relative_time",
+                  "description": "用于相对时间比较"
+                },
+                {
+                  "identifier": "ext_members",
+                  "name": "扩展成员组",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0
+                  },
+                  "type": "def/list/ext_member@1"
+                },
+                {
+                  "identifier": "kpis",
+                  "name": "指标表",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0,
+                    "max_items": 3
+                  },
+                  "type": "def/list/kpi_row@1",
+                  "field_checks": [
+                    {
+                      "scope": "每项",
+                      "form": "自然语言",
+                      "content": "出处 {kpis} 属于正式考核条目"
+                    },
+                    {
+                      "scope": "每项",
+                      "form": "表达式",
+                      "content": "{kpis.weight} 不低于 10"
+                    },
+                    {
+                      "scope": "每项",
+                      "form": "自然语言",
+                      "content": "{kpis} 中 {kpis.kname} 的权重 {kpis.weight} 合理"
+                    },
+                    {
+                      "scope": "整体",
+                      "form": "自然语言",
+                      "content": "全部指标 {kpis} 与 {anchor_txt} 口径一致"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "nonempty_kpis",
+                  "name": "非空校验指标表",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0
+                  },
+                  "type": "def/list/kpi_row@1",
+                  "field_checks": [
+                    {
+                      "scope": "整体",
+                      "form": "表达式",
+                      "content": "{anchor_txt} 为空 或 {nonempty_kpis} 不为空"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "nums",
+                  "name": "受检数值表",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0,
+                    "max_items": 2
+                  },
+                  "type": "def/core/number",
+                  "description": "测试第3步先1..k提取/类型检查再1..m每项/整体校验",
+                  "field_checks": [
+                    {
+                      "scope": "每项",
+                      "form": "自然语言",
+                      "content": "数值 {nums} 经人工复核合理"
+                    },
+                    {
+                      "scope": "整体",
+                      "form": "表达式",
+                      "content": "{anchor_txt} 为空 或 {nums} 不为空"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "rels",
+                  "name": "相对时点表",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0
+                  },
+                  "type": "def/core/relative_time",
+                  "description": "测试列表相对时间无法比较不重列",
+                  "field_checks": [
+                    {
+                      "scope": "每项",
+                      "form": "表达式",
+                      "content": "{rels} 不高于 {base_rel}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "from_param_refs",
+                  "name": "外部引用表",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0
+                  },
+                  "ref_target": "$ext_pool",
+                  "description": "从外部候选池选择多项"
+                },
+                {
+                  "identifier": "chained_ref",
+                  "name": "链式单引",
+                  "quantity": "可选",
+                  "ref_target": "from_param_refs",
+                  "description": "链式引用前序引用列表"
+                },
+                {
+                  "identifier": "must_ref",
+                  "name": "必选单引",
+                  "quantity": "可选",
+                  "ref_target": "$ext_pool",
+                  "description": "可选引用外部池"
+                },
+                {
+                  "identifier": "checked_ref",
+                  "name": "带检单引",
+                  "quantity": "可选",
+                  "ref_target": "$ext_pool",
+                  "description": "带表达式与自然语言校验及外部未确认依赖的单值引用",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{checked_ref} 不等于 \"禁用项\""
+                    },
+                    {
+                      "scope": "本身",
+                      "form": "自然语言",
+                      "content": "所选项 {checked_ref} 符合 {anchor_txt} 要求"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "rel_ref",
+                  "name": "时点单引",
+                  "quantity": "可选",
+                  "ref_target": "rels",
+                  "description": "引用相对时点列表并做相对时间比较",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{rel_ref} 不高于 {base_rel}"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "identifier": "def/list/pool_parent",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "外部池宿主",
+              "sentence": "[池：{pool} | 空池]，台：{box}。",
+              "fields": [
+                {
+                  "identifier": "pool",
+                  "name": "池",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0
+                  },
+                  "type": "def/core/text",
+                  "description": "外部文本池"
+                },
+                {
+                  "identifier": "box",
+                  "name": "台",
+                  "quantity": "必填",
+                  "type": "def/list/workbench_box@1",
+                  "arguments": [
+                    {
+                      "param": "ext_pool",
+                      "value": "{pool}"
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01",
+            "r02"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "wb",
+              "entry_type": "def/list/pool_parent@1",
+              "status": "执行中"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "锚点必填A，补充数值20。"
+            }
+          ],
+          "instances": [
+            {
+              "instance_id": "r01",
+              "execution_id": "r01",
+              "type": "def/list/pool_parent@1",
+              "status": "处理中",
+              "materials": [
+                {
+                  "position": "src/d1",
+                  "source": "上层传下"
+                }
+              ],
+              "fields": [
+                {
+                  "field": "pool",
+                  "status": "已确认",
+                  "items": []
+                },
+                {
+                  "field": "box",
+                  "status": "已确认",
+                  "result": {
+                    "value_kind": "下层实例",
+                    "child_instance_id": "r02",
+                    "source": {
+                      "kind": "原文",
+                      "materials": [
+                        "src/d1"
+                      ]
+                    },
+                    "status": "已确认"
+                  }
+                }
+              ]
+            },
+            {
+              "instance_id": "r02",
+              "execution_id": "r01",
+              "type": "def/list/workbench_box@1",
+              "parent_instance_id": "r01",
+              "parent_field": "box",
+              "status": "处理中",
+              "materials": [
+                {
+                  "position": "src/d1",
+                  "source": "上层传下"
+                }
+              ],
+              "fields": [
+                {
+                  "field": "anchor_txt",
+                  "status": "已确认",
+                  "result": {
+                    "value_kind": "字面量",
+                    "value": "必填A",
+                    "source": {
+                      "kind": "原文",
+                      "materials": [
+                        "src/d1/3~5"
+                      ]
+                    },
+                    "status": "已确认"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "instance_id": "r02",
+        "field": "nums",
+        "params": {
+          "ext_pool": {
+            "kind": "ref_list",
+            "item_ids": []
+          }
+        },
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "列项",
+              "match": {
+                "is_retry": false
+              },
+              "reply_json": {
+                "items": []
+              }
+            },
+            {
+              "call_kind": "列全核验",
+              "reply_json": {
+                "complete": true,
+                "has_duplicate": false,
+                "reason": "首轮列0项"
+              }
+            },
+            {
+              "call_kind": "列项",
+              "match": {
+                "is_retry": true
+              },
+              "reply_json": {
+                "items": [
+                  {
+                    "quote": "补充数值20"
+                  }
+                ]
+              }
+            },
+            {
+              "call_kind": "列全核验",
+              "reply_json": {
+                "complete": true,
+                "has_duplicate": false,
+                "reason": "重列1项"
+              }
+            },
+            {
+              "call_kind": "抽取",
+              "reply_json": {
+                "found": true,
+                "value": "20",
+                "quote": "20"
+              }
+            },
+            {
+              "call_kind": "字段校验（自然语言）",
+              "reply_json": {
+                "conclusion": "是",
+                "evidence_quotes": [],
+                "reason": "复核合理"
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "instance": {
+            "instance_id": "r02",
+            "execution_id": "r01",
+            "position": "inst/wb[r01]/box[r02]",
+            "node_kind": "COMPOSITE",
+            "type_kind": "STATIC_OR_BUILTIN",
+            "type": "def/list/workbench_box@1",
+            "parent_instance_id": "r01",
+            "parent_field": "box",
+            "status": "处理中",
+            "voided": false,
+            "materials": [
+              {
+                "position": "src/d1",
+                "source": "上层传下"
+              }
+            ],
+            "fields": [
+              {
+                "field": "anchor_txt",
+                "quantity": "可选",
+                "status": "已确认",
+                "result": {
+                  "value_kind": "字面量",
+                  "value": "必填A",
+                  "source": {
+                    "kind": "原文",
+                    "materials": [
+                      "src/d1/3~5"
+                    ]
+                  },
+                  "status": "已确认"
+                }
+              },
+              {
+                "field": "base_rel",
+                "quantity": "可选",
+                "status": "待处理"
+              },
+              {
+                "field": "ext_members",
+                "quantity": "列表",
+                "status": "待处理",
+                "items": []
+              },
+              {
+                "field": "kpis",
+                "quantity": "列表",
+                "status": "待处理",
+                "items": []
+              },
+              {
+                "field": "nonempty_kpis",
+                "quantity": "列表",
+                "status": "待处理",
+                "items": []
+              },
+              {
+                "field": "nums",
+                "quantity": "列表",
+                "status": "已确认",
+                "items": [
+                  {
+                    "item_seq": 1,
+                    "item_id": "r03",
+                    "item_position": "inst/wb[r01]/box[r02]/nums[r03]",
+                    "value_kind": "字面量",
+                    "value": "20",
+                    "source": {
+                      "kind": "原文",
+                      "materials": [
+                        "src/d1/11~12"
+                      ]
+                    },
+                    "status": "已确认"
+                  }
+                ]
+              },
+              {
+                "field": "rels",
+                "quantity": "列表",
+                "status": "待处理",
+                "items": []
+              },
+              {
+                "field": "from_param_refs",
+                "quantity": "列表",
+                "status": "待处理",
+                "items": []
+              },
+              {
+                "field": "chained_ref",
+                "quantity": "可选",
+                "status": "待处理"
+              },
+              {
+                "field": "must_ref",
+                "quantity": "可选",
+                "status": "待处理"
+              },
+              {
+                "field": "checked_ref",
+                "quantity": "可选",
+                "status": "待处理"
+              },
+              {
+                "field": "rel_ref",
+                "quantity": "可选",
+                "status": "待处理"
+              }
+            ]
+          },
+          "deferred_checks": [],
+          "problems": [
+            {
+              "problem_id": "p1",
+              "problem_no": 1,
+              "execution_id": "r01",
+              "kind": "不清楚",
+              "position_kind": "实例位置",
+              "position": "inst/wb[r01]/box[r02]/nums",
+              "found_at": {
+                "kind": "校验",
+                "position": "def/list/workbench_box@1#nums/字段校验2"
+              },
+              "judgment": {
+                "kind": "系统计算",
+                "expression": "{anchor_txt} 为空 或 {nums} 不为空",
+                "result": "不成立"
+              },
+              "steps": [
+                {
+                  "step_no": 1,
+                  "action": "重新列项",
+                  "result": "自动重试通过"
+                }
+              ],
+              "outcome": "已解决（自动）"
+            }
+          ]
+        }
+      }
     }
   ]
 }

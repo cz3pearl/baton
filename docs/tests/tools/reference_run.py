@@ -734,9 +734,11 @@ class SkeletonRuntime(PROB.ProbRuntime):
 
         _complete_bottom_up(active_root)
 
+        exec_probs = self._problems_by_exec.get(eid, ())
+        superseded_pids = {p["cause_problem_id"] for p in exec_probs if p.get("cause_problem_id") is not None}
         has_unresolved_prob = any(
-            p["outcome"] is None
-            for p in self._problems_by_exec.get(eid, ())
+            p["outcome"] is None and p["problem_id"] not in superseded_pids
+            for p in exec_probs
         )
         if active_root["status"] == "已完成" and not has_unresolved_prob:
             ex["status"] = "已结束"
@@ -1922,11 +1924,13 @@ class ExecutionEngine:
                 has_unsolved_omission=(inst["ident"] in unsolved_omission_insts),
             )
 
-        # 执行状态机结束判定：活跃根实例已完成且本执行无任何未结问题
+        # 执行状态机结束判定：活跃根实例已完成且本执行无任何未结问题（已由后续 cause_problem_id 问题接替的前序重试问题不计为未结）
         active_root = _find_active_root_instance(rt, eid)
+        exec_probs = rt._problems_by_exec.get(eid, ())
+        superseded_pids = {p["cause_problem_id"] for p in exec_probs if p.get("cause_problem_id") is not None}
         has_unresolved_prob = any(
-            p["outcome"] is None
-            for p in rt._problems_by_exec.get(eid, ())
+            p["outcome"] is None and p["problem_id"] not in superseded_pids
+            for p in exec_probs
         )
         if active_root is not None and active_root["status"] == "已完成" and not has_unresolved_prob:
             self.ex["status"] = "已结束"
