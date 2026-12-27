@@ -11,6 +11,7 @@
 """
 from collections import OrderedDict
 import copy
+import json
 
 import reference_ai as AI
 import reference_check as C
@@ -1013,9 +1014,9 @@ class ExecutionEngine:
                     return False
             return True
 
-        # 收集已有 SUCCESS 自然语言校验日志
+        # 收集已有 SUCCESS 自然语言校验日志（类型校验同时记录当时判定的紧凑规范化 bindings，防无关字段补充误重跑或关联绑定变更漏跑）
         logged_nl_field_passes = set()  # (ipos_field, check_text)
-        logged_nl_type_passes = set()   # (ipos_inst, check_text)
+        logged_nl_type_passes = set()   # (ipos_inst, check_text, compact_bindings_json)
         for lg in rt.ai_call_logs:
             if lg.get("execution_id") != eid or lg.get("status") != "SUCCESS" or "reply" not in lg:
                 continue
@@ -1035,7 +1036,12 @@ class ExecutionEngine:
                 if ck == "字段校验（自然语言）":
                     logged_nl_field_passes.add((lg.get("instance_position"), p_obj.get("check_text")))
                 else:
-                    logged_nl_type_passes.add((lg.get("instance_position"), p_obj.get("check_text")))
+                    b_json = json.dumps(
+                        p_obj.get("bindings"), ensure_ascii=False, separators=(",", ":")
+                    )
+                    logged_nl_type_passes.add(
+                        (lg.get("instance_position"), p_obj.get("check_text"), b_json)
+                    )
 
         for inst in active_insts:
             iid = inst["ident"]
@@ -1110,10 +1116,7 @@ class ExecutionEngine:
             # 判定暂停前早已执行过的 type_checks
             tc_defs = t_entry.get("type_checks", ())
             tc_plans = [c for c in t_plan["checks"] if c["kind"] == "类型校验"]
-            had_no_pending_or_supp = (
-                not any(fr["status"] == "待处理" for fr in inst["fields"].values())
-                and not any((iid, fn) in newly_supplemented for fn in inst["fields"])
-            )
+            has_no_pending = not any(fr["status"] == "待处理" for fr in inst["fields"].values())
             for idx1, (tcd, tcp) in enumerate(zip(tc_defs, tc_plans), 1):
                 if tcp["form"] == "表达式":
                     _, _, p_heads = UNIT._extract_expr_referenced_heads(tcd["content"])
@@ -1121,19 +1124,15 @@ class ExecutionEngine:
                             and all(_pre_pause_param_ready(bound_params[pid]) for pid in p_heads)):
                         self.executed_type_checks.add((iid, idx1))
                 else:
-                    if (ipos, tcd["content"]) in logged_nl_type_passes and not any(
-                        (iid, fn) in newly_supplemented for fn in inst["fields"]
-                    ):
-                        self.executed_type_checks.add((iid, idx1))
-                        continue
-                    if not had_no_pending_or_supp:
+                    if not has_no_pending:
                         continue
                     bps = UNIT._extract_nl_brace_paths(tcd["content"])
                     if not bps:
-                        if all(_pre_pause_field_ready(inst, fn) for fn in t_plan["field_order"]):
-                            self.executed_type_checks.add((iid, idx1))
+                        refs_pre_ready = all(
+                            _pre_pause_field_ready(inst, fn) for fn in t_plan["field_order"]
+                        )
                     else:
-                        ok_all = all(
+                        refs_pre_ready = all(
                             (
                                 _pre_pause_param_ready(bound_params[s[0][1:]])
                                 if s[0].startswith("$")
@@ -1141,7 +1140,17 @@ class ExecutionEngine:
                             )
                             for _, s in bps
                         )
-                        if ok_all:
+                    if refs_pre_ready:
+                        self.executed_type_checks.add((iid, idx1))
+                        continue
+                    if rt.is_type_check_ready(inst, t_entry, t_plan, bound_params, tcd, tcp):
+                        cur_bindings = rt.build_nl_type_check_bindings(
+                            inst, t_entry, t_plan, bound_params, tcd
+                        )
+                        cur_b_json = json.dumps(
+                            cur_bindings, ensure_ascii=False, separators=(",", ":")
+                        )
+                        if (ipos, tcd["content"], cur_b_json) in logged_nl_type_passes:
                             self.executed_type_checks.add((iid, idx1))
 
     # =====================================================================
@@ -1177,11 +1186,22 @@ class ExecutionEngine:
                 self.executed_type_checks.discard((iid, idx1))
 
         # 沿活跃祖先链向上失效引用了该子树的校验
+        self._invalidate_ancestor_checks_for_subtree(inst)
+
+    def _invalidate_ancestor_checks_for_subtree(self, inst):
+        """沿活跃祖先链逐层向上失效引用了 inst 所在子树的已执行校验（及祖先当次会话终态还原检查缓存）。"""
+        rt = self.rt
         cur = inst
         while cur["parent_instance_id"] is not None:
             p_inst = rt._find_composite_instance(cur["parent_instance_id"])
             if p_inst is None or p_inst["voided"]:
                 break
+            if p_inst["status"] == "已完成":
+                p_inst["status"] = "处理中"
+            rt._session_reconstructed.discard(p_inst["ident"])
+            rt._terminal_covered_cache.pop(p_inst["ident"], None)
+            rt._reconstruct_invalidated.add(p_inst["ident"])
+
             pf = cur["parent_field"]
             p_entry = rt._get_composite_type_entry(p_inst["type"])
             p_tp = self.tp_map[p_inst["type"]]
@@ -1259,6 +1279,9 @@ class ExecutionEngine:
         for anc in ancestors:
             if anc["status"] == "已完成":
                 anc["status"] = "处理中"
+            rt._session_reconstructed.discard(anc["ident"])
+            rt._terminal_covered_cache.pop(anc["ident"], None)
+            rt._reconstruct_invalidated.add(anc["ident"])
 
         if ancestors:
             p1_inst = ancestors[0]
@@ -1391,6 +1414,7 @@ class ExecutionEngine:
             self.pending_contradiction_p1.pop(vid, None)
             rt._session_reconstructed.discard(vid)
             rt._terminal_covered_cache.pop(vid, None)
+            rt._reconstruct_invalidated.discard(vid)
 
         if inject_prob_snap is not None and inject_fields:
             for fid in inject_fields:
@@ -1632,31 +1656,37 @@ class ExecutionEngine:
         # 尚未完成终态还原检查且涉及字段均为无已处理下游消费者的单值值/引用字段 -> 5.5 单次局部重抽
         if (not rt.has_completed_terminal_reconstruct(inst)
                 and rt.can_locally_reextract_unused_fields(inst, t_plan, inv_fields)):
+            rechecked_info = {}
             resolved, _ = rt.execute_local_reextract_for_contradiction(
                 self.plan, inst, t_entry, t_plan, bound_params,
                 p1, inv_fields, idx1,
                 self.mi, self.pv, self.provider_info, self.script_slots,
+                rechecked_info=rechecked_info,
             )
+            # 保留本次局部重抽期间已在 inst 上实际复核通过的就绪 field_checks（含重抽字段自身与引用 inv_fields 的兄弟字段），
+            # 仅清除转为暂缓的 field_checks，避免下一轮循环重复判定兄弟 field_checks
+            for fid_chk, at_chk in rechecked_info.get("deferred_field_checks", ()):
+                self.executed_field_checks.discard((iid, fid_chk, at_chk))
+            for fid_chk, at_chk in rechecked_info.get("verified_field_checks", ()):
+                self.executed_field_checks.add((iid, fid_chk, at_chk))
+            failed_other_fid = rechecked_info.get("failed_other_fid")
+            if failed_other_fid is not None:
+                self._reset_downstream_fields_on_blocked_field(inst, t_plan, failed_other_fid)
+            self._invalidate_ancestor_checks_for_subtree(inst)
+
             if resolved:
-                # 同步刷新重抽字段的已执行 field_checks 并失效后续引用了它们的校验
-                for rfid in inv_fields:
-                    f_cplans = [c for c in t_plan["checks"] if c["kind"] == "字段校验" and c["field"] == rfid]
-                    for cp in f_cplans:
-                        self.executed_field_checks.discard((iid, rfid, cp["at"]))
-                    f_def = next(f for f in t_entry["fields"] if f["identifier"] == rfid)
-                    _, def_list, exec_ats = rt.evaluate_post_landed_field_checks(
-                        self.plan, inst, t_entry, t_plan, bound_params, f_def,
-                        skip_check_ats={cp["at"] for cp in f_cplans},
-                        model_instance=self.mi, prompt_version=self.pv,
-                        provider_info=self.provider_info, script_slots=self.script_slots,
-                    )
-                    # 已在重抽中执行过的非暂缓校验记入 executed_field_checks
-                    for cp in f_cplans:
-                        if self._is_single_field_check_currently_ready(inst, t_entry, t_plan, bound_params, f_def, cp):
-                            self.executed_field_checks.add((iid, rfid, cp["at"]))
-                self._invalidate_checks_for_changed_fields(inst, inv_fields)
-                for done_i in range(1, idx1 + 1):
-                    self.executed_type_checks.add((iid, done_i))
+                for tc_i in rechecked_info.get("deferred_type_checks", ()):
+                    self.executed_type_checks.discard((iid, tc_i))
+                for tc_i in rechecked_info.get("verified_type_checks", ()):
+                    self.executed_type_checks.add((iid, tc_i))
+                tc_defs = t_entry.get("type_checks", ())
+                tc_plans = [c for c in t_plan["checks"] if c["kind"] == "类型校验"]
+                inv_set = set(inv_fields)
+                for rest_idx in range(idx1 + 1, tc_total + 1):
+                    if rt._type_check_references_any(
+                        tc_defs[rest_idx - 1], tc_plans[rest_idx - 1], inv_set
+                    ):
+                        self.executed_type_checks.discard((iid, rest_idx))
             else:
                 for rest_idx in range(1, tc_total + 1):
                     self.executed_type_checks.add((iid, rest_idx))
@@ -1671,32 +1701,6 @@ class ExecutionEngine:
         )
         self.contradiction_regen_lineage[new_inst["ident"]] = p1
         self.pending_contradiction_p1[new_inst["ident"]] = p1
-
-    def _is_single_field_check_currently_ready(self, inst, t_entry, t_plan, bound_params, f_def, c_plan):
-        rt = self.rt
-        fid = f_def["identifier"]
-        f_cdefs = f_def.get("field_checks", ())
-        f_cplans = [c for c in t_plan["checks"] if c["kind"] == "字段校验" and c["field"] == fid]
-        c_def = next(cd for cd, cp in zip(f_cdefs, f_cplans) if cp["at"] == c_plan["at"])
-        self_rdy = UNIT.is_field_value_ready(rt, inst, fid)
-        if not self_rdy:
-            return False
-        if c_plan["form"] == "表达式":
-            _, _, p_heads = UNIT._extract_expr_referenced_heads(c_def["content"])
-            return (
-                all(UNIT.is_field_value_ready(rt, inst, uf) for uf in c_plan["used_fields"] if uf != fid)
-                and all(UNIT.is_param_value_ready(rt, bound_params[pid]) for pid in p_heads)
-            )
-        bps = UNIT._extract_nl_brace_paths(c_def["content"])
-        return all(
-            (
-                UNIT.is_param_value_ready(rt, bound_params[s[0][1:]])
-                if s[0].startswith("$")
-                else UNIT.is_field_value_ready(rt, inst, s[0])
-            )
-            for _, s in bps
-            if s[0] != fid
-        )
 
     def _advance_one_unlocked_pending_field(self):
         """按活跃实例树 DFS + S4 顺序推进第一个依赖已解锁的静态 '待处理' 字段；若有推进返回 True，否则返回 False。"""
@@ -1851,7 +1855,7 @@ class ExecutionEngine:
                         )
                     continue
 
-                # 调用前或本轮已完成终态还原检查的实例绝不重跑还原检查
+                # 调用前或本轮已完成有效终态还原检查（且未因自身字段或下层重生成/新推进而失效）的实例不重跑还原检查
                 if rt.has_completed_terminal_reconstruct(inst):
                     continue
 
@@ -1897,6 +1901,14 @@ class ExecutionEngine:
                     inject_prob_snap=p1,
                 )
                 self.omission_regen_lineage[new_inst["ident"]] = p1
+                deferred_omission_p1 = {
+                    k: v for k, v in deferred_omission_p1.items()
+                    if not rt._find_composite_instance(k)["voided"]
+                }
+                unsolved_omission_insts = {
+                    k for k in unsolved_omission_insts
+                    if not rt._find_composite_instance(k)["voided"]
+                }
                 deferred_omission_p1[new_inst["ident"]] = p1
                 self._run_phase1_to_fixed_point()
                 restarted_by_omission_regen = True

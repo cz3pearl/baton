@@ -3884,22 +3884,9 @@ class UnitAiRuntime(PROB.ProbRuntime):
                 "eval_result": eval_res,
             }
 
-        brace_paths = _extract_nl_brace_paths(tc_def["content"])
-        nl_bindings = []
-        if brace_paths:
-            for raw_ref, segs in brace_paths:
-                dname, enc_v = self._resolve_path_display_and_encoded_value(
-                    inst, type_entry, bound_params, segs
-                )
-                nl_bindings.append(OrderedDict([("ref", raw_ref), ("name", dname), ("value", enc_v)]))
-        else:
-            f_def_map = {f["identifier"]: f for f in type_entry["fields"]}
-            for fid in type_plan["field_order"]:
-                nl_bindings.append(OrderedDict([
-                    ("ref", fid),
-                    ("name", f_def_map[fid]["name"]),
-                    ("value", self.encode_instance_field_for_ai(inst, fid)),
-                ]))
+        nl_bindings = self.build_nl_type_check_bindings(
+            inst, type_entry, type_plan, bound_params, tc_def
+        )
 
         nl_inp = OrderedDict([
             ("sentence", type_entry["sentence"]),
@@ -3928,6 +3915,26 @@ class UnitAiRuntime(PROB.ProbRuntime):
             "found_at": OrderedDict([("kind", "校验"), ("position", at)]),
             "judgment": jg,
         }
+
+    def build_nl_type_check_bindings(self, inst, type_entry, type_plan, bound_params, tc_def):
+        """构造已满足 is_type_check_ready 的自然语言类型校验 bindings 列表。"""
+        brace_paths = _extract_nl_brace_paths(tc_def["content"])
+        nl_bindings = []
+        if brace_paths:
+            for raw_ref, segs in brace_paths:
+                dname, enc_v = self._resolve_path_display_and_encoded_value(
+                    inst, type_entry, bound_params, segs
+                )
+                nl_bindings.append(OrderedDict([("ref", raw_ref), ("name", dname), ("value", enc_v)]))
+        else:
+            f_def_map = {f["identifier"]: f for f in type_entry["fields"]}
+            for fid in type_plan["field_order"]:
+                nl_bindings.append(OrderedDict([
+                    ("ref", fid),
+                    ("name", f_def_map[fid]["name"]),
+                    ("value", self.encode_instance_field_for_ai(inst, fid)),
+                ]))
+        return nl_bindings
 
     def can_locally_reextract_unused_fields(self, inst, type_plan, inv_fields):
         """判断矛盾涉及字段 inv_fields 是否非空、全部为单值内置值/单值引用字段，且在 dependencies 中无任何已开始处理的下游消费字段。"""
@@ -3973,9 +3980,11 @@ class UnitAiRuntime(PROB.ProbRuntime):
         prompt_version,
         provider_info,
         script_slots,
+        rechecked_info=None,
     ):
         """对无已处理下游消费者的单值值/引用字段按 S4 顺序携带 p1 局部重抽 1 次（不套娃二轮重试），
         全部重抽通过后按 S4 复核其他已确认字段上引用了 inv_fields 的 field_checks，再按 1..c_idx 复核前置与当前 type_checks。
+        若传入 dict 类型的 rechecked_info，同步记录本次已在 inst 上实际复核通过或转为暂缓的 field_checks 与 type_checks。
         返回 (resolved_bool, retried_fields_list)。
         """
         eid = inst["execution_id"]
@@ -3985,100 +3994,133 @@ class UnitAiRuntime(PROB.ProbRuntime):
         f_plan_map = {f["identifier"]: f for f in type_plan["fields"]}
         inv_s4 = [fid for fid in type_plan["field_order"] if fid in set(inv_fields)]
 
+        verified_field_checks = set()   # (fid, check_at)
+        deferred_field_checks = set()   # (fid, check_at)
+        verified_type_checks = set()    # tc_idx_1based
+        deferred_type_checks = set()    # tc_idx_1based
+        failed_other_fid = None
+
         retried = []
         last_action = "重新抽取"
-        for fid in inv_s4:
-            f_def = f_def_map[fid]
-            f_plan = f_plan_map[fid]
-            last_action = "重新选择" if f_plan["fill_mode"] == "选择" else "重新抽取"
-            retried.append(fid)
-            # 先将待重抽单值字段在内存中重置为待处理无结果，再执行单次无套娃提取/选择
-            inst["fields"][fid] = {
-                "field": fid,
-                "quantity": f_def["quantity"],
-                "status": "待处理",
-                "blocked_by_problem": None,
-                "provided_by": None,
-                "provide_when": None,
-                "result": None,
-            }
-            self._run_single_value_or_ref_core(
-                plan, inst, type_entry, type_plan, bound_params, f_def, f_plan,
-                model_instance, prompt_version, provider_info, script_slots,
-                initial_prev_problem=p1_snap,
-                allow_auto_retry=False,
-                cause_problem_for_no_retry=p1_snap,
-            )
-            if inst["fields"][fid]["status"] != "已确认":
-                return False, retried
+        try:
+            for fid in inv_s4:
+                f_def = f_def_map[fid]
+                f_plan = f_plan_map[fid]
+                f_cplans = [c for c in type_plan["checks"] if c["kind"] == "字段校验" and c["field"] == fid]
+                for cp in f_cplans:
+                    verified_field_checks.discard((fid, cp["at"]))
+                    deferred_field_checks.add((fid, cp["at"]))
+                last_action = "重新选择" if f_plan["fill_mode"] == "选择" else "重新抽取"
+                retried.append(fid)
+                # 先将待重抽单值字段在内存中重置为待处理无结果，再执行单次无套娃提取/选择
+                inst["fields"][fid] = {
+                    "field": fid,
+                    "quantity": f_def["quantity"],
+                    "status": "待处理",
+                    "blocked_by_problem": None,
+                    "provided_by": None,
+                    "provide_when": None,
+                    "result": None,
+                }
+                deferred_after = self._run_single_value_or_ref_core(
+                    plan, inst, type_entry, type_plan, bound_params, f_def, f_plan,
+                    model_instance, prompt_version, provider_info, script_slots,
+                    initial_prev_problem=p1_snap,
+                    allow_auto_retry=False,
+                    cause_problem_for_no_retry=p1_snap,
+                )
+                if inst["fields"][fid]["status"] != "已确认":
+                    return False, retried
+                def_ats = {d["at"] for d in deferred_after}
+                for cp in f_cplans:
+                    if cp["at"] not in def_ats:
+                        deferred_field_checks.discard((fid, cp["at"]))
+                        verified_field_checks.add((fid, cp["at"]))
 
-        # 全部重抽通过：先按 S4 复核其他已确认字段（及重抽字段间前指后）上引用了 inv_s4 且绑定已完结就绪的 field_checks
-        inv_set = set(inv_s4)
-        for other_fid in type_plan["field_order"]:
-            if inst["fields"][other_fid]["status"] != "已确认":
-                continue
-            if other_fid in inv_set:
-                idx_in_inv = inv_s4.index(other_fid)
-                ref_targets = set(inv_s4[idx_in_inv + 1:])
-                if not ref_targets:
+            # 全部重抽通过：先按 S4 复核其他已确认字段（及重抽字段间前指后）上引用了 inv_s4 且绑定已完结就绪的 field_checks
+            inv_set = set(inv_s4)
+            for other_fid in type_plan["field_order"]:
+                if inst["fields"][other_fid]["status"] != "已确认":
                     continue
-            else:
-                ref_targets = inv_set
-            other_fdef = f_def_map[other_fid]
-            other_checks_def = other_fdef.get("field_checks", ())
-            other_checks_plan = [
-                c for c in type_plan["checks"] if c["kind"] == "字段校验" and c["field"] == other_fid
-            ]
-            target_ats = {
-                cp["at"]
-                for cd, cp in zip(other_checks_def, other_checks_plan)
-                if self._field_check_references_any(cd, cp, ref_targets)
-            }
-            if not target_ats:
-                continue
-            fc_st, fc_payload, _ = self.evaluate_post_landed_field_checks(
-                plan, inst, type_entry, type_plan, bound_params, other_fdef,
-                skip_check_ats=set(),
-                only_check_ats=target_ats,
-                model_instance=model_instance, prompt_version=prompt_version,
-                provider_info=provider_info, script_slots=script_slots,
-            )
-            if fc_st == "fail":
-                other_pos = f"{inst_pos}/{other_fid}"
-                p2 = self._record_problem_internal(
-                    eid, "不清楚", other_pos, fc_payload["found_at"], fc_payload["judgment"],
-                    cause_problem_id=p1_id,
+                if other_fid in inv_set:
+                    idx_in_inv = inv_s4.index(other_fid)
+                    ref_targets = set(inv_s4[idx_in_inv + 1:])
+                    if not ref_targets:
+                        continue
+                else:
+                    ref_targets = inv_set
+                other_fdef = f_def_map[other_fid]
+                other_checks_def = other_fdef.get("field_checks", ())
+                other_checks_plan = [
+                    c for c in type_plan["checks"] if c["kind"] == "字段校验" and c["field"] == other_fid
+                ]
+                target_ats = {
+                    cp["at"]
+                    for cd, cp in zip(other_checks_def, other_checks_plan)
+                    if self._field_check_references_any(cd, cp, ref_targets)
+                }
+                if not target_ats:
+                    continue
+                for at in target_ats:
+                    verified_field_checks.discard((other_fid, at))
+                    deferred_field_checks.add((other_fid, at))
+                fc_st, fc_payload, newly_exec_ats = self.evaluate_post_landed_field_checks(
+                    plan, inst, type_entry, type_plan, bound_params, other_fdef,
+                    skip_check_ats=set(),
+                    only_check_ats=target_ats,
+                    model_instance=model_instance, prompt_version=prompt_version,
+                    provider_info=provider_info, script_slots=script_slots,
                 )
-                self._finalize_retry_failure_chain(eid, p1_id, last_action, p2, [other_pos])
-                return False, retried
+                for at in newly_exec_ats:
+                    deferred_field_checks.discard((other_fid, at))
+                    verified_field_checks.add((other_fid, at))
+                if fc_st == "fail":
+                    failed_other_fid = other_fid
+                    other_pos = f"{inst_pos}/{other_fid}"
+                    p2 = self._record_problem_internal(
+                        eid, "不清楚", other_pos, fc_payload["found_at"], fc_payload["judgment"],
+                        cause_problem_id=p1_id,
+                    )
+                    self._finalize_retry_failure_chain(eid, p1_id, last_action, p2, [other_pos])
+                    return False, retried
 
-        # 再按 1..c_idx 顺序复核前置已通过的 type_checks 与当前 c_idx 校验
-        tc_defs = type_entry.get("type_checks", ())
-        tc_plans = [c for c in type_plan["checks"] if c["kind"] == "类型校验"]
-        for idx0 in range(up_to_tc_idx_1based):
-            tcd, tcp = tc_defs[idx0], tc_plans[idx0]
-            if idx0 < up_to_tc_idx_1based - 1 and not self._type_check_references_any(tcd, tcp, inv_set):
-                continue
-            if not self.is_type_check_ready(inst, type_entry, type_plan, bound_params, tcd, tcp):
-                continue
-            tc_res = self.evaluate_single_ready_type_check(
-                plan, inst, type_entry, type_plan, bound_params, tcd, tcp,
-                model_instance, prompt_version, provider_info, script_slots,
-            )
-            if not tc_res["passed"]:
-                p2 = self._record_problem_internal(
-                    eid, tc_res["problem_kind"], inst_pos, tc_res["found_at"], tc_res["judgment"],
-                    cause_problem_id=p1_id,
+            # 再按 1..c_idx 顺序复核前置已通过的 type_checks 与当前 c_idx 校验
+            tc_defs = type_entry.get("type_checks", ())
+            tc_plans = [c for c in type_plan["checks"] if c["kind"] == "类型校验"]
+            for idx0 in range(up_to_tc_idx_1based):
+                tc_i = idx0 + 1
+                tcd, tcp = tc_defs[idx0], tc_plans[idx0]
+                if idx0 < up_to_tc_idx_1based - 1 and not self._type_check_references_any(tcd, tcp, inv_set):
+                    continue
+                if not self.is_type_check_ready(inst, type_entry, type_plan, bound_params, tcd, tcp):
+                    deferred_type_checks.add(tc_i)
+                    continue
+                tc_res = self.evaluate_single_ready_type_check(
+                    plan, inst, type_entry, type_plan, bound_params, tcd, tcp,
+                    model_instance, prompt_version, provider_info, script_slots,
                 )
-                inv2 = tc_res["inv_fields"] or list(type_plan["field_order"])
-                inv2_pos = [f"{inst_pos}/{f}" for f in inv2]
-                self._finalize_retry_failure_chain(eid, p1_id, last_action, p2, inv2_pos)
-                return False, retried
+                if not tc_res["passed"]:
+                    p2 = self._record_problem_internal(
+                        eid, tc_res["problem_kind"], inst_pos, tc_res["found_at"], tc_res["judgment"],
+                        cause_problem_id=p1_id,
+                    )
+                    inv2 = tc_res["inv_fields"] or list(type_plan["field_order"])
+                    inv2_pos = [f"{inst_pos}/{f}" for f in inv2]
+                    self._finalize_retry_failure_chain(eid, p1_id, last_action, p2, inv2_pos)
+                    return False, retried
+                verified_type_checks.add(tc_i)
 
-        # 全部复核通过：p1 记自动解决
-        self._append_step_internal(eid, p1_id, last_action, "自动重试通过")
-        self._resolve_problem_internal(eid, p1_id, "自动解决")
-        return True, retried
+            # 全部复核通过：p1 记自动解决
+            self._append_step_internal(eid, p1_id, last_action, "自动重试通过")
+            self._resolve_problem_internal(eid, p1_id, "自动解决")
+            return True, retried
+        finally:
+            if rechecked_info is not None:
+                rechecked_info["verified_field_checks"] = set(verified_field_checks)
+                rechecked_info["deferred_field_checks"] = set(deferred_field_checks)
+                rechecked_info["verified_type_checks"] = set(verified_type_checks)
+                rechecked_info["deferred_type_checks"] = set(deferred_type_checks)
+                rechecked_info["failed_other_fid"] = failed_other_fid
 
     def _run_ready_expr_type_checks_56(
         self,
@@ -4415,6 +4457,10 @@ class UnitAiRuntime(PROB.ProbRuntime):
         for anc in ancestors:
             if anc["status"] == "已完成":
                 anc["status"] = "处理中"
+            if hasattr(self, "_reconstruct_invalidated"):
+                self._session_reconstructed.discard(anc["ident"])
+                self._terminal_covered_cache.pop(anc["ident"], None)
+                self._reconstruct_invalidated.add(anc["ident"])
 
         if ancestors:
             p1_inst = ancestors[0]
@@ -4499,6 +4545,10 @@ class UnitAiRuntime(PROB.ProbRuntime):
 
         for r in newly_voided_rows:
             r["voided_by"] = new_id
+            if hasattr(self, "_reconstruct_invalidated"):
+                self._session_reconstructed.discard(r["ident"])
+                self._terminal_covered_cache.pop(r["ident"], None)
+                self._reconstruct_invalidated.discard(r["ident"])
 
         # 推进 C' 子树
         target_bound_params = params_by_inst[target_inst["ident"]]
@@ -5364,7 +5414,8 @@ class ReconRuntime(UnitAiRuntime):
     def _load_state(self, state, capability=None, state_present=False):
         self.unassigned_rows = []
         self._terminal_covered_cache = {}   # inst_ident -> {field_ident: [(doc_no, start, end), ...]}
-        self._session_reconstructed = set()  # 本次调用已完成终态轮还原检查的 inst_ident
+        self._session_reconstructed = set()  # 本次调用已完成最新终态轮还原检查的 inst_ident
+        self._reconstruct_invalidated = set()  # 因下层重生成需重新判定终态还原检查的活跃祖先 inst_ident
 
         if state is None:
             if state_present:
@@ -5568,31 +5619,81 @@ class ReconRuntime(UnitAiRuntime):
     # 5.8 终态还原检查判定、区间提取、双向消去、根守卫上报与四项充要条件完结
     # =====================================================================
 
+    def _active_strict_composite_descendants(self, inst):
+        """收集活跃实例 inst 的全部活跃严格下层业务 COMPOSITE 子孙实例列表。"""
+        children_map = {}
+        for row in self.instance_rows:
+            if (row["node_kind"] == "COMPOSITE"
+                    and not row["voided"]
+                    and row["type"] not in INST.R6_BUILTIN_COMPOSITES
+                    and row["parent_instance_id"] is not None):
+                children_map.setdefault(row["parent_instance_id"], []).append(row)
+        out = []
+        seen = {inst["ident"]}
+        stack = list(children_map.get(inst["ident"], ()))
+        while stack:
+            cur = stack.pop()
+            cid = cur["ident"]
+            if cid in seen:
+                continue
+            seen.add(cid)
+            out.append(cur)
+            stack.extend(children_map.get(cid, ()))
+        return out
+
     def has_completed_terminal_reconstruct(self, inst):
-        """判断活跃实例 inst 是否满足 '已完成终态还原检查'。"""
+        """判断活跃实例 inst 是否满足 '已完成终态还原检查'（含下层子实例重生成后上层旧还原检查失效判定，规范五、15 第 3 条）。"""
         if inst["voided"]:
             return False
         if any(f_rec["status"] == "待处理" for f_rec in inst["fields"].values()):
             return False
-        if inst["ident"] in self._session_reconstructed or inst["status"] == "已完成":
+        if inst["status"] == "已完成" or inst["ident"] in self._session_reconstructed:
             return True
+        if inst["ident"] in self._reconstruct_invalidated:
+            return False
         eid = inst["execution_id"]
         inst_pos = self._derive_instance_position(inst)
-        for lg in reversed(self.ai_call_logs):
+        last_idx = None
+        for idx in range(len(self.ai_call_logs) - 1, -1, -1):
+            lg = self.ai_call_logs[idx]
             if (lg.get("execution_id") == eid
                     and lg.get("instance_position") == inst_pos
                     and lg.get("call_kind") == "还原检查"
                     and lg.get("status") == "SUCCESS"):
-                return True
-        return False
+                last_idx = idx
+                break
+        if last_idx is None:
+            return False
+
+        desc_insts = self._active_strict_composite_descendants(inst)
+        desc_positions = {self._derive_instance_position(d) for d in desc_insts}
+        gen_call_kinds = ("抽取", "选择", "定位出处", "列项")
+        for lg in self.ai_call_logs[last_idx + 1:]:
+            if lg.get("execution_id") != eid or lg.get("status") != "SUCCESS":
+                continue
+            ck = lg.get("call_kind")
+            lpos = lg.get("instance_position", "")
+            if ck == "还原检查":
+                if lpos in desc_positions:
+                    return False
+            elif ck in gen_call_kinds and "/" in lpos:
+                owner_pos = lpos.rsplit("/", 1)[0]
+                if owner_pos == inst_pos or owner_pos in desc_positions:
+                    return False
+
+        for d_inst in desc_insts:
+            if not self.has_completed_terminal_reconstruct(d_inst):
+                return False
+        return True
 
     def _get_terminal_covered_intervals_by_field(self, inst):
         """获取已完成终态还原检查的实例 inst 归入各字段的 covered 素材区间 {fid: [(doc_no, s, e), ...]}。"""
         iid = inst["ident"]
+        if not self.has_completed_terminal_reconstruct(inst):
+            self._terminal_covered_cache.pop(iid, None)
+            return {}
         if iid in self._terminal_covered_cache:
             return self._terminal_covered_cache[iid]
-        if not self.has_completed_terminal_reconstruct(inst):
-            return {}
         eid = inst["execution_id"]
         inst_pos = self._derive_instance_position(inst)
         scope = self._instance_material_positions(inst)
@@ -5938,21 +6039,30 @@ class ReconRuntime(UnitAiRuntime):
     def _persist_terminal_unassigned_rows(self, inst, unassigned_raw, cov_intervals_map):
         iid = inst["ident"]
         eid = inst["execution_id"]
+        self._reconstruct_invalidated.discard(iid)
         self._session_reconstructed.add(iid)
         self._terminal_covered_cache[iid] = cov_intervals_map
 
-        existing_max_seq = 0
+        existing_by_range = {}
+        next_seq = 1
         for u in self.unassigned_rows:
-            if u["instance_id"] == iid and u["seq"] > existing_max_seq:
-                existing_max_seq = u["seq"]
+            if u["instance_id"] == iid:
+                existing_by_range[(u["doc_no"], u["start_pos"], u["end_pos"])] = u
+                if u["seq"] >= next_seq:
+                    next_seq = u["seq"] + 1
 
-        for offset, u_item in enumerate(unassigned_raw, 1):
+        for u_item in unassigned_raw:
             mp = L.material_position(u_item["position"])["ok"]
-            self.unassigned_rows.append({
+            r_key = (mp["doc"], mp["start"], mp["end"])
+            if r_key in existing_by_range:
+                if existing_by_range[r_key].get("reason_memo") is None:
+                    existing_by_range[r_key]["reason_memo"] = u_item["reason"]
+                continue
+            new_row = {
                 "id": len(self.unassigned_rows) + 1,
                 "execution_id": eid,
                 "instance_id": iid,
-                "seq": existing_max_seq + offset,
+                "seq": next_seq,
                 "doc_no": mp["doc"],
                 "start_pos": mp["start"],
                 "end_pos": mp["end"],
@@ -5963,7 +6073,10 @@ class ReconRuntime(UnitAiRuntime):
                 "eliminated_by_field": None,
                 "reported_problem_id": None,
                 "reason_memo": u_item["reason"],
-            })
+            }
+            self.unassigned_rows.append(new_row)
+            existing_by_range[r_key] = new_row
+            next_seq += 1
 
     def _record_omission_problem(self, inst, type_entry, type_plan, omitted_out, cause_problem_id=None):
         eid = inst["execution_id"]
