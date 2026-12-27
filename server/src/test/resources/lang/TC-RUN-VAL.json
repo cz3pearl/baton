@@ -1463,7 +1463,7 @@
         "VAL_EXTRACT_AND_LITERAL/正例.抽取输入params与prior_fields过滤编码（未确认或下层含未完结复合子树的前序字段直接跳过绝不编为空，仅已确认无值的可选字段编为（空））",
         "VAL_FIELD_CHECKS_AND_RETRY/正例.外部绑定未完结就绪（未确认前序字段、未完结前序复合子树、含未完结复合项的ref_list参数$p）记入deferred_checks，且求值按需构造bindings不塞入无关$参数"
       ],
-      "title": "抽取 target_num 时：prior_fields 仅收录完结前序字段（空可选编为（空）、未确认与下层未完结复合/引用前序直接跳过），求值按需构造 bindings 通过首条校验并将引用未完结 ref_list 参数 $ref_items 的第 2 条校验记入 deferred_checks",
+      "title": "抽取 target_num 时：通过预置 ai_cache 与空 fake_ai 机械锁定 params（跳过含未完结项的 ref_list）与 prior_fields（空可选编为（空）、未确认与下层未完结复合/引用直接跳过）过滤编码指纹，并将第 2 条校验记入 deferred_checks",
       "input": {
         "state": {
           "finalized": [
@@ -2121,6 +2121,55 @@
                 }
               ]
             }
+          ],
+          "ai_cache": [
+            {
+              "call_kind": "抽取",
+              "prompt_version": "v1",
+              "model_instance": "fake-default",
+              "fingerprint": "514f0f302aed8e40178853e855fa20bdcd1f7292a6ba76768a3e55b75c21afc5",
+              "input": {
+                "materials": [
+                  "核对单：批次A，目标数值为42，说明：口径完全吻合。"
+                ],
+                "field": {
+                  "name": "目标数值",
+                  "description": "待抽取的目标数值",
+                  "type": {
+                    "base": "def/core/number"
+                  }
+                },
+                "params": [
+                  {
+                    "name": "部门",
+                    "value": "财务部"
+                  },
+                  {
+                    "name": "可选提示",
+                    "value": "（空）"
+                  }
+                ],
+                "prior_fields": [
+                  {
+                    "name": "前序文本",
+                    "value": "批次A"
+                  },
+                  {
+                    "name": "空可选字段",
+                    "value": "（空）"
+                  },
+                  {
+                    "name": "完结子项",
+                    "value": "子项完结标签（完备）。"
+                  }
+                ]
+              },
+              "output": {
+                "found": true,
+                "value": "42",
+                "quote": "42"
+              }
+            }
           ]
         },
         "instance_id": "r04",
@@ -2150,20 +2199,7 @@
         },
         "fake_ai": {
           "format": "baton-fake-ai/1",
-          "steps": [
-            {
-              "call_kind": "抽取",
-              "match": {
-                "field_name": "目标数值",
-                "is_retry": false
-              },
-              "reply_json": {
-                "found": true,
-                "value": "42",
-                "quote": "42"
-              }
-            }
-          ]
+          "steps": []
         }
       },
       "expect": {

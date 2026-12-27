@@ -15452,7 +15452,7 @@
       "covers": [
         "REF_SINGLE_SELECT/正例.单值引用前序复合列表（如team#leader，options[*].label保留完整句末标点）与引用按引用列表参数（如task#assignee、appraisal#best_project）"
       ],
-      "title": "单值必填引用前序复合列表（team#leader 引用 members）：options[*].label 原样保留子实例顶层完整渲染句末尾句号，选中后绑定目标子实例标识",
+      "title": "单值必填引用前序复合列表（team#leader 引用 members）：通过预置 ai_cache 与空 fake_ai 机械锁定 options[*].label 原样保留子实例顶层完整渲染句末尾句号的 SHA-256 指纹，选中后绑定目标子实例标识",
       "input": {
         "state": {
           "finalized": [
@@ -15944,22 +15944,49 @@
                 }
               ]
             }
-          ]
-        },
-        "instance_id": "r01",
-        "field": "leader",
-        "fake_ai": {
-          "format": "baton-fake-ai/1",
-          "steps": [
+          ],
+          "ai_cache": [
             {
               "call_kind": "选择",
-              "reply_json": {
+              "prompt_version": "v1",
+              "model_instance": "fake-default",
+              "fingerprint": "18a1e9f1e2ada238d095626eb444bb2ed114e8ba5474b9129c41310928f5cf53",
+              "input": {
+                "materials": [
+                  "星火团队：成员陈默、周洁、吴刚，负责人陈默，副手周洁与吴刚。"
+                ],
+                "field": {
+                  "name": "负责人",
+                  "description": "团队负责人"
+                },
+                "options": [
+                  {
+                    "key": "1",
+                    "label": "陈默，年龄不详，身高不详，生日不详，是否会员：是，无账户，没有昵称。"
+                  },
+                  {
+                    "key": "2",
+                    "label": "周洁，年龄不详，身高不详，生日不详，是否会员：是，无账户，没有昵称。"
+                  },
+                  {
+                    "key": "3",
+                    "label": "吴刚，年龄不详，身高不详，生日不详，是否会员：是，无账户，没有昵称。"
+                  }
+                ]
+              },
+              "output": {
                 "found": true,
                 "selected": "1",
                 "quote": "负责人陈默"
               }
             }
           ]
+        },
+        "instance_id": "r01",
+        "field": "leader",
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": []
         }
       },
       "expect": {
@@ -41316,7 +41343,253 @@
       "covers": [
         "LIST_REF_ERRORS_AND_ORDER/顺序.unit.list_field与unit.ref_field第0至3层跨层与同层参数检查优先级"
       ],
-      "title": "unit.list_field 跨层优先级：未知键、缺 fake_ai、非法 field 与不存在的 instance_id 并存时第 1 层 FORMAT_KEY_UNKNOWN 优先",
+      "title": "unit.list_field 第 3 层顺序：对处于待引导的单值引用字段 leader 调用且前序列表 members 未确认及无素材时，FIELD_KIND_MISMATCH 优先于 FIELD_NOT_PENDING、DEPENDENCY_NOT_READY 与 INSTANCE_MATERIAL_EMPTY",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/sample/basic/person",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "人",
+              "description": "一个人的基本信息。",
+              "sentence": "{name}[，{age}岁 | ，年龄不详][，身高{height}米 | ，身高不详][，生于{birthday} | ，生日不详]，是否会员：{is_member}[，账户余额{balance}元 | ，无账户][，昵称{nicknames} | ，没有昵称]。",
+              "fields": [
+                {
+                  "identifier": "name",
+                  "name": "姓名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "人的姓名"
+                },
+                {
+                  "identifier": "age",
+                  "name": "年龄",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "周岁",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{age} 不低于 0"
+                    },
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{age} 不高于 150"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "height",
+                  "name": "身高",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "口径：米",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{height} 不低于 0.3"
+                    },
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{height} 不高于 2.6"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "birthday",
+                  "name": "生日",
+                  "quantity": "可选",
+                  "type": "def/core/time_point",
+                  "description": "出生日期"
+                },
+                {
+                  "identifier": "is_member",
+                  "name": "是否会员",
+                  "quantity": "必填",
+                  "type": "def/core/boolean",
+                  "description": "是否为会员"
+                },
+                {
+                  "identifier": "balance",
+                  "name": "账户余额",
+                  "quantity": "可选",
+                  "type": "def/core/number",
+                  "description": "口径：元，允许透支",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{balance} 不低于 -1000"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "nicknames",
+                  "name": "昵称",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0,
+                    "max_items": 3
+                  },
+                  "type": "def/core/text",
+                  "description": "别人对他的称呼",
+                  "field_checks": [
+                    {
+                      "scope": "每项",
+                      "form": "自然语言",
+                      "content": "不含敬称"
+                    }
+                  ]
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "自然语言",
+                  "content": "年龄和生日都填写时，两者一致"
+                }
+              ]
+            },
+            {
+              "identifier": "def/sample/list/team",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "团队",
+              "sentence": "{team_name}团队，成员有{members}，负责人是{leader}[，副手为{deputies} | ，没有副手][，标签：{tags} | ，无标签]。",
+              "fields": [
+                {
+                  "identifier": "team_name",
+                  "name": "团队名称",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "团队的名字"
+                },
+                {
+                  "identifier": "members",
+                  "name": "成员",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 1
+                  },
+                  "type": "def/sample/basic/person@1",
+                  "field_checks": [
+                    {
+                      "scope": "整体",
+                      "form": "自然语言",
+                      "content": "都是同一个团队的成员"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "leader",
+                  "name": "负责人",
+                  "quantity": "必填",
+                  "ref_target": "members",
+                  "description": "团队负责人"
+                },
+                {
+                  "identifier": "deputies",
+                  "name": "副手",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0
+                  },
+                  "ref_target": "members",
+                  "description": "协助负责人的成员",
+                  "field_checks": [
+                    {
+                      "scope": "每项",
+                      "form": "表达式",
+                      "content": "{deputies} 不等于 {leader}"
+                    }
+                  ]
+                },
+                {
+                  "identifier": "tags",
+                  "name": "标签",
+                  "quantity": "列表",
+                  "list_spec": {
+                    "min_items": 0,
+                    "max_items": 5
+                  },
+                  "type": "def/core/text",
+                  "description": "团队的职能标签",
+                  "field_checks": [
+                    {
+                      "scope": "每项",
+                      "form": "表达式",
+                      "content": "{tags} 属于 {\"研发\", \"产品\", \"运营\", \"设计\"}"
+                    }
+                  ]
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "表达式",
+                  "content": "{leader} 属于 {members}"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "tm",
+              "entry_type": "def/sample/list/team@1",
+              "status": "执行中"
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "source": "原始数据",
+              "content": "星火团队，成员林涛，负责人林涛，标签研发。"
+            }
+          ],
+          "instances": [
+            {
+              "instance_id": "r01",
+              "execution_id": "r01",
+              "type": "def/sample/list/team@1",
+              "status": "处理中",
+              "materials": [],
+              "fields": [
+                {
+                  "field": "leader",
+                  "status": "待引导"
+                }
+              ]
+            }
+          ]
+        },
+        "instance_id": "r01",
+        "field": "leader",
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": []
+        }
+      },
+      "expect": {
+        "error": "FIELD_KIND_MISMATCH"
+      }
+    },
+    {
+      "id": "TC-RUN-LIST-091",
+      "capability": "unit.ref_field",
+      "covers": [
+        "LIST_REF_ERRORS_AND_ORDER/顺序.unit.list_field与unit.ref_field第0至3层跨层与同层参数检查优先级"
+      ],
+      "title": "unit.ref_field 第 2 层同层顺序：左起参数顺序非法 field（IDENTIFIER_INVALID）优先于非法 params（PARAM_BINDING_INVALID）与非法 fake_ai（FAKE_AI_SCRIPT_INVALID）",
       "input": {
         "state": {
           "finalized": [
@@ -41544,520 +41817,18 @@
             }
           ]
         },
-        "instance_id": "r99",
-        "field": "BAD",
-        "extra_k": 1
-      },
-      "expect": {
-        "error": "FORMAT_KEY_UNKNOWN"
-      }
-    },
-    {
-      "id": "TC-RUN-LIST-091",
-      "capability": "unit.ref_field",
-      "covers": [
-        "LIST_REF_ERRORS_AND_ORDER/顺序.unit.list_field与unit.ref_field第0至3层跨层与同层参数检查优先级"
-      ],
-      "title": "unit.ref_field 跨层优先级：属性值为 null 与非法 instance_id、非法 fake_ai 并存时第 0 层 FORMAT_STRUCTURE_INVALID 优先",
-      "input": {
-        "state": {
-          "finalized": [
-            {
-              "identifier": "def/sample/basic/person",
-              "version": 1,
-              "upgrade_reason": "自身修改",
-              "name": "人",
-              "description": "一个人的基本信息。",
-              "sentence": "{name}[，{age}岁 | ，年龄不详][，身高{height}米 | ，身高不详][，生于{birthday} | ，生日不详]，是否会员：{is_member}[，账户余额{balance}元 | ，无账户][，昵称{nicknames} | ，没有昵称]。",
-              "fields": [
-                {
-                  "identifier": "name",
-                  "name": "姓名",
-                  "quantity": "必填",
-                  "type": "def/core/text",
-                  "description": "人的姓名"
-                },
-                {
-                  "identifier": "age",
-                  "name": "年龄",
-                  "quantity": "可选",
-                  "type": "def/core/number",
-                  "description": "周岁",
-                  "field_checks": [
-                    {
-                      "scope": "本身",
-                      "form": "表达式",
-                      "content": "{age} 不低于 0"
-                    },
-                    {
-                      "scope": "本身",
-                      "form": "表达式",
-                      "content": "{age} 不高于 150"
-                    }
-                  ]
-                },
-                {
-                  "identifier": "height",
-                  "name": "身高",
-                  "quantity": "可选",
-                  "type": "def/core/number",
-                  "description": "口径：米",
-                  "field_checks": [
-                    {
-                      "scope": "本身",
-                      "form": "表达式",
-                      "content": "{height} 不低于 0.3"
-                    },
-                    {
-                      "scope": "本身",
-                      "form": "表达式",
-                      "content": "{height} 不高于 2.6"
-                    }
-                  ]
-                },
-                {
-                  "identifier": "birthday",
-                  "name": "生日",
-                  "quantity": "可选",
-                  "type": "def/core/time_point",
-                  "description": "出生日期"
-                },
-                {
-                  "identifier": "is_member",
-                  "name": "是否会员",
-                  "quantity": "必填",
-                  "type": "def/core/boolean",
-                  "description": "是否为会员"
-                },
-                {
-                  "identifier": "balance",
-                  "name": "账户余额",
-                  "quantity": "可选",
-                  "type": "def/core/number",
-                  "description": "口径：元，允许透支",
-                  "field_checks": [
-                    {
-                      "scope": "本身",
-                      "form": "表达式",
-                      "content": "{balance} 不低于 -1000"
-                    }
-                  ]
-                },
-                {
-                  "identifier": "nicknames",
-                  "name": "昵称",
-                  "quantity": "列表",
-                  "list_spec": {
-                    "min_items": 0,
-                    "max_items": 3
-                  },
-                  "type": "def/core/text",
-                  "description": "别人对他的称呼",
-                  "field_checks": [
-                    {
-                      "scope": "每项",
-                      "form": "自然语言",
-                      "content": "不含敬称"
-                    }
-                  ]
-                }
-              ],
-              "type_checks": [
-                {
-                  "scope": "本身",
-                  "form": "自然语言",
-                  "content": "年龄和生日都填写时，两者一致"
-                }
-              ]
-            },
-            {
-              "identifier": "def/sample/list/team",
-              "version": 1,
-              "upgrade_reason": "自身修改",
-              "name": "团队",
-              "sentence": "{team_name}团队，成员有{members}，负责人是{leader}[，副手为{deputies} | ，没有副手][，标签：{tags} | ，无标签]。",
-              "fields": [
-                {
-                  "identifier": "team_name",
-                  "name": "团队名称",
-                  "quantity": "必填",
-                  "type": "def/core/text",
-                  "description": "团队的名字"
-                },
-                {
-                  "identifier": "members",
-                  "name": "成员",
-                  "quantity": "列表",
-                  "list_spec": {
-                    "min_items": 1
-                  },
-                  "type": "def/sample/basic/person@1",
-                  "field_checks": [
-                    {
-                      "scope": "整体",
-                      "form": "自然语言",
-                      "content": "都是同一个团队的成员"
-                    }
-                  ]
-                },
-                {
-                  "identifier": "leader",
-                  "name": "负责人",
-                  "quantity": "必填",
-                  "ref_target": "members",
-                  "description": "团队负责人"
-                },
-                {
-                  "identifier": "deputies",
-                  "name": "副手",
-                  "quantity": "列表",
-                  "list_spec": {
-                    "min_items": 0
-                  },
-                  "ref_target": "members",
-                  "description": "协助负责人的成员",
-                  "field_checks": [
-                    {
-                      "scope": "每项",
-                      "form": "表达式",
-                      "content": "{deputies} 不等于 {leader}"
-                    }
-                  ]
-                },
-                {
-                  "identifier": "tags",
-                  "name": "标签",
-                  "quantity": "列表",
-                  "list_spec": {
-                    "min_items": 0,
-                    "max_items": 5
-                  },
-                  "type": "def/core/text",
-                  "description": "团队的职能标签",
-                  "field_checks": [
-                    {
-                      "scope": "每项",
-                      "form": "表达式",
-                      "content": "{tags} 属于 {\"研发\", \"产品\", \"运营\", \"设计\"}"
-                    }
-                  ]
-                }
-              ],
-              "type_checks": [
-                {
-                  "scope": "本身",
-                  "form": "表达式",
-                  "content": "{leader} 属于 {members}"
-                }
-              ]
-            }
-          ],
-          "allocated_ids": [
-            "r01",
-            "r02",
-            "r03",
-            "r04"
-          ],
-          "executions": [
-            {
-              "execution_id": "r01",
-              "stage": "tm",
-              "entry_type": "def/sample/list/team@1",
-              "status": "执行中"
-            }
-          ],
-          "material_docs": [
-            {
-              "execution_id": "r01",
-              "doc": "src/d1",
-              "source": "原始数据",
-              "content": "星火团队：成员陈默、周洁、吴刚，负责人陈默，副手周洁与吴刚。"
-            }
-          ],
-          "instances": [
-            {
-              "instance_id": "r01",
-              "execution_id": "r01",
-              "type": "def/sample/list/team@1",
-              "status": "处理中",
-              "materials": [
-                {
-                  "position": "src/d1",
-                  "source": "上层传下"
-                }
-              ],
-              "fields": [
-                {
-                  "field": "team_name",
-                  "status": "已确认",
-                  "result": {
-                    "value_kind": "字面量",
-                    "value": "星火",
-                    "source": {
-                      "kind": "原文",
-                      "materials": [
-                        "src/d1/1~2"
-                      ]
-                    },
-                    "status": "已确认"
-                  }
-                },
-                {
-                  "field": "members",
-                  "status": "已确认",
-                  "items": [
-                    {
-                      "item_id": "r02",
-                      "value_kind": "下层实例",
-                      "child_instance_id": "r02",
-                      "source": {
-                        "kind": "原文",
-                        "materials": [
-                          "src/d1"
-                        ]
-                      },
-                      "status": "已确认"
-                    },
-                    {
-                      "item_id": "r03",
-                      "value_kind": "下层实例",
-                      "child_instance_id": "r03",
-                      "source": {
-                        "kind": "原文",
-                        "materials": [
-                          "src/d1"
-                        ]
-                      },
-                      "status": "已确认"
-                    },
-                    {
-                      "item_id": "r04",
-                      "value_kind": "下层实例",
-                      "child_instance_id": "r04",
-                      "source": {
-                        "kind": "原文",
-                        "materials": [
-                          "src/d1"
-                        ]
-                      },
-                      "status": "已确认"
-                    }
-                  ]
-                }
-              ]
-            },
-            {
-              "instance_id": "r02",
-              "execution_id": "r01",
-              "type": "def/sample/basic/person@1",
-              "parent_instance_id": "r01",
-              "parent_field": "members",
-              "item_seq": 1,
-              "status": "处理中",
-              "materials": [
-                {
-                  "position": "src/d1",
-                  "source": "上层传下"
-                }
-              ],
-              "fields": [
-                {
-                  "field": "name",
-                  "status": "已确认",
-                  "result": {
-                    "value_kind": "字面量",
-                    "value": "陈默",
-                    "source": {
-                      "kind": "原文",
-                      "materials": [
-                        "src/d1"
-                      ]
-                    },
-                    "status": "已确认"
-                  }
-                },
-                {
-                  "field": "age",
-                  "status": "已确认"
-                },
-                {
-                  "field": "height",
-                  "status": "已确认"
-                },
-                {
-                  "field": "birthday",
-                  "status": "已确认"
-                },
-                {
-                  "field": "is_member",
-                  "status": "已确认",
-                  "result": {
-                    "value_kind": "字面量",
-                    "value": "是",
-                    "source": {
-                      "kind": "原文",
-                      "materials": [
-                        "src/d1"
-                      ]
-                    },
-                    "status": "已确认"
-                  }
-                },
-                {
-                  "field": "balance",
-                  "status": "已确认"
-                },
-                {
-                  "field": "nicknames",
-                  "status": "已确认",
-                  "items": []
-                }
-              ]
-            },
-            {
-              "instance_id": "r03",
-              "execution_id": "r01",
-              "type": "def/sample/basic/person@1",
-              "parent_instance_id": "r01",
-              "parent_field": "members",
-              "item_seq": 2,
-              "status": "处理中",
-              "materials": [
-                {
-                  "position": "src/d1",
-                  "source": "上层传下"
-                }
-              ],
-              "fields": [
-                {
-                  "field": "name",
-                  "status": "已确认",
-                  "result": {
-                    "value_kind": "字面量",
-                    "value": "周洁",
-                    "source": {
-                      "kind": "原文",
-                      "materials": [
-                        "src/d1"
-                      ]
-                    },
-                    "status": "已确认"
-                  }
-                },
-                {
-                  "field": "age",
-                  "status": "已确认"
-                },
-                {
-                  "field": "height",
-                  "status": "已确认"
-                },
-                {
-                  "field": "birthday",
-                  "status": "已确认"
-                },
-                {
-                  "field": "is_member",
-                  "status": "已确认",
-                  "result": {
-                    "value_kind": "字面量",
-                    "value": "是",
-                    "source": {
-                      "kind": "原文",
-                      "materials": [
-                        "src/d1"
-                      ]
-                    },
-                    "status": "已确认"
-                  }
-                },
-                {
-                  "field": "balance",
-                  "status": "已确认"
-                },
-                {
-                  "field": "nicknames",
-                  "status": "已确认",
-                  "items": []
-                }
-              ]
-            },
-            {
-              "instance_id": "r04",
-              "execution_id": "r01",
-              "type": "def/sample/basic/person@1",
-              "parent_instance_id": "r01",
-              "parent_field": "members",
-              "item_seq": 3,
-              "status": "处理中",
-              "materials": [
-                {
-                  "position": "src/d1",
-                  "source": "上层传下"
-                }
-              ],
-              "fields": [
-                {
-                  "field": "name",
-                  "status": "已确认",
-                  "result": {
-                    "value_kind": "字面量",
-                    "value": "吴刚",
-                    "source": {
-                      "kind": "原文",
-                      "materials": [
-                        "src/d1"
-                      ]
-                    },
-                    "status": "已确认"
-                  }
-                },
-                {
-                  "field": "age",
-                  "status": "已确认"
-                },
-                {
-                  "field": "height",
-                  "status": "已确认"
-                },
-                {
-                  "field": "birthday",
-                  "status": "已确认"
-                },
-                {
-                  "field": "is_member",
-                  "status": "已确认",
-                  "result": {
-                    "value_kind": "字面量",
-                    "value": "是",
-                    "source": {
-                      "kind": "原文",
-                      "materials": [
-                        "src/d1"
-                      ]
-                    },
-                    "status": "已确认"
-                  }
-                },
-                {
-                  "field": "balance",
-                  "status": "已确认"
-                },
-                {
-                  "field": "nicknames",
-                  "status": "已确认",
-                  "items": []
-                }
-              ]
-            }
-          ]
+        "instance_id": "r01",
+        "field": "1_bad_field",
+        "params": {
+          "bad_param": "not_an_object"
         },
-        "instance_id": "BAD_ID",
-        "field": null,
-        "fake_ai": "bad"
+        "fake_ai": {
+          "format": "wrong-format",
+          "steps": []
+        }
       },
       "expect": {
-        "error": "FORMAT_STRUCTURE_INVALID"
+        "error": "IDENTIFIER_INVALID"
       }
     },
     {

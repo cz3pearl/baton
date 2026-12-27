@@ -43188,7 +43188,7 @@
       "covers": [
         "STAGE5_E2E_CLOSED_LOOP/正例.同轮第一阶段推进待处理字段先解锁暂缓校验再进第二阶段，以及run.resume增量续跑完结且不重跑已确认字段既有已执行校验"
       ],
-      "title": "run.resume 解锁暂缓类型校验发现矛盾自动重建完结：r04 解锁类型校验返回“否”触发 r04->r05 单次实例重新生成与终态还原检查，自动解决矛盾并流转至“已结束 / 完成”",
+      "title": "run.resume 解锁暂缓类型校验发现矛盾自动重建完结：r04->r05 作废重生成并完成 r05 还原检查后，不重建的上层 r01 按规范五、15第3条对更新后的组装句重新执行还原检查（上报句首未归属片段 p4，不阻塞完成）并流转至“已结束 / 完成”",
       "input": {
         "state": {
           "finalized": [
@@ -45886,10 +45886,38 @@
             },
             {
               "call_kind": "还原检查",
+              "match": {
+                "input_contains": "上限40选中条目乙分值25。"
+              },
               "reply_json": {
                 "covered": [],
                 "omitted": [],
                 "unassigned": []
+              }
+            },
+            {
+              "call_kind": "还原检查",
+              "match": {
+                "input_contains": "盒池条目甲分值30、条目乙分值25配核查上限40选中条目乙分值25。"
+              },
+              "reply_json": {
+                "covered": [
+                  {
+                    "field": "boxes",
+                    "quote": "条目甲分值30"
+                  },
+                  {
+                    "field": "auditor",
+                    "quote": "核查选中条目甲上限50（调整40）"
+                  }
+                ],
+                "omitted": [],
+                "unassigned": [
+                  {
+                    "quote": "盒池：",
+                    "reason": "句首总领词不属于任何字段"
+                  }
+                ]
               }
             }
           ]
@@ -46273,9 +46301,47 @@
                 }
               ],
               "outcome": "已解决（自动）"
+            },
+            {
+              "problem_id": "p4",
+              "problem_no": 4,
+              "execution_id": "r01",
+              "kind": "未归属",
+              "position_kind": "实例位置",
+              "position": "inst/hb[r01]",
+              "found_at": {
+                "kind": "核验",
+                "name": "还原检查"
+              },
+              "judgment": {
+                "kind": "判断",
+                "conclusion": "未归属信息",
+                "evidence": [
+                  "src/d1/1~3"
+                ],
+                "reason": "句首总领词不属于任何字段"
+              },
+              "steps": [
+                {
+                  "step_no": 1,
+                  "action": "交给设计",
+                  "result": "汇总至根实例仍未归属，作为定义反馈交给设计"
+                }
+              ],
+              "hand_to": "设计",
+              "outcome": "已交给设计"
             }
           ],
-          "unassigned": []
+          "unassigned": [
+            {
+              "instance_id": "r01",
+              "seq": 1,
+              "position": "src/d1/1~3",
+              "status": "已上报",
+              "eliminated": false,
+              "reported_problem_id": "p4"
+            }
+          ]
         }
       }
     },
@@ -124764,6 +124830,920 @@
       },
       "expect": {
         "error": "EXECUTION_STATE_INVALID"
+      }
+    },
+    {
+      "id": "TC-RUN-RECON-085",
+      "capability": "run.execute",
+      "covers": [
+        "STAGE5_E2E_CLOSED_LOOP/正例.端到端自动恢复与停在执行中（不清楚、矛盾、遗漏、未列全与列表少于min_items缺失，及外部ref_list复合项待引导致暂缓校验实例保持处理中）"
+      ],
+      "title": "端到端第一阶段类型校验矛盾局部重抽单字段 min_q 通过后，引用 {min_q} 的其他已确认兄弟自然语言 field_check（max_q）仅复核 1 次不产生二次重复调用，完结至“已结束 / 完成”",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/recon/local_recheck",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "局部复核单",
+              "sentence": "单名{title}，下限{min_q}，上限{max_q}。",
+              "fields": [
+                {
+                  "identifier": "title",
+                  "name": "单名",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "单据名称"
+                },
+                {
+                  "identifier": "min_q",
+                  "name": "下限",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "最小配额"
+                },
+                {
+                  "identifier": "max_q",
+                  "name": "上限",
+                  "quantity": "必填",
+                  "type": "def/core/number",
+                  "description": "最大配额",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "自然语言",
+                      "content": "上限{max_q}与下限{min_q}口径同单位"
+                    }
+                  ]
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "自然语言",
+                  "content": "单名{title}下最小配额{min_q}不超标"
+                }
+              ]
+            }
+          ],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "stage": "lr",
+              "entry_type": "def/recon/local_recheck@1",
+              "status": "已就绪",
+              "plan": {
+                "format": "baton-plan/1",
+                "entry_type": "def/recon/local_recheck@1",
+                "static_types": [
+                  {
+                    "type": "def/recon/local_recheck@1",
+                    "identifier": "def/recon/local_recheck",
+                    "version": 1,
+                    "name": "局部复核单",
+                    "deprecated": false
+                  }
+                ],
+                "dynamic_slots": [],
+                "type_plans": [
+                  {
+                    "type": "def/recon/local_recheck@1",
+                    "identifier": "def/recon/local_recheck",
+                    "version": 1,
+                    "name": "局部复核单",
+                    "params": [],
+                    "field_order": [
+                      "title",
+                      "min_q",
+                      "max_q"
+                    ],
+                    "fields": [
+                      {
+                        "identifier": "title",
+                        "quantity": "必填",
+                        "category": "值或引用",
+                        "value_kind": "内置值类型",
+                        "target": "def/core/text",
+                        "fill_mode": "抽取"
+                      },
+                      {
+                        "identifier": "min_q",
+                        "quantity": "必填",
+                        "category": "值或引用",
+                        "value_kind": "内置值类型",
+                        "target": "def/core/number",
+                        "fill_mode": "抽取"
+                      },
+                      {
+                        "identifier": "max_q",
+                        "quantity": "必填",
+                        "category": "值或引用",
+                        "value_kind": "内置值类型",
+                        "target": "def/core/number",
+                        "fill_mode": "抽取"
+                      }
+                    ],
+                    "checks": [
+                      {
+                        "at": "def/recon/local_recheck@1#max_q/字段校验1",
+                        "kind": "字段校验",
+                        "field": "max_q",
+                        "scope": "本身",
+                        "form": "自然语言",
+                        "judge": "AI",
+                        "when": {
+                          "trigger": "内容通过类型检查之后",
+                          "after_field": "max_q"
+                        }
+                      },
+                      {
+                        "at": "def/recon/local_recheck@1#类型校验1",
+                        "kind": "类型校验",
+                        "scope": "本身",
+                        "form": "自然语言",
+                        "judge": "AI",
+                        "when": {
+                          "trigger": "全部字段处理完后、还原检查之前"
+                        }
+                      }
+                    ],
+                    "recursion_points": [],
+                    "dependencies": []
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "execution_id": "r01",
+        "raw_docs": [
+          "研发单，下限初稿80（核定30），上限100。"
+        ],
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": [
+            {
+              "call_kind": "抽取",
+              "match": {
+                "field_name": "单名",
+                "is_retry": false
+              },
+              "reply_json": {
+                "found": true,
+                "value": "研发单",
+                "quote": "研发单"
+              }
+            },
+            {
+              "call_kind": "抽取",
+              "match": {
+                "field_name": "下限",
+                "is_retry": false
+              },
+              "reply_json": {
+                "found": true,
+                "value": "80",
+                "quote": "80"
+              }
+            },
+            {
+              "call_kind": "抽取",
+              "match": {
+                "field_name": "上限",
+                "is_retry": false
+              },
+              "reply_json": {
+                "found": true,
+                "value": "100",
+                "quote": "100"
+              }
+            },
+            {
+              "call_kind": "字段校验（自然语言）",
+              "match": {
+                "field_name": "上限",
+                "input_contains": "\"value\":\"80\""
+              },
+              "reply_json": {
+                "conclusion": "是",
+                "evidence_quotes": [],
+                "reason": "初稿80与100同单位"
+              }
+            },
+            {
+              "call_kind": "类型校验（自然语言）",
+              "match": {
+                "input_contains": "\"value\":\"80\""
+              },
+              "reply_json": {
+                "conclusion": "否",
+                "involved_fields": [
+                  "min_q"
+                ],
+                "reason": "下限80超出研发单允许下限"
+              }
+            },
+            {
+              "call_kind": "抽取",
+              "match": {
+                "field_name": "下限",
+                "is_retry": true
+              },
+              "reply_json": {
+                "found": true,
+                "value": "30",
+                "quote": "30"
+              }
+            },
+            {
+              "call_kind": "字段校验（自然语言）",
+              "match": {
+                "field_name": "上限",
+                "input_contains": "\"value\":\"30\""
+              },
+              "reply_json": {
+                "conclusion": "是",
+                "evidence_quotes": [],
+                "reason": "核定30与100同单位"
+              }
+            },
+            {
+              "call_kind": "类型校验（自然语言）",
+              "match": {
+                "input_contains": "\"value\":\"30\""
+              },
+              "reply_json": {
+                "conclusion": "是",
+                "reason": "核定下限30符合要求"
+              }
+            },
+            {
+              "call_kind": "还原检查",
+              "match": {
+                "input_contains": "单名研发单，下限30，上限100。"
+              },
+              "reply_json": {
+                "covered": [],
+                "omitted": [],
+                "unassigned": []
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "execution": {
+            "execution_id": "r01",
+            "root_instance_id": "r01",
+            "stage": "lr",
+            "entry_type": "def/recon/local_recheck@1",
+            "status": "已结束",
+            "outcome": "完成"
+          },
+          "root_instance_id": "r01",
+          "rendered_root": "单名研发单，下限30，上限100。",
+          "instances": [
+            {
+              "instance_id": "r01",
+              "execution_id": "r01",
+              "position": "inst/lr[r01]",
+              "node_kind": "COMPOSITE",
+              "type_kind": "STATIC_OR_BUILTIN",
+              "type": "def/recon/local_recheck@1",
+              "status": "已完成",
+              "voided": false,
+              "materials": [
+                {
+                  "position": "src/d1",
+                  "source": "上层传下"
+                }
+              ],
+              "fields": [
+                {
+                  "field": "title",
+                  "quantity": "必填",
+                  "status": "已确认",
+                  "result": {
+                    "value_kind": "字面量",
+                    "value": "研发单",
+                    "source": {
+                      "kind": "原文",
+                      "materials": [
+                        "src/d1/1~3"
+                      ]
+                    },
+                    "status": "已确认"
+                  }
+                },
+                {
+                  "field": "min_q",
+                  "quantity": "必填",
+                  "status": "已确认",
+                  "result": {
+                    "value_kind": "字面量",
+                    "value": "30",
+                    "source": {
+                      "kind": "原文",
+                      "materials": [
+                        "src/d1/14~15"
+                      ]
+                    },
+                    "status": "已确认"
+                  }
+                },
+                {
+                  "field": "max_q",
+                  "quantity": "必填",
+                  "status": "已确认",
+                  "result": {
+                    "value_kind": "字面量",
+                    "value": "100",
+                    "source": {
+                      "kind": "原文",
+                      "materials": [
+                        "src/d1/20~22"
+                      ]
+                    },
+                    "status": "已确认"
+                  }
+                }
+              ]
+            }
+          ],
+          "problems": [
+            {
+              "problem_id": "p1",
+              "problem_no": 1,
+              "execution_id": "r01",
+              "kind": "矛盾",
+              "position_kind": "实例位置",
+              "position": "inst/lr[r01]",
+              "found_at": {
+                "kind": "校验",
+                "position": "def/recon/local_recheck@1#类型校验1"
+              },
+              "judgment": {
+                "kind": "判断",
+                "conclusion": "否",
+                "reason": "下限80超出研发单允许下限"
+              },
+              "steps": [
+                {
+                  "step_no": 1,
+                  "action": "重新抽取",
+                  "result": "自动重试通过"
+                }
+              ],
+              "outcome": "已解决（自动）"
+            }
+          ],
+          "unassigned": []
+        }
+      }
+    },
+    {
+      "id": "TC-RUN-RECON-086",
+      "capability": "run.resume",
+      "covers": [
+        "STAGE5_E2E_CLOSED_LOOP/正例.同轮第一阶段推进待处理字段先解锁暂缓校验再进第二阶段，以及run.resume增量续跑完结且不重跑已确认字段既有已执行校验"
+      ],
+      "title": "run.resume 用户补充无关第三字段 f3 时绝不重跑已通过自然语言类型校验（显式写 {f1}、{f2}）：ai_cache 不含类型校验且传空 fake_ai 仍直接命中终态还原检查完结至“已结束 / 完成”",
+      "input": {
+        "state": {
+          "finalized": [
+            {
+              "identifier": "def/recon/tri_memo",
+              "version": 1,
+              "upgrade_reason": "自身修改",
+              "name": "三项纪要",
+              "sentence": "甲项{f1}，乙项{f2}，丙项{f3}。",
+              "fields": [
+                {
+                  "identifier": "f1",
+                  "name": "甲项",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "第一项"
+                },
+                {
+                  "identifier": "f2",
+                  "name": "乙项",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "第二项"
+                },
+                {
+                  "identifier": "f3",
+                  "name": "丙项",
+                  "quantity": "必填",
+                  "type": "def/core/text",
+                  "description": "与类型校验无关的第三项",
+                  "field_checks": [
+                    {
+                      "scope": "本身",
+                      "form": "表达式",
+                      "content": "{f3} 不等于 \"异常\""
+                    }
+                  ]
+                }
+              ],
+              "type_checks": [
+                {
+                  "scope": "本身",
+                  "form": "自然语言",
+                  "content": "{f1}与{f2}口径自洽"
+                }
+              ]
+            }
+          ],
+          "designs": [],
+          "allocated_ids": [
+            "r01"
+          ],
+          "executions": [
+            {
+              "execution_id": "r01",
+              "root_instance_id": "r01",
+              "stage": "tm",
+              "entry_type": "def/recon/tri_memo@1",
+              "status": "执行中",
+              "plan": {
+                "format": "baton-plan/1",
+                "entry_type": "def/recon/tri_memo@1",
+                "static_types": [
+                  {
+                    "type": "def/recon/tri_memo@1",
+                    "identifier": "def/recon/tri_memo",
+                    "version": 1,
+                    "name": "三项纪要",
+                    "deprecated": false
+                  }
+                ],
+                "dynamic_slots": [],
+                "type_plans": [
+                  {
+                    "type": "def/recon/tri_memo@1",
+                    "identifier": "def/recon/tri_memo",
+                    "version": 1,
+                    "name": "三项纪要",
+                    "params": [],
+                    "field_order": [
+                      "f1",
+                      "f2",
+                      "f3"
+                    ],
+                    "fields": [
+                      {
+                        "identifier": "f1",
+                        "quantity": "必填",
+                        "category": "值或引用",
+                        "value_kind": "内置值类型",
+                        "target": "def/core/text",
+                        "fill_mode": "抽取"
+                      },
+                      {
+                        "identifier": "f2",
+                        "quantity": "必填",
+                        "category": "值或引用",
+                        "value_kind": "内置值类型",
+                        "target": "def/core/text",
+                        "fill_mode": "抽取"
+                      },
+                      {
+                        "identifier": "f3",
+                        "quantity": "必填",
+                        "category": "值或引用",
+                        "value_kind": "内置值类型",
+                        "target": "def/core/text",
+                        "fill_mode": "抽取"
+                      }
+                    ],
+                    "checks": [
+                      {
+                        "at": "def/recon/tri_memo@1#f3/字段校验1",
+                        "kind": "字段校验",
+                        "field": "f3",
+                        "scope": "本身",
+                        "form": "表达式",
+                        "judge": "系统",
+                        "used_fields": [
+                          "f3"
+                        ],
+                        "when": {
+                          "trigger": "本字段处理完毕后立即判定",
+                          "after_field": "f3",
+                          "condition": "本字段及用到的字段均已处理完毕且无待引导、受阻、暂缺"
+                        }
+                      },
+                      {
+                        "at": "def/recon/tri_memo@1#类型校验1",
+                        "kind": "类型校验",
+                        "scope": "本身",
+                        "form": "自然语言",
+                        "judge": "AI",
+                        "when": {
+                          "trigger": "全部字段处理完后、还原检查之前"
+                        }
+                      }
+                    ],
+                    "recursion_points": [],
+                    "dependencies": []
+                  }
+                ]
+              }
+            }
+          ],
+          "material_docs": [
+            {
+              "execution_id": "r01",
+              "doc": "src/d1",
+              "doc_no": 1,
+              "source": "原始数据",
+              "content": "甲项甲稳，乙项乙稳，丙项异常（补录合规）。"
+            }
+          ],
+          "instances": [
+            {
+              "instance_id": "r01",
+              "execution_id": "r01",
+              "type": "def/recon/tri_memo@1",
+              "status": "处理中",
+              "voided": false,
+              "materials": [
+                {
+                  "position": "src/d1",
+                  "source": "上层传下"
+                }
+              ],
+              "fields": [
+                {
+                  "field": "f1",
+                  "quantity": "必填",
+                  "status": "已确认",
+                  "result": {
+                    "value_kind": "字面量",
+                    "value": "甲稳",
+                    "source": {
+                      "kind": "原文",
+                      "materials": [
+                        "src/d1/3~4"
+                      ]
+                    },
+                    "status": "已确认"
+                  }
+                },
+                {
+                  "field": "f2",
+                  "quantity": "必填",
+                  "status": "已确认",
+                  "result": {
+                    "value_kind": "字面量",
+                    "value": "乙稳",
+                    "source": {
+                      "kind": "原文",
+                      "materials": [
+                        "src/d1/8~9"
+                      ]
+                    },
+                    "status": "已确认"
+                  }
+                },
+                {
+                  "field": "f3",
+                  "quantity": "必填",
+                  "status": "已确认",
+                  "result": {
+                    "value_kind": "字面量",
+                    "value": "合规",
+                    "source": {
+                      "kind": "用户补充",
+                      "materials": [
+                        "src/d1/18~19"
+                      ]
+                    },
+                    "status": "已确认"
+                  }
+                }
+              ]
+            }
+          ],
+          "problems": [
+            {
+              "problem_id": "p1",
+              "problem_no": 1,
+              "execution_id": "r01",
+              "kind": "不清楚",
+              "position": "inst/tm[r01]/f3",
+              "found_at": {
+                "kind": "校验",
+                "position": "def/recon/tri_memo@1#f3/字段校验1"
+              },
+              "judgment": {
+                "kind": "系统计算",
+                "expression": "{f3} 不等于 \"异常\"",
+                "result": "不成立"
+              },
+              "steps": [
+                {
+                  "step_no": 1,
+                  "action": "重新抽取",
+                  "result": "自动重试未解决，引出问题 p2"
+                }
+              ]
+            },
+            {
+              "problem_id": "p2",
+              "problem_no": 2,
+              "execution_id": "r01",
+              "kind": "不清楚",
+              "position": "inst/tm[r01]/f3",
+              "found_at": {
+                "kind": "校验",
+                "position": "def/recon/tri_memo@1#f3/字段校验1"
+              },
+              "judgment": {
+                "kind": "系统计算",
+                "expression": "{f3} 不等于 \"异常\"",
+                "result": "不成立"
+              },
+              "cause_problem_id": "p1",
+              "steps": [
+                {
+                  "step_no": 1,
+                  "action": "交给用户",
+                  "result": "自动处理1次后仍未解决，转交用户引导"
+                },
+                {
+                  "step_no": 2,
+                  "action": "用户补充解决",
+                  "result": "人工核实丙项为合规"
+                }
+              ],
+              "hand_to": "用户",
+              "outcome": "已解决（用户补充）"
+            }
+          ],
+          "ai_cache": [
+            {
+              "call_kind": "还原检查",
+              "prompt_version": "v1",
+              "model_instance": "fake-default",
+              "fingerprint": "8eb7e4bc8b79a04242c3e2439a139889975d3d392ba1d00e50c2f29082ff4a28",
+              "input": {
+                "rendered_sentence": "甲项甲稳，乙项乙稳，丙项合规。",
+                "materials": [
+                  "甲项甲稳，乙项乙稳，丙项异常（补录合规）。"
+                ],
+                "fields": [
+                  {
+                    "identifier": "f1",
+                    "name": "甲项",
+                    "description": "第一项"
+                  },
+                  {
+                    "identifier": "f2",
+                    "name": "乙项",
+                    "description": "第二项"
+                  },
+                  {
+                    "identifier": "f3",
+                    "name": "丙项",
+                    "description": "与类型校验无关的第三项"
+                  }
+                ]
+              },
+              "output": {
+                "covered": [],
+                "omitted": [],
+                "unassigned": []
+              }
+            }
+          ],
+          "ai_call_logs": [
+            {
+              "instance_key": "fake-default",
+              "provider_type": "fake-ai",
+              "model_id": "fake-script",
+              "call_kind": "抽取",
+              "prompt_version": "v1",
+              "fingerprint": "f3b7c71f587e00cc6f10f15e34e315d8e7281620236856c750df68da85460267",
+              "cache_hit": false,
+              "execution_id": "r01",
+              "instance_position": "inst/tm[r01]/f1",
+              "status": "SUCCESS",
+              "prompt": "[baton-prompt/v1] 抽取\n{\"materials\":[\"甲项甲稳，乙项乙稳，丙项异常（补录合规）。\"],\"field\":{\"name\":\"甲项\",\"description\":\"第一项\",\"type\":{\"base\":\"def/core/text\"}},\"params\":[],\"prior_fields\":[]}",
+              "reply": "{\"found\":true,\"value\":\"甲稳\",\"quote\":\"甲稳\"}"
+            },
+            {
+              "instance_key": "fake-default",
+              "provider_type": "fake-ai",
+              "model_id": "fake-script",
+              "call_kind": "抽取",
+              "prompt_version": "v1",
+              "fingerprint": "3605c0eeae18fed84f2d482d0360b22b9f685f897b064ed83e834e4f423583b9",
+              "cache_hit": false,
+              "execution_id": "r01",
+              "instance_position": "inst/tm[r01]/f2",
+              "status": "SUCCESS",
+              "prompt": "[baton-prompt/v1] 抽取\n{\"materials\":[\"甲项甲稳，乙项乙稳，丙项异常（补录合规）。\"],\"field\":{\"name\":\"乙项\",\"description\":\"第二项\",\"type\":{\"base\":\"def/core/text\"}},\"params\":[],\"prior_fields\":[{\"name\":\"甲项\",\"value\":\"甲稳\"}]}",
+              "reply": "{\"found\":true,\"value\":\"乙稳\",\"quote\":\"乙稳\"}"
+            },
+            {
+              "instance_key": "fake-default",
+              "provider_type": "fake-ai",
+              "model_id": "fake-script",
+              "call_kind": "抽取",
+              "prompt_version": "v1",
+              "fingerprint": "6ad25c41b8181c8b7fb3a730eec826f25ac70d2bba1424c6f801887704b1860b",
+              "cache_hit": false,
+              "execution_id": "r01",
+              "instance_position": "inst/tm[r01]/f3",
+              "status": "SUCCESS",
+              "prompt": "[baton-prompt/v1] 抽取\n{\"materials\":[\"甲项甲稳，乙项乙稳，丙项异常（补录合规）。\"],\"field\":{\"name\":\"丙项\",\"description\":\"与类型校验无关的第三项\",\"type\":{\"base\":\"def/core/text\"}},\"params\":[],\"prior_fields\":[{\"name\":\"甲项\",\"value\":\"甲稳\"},{\"name\":\"乙项\",\"value\":\"乙稳\"}]}",
+              "reply": "{\"found\":true,\"value\":\"异常\",\"quote\":\"异常\"}"
+            },
+            {
+              "instance_key": "fake-default",
+              "provider_type": "fake-ai",
+              "model_id": "fake-script",
+              "call_kind": "抽取",
+              "prompt_version": "v1",
+              "fingerprint": "67ca30d576c6bff9276245ed35f807ef4f119c7b6d48e09fa3bf24d3c32728f0",
+              "cache_hit": false,
+              "execution_id": "r01",
+              "instance_position": "inst/tm[r01]/f3",
+              "status": "SUCCESS",
+              "prompt": "[baton-prompt/v1] 抽取\n{\"materials\":[\"甲项甲稳，乙项乙稳，丙项异常（补录合规）。\"],\"field\":{\"name\":\"丙项\",\"description\":\"与类型校验无关的第三项\",\"type\":{\"base\":\"def/core/text\"}},\"params\":[],\"prior_fields\":[{\"name\":\"甲项\",\"value\":\"甲稳\"},{\"name\":\"乙项\",\"value\":\"乙稳\"}],\"previous_problem\":{\"kind\":\"不清楚\",\"position\":\"inst/tm[r01]/f3\",\"found_at\":\"def/recon/tri_memo@1#f3/字段校验1\",\"reason\":\"表达式 {f3} 不等于 \\\"异常\\\" 计算结果为：不成立\"}}",
+              "reply": "{\"found\":true,\"value\":\"异常\",\"quote\":\"异常\"}"
+            },
+            {
+              "instance_key": "fake-default",
+              "provider_type": "fake-ai",
+              "model_id": "fake-script",
+              "call_kind": "类型校验（自然语言）",
+              "prompt_version": "v1",
+              "fingerprint": "0c3c285eac5a872e0405d6e506fdadb43ef3aebbeb0f8b1a52a450a01d928429",
+              "cache_hit": false,
+              "execution_id": "r01",
+              "instance_position": "inst/tm[r01]",
+              "status": "SUCCESS",
+              "prompt": "[baton-prompt/v1] 类型校验（自然语言）\n{\"sentence\":\"甲项{f1}，乙项{f2}，丙项{f3}。\",\"check_text\":\"{f1}与{f2}口径自洽\",\"bindings\":[{\"ref\":\"f1\",\"name\":\"甲项\",\"value\":\"甲稳\"},{\"ref\":\"f2\",\"name\":\"乙项\",\"value\":\"乙稳\"}]}",
+              "reply": "{\"conclusion\":\"是\",\"reason\":\"甲稳与乙稳口径自洽\"}"
+            }
+          ],
+          "unassigned": []
+        },
+        "execution_id": "r01",
+        "fake_ai": {
+          "format": "baton-fake-ai/1",
+          "steps": []
+        }
+      },
+      "expect": {
+        "ok": {
+          "execution": {
+            "execution_id": "r01",
+            "root_instance_id": "r01",
+            "stage": "tm",
+            "entry_type": "def/recon/tri_memo@1",
+            "status": "已结束",
+            "outcome": "完成"
+          },
+          "root_instance_id": "r01",
+          "rendered_root": "甲项甲稳，乙项乙稳，丙项合规。",
+          "instances": [
+            {
+              "instance_id": "r01",
+              "execution_id": "r01",
+              "position": "inst/tm[r01]",
+              "node_kind": "COMPOSITE",
+              "type_kind": "STATIC_OR_BUILTIN",
+              "type": "def/recon/tri_memo@1",
+              "status": "已完成",
+              "voided": false,
+              "materials": [
+                {
+                  "position": "src/d1",
+                  "source": "上层传下"
+                }
+              ],
+              "fields": [
+                {
+                  "field": "f1",
+                  "quantity": "必填",
+                  "status": "已确认",
+                  "result": {
+                    "value_kind": "字面量",
+                    "value": "甲稳",
+                    "source": {
+                      "kind": "原文",
+                      "materials": [
+                        "src/d1/3~4"
+                      ]
+                    },
+                    "status": "已确认"
+                  }
+                },
+                {
+                  "field": "f2",
+                  "quantity": "必填",
+                  "status": "已确认",
+                  "result": {
+                    "value_kind": "字面量",
+                    "value": "乙稳",
+                    "source": {
+                      "kind": "原文",
+                      "materials": [
+                        "src/d1/8~9"
+                      ]
+                    },
+                    "status": "已确认"
+                  }
+                },
+                {
+                  "field": "f3",
+                  "quantity": "必填",
+                  "status": "已确认",
+                  "result": {
+                    "value_kind": "字面量",
+                    "value": "合规",
+                    "source": {
+                      "kind": "用户补充",
+                      "materials": [
+                        "src/d1/18~19"
+                      ]
+                    },
+                    "status": "已确认"
+                  }
+                }
+              ]
+            }
+          ],
+          "problems": [
+            {
+              "problem_id": "p1",
+              "problem_no": 1,
+              "execution_id": "r01",
+              "kind": "不清楚",
+              "position_kind": "实例位置",
+              "position": "inst/tm[r01]/f3",
+              "found_at": {
+                "kind": "校验",
+                "position": "def/recon/tri_memo@1#f3/字段校验1"
+              },
+              "judgment": {
+                "kind": "系统计算",
+                "expression": "{f3} 不等于 \"异常\"",
+                "result": "不成立"
+              },
+              "steps": [
+                {
+                  "step_no": 1,
+                  "action": "重新抽取",
+                  "result": "自动重试未解决，引出问题 p2"
+                }
+              ]
+            },
+            {
+              "problem_id": "p2",
+              "problem_no": 2,
+              "execution_id": "r01",
+              "kind": "不清楚",
+              "position_kind": "实例位置",
+              "position": "inst/tm[r01]/f3",
+              "found_at": {
+                "kind": "校验",
+                "position": "def/recon/tri_memo@1#f3/字段校验1"
+              },
+              "judgment": {
+                "kind": "系统计算",
+                "expression": "{f3} 不等于 \"异常\"",
+                "result": "不成立"
+              },
+              "cause_problem_id": "p1",
+              "steps": [
+                {
+                  "step_no": 1,
+                  "action": "交给用户",
+                  "result": "自动处理1次后仍未解决，转交用户引导"
+                },
+                {
+                  "step_no": 2,
+                  "action": "用户补充解决",
+                  "result": "人工核实丙项为合规"
+                }
+              ],
+              "hand_to": "用户",
+              "outcome": "已解决（用户补充）"
+            }
+          ],
+          "unassigned": []
+        }
       }
     }
   ]
