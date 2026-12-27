@@ -22,6 +22,7 @@ import reference_link as RL
 import reference_model as M
 import reference_prob as PROB
 import reference_src as SRC
+import reference_syntax as S
 
 CaseStateError = RL.CaseStateError
 
@@ -57,11 +58,21 @@ JUDGMENT_CALL_KINDS = (
 ALL_17_CALL_KINDS = set(GENERATION_CALL_KINDS) | set(JUDGMENT_CALL_KINDS)
 assert len(ALL_17_CALL_KINDS) == 17
 
-IMPLEMENTED_CALL_KINDS = {"抽取"}
+IMPLEMENTED_CALL_KINDS = {
+    "抽取",
+    "选择",
+    "定位出处",
+    "列项",
+    "列全核验",
+    "字段校验（自然语言）",
+    "类型校验（自然语言）",
+    "还原检查",
+}
 
 KEY_IDENT_64_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
 PROMPT_VER_32_RE = re.compile(r"^[a-zA-Z0-9._-]{1,32}$")
 HEX_64_RE = re.compile(r"^[0-9a-f]{64}$")
+NAME_OK_RE = re.compile(rf"^\$?{L.IDENT}(?:\.{L.IDENT})*$")
 
 
 def _load_ai_schema_metadata(v1_path, readme_path):
@@ -331,7 +342,7 @@ def validate_script(inp):
 
 
 # =====================================================================
-# 示例调用 "抽取" 固定输入 / 固定 JSON 输出契约与去实例标识 SHA-256 指纹
+# 8 种 AI 调用（"抽取" + 阶段 5 新增 7 种）固定输入 / 固定 JSON 输出契约与去实例标识 SHA-256 指纹
 # =====================================================================
 
 def _valid_extract_literal(base_type, val):
@@ -345,48 +356,154 @@ def _valid_extract_literal(base_type, val):
     return False
 
 
-def validate_and_canonicalize_call_input(call_kind, raw_inp):
-    """校验并按规范固定键序构造调用输入；不合要求抛 M.Bad('FORMAT_VALUE_INVALID')。"""
-    if call_kind != "抽取":
-        raise M.Bad("AI_CALL_KIND_UNSUPPORTED")
+def _valid_quote_str(qt):
+    return isinstance(qt, str) and len(qt) >= 1 and "\x00" not in qt
 
-    if not isinstance(raw_inp, dict) or not raw_inp:
-        raise M.Bad("FORMAT_VALUE_INVALID")
-    for k, v in raw_inp.items():
+
+def _check_dict_keys(obj, allowed, required, allowed_empty_list_keys=(), err_code="FORMAT_VALUE_INVALID"):
+    if not isinstance(obj, dict) or not obj:
+        raise M.Bad(err_code)
+    for k, v in obj.items():
         if v is None or v == {}:
-            raise M.Bad("FORMAT_VALUE_INVALID")
-        if v == [] and k not in ("params", "prior_fields"):
-            raise M.Bad("FORMAT_VALUE_INVALID")
+            raise M.Bad(err_code)
+        if v == [] and k not in allowed_empty_list_keys:
+            raise M.Bad(err_code)
+    if not set(obj.keys()) <= allowed or not required <= set(obj.keys()):
+        raise M.Bad(err_code)
 
-    allowed = {"materials", "field", "params", "prior_fields", "previous_problem"}
-    required = {"materials", "field", "params", "prior_fields"}
-    if not set(raw_inp.keys()) <= allowed or not required <= set(raw_inp.keys()):
-        raise M.Bad("FORMAT_VALUE_INVALID")
 
-    # 1. materials
-    mats = raw_inp["materials"]
+def _validate_materials_list(mats):
     if not isinstance(mats, list) or not mats:
         raise M.Bad("FORMAT_VALUE_INVALID")
     for m in mats:
         if not SRC._is_valid_doc_content(m):
             raise M.Bad("FORMAT_VALUE_INVALID")
+    return list(mats)
 
-    # 2. field
-    fld = raw_inp["field"]
-    if not isinstance(fld, dict) or set(fld.keys()) != {"name", "description", "type"}:
+
+def _validate_field_meta(fld, require_description=False):
+    allowed = {"name", "description"}
+    required = {"name", "description"} if require_description else {"name"}
+    _check_dict_keys(fld, allowed, required)
+    if not _plain_text_ok(fld["name"], quotes=False):
         raise M.Bad("FORMAT_VALUE_INVALID")
+    out = OrderedDict([("name", fld["name"])])
+    if "description" in fld:
+        if not _plain_text_ok(fld["description"], quotes=False):
+            raise M.Bad("FORMAT_VALUE_INVALID")
+        out["description"] = fld["description"]
+    return out
+
+
+def _extract_and_validate_sentence_slots(sentence_val, require_non_empty_slots=False):
+    if not _plain_text_ok(sentence_val, quotes=True):
+        raise M.Bad("FORMAT_VALUE_INVALID")
+    tmpl_res = S.template(sentence_val)
+    if "error" in tmpl_res:
+        raise M.Bad("FORMAT_VALUE_INVALID")
+    slots = []
+
+    def _collect(parts):
+        for p in parts:
+            if "slot" in p:
+                slots.append(p["slot"])
+            elif "fragment" in p:
+                _collect(p["fragment"])
+
+    _collect(tmpl_res["ok"]["parts"])
+    if len(slots) != len(set(slots)):
+        raise M.Bad("FORMAT_VALUE_INVALID")
+    if require_non_empty_slots and not slots:
+        raise M.Bad("FORMAT_VALUE_INVALID")
+    return set(slots)
+
+
+def _validate_previous_problem(pp, allow_candidate_sources=False):
+    allowed = {"kind", "position", "found_at", "reason"}
+    if allow_candidate_sources:
+        allowed = allowed | {"candidate_sources"}
+    _check_dict_keys(pp, allowed, {"kind", "position", "found_at", "reason"})
+    if not isinstance(pp["kind"], str) or pp["kind"] not in PROB.CONFIG_BY_KIND:
+        raise M.Bad("FORMAT_VALUE_INVALID")
+    if not isinstance(pp["position"], str) or "error" in L.instance_position(pp["position"]):
+        raise M.Bad("FORMAT_VALUE_INVALID")
+    if not _non_blank_no_control(pp["found_at"]) or not _non_blank_no_control(pp["reason"]):
+        raise M.Bad("FORMAT_VALUE_INVALID")
+    out = OrderedDict([
+        ("kind", pp["kind"]),
+        ("position", pp["position"]),
+    ])
+    if allow_candidate_sources and "candidate_sources" in pp:
+        cs = pp["candidate_sources"]
+        if not isinstance(cs, list) or not cs:
+            raise M.Bad("FORMAT_VALUE_INVALID")
+        for mp in cs:
+            if not isinstance(mp, str) or "error" in L.material_position(mp):
+                raise M.Bad("FORMAT_VALUE_INVALID")
+        out["candidate_sources"] = list(cs)
+    out["found_at"] = pp["found_at"]
+    out["reason"] = pp["reason"]
+    return out
+
+
+def _validate_binding_value(v):
+    if isinstance(v, str):
+        if not _non_blank_no_control(v):
+            raise M.Bad("FORMAT_VALUE_INVALID")
+        return v
+    if isinstance(v, list):
+        for el in v:
+            if not _non_blank_no_control(el):
+                raise M.Bad("FORMAT_VALUE_INVALID")
+        return list(v)
+    raise M.Bad("FORMAT_VALUE_INVALID")
+
+
+def _validate_nl_bindings(arr, allow_empty):
+    if not isinstance(arr, list) or (not allow_empty and not arr):
+        raise M.Bad("FORMAT_VALUE_INVALID")
+    out = []
+    seen_refs = set()
+    for item in arr:
+        _check_dict_keys(
+            item,
+            {"ref", "name", "value"},
+            {"ref", "name", "value"},
+            allowed_empty_list_keys=("value",),
+        )
+        ref = item["ref"]
+        if not isinstance(ref, str) or not NAME_OK_RE.fullmatch(ref) or ref in seen_refs:
+            raise M.Bad("FORMAT_VALUE_INVALID")
+        seen_refs.add(ref)
+        if not _plain_text_ok(item["name"], quotes=False):
+            raise M.Bad("FORMAT_VALUE_INVALID")
+        cv = _validate_binding_value(item["value"])
+        out.append(OrderedDict([
+            ("ref", ref),
+            ("name", item["name"]),
+            ("value", cv),
+        ]))
+    return out
+
+
+# ---------- 1. "抽取" ----------
+
+def _validate_input_extract(raw_inp):
+    _check_dict_keys(
+        raw_inp,
+        {"materials", "field", "params", "prior_fields", "previous_problem"},
+        {"materials", "field", "params", "prior_fields"},
+        allowed_empty_list_keys=("params", "prior_fields"),
+    )
+    mats = _validate_materials_list(raw_inp["materials"])
+
+    fld = raw_inp["field"]
+    _check_dict_keys(fld, {"name", "description", "type"}, {"name", "description", "type"})
     if not _plain_text_ok(fld["name"], quotes=False) or not _plain_text_ok(fld["description"], quotes=False):
         raise M.Bad("FORMAT_VALUE_INVALID")
 
     ft = fld["type"]
-    if not isinstance(ft, dict) or not ft:
-        raise M.Bad("FORMAT_VALUE_INVALID")
-    for tv in ft.values():
-        if tv is None or tv == {} or tv == []:
-            raise M.Bad("FORMAT_VALUE_INVALID")
-    ft_allowed = {"base", "options", "options_ordered", "min_value", "max_value"}
-    if not set(ft.keys()) <= ft_allowed or "base" not in ft:
-        raise M.Bad("FORMAT_VALUE_INVALID")
+    _check_dict_keys(ft, {"base", "options", "options_ordered", "min_value", "max_value"}, {"base"})
     base_ty = ft["base"]
     if not isinstance(base_ty, str) or base_ty not in RL.SIX_VALUE_BUILTINS:
         raise M.Bad("FORMAT_VALUE_INVALID")
@@ -436,28 +553,20 @@ def validate_and_canonicalize_call_input(call_kind, raw_inp):
         ("type", canon_ft),
     ])
 
-    # 3. params & prior_fields
     def _validate_named_values(arr):
         if not isinstance(arr, list):
             raise M.Bad("FORMAT_VALUE_INVALID")
         out = []
         for item in arr:
-            if not isinstance(item, dict) or set(item.keys()) != {"name", "value"}:
-                raise M.Bad("FORMAT_VALUE_INVALID")
+            _check_dict_keys(
+                item,
+                {"name", "value"},
+                {"name", "value"},
+                allowed_empty_list_keys=("value",),
+            )
             if not _plain_text_ok(item["name"], quotes=False):
                 raise M.Bad("FORMAT_VALUE_INVALID")
-            v = item["value"]
-            if isinstance(v, str):
-                if not _non_blank_no_control(v):
-                    raise M.Bad("FORMAT_VALUE_INVALID")
-                cv = v
-            elif isinstance(v, list):
-                for el in v:
-                    if not _non_blank_no_control(el):
-                        raise M.Bad("FORMAT_VALUE_INVALID")
-                cv = list(v)
-            else:
-                raise M.Bad("FORMAT_VALUE_INVALID")
+            cv = _validate_binding_value(item["value"])
             out.append(OrderedDict([("name", item["name"]), ("value", cv)]))
         return out
 
@@ -465,61 +574,34 @@ def validate_and_canonicalize_call_input(call_kind, raw_inp):
     canon_priors = _validate_named_values(raw_inp["prior_fields"])
 
     out_inp = OrderedDict([
-        ("materials", list(mats)),
+        ("materials", mats),
         ("field", canon_field),
         ("params", canon_params),
         ("prior_fields", canon_priors),
     ])
-
-    # 4. previous_problem（可选）
     if "previous_problem" in raw_inp:
-        pp = raw_inp["previous_problem"]
-        if not isinstance(pp, dict) or set(pp.keys()) != {"kind", "position", "found_at", "reason"}:
-            raise M.Bad("FORMAT_VALUE_INVALID")
-        if not isinstance(pp["kind"], str) or pp["kind"] not in PROB.CONFIG_BY_KIND:
-            raise M.Bad("FORMAT_VALUE_INVALID")
-        if not isinstance(pp["position"], str) or "error" in L.instance_position(pp["position"]):
-            raise M.Bad("FORMAT_VALUE_INVALID")
-        if not _non_blank_no_control(pp["found_at"]) or not _non_blank_no_control(pp["reason"]):
-            raise M.Bad("FORMAT_VALUE_INVALID")
-        out_inp["previous_problem"] = OrderedDict([
-            ("kind", pp["kind"]),
-            ("position", pp["position"]),
-            ("found_at", pp["found_at"]),
-            ("reason", pp["reason"]),
-        ])
-
+        out_inp["previous_problem"] = _validate_previous_problem(raw_inp["previous_problem"])
     return out_inp
 
 
-def validate_and_canonicalize_call_output(call_kind, raw_reply_text):
-    """严格解析并校验模型回复文本是否满足该 call_kind 的固定 JSON 输出格式；不合格抛 M.Bad('AI_OUTPUT_INVALID')。"""
-    if call_kind != "抽取":
-        raise M.Bad("AI_CALL_KIND_UNSUPPORTED")
-
-    obj = _strict_json_loads(raw_reply_text, "AI_OUTPUT_INVALID")
+def _validate_output_extract(obj, _canonical_input=None):
     if not isinstance(obj, dict) or "found" not in obj:
         raise M.Bad("AI_OUTPUT_INVALID")
     found = obj["found"]
     if not isinstance(found, bool):
         raise M.Bad("AI_OUTPUT_INVALID")
-
     if found is True:
         if set(obj.keys()) != {"found", "value", "quote"}:
             raise M.Bad("AI_OUTPUT_INVALID")
         val = obj["value"]
         qt = obj["quote"]
-        if not _non_blank_no_control(val):
-            raise M.Bad("AI_OUTPUT_INVALID")
-        if not isinstance(qt, str) or len(qt) < 1 or "\x00" in qt:
+        if not _non_blank_no_control(val) or not _valid_quote_str(qt):
             raise M.Bad("AI_OUTPUT_INVALID")
         return OrderedDict([
             ("found", True),
             ("value", val),
             ("quote", qt),
         ])
-
-    # found is False
     if set(obj.keys()) != {"found", "result"} or obj["result"] != "没有":
         raise M.Bad("AI_OUTPUT_INVALID")
     return OrderedDict([
@@ -527,6 +609,589 @@ def validate_and_canonicalize_call_output(call_kind, raw_reply_text):
         ("result", "没有"),
     ])
 
+
+def _strip_ids_extract(copied):
+    for item in copied.get("params", ()):
+        item["value"] = _strip_named_value_field(item["value"])
+    for item in copied.get("prior_fields", ()):
+        item["value"] = _strip_named_value_field(item["value"])
+    _strip_ids_previous_problem(copied)
+    return copied
+
+
+# ---------- 2. "选择" ----------
+
+def _validate_input_select(raw_inp):
+    _check_dict_keys(
+        raw_inp,
+        {"materials", "field", "options", "previous_problem"},
+        {"materials", "field", "options"},
+    )
+    mats = _validate_materials_list(raw_inp["materials"])
+    canon_field = _validate_field_meta(raw_inp["field"], require_description=True)
+
+    opts = raw_inp["options"]
+    if not isinstance(opts, list) or not opts:
+        raise M.Bad("FORMAT_VALUE_INVALID")
+    canon_opts = []
+    if isinstance(opts[0], str):
+        seen_opts = set()
+        for opt in opts:
+            if not isinstance(opt, str) or not _non_blank_no_control(opt) or opt in seen_opts:
+                raise M.Bad("FORMAT_VALUE_INVALID")
+            seen_opts.add(opt)
+            canon_opts.append(opt)
+    elif isinstance(opts[0], dict):
+        seen_keys = set()
+        for opt in opts:
+            _check_dict_keys(opt, {"key", "label"}, {"key", "label"})
+            k = opt["key"]
+            lbl = opt["label"]
+            if not _non_blank_no_control(k) or not _non_blank_no_control(lbl) or k in seen_keys:
+                raise M.Bad("FORMAT_VALUE_INVALID")
+            seen_keys.add(k)
+            canon_opts.append(OrderedDict([("key", k), ("label", lbl)]))
+    else:
+        raise M.Bad("FORMAT_VALUE_INVALID")
+
+    out_inp = OrderedDict([
+        ("materials", mats),
+        ("field", canon_field),
+        ("options", canon_opts),
+    ])
+    if "previous_problem" in raw_inp:
+        out_inp["previous_problem"] = _validate_previous_problem(raw_inp["previous_problem"])
+    return out_inp
+
+
+def _validate_output_select(obj, canonical_input=None):
+    if not isinstance(obj, dict) or "found" not in obj:
+        raise M.Bad("AI_OUTPUT_INVALID")
+    found = obj["found"]
+    if not isinstance(found, bool):
+        raise M.Bad("AI_OUTPUT_INVALID")
+    if found is True:
+        if set(obj.keys()) != {"found", "selected", "quote"}:
+            raise M.Bad("AI_OUTPUT_INVALID")
+        sel = obj["selected"]
+        qt = obj["quote"]
+        if not _non_blank_no_control(sel) or not _valid_quote_str(qt):
+            raise M.Bad("AI_OUTPUT_INVALID")
+        if canonical_input is not None:
+            opts = canonical_input["options"]
+            allowed_sel = set(opts) if isinstance(opts[0], str) else {o["key"] for o in opts}
+            if sel not in allowed_sel:
+                raise M.Bad("AI_OUTPUT_INVALID")
+        return OrderedDict([
+            ("found", True),
+            ("selected", sel),
+            ("quote", qt),
+        ])
+    if set(obj.keys()) != {"found", "result"} or obj["result"] != "没有":
+        raise M.Bad("AI_OUTPUT_INVALID")
+    return OrderedDict([
+        ("found", False),
+        ("result", "没有"),
+    ])
+
+
+# ---------- 3. "定位出处" ----------
+
+def _validate_input_locate(raw_inp):
+    _check_dict_keys(
+        raw_inp,
+        {"materials", "field", "target_type", "previous_problem"},
+        {"materials", "field", "target_type"},
+    )
+    mats = _validate_materials_list(raw_inp["materials"])
+    canon_field = _validate_field_meta(raw_inp["field"], require_description=False)
+
+    tt = raw_inp["target_type"]
+    _check_dict_keys(tt, {"name", "description", "sentence"}, {"name", "sentence"})
+    if not _plain_text_ok(tt["name"], quotes=False):
+        raise M.Bad("FORMAT_VALUE_INVALID")
+    canon_tt = OrderedDict([("name", tt["name"])])
+    if "description" in tt:
+        if not _plain_text_ok(tt["description"], quotes=False):
+            raise M.Bad("FORMAT_VALUE_INVALID")
+        canon_tt["description"] = tt["description"]
+    _extract_and_validate_sentence_slots(tt["sentence"], require_non_empty_slots=False)
+    canon_tt["sentence"] = tt["sentence"]
+
+    out_inp = OrderedDict([
+        ("materials", mats),
+        ("field", canon_field),
+        ("target_type", canon_tt),
+    ])
+    if "previous_problem" in raw_inp:
+        out_inp["previous_problem"] = _validate_previous_problem(raw_inp["previous_problem"])
+    return out_inp
+
+
+def _validate_output_locate(obj, _canonical_input=None):
+    if not isinstance(obj, dict) or "found" not in obj:
+        raise M.Bad("AI_OUTPUT_INVALID")
+    found = obj["found"]
+    if not isinstance(found, bool):
+        raise M.Bad("AI_OUTPUT_INVALID")
+    if found is True:
+        if set(obj.keys()) != {"found", "quote"} or not _valid_quote_str(obj["quote"]):
+            raise M.Bad("AI_OUTPUT_INVALID")
+        return OrderedDict([
+            ("found", True),
+            ("quote", obj["quote"]),
+        ])
+    if set(obj.keys()) != {"found", "result"} or obj["result"] != "没有":
+        raise M.Bad("AI_OUTPUT_INVALID")
+    return OrderedDict([
+        ("found", False),
+        ("result", "没有"),
+    ])
+
+
+# ---------- 4. "列项" ----------
+
+def _validate_input_list_items(raw_inp):
+    _check_dict_keys(
+        raw_inp,
+        {"materials", "field", "element_type", "previous_problem"},
+        {"materials", "field", "element_type"},
+    )
+    mats = _validate_materials_list(raw_inp["materials"])
+    canon_field = _validate_field_meta(raw_inp["field"], require_description=False)
+
+    et = raw_inp["element_type"]
+    _check_dict_keys(et, {"name", "description", "sentence"}, {"name"})
+    if not _plain_text_ok(et["name"], quotes=False):
+        raise M.Bad("FORMAT_VALUE_INVALID")
+    canon_et = OrderedDict([("name", et["name"])])
+    if "description" in et:
+        if not _plain_text_ok(et["description"], quotes=False):
+            raise M.Bad("FORMAT_VALUE_INVALID")
+        canon_et["description"] = et["description"]
+    if "sentence" in et:
+        _extract_and_validate_sentence_slots(et["sentence"], require_non_empty_slots=False)
+        canon_et["sentence"] = et["sentence"]
+
+    out_inp = OrderedDict([
+        ("materials", mats),
+        ("field", canon_field),
+        ("element_type", canon_et),
+    ])
+    if "previous_problem" in raw_inp:
+        out_inp["previous_problem"] = _validate_previous_problem(
+            raw_inp["previous_problem"], allow_candidate_sources=True
+        )
+    return out_inp
+
+
+def _validate_output_list_items(obj, _canonical_input=None):
+    if not isinstance(obj, dict) or set(obj.keys()) != {"items"}:
+        raise M.Bad("AI_OUTPUT_INVALID")
+    items = obj["items"]
+    if not isinstance(items, list):
+        raise M.Bad("AI_OUTPUT_INVALID")
+    canon_items = []
+    for it in items:
+        if not isinstance(it, dict) or set(it.keys()) != {"quote"} or not _valid_quote_str(it["quote"]):
+            raise M.Bad("AI_OUTPUT_INVALID")
+        canon_items.append(OrderedDict([("quote", it["quote"])]))
+    return OrderedDict([("items", canon_items)])
+
+
+# ---------- 5. "列全核验" ----------
+
+def _validate_input_completeness(raw_inp):
+    _check_dict_keys(
+        raw_inp,
+        {"materials", "field", "items"},
+        {"materials", "field", "items"},
+        allowed_empty_list_keys=("items",),
+    )
+    mats = _validate_materials_list(raw_inp["materials"])
+    canon_field = _validate_field_meta(raw_inp["field"], require_description=False)
+
+    items = raw_inp["items"]
+    if not isinstance(items, list):
+        raise M.Bad("FORMAT_VALUE_INVALID")
+    canon_items = []
+    for idx, it in enumerate(items, 1):
+        _check_dict_keys(it, {"index", "quote"}, {"index", "quote"})
+        ind = it["index"]
+        if not (isinstance(ind, int) and not isinstance(ind, bool) and ind == idx):
+            raise M.Bad("FORMAT_VALUE_INVALID")
+        if not _valid_quote_str(it["quote"]):
+            raise M.Bad("FORMAT_VALUE_INVALID")
+        canon_items.append(OrderedDict([("index", idx), ("quote", it["quote"])]))
+
+    return OrderedDict([
+        ("materials", mats),
+        ("field", canon_field),
+        ("items", canon_items),
+    ])
+
+
+def _validate_output_completeness(obj, canonical_input=None):
+    _check_dict_keys(
+        obj,
+        {"complete", "missing_items", "explicit_more_quote", "has_duplicate", "duplicate_groups", "reason"},
+        {"complete", "has_duplicate", "reason"},
+        err_code="AI_OUTPUT_INVALID",
+    )
+    comp = obj["complete"]
+    has_dup = obj["has_duplicate"]
+    rsn = obj["reason"]
+    if not isinstance(comp, bool) or not isinstance(has_dup, bool) or not _plain_text_ok(rsn, quotes=False):
+        raise M.Bad("AI_OUTPUT_INVALID")
+
+    canon_missing = None
+    canon_more_quote = None
+    if comp is True:
+        if "missing_items" in obj or "explicit_more_quote" in obj:
+            raise M.Bad("AI_OUTPUT_INVALID")
+    else:
+        if "missing_items" not in obj and "explicit_more_quote" not in obj:
+            raise M.Bad("AI_OUTPUT_INVALID")
+        if "missing_items" in obj:
+            mi_raw = obj["missing_items"]
+            if not isinstance(mi_raw, list) or not mi_raw:
+                raise M.Bad("AI_OUTPUT_INVALID")
+            canon_missing = []
+            for m_it in mi_raw:
+                _check_dict_keys(m_it, {"description", "quote"}, {"description", "quote"}, err_code="AI_OUTPUT_INVALID")
+                if not _plain_text_ok(m_it["description"], quotes=False) or not _valid_quote_str(m_it["quote"]):
+                    raise M.Bad("AI_OUTPUT_INVALID")
+                canon_missing.append(OrderedDict([
+                    ("description", m_it["description"]),
+                    ("quote", m_it["quote"]),
+                ]))
+        if "explicit_more_quote" in obj:
+            emq = obj["explicit_more_quote"]
+            if not _valid_quote_str(emq):
+                raise M.Bad("AI_OUTPUT_INVALID")
+            canon_more_quote = emq
+
+    canon_dgs = None
+    if has_dup is False:
+        if "duplicate_groups" in obj:
+            raise M.Bad("AI_OUTPUT_INVALID")
+    else:
+        if "duplicate_groups" not in obj:
+            raise M.Bad("AI_OUTPUT_INVALID")
+        dgs = obj["duplicate_groups"]
+        if not isinstance(dgs, list) or not dgs:
+            raise M.Bad("AI_OUTPUT_INVALID")
+        max_idx = len(canonical_input["items"]) if canonical_input is not None else L.MAX_INT
+        seen_dup_indices = set()
+        canon_dgs = []
+        for grp in dgs:
+            if not isinstance(grp, list) or len(grp) < 2:
+                raise M.Bad("AI_OUTPUT_INVALID")
+            prev = 0
+            canon_grp = []
+            for x in grp:
+                if not (isinstance(x, int) and not isinstance(x, bool) and 1 <= x <= max_idx):
+                    raise M.Bad("AI_OUTPUT_INVALID")
+                if x <= prev or x in seen_dup_indices:
+                    raise M.Bad("AI_OUTPUT_INVALID")
+                prev = x
+                seen_dup_indices.add(x)
+                canon_grp.append(x)
+            canon_dgs.append(canon_grp)
+
+    out = OrderedDict([("complete", comp)])
+    if canon_missing is not None:
+        out["missing_items"] = canon_missing
+    if canon_more_quote is not None:
+        out["explicit_more_quote"] = canon_more_quote
+    out["has_duplicate"] = has_dup
+    if canon_dgs is not None:
+        out["duplicate_groups"] = canon_dgs
+    out["reason"] = rsn
+    return out
+
+
+# ---------- 6. "字段校验（自然语言）" ----------
+
+def _validate_current_single(cur):
+    _check_dict_keys(cur, {"value", "quote"}, {"quote"})
+    out = OrderedDict()
+    if "value" in cur:
+        if not _non_blank_no_control(cur["value"]):
+            raise M.Bad("FORMAT_VALUE_INVALID")
+        out["value"] = cur["value"]
+    if not _valid_quote_str(cur["quote"]):
+        raise M.Bad("FORMAT_VALUE_INVALID")
+    out["quote"] = cur["quote"]
+    return out
+
+
+def _validate_input_nl_field_check(raw_inp):
+    _check_dict_keys(
+        raw_inp,
+        {"field", "scope", "check_text", "current", "bindings"},
+        {"field", "scope", "check_text", "current", "bindings"},
+        allowed_empty_list_keys=("bindings",),
+    )
+    canon_field = _validate_field_meta(raw_inp["field"], require_description=False)
+    scope = raw_inp["scope"]
+    if not isinstance(scope, str) or scope not in ("本身", "每项", "整体"):
+        raise M.Bad("FORMAT_VALUE_INVALID")
+    ct = raw_inp["check_text"]
+    if not _plain_text_ok(ct, quotes=True):
+        raise M.Bad("FORMAT_VALUE_INVALID")
+
+    cur = raw_inp["current"]
+    if scope in ("本身", "每项"):
+        canon_cur = _validate_current_single(cur)
+    else:
+        _check_dict_keys(cur, {"items"}, {"items"}, allowed_empty_list_keys=("items",))
+        raw_cur_items = cur["items"]
+        if not isinstance(raw_cur_items, list):
+            raise M.Bad("FORMAT_VALUE_INVALID")
+        canon_cur_items = [_validate_current_single(ci) for ci in raw_cur_items]
+        if len({("value" in ci) for ci in canon_cur_items}) > 1:
+            raise M.Bad("FORMAT_VALUE_INVALID")
+        canon_cur = OrderedDict([("items", canon_cur_items)])
+
+    canon_bindings = _validate_nl_bindings(raw_inp["bindings"], allow_empty=True)
+    return OrderedDict([
+        ("field", canon_field),
+        ("scope", scope),
+        ("check_text", ct),
+        ("current", canon_cur),
+        ("bindings", canon_bindings),
+    ])
+
+
+def _validate_output_nl_field_check(obj, _canonical_input=None):
+    _check_dict_keys(
+        obj,
+        {"conclusion", "evidence_quotes", "reason"},
+        {"conclusion", "evidence_quotes", "reason"},
+        allowed_empty_list_keys=("evidence_quotes",),
+        err_code="AI_OUTPUT_INVALID",
+    )
+    conc = obj["conclusion"]
+    eqs = obj["evidence_quotes"]
+    rsn = obj["reason"]
+    if not isinstance(conc, str) or conc not in ("是", "否"):
+        raise M.Bad("AI_OUTPUT_INVALID")
+    if not isinstance(eqs, list) or any(not _valid_quote_str(q) for q in eqs):
+        raise M.Bad("AI_OUTPUT_INVALID")
+    if not _plain_text_ok(rsn, quotes=False):
+        raise M.Bad("AI_OUTPUT_INVALID")
+    return OrderedDict([
+        ("conclusion", conc),
+        ("evidence_quotes", list(eqs)),
+        ("reason", rsn),
+    ])
+
+
+def _strip_ids_nl_field_check(copied):
+    cur = copied.get("current", {})
+    if "value" in cur:
+        cur["value"] = _strip_ids_if_position_str(cur["value"])
+    if "items" in cur:
+        for ci in cur["items"]:
+            if "value" in ci:
+                ci["value"] = _strip_ids_if_position_str(ci["value"])
+    _strip_ids_nl_bindings(copied)
+    return copied
+
+
+# ---------- 7. "类型校验（自然语言）" ----------
+
+def _validate_input_nl_type_check(raw_inp):
+    _check_dict_keys(
+        raw_inp,
+        {"sentence", "check_text", "bindings"},
+        {"sentence", "check_text", "bindings"},
+    )
+    sentence = raw_inp["sentence"]
+    _extract_and_validate_sentence_slots(sentence, require_non_empty_slots=True)
+    ct = raw_inp["check_text"]
+    if not _plain_text_ok(ct, quotes=True):
+        raise M.Bad("FORMAT_VALUE_INVALID")
+    canon_bindings = _validate_nl_bindings(raw_inp["bindings"], allow_empty=False)
+    return OrderedDict([
+        ("sentence", sentence),
+        ("check_text", ct),
+        ("bindings", canon_bindings),
+    ])
+
+
+def _validate_output_nl_type_check(obj, canonical_input=None):
+    if not isinstance(obj, dict) or "conclusion" not in obj:
+        raise M.Bad("AI_OUTPUT_INVALID")
+    conc = obj["conclusion"]
+    if not isinstance(conc, str) or conc not in ("是", "否"):
+        raise M.Bad("AI_OUTPUT_INVALID")
+    if conc == "是":
+        _check_dict_keys(obj, {"conclusion", "reason"}, {"conclusion", "reason"}, err_code="AI_OUTPUT_INVALID")
+        if not _plain_text_ok(obj["reason"], quotes=False):
+            raise M.Bad("AI_OUTPUT_INVALID")
+        return OrderedDict([
+            ("conclusion", "是"),
+            ("reason", obj["reason"]),
+        ])
+
+    _check_dict_keys(
+        obj,
+        {"conclusion", "involved_fields", "evidence_quotes", "reason"},
+        {"conclusion", "involved_fields", "reason"},
+        err_code="AI_OUTPUT_INVALID",
+    )
+    inv = obj["involved_fields"]
+    if not isinstance(inv, list) or not inv:
+        raise M.Bad("AI_OUTPUT_INVALID")
+    allowed_slots = None
+    if canonical_input is not None:
+        allowed_slots = _extract_and_validate_sentence_slots(
+            canonical_input["sentence"], require_non_empty_slots=True
+        )
+    seen_f = set()
+    canon_inv = []
+    for f in inv:
+        if not isinstance(f, str) or "error" in L.identifier(f) or f in seen_f:
+            raise M.Bad("AI_OUTPUT_INVALID")
+        if allowed_slots is not None and f not in allowed_slots:
+            raise M.Bad("AI_OUTPUT_INVALID")
+        seen_f.add(f)
+        canon_inv.append(f)
+
+    canon_eqs = None
+    if "evidence_quotes" in obj:
+        eqs = obj["evidence_quotes"]
+        if not isinstance(eqs, list) or not eqs or any(not _valid_quote_str(q) for q in eqs):
+            raise M.Bad("AI_OUTPUT_INVALID")
+        canon_eqs = list(eqs)
+
+    rsn = obj["reason"]
+    if not _plain_text_ok(rsn, quotes=False):
+        raise M.Bad("AI_OUTPUT_INVALID")
+
+    out = OrderedDict([
+        ("conclusion", "否"),
+        ("involved_fields", canon_inv),
+    ])
+    if canon_eqs is not None:
+        out["evidence_quotes"] = canon_eqs
+    out["reason"] = rsn
+    return out
+
+
+# ---------- 8. "还原检查" ----------
+
+def _validate_input_reconstruct(raw_inp):
+    _check_dict_keys(
+        raw_inp,
+        {"rendered_sentence", "materials", "fields"},
+        {"rendered_sentence", "materials", "fields"},
+        allowed_empty_list_keys=("fields",),
+    )
+    rs = raw_inp["rendered_sentence"]
+    if not _non_blank_no_control(rs):
+        raise M.Bad("FORMAT_VALUE_INVALID")
+    mats = _validate_materials_list(raw_inp["materials"])
+
+    flds = raw_inp["fields"]
+    if not isinstance(flds, list):
+        raise M.Bad("FORMAT_VALUE_INVALID")
+    seen_fids = set()
+    canon_flds = []
+    for f in flds:
+        _check_dict_keys(f, {"identifier", "name", "description"}, {"identifier", "name"})
+        fid = f["identifier"]
+        if not isinstance(fid, str) or "error" in L.identifier(fid) or fid in seen_fids:
+            raise M.Bad("FORMAT_VALUE_INVALID")
+        seen_fids.add(fid)
+        if not _plain_text_ok(f["name"], quotes=False):
+            raise M.Bad("FORMAT_VALUE_INVALID")
+        cf = OrderedDict([
+            ("identifier", fid),
+            ("name", f["name"]),
+        ])
+        if "description" in f:
+            if not _plain_text_ok(f["description"], quotes=False):
+                raise M.Bad("FORMAT_VALUE_INVALID")
+            cf["description"] = f["description"]
+        canon_flds.append(cf)
+
+    return OrderedDict([
+        ("rendered_sentence", rs),
+        ("materials", mats),
+        ("fields", canon_flds),
+    ])
+
+
+def _validate_output_reconstruct(obj, canonical_input=None):
+    _check_dict_keys(
+        obj,
+        {"covered", "omitted", "unassigned"},
+        {"covered", "omitted", "unassigned"},
+        allowed_empty_list_keys=("covered", "omitted", "unassigned"),
+        err_code="AI_OUTPUT_INVALID",
+    )
+    cov = obj["covered"]
+    omi = obj["omitted"]
+    una = obj["unassigned"]
+    if not isinstance(cov, list) or not isinstance(omi, list) or not isinstance(una, list):
+        raise M.Bad("AI_OUTPUT_INVALID")
+
+    allowed_fids = None
+    if canonical_input is not None:
+        allowed_fids = {f["identifier"] for f in canonical_input["fields"]}
+
+    canon_cov = []
+    for c_it in cov:
+        _check_dict_keys(c_it, {"field", "quote"}, {"field"}, err_code="AI_OUTPUT_INVALID")
+        cf = c_it["field"]
+        if not isinstance(cf, str) or "error" in L.identifier(cf):
+            raise M.Bad("AI_OUTPUT_INVALID")
+        if allowed_fids is not None and cf not in allowed_fids:
+            raise M.Bad("AI_OUTPUT_INVALID")
+        cc = OrderedDict([("field", cf)])
+        if "quote" in c_it:
+            if not _valid_quote_str(c_it["quote"]):
+                raise M.Bad("AI_OUTPUT_INVALID")
+            cc["quote"] = c_it["quote"]
+        canon_cov.append(cc)
+
+    canon_omi = []
+    for o_it in omi:
+        _check_dict_keys(o_it, {"field", "quote", "reason"}, {"field", "quote", "reason"}, err_code="AI_OUTPUT_INVALID")
+        of = o_it["field"]
+        if not isinstance(of, str) or "error" in L.identifier(of):
+            raise M.Bad("AI_OUTPUT_INVALID")
+        if allowed_fids is not None and of not in allowed_fids:
+            raise M.Bad("AI_OUTPUT_INVALID")
+        if not _valid_quote_str(o_it["quote"]) or not _plain_text_ok(o_it["reason"], quotes=False):
+            raise M.Bad("AI_OUTPUT_INVALID")
+        canon_omi.append(OrderedDict([
+            ("field", of),
+            ("quote", o_it["quote"]),
+            ("reason", o_it["reason"]),
+        ]))
+
+    canon_una = []
+    for u_it in una:
+        _check_dict_keys(u_it, {"quote", "reason"}, {"quote", "reason"}, err_code="AI_OUTPUT_INVALID")
+        if not _valid_quote_str(u_it["quote"]) or not _plain_text_ok(u_it["reason"], quotes=False):
+            raise M.Bad("AI_OUTPUT_INVALID")
+        canon_una.append(OrderedDict([
+            ("quote", u_it["quote"]),
+            ("reason", u_it["reason"]),
+        ]))
+
+    return OrderedDict([
+        ("covered", canon_cov),
+        ("omitted", canon_omi),
+        ("unassigned", canon_una),
+    ])
+
+
+# ---------- 去实例标识归一化与契约注册表 ----------
 
 def _strip_ids_if_position_str(val):
     if not isinstance(val, str):
@@ -549,17 +1214,100 @@ def _strip_named_value_field(v):
     return v
 
 
-def strip_instance_ids_for_fingerprint(canonical_input):
-    """复制规范化键序后的固定输入，抹除 previous_problem.position / found_at 及 params / prior_fields 值中位置路径的 [id] 为 [*]。"""
-    copied = copy.deepcopy(canonical_input)
-    for item in copied.get("params", ()):
-        item["value"] = _strip_named_value_field(item["value"])
-    for item in copied.get("prior_fields", ()):
-        item["value"] = _strip_named_value_field(item["value"])
+def _strip_ids_previous_problem(copied):
     if "previous_problem" in copied:
         pp = copied["previous_problem"]
         pp["position"] = _strip_ids_if_position_str(pp["position"])
         pp["found_at"] = _strip_ids_if_position_str(pp["found_at"])
+    return copied
+
+
+def _strip_ids_nl_bindings(copied):
+    for b in copied.get("bindings", ()):
+        b["ref"] = _strip_ids_if_position_str(b["ref"])
+        b["value"] = _strip_named_value_field(b["value"])
+    return copied
+
+
+def _strip_ids_noop(copied):
+    return copied
+
+
+CALL_CONTRACTS = OrderedDict([
+    ("抽取", {
+        "validate_input": _validate_input_extract,
+        "validate_output": _validate_output_extract,
+        "strip_ids": _strip_ids_extract,
+    }),
+    ("选择", {
+        "validate_input": _validate_input_select,
+        "validate_output": _validate_output_select,
+        "strip_ids": _strip_ids_previous_problem,
+    }),
+    ("定位出处", {
+        "validate_input": _validate_input_locate,
+        "validate_output": _validate_output_locate,
+        "strip_ids": _strip_ids_previous_problem,
+    }),
+    ("列项", {
+        "validate_input": _validate_input_list_items,
+        "validate_output": _validate_output_list_items,
+        "strip_ids": _strip_ids_previous_problem,
+    }),
+    ("列全核验", {
+        "validate_input": _validate_input_completeness,
+        "validate_output": _validate_output_completeness,
+        "strip_ids": _strip_ids_noop,
+    }),
+    ("字段校验（自然语言）", {
+        "validate_input": _validate_input_nl_field_check,
+        "validate_output": _validate_output_nl_field_check,
+        "strip_ids": _strip_ids_nl_field_check,
+    }),
+    ("类型校验（自然语言）", {
+        "validate_input": _validate_input_nl_type_check,
+        "validate_output": _validate_output_nl_type_check,
+        "strip_ids": _strip_ids_nl_bindings,
+    }),
+    ("还原检查", {
+        "validate_input": _validate_input_reconstruct,
+        "validate_output": _validate_output_reconstruct,
+        "strip_ids": _strip_ids_noop,
+    }),
+])
+assert set(CALL_CONTRACTS.keys()) == IMPLEMENTED_CALL_KINDS
+
+
+def validate_and_canonicalize_call_input(call_kind, raw_inp):
+    """校验并按规范固定键序构造调用输入；未支持调用抛 AI_CALL_KIND_UNSUPPORTED，输入不合契约抛 FORMAT_VALUE_INVALID。"""
+    contract = CALL_CONTRACTS.get(call_kind)
+    if contract is None:
+        raise M.Bad("AI_CALL_KIND_UNSUPPORTED")
+    return contract["validate_input"](raw_inp)
+
+
+def validate_and_canonicalize_call_output(call_kind, raw_reply_text, canonical_input=None):
+    """严格解析并校验模型回复文本是否满足该 call_kind 的固定 JSON 输出白名单（含跨输入输出校验）；不合格抛 AI_OUTPUT_INVALID。"""
+    contract = CALL_CONTRACTS.get(call_kind)
+    if contract is None:
+        raise M.Bad("AI_CALL_KIND_UNSUPPORTED")
+    obj = _strict_json_loads(raw_reply_text, "AI_OUTPUT_INVALID")
+    return contract["validate_output"](obj, canonical_input)
+
+
+def strip_instance_ids_for_fingerprint(canonical_input, call_kind=None):
+    """复制规范化键序后的固定输入，按该调用契约规则抹除实例位置与 dyn/ 定义位置中的 [id] 为 [*]。"""
+    copied = copy.deepcopy(canonical_input)
+    if call_kind is not None:
+        contract = CALL_CONTRACTS.get(call_kind)
+        if contract is None:
+            raise M.Bad("AI_CALL_KIND_UNSUPPORTED")
+        return contract["strip_ids"](copied)
+    _strip_ids_extract(copied)
+    if isinstance(copied.get("current"), dict):
+        _strip_ids_nl_field_check(copied)
+    elif "bindings" in copied:
+        _strip_ids_nl_bindings(copied)
     return copied
 
 
@@ -730,11 +1478,13 @@ class AiRuntime(RL.LinkRuntime):
                 raise CaseStateError(f"{where}.output 必须是对象")
             try:
                 _ensure_json_value(raw_out, "AI_OUTPUT_INVALID")
-                canon_out = validate_and_canonicalize_call_output(ck, _compact_json(raw_out))
+                canon_out = validate_and_canonicalize_call_output(
+                    ck, _compact_json(raw_out), canonical_input=canon_in
+                )
             except M.Bad as b:
                 raise CaseStateError(f"{where}.output 不符合 {ck} 固定输出格式 ({b.code})")
 
-            stripped_in = strip_instance_ids_for_fingerprint(canon_in)
+            stripped_in = strip_instance_ids_for_fingerprint(canon_in, call_kind=ck)
             fp = compute_cache_fingerprint(ck, pv, mi, stripped_in)
             if "fingerprint" in rc:
                 if not isinstance(rc["fingerprint"], str) or rc["fingerprint"] != fp:
@@ -1018,8 +1768,8 @@ class AiRuntime(RL.LinkRuntime):
                 return False
         return True
 
-    def _execute_invocation_step3(self, parsed_call, provider_info, script_slots):
-        """执行第 3 层调用期核心逻辑（五分支确定性落表与缓存读写）。"""
+    def _execute_invocation_step3(self, parsed_call, provider_info, script_slots, post_output_validator=None):
+        """执行第 3 层调用期核心逻辑（五分支确定性落表与缓存读写；支持第 7/8 层注入引文唯一定位后置校验钩子）。"""
         ck = parsed_call["call_kind"]
         mi = parsed_call["model_instance"]
         pv = parsed_call["prompt_version"]
@@ -1029,13 +1779,33 @@ class AiRuntime(RL.LinkRuntime):
         ptype, mid = provider_info
 
         real_in_compact = _compact_json(real_in)
-        stripped_in = strip_instance_ids_for_fingerprint(real_in)
+        stripped_in = strip_instance_ids_for_fingerprint(real_in, call_kind=ck)
         fp = compute_cache_fingerprint(ck, pv, mi, stripped_in)
         prompt_text = f"[baton-prompt/{pv}] {ck}\n{real_in_compact}"
 
-        # 分支 ②：命中 ai_cache 复用（不消费假 AI 脚本）
+        # 分支 ②：命中 ai_cache 复用（不消费假 AI 脚本；若提供后置校验钩子则在写复用日志前核对当前素材范围引文定位）
         cached = self._cache_by_fp.get(fp)
         if cached is not None:
+            if post_output_validator is not None:
+                try:
+                    post_output_validator(cached["output"])
+                except M.Bad:
+                    self.ai_call_logs.append(self._build_exported_log_dict(
+                        instance_key=mi,
+                        provider_type=ptype,
+                        model_id=mid,
+                        call_kind=ck,
+                        prompt_version=pv,
+                        fingerprint=fp,
+                        cache_hit=True,
+                        execution_id=eid,
+                        instance_position=ipos,
+                        status="FAILED",
+                        prompt=prompt_text,
+                        reply=cached["response_json"],
+                        error_message="AI_OUTPUT_INVALID",
+                    ))
+                    return {"error": "AI_OUTPUT_INVALID"}
             self.ai_call_logs.append(self._build_exported_log_dict(
                 instance_key=mi,
                 provider_type=ptype,
@@ -1113,9 +1883,13 @@ class AiRuntime(RL.LinkRuntime):
             else _compact_json(matched_step["reply_json"])
         )
 
-        # 分支 ③（AI_OUTPUT_INVALID）与分支 ①（输出合格写入 ai_cache + SUCCESS 日志）
+        # 分支 ③（AI_OUTPUT_INVALID，含跨输入校验与引文唯一定位预校验，均在入 ai_cache 前拦截）与分支 ①（写入 ai_cache + SUCCESS 日志）
         try:
-            canon_out = validate_and_canonicalize_call_output(ck, raw_reply_text)
+            canon_out = validate_and_canonicalize_call_output(
+                ck, raw_reply_text, canonical_input=real_in
+            )
+            if post_output_validator is not None:
+                post_output_validator(canon_out)
         except M.Bad:
             self.ai_call_logs.append(self._build_exported_log_dict(
                 instance_key=mi,
@@ -1308,7 +2082,7 @@ def verify_post_state(capability, inp, res, before, after):
 
         real_in = validate_and_canonicalize_call_input(ck, c_item["input"])
         real_compact = _compact_json(real_in)
-        stripped_in = strip_instance_ids_for_fingerprint(real_in)
+        stripped_in = strip_instance_ids_for_fingerprint(real_in, call_kind=ck)
         fp = compute_cache_fingerprint(ck, pv, mi, stripped_in)
         prompt_text = f"[baton-prompt/{pv}] {ck}\n{real_compact}"
 
@@ -1388,7 +2162,9 @@ def verify_post_state(capability, inp, res, before, after):
             else _compact_json(matched["reply_json"])
         )
         try:
-            canon_out = validate_and_canonicalize_call_output(ck, raw_reply)
+            canon_out = validate_and_canonicalize_call_output(
+                ck, raw_reply, canonical_input=real_in
+            )
         except M.Bad:
             expected["ai_call_logs"].append(AiRuntime._build_exported_log_dict(
                 instance_key=mi,
