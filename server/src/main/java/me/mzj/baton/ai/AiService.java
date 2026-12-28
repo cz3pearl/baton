@@ -160,6 +160,43 @@ public class AiService {
         return executeInstance(instance, prompt);
     }
 
+    /**
+     * 供语言内核 AI 调用框架适配器专用的无直调日志执行入口：
+     * 校验参数、实例与通道可用性后直接调用底层 {@link AiClient} 返回模型原始回复文本，
+     * 全程不调用 {@code persistCallLog}（由框架层 {@code AiRuntimeService} 在同一事务内统一写入带调用元数据的框架日志）。
+     */
+    public String invokeInstanceRawForFramework(String instanceKey, String prompt) {
+        validatePrompt(prompt);
+        if (instanceKey == null || instanceKey.isBlank()) {
+            throw new IllegalArgumentException("instanceKey must not be blank");
+        }
+        String trimmedKey = instanceKey.trim();
+        ModelInstanceEntity instance = instanceRepository.findByInstanceKey(trimmedKey)
+                .orElseThrow(() -> new IllegalArgumentException("未找到模型调用实例: " + trimmedKey));
+        ProviderConfigEntity providerConfig = providerRepository.findById(instance.providerConfigId())
+                .orElseThrow(() -> new AiException("实例关联的通道配置不存在: " + instance.providerConfigId()));
+
+        AvailabilityStatus status = managementService.evaluateAvailability(instance, providerConfig);
+        if (!status.available()) {
+            throw new AiException("模型实例 [" + instance.instanceKey() + "] 当前不可用: " + status.statusMessage());
+        }
+
+        AiClient client = buildClient(providerConfig, instance.modelId());
+        String providerType = providerConfig.providerType().code();
+        String effectiveModel = client.resolveModel(instance.modelId());
+        long startNs = System.nanoTime();
+        log.info("Invoking framework AI instance={} provider={} model={} promptLen={}",
+                instance.instanceKey(), providerType, effectiveModel, prompt.length());
+        String reply = client.call(prompt, instance.modelId());
+        if (reply == null) {
+            throw new AiException("模型实例 [" + instance.instanceKey() + "] 返回了空响应 (null)");
+        }
+        long durationMs = (System.nanoTime() - startNs) / 1_000_000L;
+        log.info("Completed framework AI instance={} provider={} model={} durationMs={} replyLen={}",
+                instance.instanceKey(), providerType, effectiveModel, durationMs, reply.length());
+        return reply;
+    }
+
     public AiCallResult callProviderWithMetadata(AiProvider provider, String model, String prompt) {
         if (provider == null) {
             throw new IllegalArgumentException("AI provider must not be null");
