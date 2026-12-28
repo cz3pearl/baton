@@ -79,6 +79,8 @@ import me.mzj.baton.lang.run.DependencyPredicates.ComputedChildArguments;
 import me.mzj.baton.lang.run.DependencyPredicates.ParamBindingException;
 import me.mzj.baton.lang.run.ExecutionScheduleContext;
 import me.mzj.baton.lang.run.ExecutionScheduleContext.ChasedActiveItem;
+import me.mzj.baton.lang.run.InstanceRenderContext;
+import me.mzj.baton.lang.run.InstanceSentenceRenderer;
 import me.mzj.baton.lang.run.PlanSnapshotIndex;
 import me.mzj.baton.lang.run.PlanSnapshotIndex.CheckPlanEntry;
 import me.mzj.baton.lang.run.PlanSnapshotIndex.DependencyEdge;
@@ -228,6 +230,13 @@ public final class UnitRuntimeService {
             "model_instance",
             "prompt_version",
             "fake_ai"
+    );
+
+    private static final List<String> RENDER_REQUIRED_KEYS = List.of(
+            "instance_id"
+    );
+    private static final Set<String> RENDER_ALLOWED_KEYS = Set.of(
+            "instance_id"
     );
 
     private static final String TRIGGER_EXPLICIT = "显式重建";
@@ -844,6 +853,103 @@ public final class UnitRuntimeService {
             UnitErrorCode.requireAllowed(UnitErrorCode.CAP_REGENERATE, ex.errorCode());
             throw ex;
         }
+    }
+
+    /**
+     * 验证台 {@code unit.render} JSON 入口（纯只读按值渲染，输入为剥离顶层 {@code state} 后的请求体对象）。
+     */
+    public RenderResult renderFromJson(JsonNode rawBody, boolean hasState) {
+        try {
+            if (rawBody == null || !rawBody.isObject()) {
+                throw UnitException.precheck(
+                        UnitErrorCode.FORMAT_STRUCTURE_INVALID,
+                        "unit.render 顶层输入必须是 JSON 对象"
+                );
+            }
+            ObjectNode body = (ObjectNode) rawBody;
+            checkBodyLayer1(body, RENDER_REQUIRED_KEYS, RENDER_ALLOWED_KEYS, hasState);
+
+            // 第 2 层：instance_id 词法校验
+            String instanceId = requireInstanceIdLex(body.get("instance_id"));
+
+            // 第 3 层：REPEATABLE_READ 一致性只读快照 + 无条件回滚
+            return executeRenderReadSnapshot(instanceId);
+        } catch (UnitException ex) {
+            UnitErrorCode.requireAllowed(UnitErrorCode.CAP_RENDER, ex.errorCode());
+            throw ex;
+        }
+    }
+
+    /**
+     * 编程式 {@code unit.render} 只读按值渲染入口（开启一致性只读快照事务并在末尾无条件回滚）。
+     */
+    public RenderResult render(String instanceId) {
+        try {
+            if (instanceId == null || !LexChars.isInstanceId(instanceId)) {
+                throw UnitException.precheck(
+                        UnitErrorCode.INSTANCE_ID_INVALID,
+                        "instance_id 词法不合法: " + instanceId
+                );
+            }
+            return executeRenderReadSnapshot(instanceId);
+        } catch (UnitException ex) {
+            UnitErrorCode.requireAllowed(UnitErrorCode.CAP_RENDER, ex.errorCode());
+            throw ex;
+        }
+    }
+
+    /**
+     * 在调用方给定的事务连接上执行 {@code unit.render} 纯只读按值渲染（不读取 {@code run_plan}，
+     * 允许活跃、{@code "已完成"}、{@code voided == true} 及全部 7 种 {@code R6} 内置 {@code def/core/*} 复合实例）。
+     */
+    public RenderResult renderOnConnection(Connection conn, String instanceId) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        try {
+            if (instanceId == null || !LexChars.isInstanceId(instanceId)) {
+                throw UnitException.precheck(
+                        UnitErrorCode.INSTANCE_ID_INVALID,
+                        "instance_id 词法不合法: " + instanceId
+                );
+            }
+            if (instanceId.length() > InstRuntimeService.MAX_IDENT_LENGTH) {
+                throw UnitException.precheck(
+                        UnitErrorCode.INSTANCE_NOT_FOUND,
+                        "未找到复合实例: " + instanceId
+                );
+            }
+            long executionRowId = findExecutionRowIdOfCompositeOrThrow(conn, instanceId);
+            InstanceRenderContext renderCtx = InstanceRenderContext.onConnection(conn, executionRowId);
+            InstanceSnapshot target = renderCtx.findComposite(instanceId);
+            if (target == null) {
+                throw UnitException.precheck(
+                        UnitErrorCode.INSTANCE_NOT_FOUND,
+                        "未找到复合实例: " + instanceId
+                );
+            }
+            String rendered = InstanceSentenceRenderer.renderCompositeInstance(renderCtx, instanceId);
+            return new RenderResult(
+                    target.instanceId(),
+                    target.position(),
+                    target.type(),
+                    rendered
+            );
+        } catch (UnitException ex) {
+            UnitErrorCode.requireAllowed(UnitErrorCode.CAP_RENDER, ex.errorCode());
+            throw ex;
+        }
+    }
+
+    private RenderResult executeRenderReadSnapshot(String instanceId) {
+        if (instanceId.length() > InstRuntimeService.MAX_IDENT_LENGTH) {
+            throw UnitException.precheck(
+                    UnitErrorCode.INSTANCE_NOT_FOUND,
+                    "未找到复合实例: " + instanceId
+            );
+        }
+        return JdbcTransactions.readConsistentSnapshot(
+                dataSource,
+                conn -> renderOnConnection(conn, instanceId)
+        );
     }
 
     // =========================================================================

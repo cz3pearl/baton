@@ -17,6 +17,7 @@ import me.mzj.baton.lang.link.ExecutionRecord;
 import me.mzj.baton.lang.link.LinkRuntimeService;
 import me.mzj.baton.lang.model.CatalogEntry;
 import me.mzj.baton.lang.model.CompositeTypeDef;
+import me.mzj.baton.lang.model.ModelFormatException;
 import me.mzj.baton.lang.model.Quantity;
 import me.mzj.baton.lang.prob.ProbRuntimeService;
 import me.mzj.baton.lang.prob.ProblemSnapshot;
@@ -28,6 +29,7 @@ import me.mzj.baton.lang.src.SrcRuntimeService;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -41,7 +43,7 @@ import java.util.Set;
  * {@link ExecutionRecord}、{@link PlanSnapshotIndex}、连接级无草稿 {@link JdbcTypeCatalog} 与下层服务引用，
  * 并在同连接上维护写后即失效刷新的活跃实例树、列表项引用链与问题列表快照。
  */
-public final class ExecutionScheduleContext {
+public final class ExecutionScheduleContext implements InstanceRenderContext {
 
     private final Connection connection;
     private final long executionRowId;
@@ -138,39 +140,23 @@ public final class ExecutionScheduleContext {
     /**
      * 按类型全名（带版本静态复合类型或 7 个 R6 内置复合类型）读取复合类型定义（单事务内缓存）。
      */
+    @Override
     public CompositeTypeDef getCompositeTypeDef(String typeName) {
-        if (typeName == null) {
-            return null;
-        }
-        if (typeDefCache.containsKey(typeName)) {
-            return typeDefCache.get(typeName);
-        }
-        CatalogEntry entry = typeCatalog.findByName(typeName, null).orElse(null);
-        CompositeTypeDef def = null;
-        if (entry instanceof CatalogEntry.BuiltinComposite bc) {
-            def = bc.definition();
-        } else if (entry instanceof CatalogEntry.FinalizedEntry fe) {
-            def = fe.definition();
-        }
-        if (def != null) {
-            typeDefCache.put(typeName, def);
-        }
-        return def;
+        return lookupCompositeTypeDef(typeCatalog, typeDefCache, typeName);
     }
 
+    @Override
     public CompositeTypeDef requireCompositeTypeDef(String typeName) {
-        CompositeTypeDef def = getCompositeTypeDef(typeName);
-        if (def == null) {
-            throw new StateRejectedException("类型库中未找到复合类型定义: " + typeName);
-        }
-        return def;
+        return InstanceRenderContext.super.requireCompositeTypeDef(typeName);
     }
 
+    @Override
     public List<InstanceSnapshot> queryAllCompositesOrdered() {
         ensureInstancesLoaded();
         return allCompositesOrdered;
     }
 
+    @Override
     public InstanceSnapshot findComposite(String instanceId) {
         if (instanceId == null) {
             return null;
@@ -179,9 +165,9 @@ public final class ExecutionScheduleContext {
         return compositeById.get(instanceId);
     }
 
+    @Override
     public InstanceSnapshot findActiveComposite(String instanceId) {
-        InstanceSnapshot snap = findComposite(instanceId);
-        return snap != null && !snap.voided() ? snap : null;
+        return InstanceRenderContext.super.findActiveComposite(instanceId);
     }
 
     public List<InstanceSnapshot> findActiveRootInstances() {
@@ -224,28 +210,13 @@ public final class ExecutionScheduleContext {
     /**
      * 沿活跃引用链追查列表项直至最终非引用列表项（含防环与未作废核验）。
      */
+    @Override
     public ChasedActiveItem chaseActiveListItem(String itemId) {
         if (itemId == null) {
             return null;
         }
         ensureInstancesLoaded();
-        Set<String> seen = new HashSet<>();
-        String curId = itemId;
-        while (curId != null) {
-            if (!seen.add(curId)) {
-                return null;
-            }
-            LandedListItem landed = activeListItemById.get(curId);
-            if (landed == null) {
-                return null;
-            }
-            if (landed.extraction().valueKind() == ValueKind.REF) {
-                curId = landed.extraction().refTargetId();
-                continue;
-            }
-            return new ChasedActiveItem(landed);
-        }
-        return null;
+        return chaseActiveListItemInIndex(activeListItemById, itemId);
     }
 
     /**
@@ -392,6 +363,102 @@ public final class ExecutionScheduleContext {
         return new DbAccessException("运行期执行调度访问数据库失败: " + ex.getMessage(), ex);
     }
 
+    static CompositeTypeDef lookupCompositeTypeDef(
+            JdbcTypeCatalog typeCatalog,
+            Map<String, CompositeTypeDef> cache,
+            String typeName
+    ) {
+        if (typeName == null) {
+            return null;
+        }
+        if (cache.containsKey(typeName)) {
+            return cache.get(typeName);
+        }
+        final CatalogEntry entry;
+        try {
+            entry = typeCatalog.findByName(typeName, null).orElse(null);
+        } catch (ModelFormatException ex) {
+            cache.put(typeName, null);
+            return null;
+        }
+        CompositeTypeDef def = null;
+        if (entry instanceof CatalogEntry.BuiltinComposite bc) {
+            def = bc.definition();
+        } else if (entry instanceof CatalogEntry.FinalizedEntry fe) {
+            def = fe.definition();
+        }
+        cache.put(typeName, def);
+        return def;
+    }
+
+    static Map<String, InstanceSnapshot> indexCompositesById(List<InstanceSnapshot> loaded) {
+        Map<String, InstanceSnapshot> byId = new LinkedHashMap<>(loaded.size());
+        for (InstanceSnapshot snap : loaded) {
+            byId.put(snap.instanceId(), snap);
+        }
+        return Collections.unmodifiableMap(byId);
+    }
+
+    static Map<String, LandedListItem> buildActiveListItemIndex(
+            List<InstanceSnapshot> loaded,
+            Map<String, InstanceSnapshot> byId
+    ) {
+        Map<String, LandedListItem> listItems = new LinkedHashMap<>();
+        for (InstanceSnapshot host : loaded) {
+            if (host.voided()) {
+                continue;
+            }
+            for (FieldStateSnapshot fState : host.fields()) {
+                if (fState.quantity() != Quantity.LIST) {
+                    continue;
+                }
+                for (ExtractionResultSnapshot item : fState.items()) {
+                    if (item.valueKind() == ValueKind.COMPOSITE) {
+                        InstanceSnapshot child = byId.get(item.childInstanceId());
+                        if (child != null && !child.voided()) {
+                            listItems.put(
+                                    item.itemId(),
+                                    new LandedListItem(host, fState.field(), item, child)
+                            );
+                        }
+                    } else {
+                        listItems.put(
+                                item.itemId(),
+                                new LandedListItem(host, fState.field(), item, null)
+                        );
+                    }
+                }
+            }
+        }
+        return Collections.unmodifiableMap(listItems);
+    }
+
+    static ChasedActiveItem chaseActiveListItemInIndex(
+            Map<String, LandedListItem> activeListItemById,
+            String itemId
+    ) {
+        if (itemId == null) {
+            return null;
+        }
+        Set<String> seen = new HashSet<>();
+        String curId = itemId;
+        while (curId != null) {
+            if (!seen.add(curId)) {
+                return null;
+            }
+            LandedListItem landed = activeListItemById.get(curId);
+            if (landed == null) {
+                return null;
+            }
+            if (landed.extraction().valueKind() == ValueKind.REF) {
+                curId = landed.extraction().refTargetId();
+                continue;
+            }
+            return new ChasedActiveItem(landed);
+        }
+        return null;
+    }
+
     // ==================== 内部快照重建 ====================
 
     private void ensureInstancesLoaded() {
@@ -403,10 +470,9 @@ public final class ExecutionScheduleContext {
                     connection,
                     executionRowId
             );
-            Map<String, InstanceSnapshot> byId = new LinkedHashMap<>(loaded.size());
+            Map<String, InstanceSnapshot> byId = indexCompositesById(loaded);
             Map<String, List<InstanceSnapshot>> activeChildren = new LinkedHashMap<>();
             for (InstanceSnapshot snap : loaded) {
-                byId.put(snap.instanceId(), snap);
                 if (!snap.voided() && snap.parentInstanceId() != null) {
                     activeChildren.computeIfAbsent(snap.parentInstanceId(), k -> new ArrayList<>()).add(snap);
                 }
@@ -416,38 +482,12 @@ public final class ExecutionScheduleContext {
                 immChildren.put(e.getKey(), List.copyOf(e.getValue()));
             }
 
-            Map<String, LandedListItem> listItems = new LinkedHashMap<>();
-            for (InstanceSnapshot host : loaded) {
-                if (host.voided()) {
-                    continue;
-                }
-                for (FieldStateSnapshot fState : host.fields()) {
-                    if (fState.quantity() != Quantity.LIST) {
-                        continue;
-                    }
-                    for (ExtractionResultSnapshot item : fState.items()) {
-                        if (item.valueKind() == ValueKind.COMPOSITE) {
-                            InstanceSnapshot child = byId.get(item.childInstanceId());
-                            if (child != null && !child.voided()) {
-                                listItems.put(
-                                        item.itemId(),
-                                        new LandedListItem(host, fState.field(), item, child)
-                                );
-                            }
-                        } else {
-                            listItems.put(
-                                    item.itemId(),
-                                    new LandedListItem(host, fState.field(), item, null)
-                            );
-                        }
-                    }
-                }
-            }
+            Map<String, LandedListItem> listItems = buildActiveListItemIndex(loaded, byId);
 
             this.allCompositesOrdered = loaded;
-            this.compositeById = Map.copyOf(byId);
+            this.compositeById = byId;
             this.activeChildrenByParentId = Map.copyOf(immChildren);
-            this.activeListItemById = Map.copyOf(listItems);
+            this.activeListItemById = listItems;
             this.instancesDirty = false;
         } catch (SQLException ex) {
             throw translateSqlException(ex);

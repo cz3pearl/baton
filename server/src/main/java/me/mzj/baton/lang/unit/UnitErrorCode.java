@@ -9,7 +9,8 @@ import java.util.Set;
  * 阶段 5 第 7 层（{@code unit.*} 运行单元）错误码定义及能力级白名单守卫
  *（步骤 5.2 实现 {@code unit.value_field}，步骤 5.3 实现 {@code unit.composite_field}，
  * 步骤 5.4 实现 {@code unit.list_field} 与 {@code unit.ref_field}，
- * 步骤 5.5 实现 {@code unit.type_check}，步骤 5.6 实现 {@code unit.regenerate}）。
+ * 步骤 5.5 实现 {@code unit.type_check}，步骤 5.6 实现 {@code unit.regenerate}，
+ * 步骤 5.7 实现 {@code unit.render}）。
  */
 public enum UnitErrorCode {
     FORMAT_STRUCTURE_INVALID,
@@ -44,6 +45,7 @@ public enum UnitErrorCode {
     public static final String CAP_REF_FIELD = "unit.ref_field";
     public static final String CAP_TYPE_CHECK = "unit.type_check";
     public static final String CAP_REGENERATE = "unit.regenerate";
+    public static final String CAP_RENDER = "unit.render";
 
     /**
      * 调用期 AI 三类已留痕失败错误码（外层单连接事务须提交已写入的失败 {@code ai_call_log} 及前序轮次留痕）。
@@ -204,6 +206,16 @@ public enum UnitErrorCode {
             )
     );
 
+    private static final Set<UnitErrorCode> RENDER_ALLOWED = Collections.unmodifiableSet(
+            EnumSet.of(
+                    FORMAT_STRUCTURE_INVALID,
+                    FORMAT_KEY_UNKNOWN,
+                    FORMAT_KEY_MISSING,
+                    INSTANCE_ID_INVALID,
+                    INSTANCE_NOT_FOUND
+            )
+    );
+
     public boolean isInvocationAiError() {
         return INVOCATION_AI_ERRORS.contains(this);
     }
@@ -227,6 +239,9 @@ public enum UnitErrorCode {
         }
         if (CAP_REGENERATE.equals(capability)) {
             return REGENERATE_ALLOWED;
+        }
+        if (CAP_RENDER.equals(capability)) {
+            return RENDER_ALLOWED;
         }
         throw new IllegalArgumentException("未知的第 7 层运行单元能力: " + capability);
     }

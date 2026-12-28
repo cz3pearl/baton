@@ -7,6 +7,7 @@ import me.mzj.baton.lang.capability.PostStateVerifier;
 import me.mzj.baton.lang.cases.JsonResultComparator;
 import me.mzj.baton.lang.inst.InstRuntimeService;
 import me.mzj.baton.lang.lex.LexChars;
+import me.mzj.baton.lang.model.CanonicalJsonPrinter;
 import me.mzj.baton.lang.run.state.RunStateExpectation;
 import me.mzj.baton.lang.run.state.RunStateExpectation.Mismatch;
 import me.mzj.baton.lang.unit.UnitErrorCode;
@@ -55,6 +56,22 @@ public final class UnitStateExpectation implements PostStateVerifier {
             "model_instances",
             "ai_cache",
             "ai_call_logs"
+    );
+
+    public static final List<String> LEVEL_A_TOP_STATE_KEYS = List.of(
+            "library",
+            "allocated_ids",
+            "executions",
+            "material_docs",
+            "instances",
+            "problems"
+    );
+
+    private static final List<String> RENDER_OK_KEYS = List.of(
+            "instance_id",
+            "position",
+            "type",
+            "rendered"
     );
 
     private static final List<String> VALUE_FIELD_OK_KEYS = List.of(
@@ -213,6 +230,169 @@ public final class UnitStateExpectation implements PostStateVerifier {
             "prompt"
     );
 
+    private static Optional<Mismatch> verifyRender(
+            JsonNode input,
+            JsonNode response,
+            JsonNode before,
+            JsonNode after
+    ) {
+        if (before == null || after == null || !before.isObject() || !after.isObject()) {
+            return Optional.of(new Mismatch("操作前后状态快照缺失或非对象", before, after));
+        }
+        if (!LEVEL_A_TOP_STATE_KEYS.equals(RunStateExpectation.actualFieldNames(before))
+                || !LEVEL_A_TOP_STATE_KEYS.equals(RunStateExpectation.actualFieldNames(after))) {
+            return Optional.of(new Mismatch(
+                    "第 A 级状态快照顶层规范键序须为 " + LEVEL_A_TOP_STATE_KEYS,
+                    before,
+                    after
+            ));
+        }
+        for (String key : LEVEL_A_TOP_STATE_KEYS) {
+            if ("library".equals(key)) {
+                if (!before.get(key).isObject() || !after.get(key).isObject()) {
+                    return Optional.of(new Mismatch("状态快照中的 library 须为对象", before, after));
+                }
+            } else {
+                if (!before.get(key).isArray() || !after.get(key).isArray()) {
+                    return Optional.of(new Mismatch("状态快照中的 " + key + " 须为数组", before, after));
+                }
+            }
+        }
+
+        Optional<Mismatch> structErr = RunStateExpectation.verifyAfterInstancesAndProblemsStructure(before, after);
+        if (structErr.isPresent()) {
+            return structErr;
+        }
+
+        // 不变量 1 & 不变量 2：纯只读能力无论 ok 或 error 均必须满足 after 与 before 值严格相等且全层键序逐字一致
+        if (!JsonResultComparator.equalsStrict(before, after)
+                || !CanonicalJsonPrinter.printJsonNode(before)
+                        .equals(CanonicalJsonPrinter.printJsonNode(after))) {
+            return RunStateExpectation.compare(
+                    "不变量 2 违反：纯只读能力 unit.render 执行后状态发生了变化",
+                    before,
+                    after
+            );
+        }
+
+        if (response == null || !response.isObject()) {
+            return Optional.of(new Mismatch("能力响应缺失或非对象", before, after));
+        }
+
+        if (response.has("error")) {
+            if (!List.of("error").equals(RunStateExpectation.actualFieldNames(response))
+                    || !response.get("error").isTextual()) {
+                return Optional.of(new Mismatch("错误响应顶层结构或键不合规范", before, after));
+            }
+            String errText = response.get("error").textValue();
+            UnitErrorCode parsedCode;
+            try {
+                parsedCode = UnitErrorCode.valueOf(errText);
+            } catch (IllegalArgumentException ex) {
+                return Optional.of(new Mismatch("错误响应返回了未知错误码: " + errText, before, after));
+            }
+            if (!UnitErrorCode.allowedForCapability(UnitErrorCode.CAP_RENDER).contains(parsedCode)) {
+                return Optional.of(new Mismatch(
+                        "错误码 " + errText + " 不在能力 " + UnitErrorCode.CAP_RENDER + " 的允许白名单内",
+                        before,
+                        after
+                ));
+            }
+            return Optional.empty();
+        }
+
+        if (!List.of("ok").equals(RunStateExpectation.actualFieldNames(response))
+                || response.get("ok") == null
+                || !response.get("ok").isObject()) {
+            return Optional.of(new Mismatch("成功响应顶层键须仅为 [\"ok\"] 且取值为对象", before, after));
+        }
+
+        // 不变量 9：ok 固定 4 键顺序、类型、词法与 after.instances 目标 COMPOSITE 记录一致性
+        JsonNode ok = response.get("ok");
+        List<String> okKeys = RunStateExpectation.actualFieldNames(ok);
+        if (!RENDER_OK_KEYS.equals(okKeys)) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：unit.render 的 ok 顶层固定键序须为 " + RENDER_OK_KEYS
+                            + "，实际为 " + okKeys,
+                    before,
+                    after
+            ));
+        }
+        for (String key : RENDER_OK_KEYS) {
+            JsonNode val = ok.get(key);
+            if (val == null || !val.isTextual()) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：unit.render 的 ok." + key + " 必须是字符串",
+                        before,
+                        after
+                ));
+            }
+        }
+
+        String okInstId = ok.get("instance_id").textValue();
+        if (!LexChars.isInstanceId(okInstId)) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：ok.instance_id 词法不合法: " + okInstId,
+                    before,
+                    after
+            ));
+        }
+        String inputInstId = (input != null && input.isObject())
+                ? RunStateExpectation.textOrNull(input, "instance_id")
+                : null;
+        if (!Objects.equals(inputInstId, okInstId)) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：ok.instance_id (" + okInstId
+                            + ") 与 input.instance_id (" + inputInstId + ") 不一致",
+                    before,
+                    after
+            ));
+        }
+
+        JsonNode targetInst = null;
+        int matchCount = 0;
+        for (JsonNode x : after.get("instances")) {
+            if (okInstId.equals(RunStateExpectation.textOrNull(x, "instance_id"))) {
+                targetInst = x;
+                matchCount++;
+            }
+        }
+        if (matchCount != 1 || targetInst == null) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：after.instances 中未唯一找到目标实例记录: " + okInstId,
+                    before,
+                    after
+            ));
+        }
+        if (!"COMPOSITE".equals(RunStateExpectation.textOrNull(targetInst, "node_kind"))) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：after.instances 目标记录 node_kind 须为 COMPOSITE",
+                    before,
+                    after
+            ));
+        }
+        String targetPos = RunStateExpectation.textOrNull(targetInst, "position");
+        if (!Objects.equals(ok.get("position").textValue(), targetPos)) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：ok.position (" + ok.get("position").textValue()
+                            + ") 与 after.instances 目标记录 position (" + targetPos + ") 不一致",
+                    before,
+                    after
+            ));
+        }
+        String targetType = RunStateExpectation.textOrNull(targetInst, "type");
+        if (!Objects.equals(ok.get("type").textValue(), targetType)) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：ok.type (" + ok.get("type").textValue()
+                            + ") 与 after.instances 目标记录 type (" + targetType + ") 不一致",
+                    before,
+                    after
+            ));
+        }
+
+        return Optional.empty();
+    }
+
     private final String capability;
 
     public UnitStateExpectation(String capability) {
@@ -252,6 +432,9 @@ public final class UnitStateExpectation implements PostStateVerifier {
             JsonNode before,
             JsonNode after
     ) {
+        if (UnitErrorCode.CAP_RENDER.equals(capability)) {
+            return verifyRender(input, response, before, after);
+        }
         if (!UnitErrorCode.CAP_VALUE_FIELD.equals(capability)
                 && !UnitErrorCode.CAP_COMPOSITE_FIELD.equals(capability)
                 && !UnitErrorCode.CAP_LIST_FIELD.equals(capability)

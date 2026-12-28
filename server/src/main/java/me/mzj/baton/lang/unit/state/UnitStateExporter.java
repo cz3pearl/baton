@@ -15,6 +15,7 @@ import me.mzj.baton.lang.unit.DeferredCheckEntry;
 import me.mzj.baton.lang.unit.ListFieldResult;
 import me.mzj.baton.lang.unit.RefFieldResult;
 import me.mzj.baton.lang.unit.RegenerateResult;
+import me.mzj.baton.lang.unit.RenderResult;
 import me.mzj.baton.lang.unit.TypeCheckResult;
 import me.mzj.baton.lang.unit.ValueFieldResult;
 
@@ -265,6 +266,16 @@ public final class UnitStateExporter {
             probArr.add(ProbStateExporter.toProblemJson(prob));
         }
         out.set("problems", probArr);
+        return out;
+    }
+
+    public static ObjectNode toRenderResultJson(RenderResult result) {
+        Objects.requireNonNull(result, "result");
+        ObjectNode out = NF.objectNode();
+        out.put("instance_id", result.instanceId());
+        out.put("position", result.position());
+        out.put("type", result.type());
+        out.put("rendered", result.rendered());
         return out;
     }
 }

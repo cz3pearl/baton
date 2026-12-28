@@ -66,7 +66,7 @@ public final class InstanceSentenceRenderer {
     /**
      * 按规范 {@code 五、14} 与 {@code R6} 顶层渲染指定复合实例（顶层保留句末标点）。
      */
-    public static String renderCompositeInstance(ExecutionScheduleContext ctx, String instanceId) {
+    public static String renderCompositeInstance(InstanceRenderContext ctx, String instanceId) {
         Objects.requireNonNull(ctx, "ctx");
         Objects.requireNonNull(instanceId, "instanceId");
         return renderInstanceInternal(ctx, instanceId, Set.of());
@@ -76,7 +76,7 @@ public final class InstanceSentenceRenderer {
      * 按同一定义句规则顶层渲染已通过第 3 层绑定校验的内联复合参数值（顶层保留句末标点）。
      */
     public static String renderInlineComposite(
-            ExecutionScheduleContext ctx,
+            InstanceRenderContext ctx,
             ValData.InlineCompVal inlineComp
     ) {
         Objects.requireNonNull(ctx, "ctx");
@@ -93,7 +93,7 @@ public final class InstanceSentenceRenderer {
     // =========================================================================
 
     private static String renderInstanceInternal(
-            ExecutionScheduleContext ctx,
+            InstanceRenderContext ctx,
             String instanceId,
             Set<String> visitedIds
     ) {
@@ -130,7 +130,7 @@ public final class InstanceSentenceRenderer {
     }
 
     private static String renderValueTypeDef(
-            ExecutionScheduleContext ctx,
+            InstanceRenderContext ctx,
             InstanceSnapshot inst,
             Set<String> visitedIds
     ) {
@@ -213,7 +213,7 @@ public final class InstanceSentenceRenderer {
     }
 
     private static String renderValueTypeDefBaseName(
-            ExecutionScheduleContext ctx,
+            InstanceRenderContext ctx,
             InstanceSnapshot vtdInst,
             String baseVal,
             Set<String> visitedIds
@@ -223,7 +223,7 @@ public final class InstanceSentenceRenderer {
             return builtinName;
         }
         if (baseVal.startsWith("dyn/")) {
-            InstanceSnapshot dynVtd = findActiveValueTypeDefForDyn(ctx, baseVal);
+            InstanceSnapshot dynVtd = findActiveValueTypeDefForDyn(ctx, vtdInst, baseVal);
             if (dynVtd != null && !visitedIds.contains(dynVtd.instanceId())) {
                 return renderInstanceInternal(ctx, dynVtd.instanceId(), visitedIds);
             }
@@ -244,12 +244,13 @@ public final class InstanceSentenceRenderer {
     }
 
     private static InstanceSnapshot findActiveValueTypeDefForDyn(
-            ExecutionScheduleContext ctx,
+            InstanceRenderContext ctx,
+            InstanceSnapshot vtdInst,
             String dynIdent
     ) {
         String targetFieldPos = "inst/" + dynIdent.substring(4);
         for (InstanceSnapshot row : ctx.queryAllCompositesOrdered()) {
-            if (row.voided()) {
+            if (row.voided() || !Objects.equals(row.executionId(), vtdInst.executionId())) {
                 continue;
             }
             String hostPos = row.position();
@@ -269,7 +270,9 @@ public final class InstanceSentenceRenderer {
                 return null;
             }
             InstanceSnapshot defInst = ctx.findActiveComposite(res.childInstanceId());
-            if (defInst != null && "def/core/value_type_def".equals(defInst.type())) {
+            if (defInst != null
+                    && Objects.equals(defInst.executionId(), vtdInst.executionId())
+                    && "def/core/value_type_def".equals(defInst.type())) {
                 return defInst;
             }
             return null;
@@ -278,7 +281,7 @@ public final class InstanceSentenceRenderer {
     }
 
     private static InstanceSnapshot findActiveValueTypeDefForPath(
-            ExecutionScheduleContext ctx,
+            InstanceRenderContext ctx,
             InstanceSnapshot vtdInst,
             String pathExpr
     ) {
@@ -287,10 +290,10 @@ public final class InstanceSentenceRenderer {
             return null;
         }
         InstanceSnapshot cur = ctx.findActiveComposite(pid);
-        if (cur == null) {
+        if (cur == null || !Objects.equals(cur.executionId(), vtdInst.executionId())) {
             return null;
         }
-        String[] segs = pathExpr.substring(1, pathExpr.length() - 1).split("\\.");
+        String[] segs = pathExpr.substring(1, pathExpr.length() - 1).split("\\.", -1);
         if (segs.length == 0) {
             return null;
         }
@@ -336,7 +339,7 @@ public final class InstanceSentenceRenderer {
     }
 
     private static String renderInstanceTemplateParts(
-            ExecutionScheduleContext ctx,
+            InstanceRenderContext ctx,
             InstanceSnapshot inst,
             List<TemplatePart> parts,
             Map<String, FieldDef> fDefById,
@@ -366,7 +369,7 @@ public final class InstanceSentenceRenderer {
     }
 
     private static String renderFieldSlot(
-            ExecutionScheduleContext ctx,
+            InstanceRenderContext ctx,
             InstanceSnapshot inst,
             FieldDef fDef,
             FieldStateSnapshot fRec,
@@ -400,7 +403,7 @@ public final class InstanceSentenceRenderer {
     }
 
     private static String renderConfirmedExtraction(
-            ExecutionScheduleContext ctx,
+            InstanceRenderContext ctx,
             InstanceSnapshot hostInst,
             ExtractionResultSnapshot er,
             Set<String> visitedIds
@@ -416,14 +419,17 @@ public final class InstanceSentenceRenderer {
     }
 
     private static String renderRefExtraction(
-            ExecutionScheduleContext ctx,
+            InstanceRenderContext ctx,
             InstanceSnapshot hostInst,
             String refTargetId,
             Set<String> visitedIds
     ) {
         if (!hostInst.voided()) {
             ChasedActiveItem activeChased = ctx.chaseActiveListItem(refTargetId);
-            if (activeChased != null) {
+            if (activeChased != null && Objects.equals(
+                    activeChased.ultimateItem().hostComposite().executionId(),
+                    hostInst.executionId()
+            )) {
                 if (activeChased.isComposite()) {
                     return stripOneTrailingSentencePunct(
                             renderInstanceInternal(ctx, activeChased.compositeChild().instanceId(), visitedIds)
@@ -440,8 +446,8 @@ public final class InstanceSentenceRenderer {
             }
         }
 
-        // 回退：在包含已作废节点在内的全量复合实例列表中沿引用链追底（对齐 reference_render.py require_active=False 回退）
-        ChasedAnyItem anyChased = chaseListItemAcrossAllComposites(ctx, refTargetId);
+        // 回退：在同执行包含已作废节点在内的全量复合实例列表中沿引用链追底（对齐 reference_render.py require_active=False 回退）
+        ChasedAnyItem anyChased = chaseListItemAcrossAllComposites(ctx, hostInst, refTargetId);
         if (anyChased == null) {
             throw new IllegalStateException("引用目标列表项不存在或引用成环: " + refTargetId);
         }
@@ -457,7 +463,7 @@ public final class InstanceSentenceRenderer {
     }
 
     private static String placeholderForListItemField(
-            ExecutionScheduleContext ctx,
+            InstanceRenderContext ctx,
             InstanceSnapshot hostComposite,
             String hostField
     ) {
@@ -488,7 +494,7 @@ public final class InstanceSentenceRenderer {
     // =========================================================================
 
     private static String renderInlineTemplateParts(
-            ExecutionScheduleContext ctx,
+            InstanceRenderContext ctx,
             Map<String, ValData> fieldValues,
             List<TemplatePart> parts,
             Map<String, FieldDef> fDefById
@@ -521,7 +527,7 @@ public final class InstanceSentenceRenderer {
         };
     }
 
-    private static String renderInlineSlot(ExecutionScheduleContext ctx, ValData valData) {
+    private static String renderInlineSlot(InstanceRenderContext ctx, ValData valData) {
         return switch (valData) {
             case ValData.EmptyVal ignored -> "";
             case ValData.ValListVal vlv -> String.join("、", vlv.items());
@@ -543,7 +549,7 @@ public final class InstanceSentenceRenderer {
         };
     }
 
-    private static String renderInlineSubItem(ExecutionScheduleContext ctx, ValData valData) {
+    private static String renderInlineSubItem(InstanceRenderContext ctx, ValData valData) {
         return switch (valData) {
             case ValData.LiteralVal lv -> lv.value();
             case ValData.InstCompVal icv -> stripOneTrailingSentencePunct(
@@ -557,7 +563,7 @@ public final class InstanceSentenceRenderer {
         };
     }
 
-    private static String encodeActiveRefTargetForEmbed(ExecutionScheduleContext ctx, String refTargetId) {
+    private static String encodeActiveRefTargetForEmbed(InstanceRenderContext ctx, String refTargetId) {
         ChasedActiveItem chased = ctx.chaseActiveListItem(refTargetId);
         if (chased == null) {
             throw new IllegalStateException("内联复合引用目标未处于活跃完结态: " + refTargetId);
@@ -606,20 +612,29 @@ public final class InstanceSentenceRenderer {
     }
 
     private static ChasedAnyItem chaseListItemAcrossAllComposites(
-            ExecutionScheduleContext ctx,
+            InstanceRenderContext ctx,
+            InstanceSnapshot hostInst,
             String targetItemId
     ) {
+        String executionId = hostInst.executionId();
         Map<String, ChasedAnyItem> allItems = new HashMap<>();
         for (InstanceSnapshot host : ctx.queryAllCompositesOrdered()) {
+            if (!Objects.equals(host.executionId(), executionId)) {
+                continue;
+            }
             for (FieldStateSnapshot fState : host.fields()) {
                 if (fState.quantity() != Quantity.LIST) {
                     continue;
                 }
                 for (ExtractionResultSnapshot it : fState.items()) {
-                    InstanceSnapshot child = it.valueKind() == ValueKind.COMPOSITE
-                            ? ctx.findComposite(it.childInstanceId())
-                            : null;
-                    allItems.put(it.itemId(), new ChasedAnyItem(host, fState.field(), it, child));
+                    if (it.valueKind() == ValueKind.COMPOSITE) {
+                        InstanceSnapshot child = ctx.findComposite(it.childInstanceId());
+                        if (child != null && Objects.equals(child.executionId(), executionId)) {
+                            allItems.put(it.itemId(), new ChasedAnyItem(host, fState.field(), it, child));
+                        }
+                    } else {
+                        allItems.put(it.itemId(), new ChasedAnyItem(host, fState.field(), it, null));
+                    }
                 }
             }
         }

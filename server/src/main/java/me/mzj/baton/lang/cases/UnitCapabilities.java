@@ -14,10 +14,13 @@ import me.mzj.baton.lang.cases.DbCapabilities.SandboxDatabaseProvider;
 import me.mzj.baton.lang.cases.DbCapabilities.SandboxSession;
 import me.mzj.baton.lang.db.DbAccessException;
 import me.mzj.baton.lang.library.state.StateRejectedException;
+import me.mzj.baton.lang.run.state.RunStateExporter;
+import me.mzj.baton.lang.run.state.RunStateSeeder;
 import me.mzj.baton.lang.unit.CompositeFieldResult;
 import me.mzj.baton.lang.unit.ListFieldResult;
 import me.mzj.baton.lang.unit.RefFieldResult;
 import me.mzj.baton.lang.unit.RegenerateResult;
+import me.mzj.baton.lang.unit.RenderResult;
 import me.mzj.baton.lang.unit.TypeCheckResult;
 import me.mzj.baton.lang.unit.UnitErrorCode;
 import me.mzj.baton.lang.unit.UnitException;
@@ -33,13 +36,14 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * 验证台第 7 层（{@code 7 运行单元}，{@link CapabilityLayer#RUNTIME_UNIT}）能力 JSON 适配（步骤 5.2–5.6）：
+ * 验证台第 7 层（{@code 7 运行单元}，{@link CapabilityLayer#RUNTIME_UNIT}）能力 JSON 适配（步骤 5.2–5.7）：
  * <ul>
  *   <li>{@code unit.value_field}（关联用例组 {@code TC-RUN-VAL}）；</li>
  *   <li>{@code unit.composite_field}（关联用例组 {@code TC-RUN-COMP}）；</li>
  *   <li>{@code unit.list_field} 与 {@code unit.ref_field}（关联用例组 {@code TC-RUN-LIST}）；</li>
  *   <li>{@code unit.type_check}（关联用例组 {@code TC-RUN-CHK}）；</li>
- *   <li>{@code unit.regenerate}（关联用例组 {@code TC-RUN-REGEN}）。</li>
+ *   <li>{@code unit.regenerate}（关联用例组 {@code TC-RUN-REGEN}）；</li>
+ *   <li>{@code unit.render}（关联用例组 {@code TC-RENDER}，第 A 级纯只读运行态）。</li>
  * </ul>
  */
 public final class UnitCapabilities {
@@ -50,6 +54,7 @@ public final class UnitCapabilities {
     public static final String REF_FIELD = UnitErrorCode.CAP_REF_FIELD;
     public static final String TYPE_CHECK = UnitErrorCode.CAP_TYPE_CHECK;
     public static final String REGENERATE = UnitErrorCode.CAP_REGENERATE;
+    public static final String RENDER = UnitErrorCode.CAP_RENDER;
 
     /** 附件名：{@code {"before": 状态快照, "after": 状态快照}}。 */
     public static final String STATE_ATTACHMENT = UnitStateExpectation.STATE_ATTACHMENT;
@@ -59,6 +64,7 @@ public final class UnitCapabilities {
     public static final String RUN_LIST_GROUP = "TC-RUN-LIST";
     public static final String RUN_CHK_GROUP = "TC-RUN-CHK";
     public static final String RUN_REGEN_GROUP = "TC-RUN-REGEN";
+    public static final String RENDER_GROUP = "TC-RENDER";
 
     private static final JsonNodeFactory NF = JsonNodeFactory.instance;
 
@@ -162,6 +168,63 @@ public final class UnitCapabilities {
                 null,
                 UnitStateExpectation.forCapability(REGENERATE)
         ));
+
+        CapabilityHandler renderHandler = (input, ctx) -> runRenderStateful(input, ctx, provider);
+        builder.register(new RegisteredCapability(
+                CapabilityLayer.RUNTIME_UNIT,
+                RENDER,
+                "复合实例与定义数据按值自然语言只读渲染运行单元",
+                InputFormat.JSON,
+                "见 docs/tests/README.md 三、9（{\"instance_id\": …, \"position\": …, \"type\": …, \"rendered\": …}，或 FORMAT_STRUCTURE_INVALID / FORMAT_KEY_UNKNOWN / FORMAT_KEY_MISSING / INSTANCE_ID_INVALID / INSTANCE_NOT_FOUND）",
+                List.of(RENDER_GROUP),
+                renderHandler,
+                null,
+                null,
+                null,
+                UnitStateExpectation.forCapability(RENDER)
+        ));
+    }
+
+    private static JsonNode runRenderStateful(
+            JsonNode input,
+            CallContext ctx,
+            SandboxDatabaseProvider provider
+    ) {
+        // 第 0 层（1）：顶层输入非 JSON 对象 -> 不装入 state，挂第 A 级 6 键空前后状态快照，返回 FORMAT_STRUCTURE_INVALID
+        if (input == null || !input.isObject()) {
+            ObjectNode empty = RunStateExporter.emptyState();
+            attachStates(ctx, empty, empty.deepCopy());
+            return error(RENDER, UnitErrorCode.FORMAT_STRUCTURE_INVALID);
+        }
+
+        // 第 0 层（2）：装入第 A 级 7 键白名单前置 state 并执行阶段 5 跨表一致性约束
+        boolean hasState = input.has("state");
+        JsonNode stateNode = input.get("state");
+        ObjectNode body = ((ObjectNode) input).deepCopy();
+        body.remove("state");
+
+        try (SandboxSession session = provider.open(true)) {
+            DataSource ds = session.dataSource();
+            ObjectNode before;
+            try {
+                before = RunStateSeeder.seed(ds, stateNode, hasState, RENDER);
+            } catch (StateRejectedException ex) {
+                throw new CapabilityInputException("前置 state 不合规: " + ex.getMessage(), ex);
+            }
+
+            JsonNode response;
+            try {
+                response = executeStateful(RENDER, body, hasState, new UnitRuntimeService(ds));
+            } catch (StateRejectedException ex) {
+                throw new CapabilityInputException("前置 state 运行态不合规: " + ex.getMessage(), ex);
+            }
+
+            ObjectNode after = RunStateExporter.read(ds);
+            attachStates(ctx, before, after);
+            return response;
+        } catch (SQLException ex) {
+            throw new DbAccessException("关闭或准备沙盒数据库失败: " + ex.getMessage(), ex);
+        }
     }
 
     private static JsonNode runStateful(
@@ -237,6 +300,10 @@ public final class UnitCapabilities {
             if (REGENERATE.equals(capability)) {
                 RegenerateResult result = service.regenerateFromJson(body, hasState);
                 return ok(UnitStateExporter.toRegenerateResultJson(result));
+            }
+            if (RENDER.equals(capability)) {
+                RenderResult result = service.renderFromJson(body, hasState);
+                return ok(UnitStateExporter.toRenderResultJson(result));
             }
             throw new IllegalStateException("未知的第 7 层运行单元能力: " + capability);
         } catch (UnitException ex) {
