@@ -401,6 +401,126 @@ public final class LinkRuntimeService {
                 .orElseThrow(() -> new IllegalStateException("更新后读取执行记录失败: " + executionId));
     }
 
+    /**
+     * 按执行标识查询 {@code run_execution} 不可变自增主键（未找到或长度越界时返回 {@code null}）。
+     */
+    public static Long findExecutionRowIdByIdent(Connection conn, String executionId) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        if (executionId == null || executionId.length() > RunIdentAllocator.MAX_IDENT_LENGTH) {
+            return null;
+        }
+        try (PreparedStatement ps = conn.prepareStatement("SELECT id FROM run_execution WHERE ident = ?")) {
+            ps.setString(1, executionId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getLong(1) : null;
+            }
+        }
+    }
+
+    /**
+     * 在写事务内直接按主键 {@code WHERE id = ? FOR UPDATE} 排他锁定 {@code run_execution} 目标行，
+     * 随后在同一连接上读取完整执行元数据。
+     */
+    public static Optional<ExecutionMetadataRow> lockExecutionMetadataById(
+            Connection conn,
+            long executionRowId
+    ) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        ExecutionRowIdIdentMeta locked = findExecutionRowMetaByIdForUpdate(conn, executionRowId);
+        if (locked == null) {
+            return Optional.empty();
+        }
+        return queryExecutionMetadataById(conn, executionRowId);
+    }
+
+    /**
+     * 在已按主键加锁的同一写事务连接上，将处于 {@code PLANNED}（已就绪）的执行状态原子流转为 {@code RUNNING}（执行中）。
+     */
+    public static ExecutionRecord markExecutionRunningOnConnection(
+            Connection conn,
+            long lockedExecutionRowId,
+            String executionId
+    ) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        validateExecutionIdLexical(executionId, "执行标识词法不合法: " + executionId);
+        if (executionId.length() > RunIdentAllocator.MAX_IDENT_LENGTH) {
+            throw new LinkException(LinkErrorCode.EXECUTION_NOT_FOUND, "未找到目标执行记录: " + executionId);
+        }
+
+        ExecutionRowIdIdentMeta targetMeta = findExecutionRowMetaByIdForUpdate(conn, lockedExecutionRowId);
+        if (targetMeta == null || !targetMeta.ident().equals(executionId)) {
+            throw new LinkException(LinkErrorCode.EXECUTION_NOT_FOUND, "未找到目标执行记录: " + executionId);
+        }
+        if (targetMeta.status() != ExecutionStatus.PLANNED) {
+            throw new IllegalStateException(
+                    "仅已就绪（PLANNED）的执行记录允许流转为执行中（RUNNING），当前状态为 "
+                            + targetMeta.status() + ": " + executionId
+            );
+        }
+
+        String updateSql = """
+                UPDATE run_execution
+                SET status = ?, outcome = NULL, ended_at = NULL, superseded_by_id = NULL, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """;
+        try (PreparedStatement ps = conn.prepareStatement(updateSql)) {
+            ps.setString(1, ExecutionStatus.RUNNING.code());
+            ps.setLong(2, lockedExecutionRowId);
+            ps.executeUpdate();
+        }
+
+        return queryExecutionByIdent(conn, executionId)
+                .orElseThrow(() -> new IllegalStateException("更新后读取执行记录失败: " + executionId));
+    }
+
+    /**
+     * 在已按主键加锁的同一写事务连接上，将处于 {@code RUNNING}（执行中）的执行状态原子收口为
+     * {@code ENDED / COMPLETED}（已结束 / 完成），同时写入 {@code ended_at = CURRENT_TIMESTAMP}、{@code superseded_by_id = NULL}。
+     */
+    public static ExecutionRecord completeExecutionOnConnection(
+            Connection conn,
+            long lockedExecutionRowId,
+            String executionId
+    ) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        validateExecutionIdLexical(executionId, "执行标识词法不合法: " + executionId);
+        if (executionId.length() > RunIdentAllocator.MAX_IDENT_LENGTH) {
+            throw new LinkException(LinkErrorCode.EXECUTION_NOT_FOUND, "未找到目标执行记录: " + executionId);
+        }
+
+        ExecutionRowIdIdentMeta targetMeta = findExecutionRowMetaByIdForUpdate(conn, lockedExecutionRowId);
+        if (targetMeta == null || !targetMeta.ident().equals(executionId)) {
+            throw new LinkException(LinkErrorCode.EXECUTION_NOT_FOUND, "未找到目标执行记录: " + executionId);
+        }
+        if (targetMeta.status() == ExecutionStatus.ENDED) {
+            throw new LinkException(
+                    LinkErrorCode.EXECUTION_ALREADY_ENDED,
+                    "执行记录已处于已结束状态，不能再次标记完成: " + executionId
+            );
+        }
+        if (targetMeta.status() != ExecutionStatus.RUNNING) {
+            throw new IllegalStateException(
+                    "仅执行中（RUNNING）的执行记录允许流转为已结束/完成，当前状态为 "
+                            + targetMeta.status() + ": " + executionId
+            );
+        }
+
+        String updateSql = """
+                UPDATE run_execution
+                SET status = ?, outcome = ?, ended_at = CURRENT_TIMESTAMP, superseded_by_id = NULL, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """;
+        try (PreparedStatement ps = conn.prepareStatement(updateSql)) {
+            ps.setString(1, ExecutionStatus.ENDED.code());
+            ps.setString(2, ExecutionOutcome.COMPLETED.code());
+            ps.setLong(3, lockedExecutionRowId);
+            ps.executeUpdate();
+        }
+
+        return queryExecutionByIdent(conn, executionId)
+                .orElseThrow(() -> new IllegalStateException("更新后读取执行记录失败: " + executionId));
+    }
+
     public static List<ExecutionMetadataRow> queryExecutionMetadataList(
             Connection conn,
             ExecutionStatus statusFilter,
@@ -694,6 +814,42 @@ public final class LinkRuntimeService {
         return ldt.truncatedTo(ChronoUnit.SECONDS).format(STORED_DATETIME_FMT);
     }
 
+    private static Optional<ExecutionMetadataRow> queryExecutionMetadataById(
+            Connection conn,
+            long executionRowId
+    ) throws SQLException {
+        String sql = SELECT_EXECUTIONS_METADATA_BASE + "WHERE e.id = ?";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setLong(1, executionRowId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return Optional.empty();
+                }
+                return Optional.of(mapExecutionMetadataRow(rs));
+            }
+        }
+    }
+
+    private static ExecutionRowIdIdentMeta findExecutionRowMetaByIdForUpdate(
+            Connection conn,
+            long executionRowId
+    ) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT id, ident, status FROM run_execution WHERE id = ? FOR UPDATE")) {
+            ps.setLong(1, executionRowId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return null;
+                }
+                return new ExecutionRowIdIdentMeta(
+                        rs.getLong(1),
+                        rs.getString(2),
+                        ExecutionStatus.fromCode(rs.getString(3))
+                );
+            }
+        }
+    }
+
     private static ExecutionRowMeta findExecutionRowMetaForUpdate(Connection conn, String ident) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(
                 "SELECT id, status FROM run_execution WHERE ident = ? FOR UPDATE")) {
@@ -721,5 +877,8 @@ public final class LinkRuntimeService {
     }
 
     private record ExecutionRowMeta(long id, ExecutionStatus status) {
+    }
+
+    private record ExecutionRowIdIdentMeta(long id, String ident, ExecutionStatus status) {
     }
 }

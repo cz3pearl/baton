@@ -129,6 +129,55 @@ public final class ProbRuntimeService {
     // =========================================================================
 
     public ProblemSnapshot record(RecordProblemInput input) {
+        ValidatedRecordInput parsed = validateRecordLayer2(input);
+
+        if (input.executionId().length() > MAX_EXECUTION_IDENT_LENGTH) {
+            throw new ProbException(ProbErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + input.executionId());
+        }
+        Long precheckedExecRowId = precheckExecutionRowIdReadOnly(input.executionId());
+        if (precheckedExecRowId == null) {
+            throw new ProbException(ProbErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + input.executionId());
+        }
+
+        return JdbcTransactions.write(dataSource, conn -> {
+            // 写事务首条 SQL 直接按主键排他锁定所属 run_execution
+            ExecutionHeader exec = lockExecutionByIdOrNull(conn, precheckedExecRowId);
+            if (exec == null) {
+                throw new ProbException(ProbErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + input.executionId());
+            }
+            return executeRecordLocked(conn, exec, parsed);
+        });
+    }
+
+    /**
+     * 在已按主键排他锁定所属 {@code run_execution} 的同一写事务连接上登记问题记录
+     *（直接在当前连接上定位实例、字段与素材，可见同事务刚新建尚未提交的实例与问题）。
+     */
+    public ProblemSnapshot recordOnConnection(
+            Connection conn,
+            long lockedExecutionRowId,
+            RecordProblemInput input
+    ) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        ValidatedRecordInput parsed = validateRecordLayer2(input);
+        ExecutionHeader exec = resolveLockedExecutionOnConnection(conn, lockedExecutionRowId, input.executionId());
+        return executeRecordLocked(conn, exec, parsed);
+    }
+
+    private record ValidatedRecordInput(
+            ProblemKind kind,
+            boolean isLinkKind,
+            String posText,
+            InstancePosition parsedInstPos,
+            List<MaterialPosition> parsedCandSources,
+            FoundAtSnapshot validatedFoundAt,
+            JudgmentSnapshot validatedJudgment,
+            List<MaterialPosition> parsedEvidence,
+            Integer causeProblemNo
+    ) {
+    }
+
+    private static ValidatedRecordInput validateRecordLayer2(RecordProblemInput input) {
         Objects.requireNonNull(input, "input");
 
         // 第 2 层：① execution_id -> ② kind -> ③ position -> ④ candidate_sources -> ⑤ found_at -> ⑥ judgment -> ⑦ cause_problem_id
@@ -188,105 +237,108 @@ public final class ProbRuntimeService {
             causeProblemNo = requireProblemIdLexical(input.causeProblemId());
         }
 
-        if (input.executionId().length() > MAX_EXECUTION_IDENT_LENGTH) {
-            throw new ProbException(ProbErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + input.executionId());
+        return new ValidatedRecordInput(
+                kind,
+                isLinkKind,
+                posText,
+                parsedInstPos,
+                parsedCandSources,
+                validatedFoundAt,
+                validatedJudgment,
+                parsedEvidence,
+                causeProblemNo
+        );
+    }
+
+    private static ProblemSnapshot executeRecordLocked(
+            Connection conn,
+            ExecutionHeader exec,
+            ValidatedRecordInput parsed
+    ) throws SQLException {
+        ProblemKind kind = parsed.kind();
+        boolean isLinkKind = parsed.isLinkKind();
+        String posText = parsed.posText();
+        FoundAtSnapshot validatedFoundAt = parsed.validatedFoundAt();
+        JudgmentSnapshot validatedJudgment = parsed.validatedJudgment();
+
+        // 锁定本执行最新一条 run_problem（若存在）以顺序计算下一 problem_no
+        int nextProblemNo = queryMaxProblemNoLockingByPk(conn, exec.rowId()) + 1;
+
+        JdbcTypeCatalog catalog = JdbcTypeCatalog.onConnection(conn).withoutDrafts();
+        ExecutionLookupContext lookupCtx = loadExecutionLookupContext(conn, catalog, exec);
+
+        // 第 3 层 ②：填写期实例位置解析与 candidate_sources 适用性
+        Long targetInstanceRowId = null;
+        String fieldIdent = null;
+        FieldDef fieldDef = null;
+        if (!isLinkKind) {
+            ResolvedFillingPosition resolvedPos = lookupCtx.resolveFillingPosition(parsed.parsedInstPos());
+            targetInstanceRowId = resolvedPos.targetInstanceRowId();
+            fieldIdent = resolvedPos.fieldIdent();
+            fieldDef = resolvedPos.fieldDef();
+            if (!parsed.parsedCandSources().isEmpty() && (fieldDef == null || fieldDef.quantity() != Quantity.LIST)) {
+                throw new ProbException(
+                        ProbErrorCode.FORMAT_VALUE_INVALID,
+                        "candidate_sources 仅允许未带项标识的声明列表字段问题携带"
+                );
+            }
         }
-        Long precheckedExecRowId = precheckExecutionRowIdReadOnly(input.executionId());
-        if (precheckedExecRowId == null) {
-            throw new ProbException(ProbErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + input.executionId());
+
+        // 第 3 层 ③：素材文档存在性与片段边界（先 candidate_sources，后 judgment.evidence）
+        List<ResolvedMaterialSlice> resolvedCandSlices = new ArrayList<>(parsed.parsedCandSources().size());
+        for (MaterialPosition mp : parsed.parsedCandSources()) {
+            resolvedCandSlices.add(lookupCtx.resolveMaterial(mp));
+        }
+        List<ResolvedMaterialSlice> resolvedEvidenceSlices = new ArrayList<>(parsed.parsedEvidence().size());
+        for (MaterialPosition mp : parsed.parsedEvidence()) {
+            resolvedEvidenceSlices.add(lookupCtx.resolveMaterial(mp));
         }
 
-        final InstancePosition finalParsedInstPos = parsedInstPos;
-        final List<MaterialPosition> finalCandSources = parsedCandSources;
-        final List<MaterialPosition> finalEvidence = parsedEvidence;
-        final Integer finalCauseProblemNo = causeProblemNo;
-
-        return JdbcTransactions.write(dataSource, conn -> {
-            // 写事务首条 SQL 直接按主键排他锁定所属 run_execution
-            ExecutionHeader exec = lockExecutionByIdOrNull(conn, precheckedExecRowId);
-            if (exec == null) {
-                throw new ProbException(ProbErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + input.executionId());
+        // 第 3 层 ④：cause_problem_id 在本执行内存在性
+        Long causeProblemRowId = null;
+        if (parsed.causeProblemNo() != null) {
+            causeProblemRowId = findProblemRowIdInExecution(conn, exec.rowId(), parsed.causeProblemNo());
+            if (causeProblemRowId == null) {
+                throw new ProbException(
+                        ProbErrorCode.PROBLEM_NOT_FOUND,
+                        "未找到起因问题记录: p" + parsed.causeProblemNo()
+                );
             }
+        }
 
-            // 锁定本执行最新一条 run_problem（若存在）以顺序计算下一 problem_no
-            int nextProblemNo = queryMaxProblemNoLockingByPk(conn, exec.rowId()) + 1;
+        // 第 3 层 ⑤：全部 VARCHAR 列宽检查
+        checkProblemStorageWidths(isLinkKind, posText, fieldIdent, validatedFoundAt, validatedJudgment);
 
-            JdbcTypeCatalog catalog = JdbcTypeCatalog.onConnection(conn).withoutDrafts();
-            ExecutionLookupContext lookupCtx = loadExecutionLookupContext(conn, catalog, exec);
+        // 初始生命周期字段赋值
+        ProblemHandTo initialHandTo = null;
+        ProblemOutcome initialOutcome = null;
+        if (isLinkKind) {
+            initialHandTo = kind.defaultHandTo();
+            initialOutcome = ProblemOutcome.EXECUTION_NOT_STARTED;
+        } else if (kind == ProblemKind.UNDER_DISPATCHED) {
+            initialHandTo = ProblemHandTo.DESIGN;
+            initialOutcome = ProblemOutcome.HANDED_TO_DESIGN;
+        }
 
-            // 第 3 层 ②：填写期实例位置解析与 candidate_sources 适用性
-            Long targetInstanceRowId = null;
-            String fieldIdent = null;
-            FieldDef fieldDef = null;
-            if (!isLinkKind) {
-                ResolvedFillingPosition resolvedPos = lookupCtx.resolveFillingPosition(finalParsedInstPos);
-                targetInstanceRowId = resolvedPos.targetInstanceRowId();
-                fieldIdent = resolvedPos.fieldIdent();
-                fieldDef = resolvedPos.fieldDef();
-                if (!finalCandSources.isEmpty() && (fieldDef == null || fieldDef.quantity() != Quantity.LIST)) {
-                    throw new ProbException(
-                            ProbErrorCode.FORMAT_VALUE_INVALID,
-                            "candidate_sources 仅允许未带项标识的声明列表字段问题携带"
-                    );
-                }
-            }
+        long problemRowId = insertProblemRow(
+                conn,
+                exec.rowId(),
+                nextProblemNo,
+                kind,
+                isLinkKind ? ProblemPositionKind.DEF : ProblemPositionKind.INSTANCE,
+                targetInstanceRowId,
+                fieldIdent,
+                isLinkKind ? posText : null,
+                validatedFoundAt,
+                validatedJudgment,
+                causeProblemRowId,
+                initialHandTo,
+                initialOutcome
+        );
+        insertProblemMaterials(conn, problemRowId, ProblemMaterialRole.CANDIDATE_SOURCE, resolvedCandSlices);
+        insertProblemMaterials(conn, problemRowId, ProblemMaterialRole.JUDGMENT_EVIDENCE, resolvedEvidenceSlices);
 
-            // 第 3 层 ③：素材文档存在性与片段边界（先 candidate_sources，后 judgment.evidence）
-            List<ResolvedMaterialSlice> resolvedCandSlices = new ArrayList<>(finalCandSources.size());
-            for (MaterialPosition mp : finalCandSources) {
-                resolvedCandSlices.add(lookupCtx.resolveMaterial(mp));
-            }
-            List<ResolvedMaterialSlice> resolvedEvidenceSlices = new ArrayList<>(finalEvidence.size());
-            for (MaterialPosition mp : finalEvidence) {
-                resolvedEvidenceSlices.add(lookupCtx.resolveMaterial(mp));
-            }
-
-            // 第 3 层 ④：cause_problem_id 在本执行内存在性
-            Long causeProblemRowId = null;
-            if (finalCauseProblemNo != null) {
-                causeProblemRowId = findProblemRowIdInExecution(conn, exec.rowId(), finalCauseProblemNo);
-                if (causeProblemRowId == null) {
-                    throw new ProbException(
-                            ProbErrorCode.PROBLEM_NOT_FOUND,
-                            "未找到起因问题记录: p" + finalCauseProblemNo
-                    );
-                }
-            }
-
-            // 第 3 层 ⑤：全部 VARCHAR 列宽检查
-            checkProblemStorageWidths(isLinkKind, posText, fieldIdent, validatedFoundAt, validatedJudgment);
-
-            // 初始生命周期字段赋值
-            ProblemHandTo initialHandTo = null;
-            ProblemOutcome initialOutcome = null;
-            if (isLinkKind) {
-                initialHandTo = kind.defaultHandTo();
-                initialOutcome = ProblemOutcome.EXECUTION_NOT_STARTED;
-            } else if (kind == ProblemKind.UNDER_DISPATCHED) {
-                initialHandTo = ProblemHandTo.DESIGN;
-                initialOutcome = ProblemOutcome.HANDED_TO_DESIGN;
-            }
-
-            long problemRowId = insertProblemRow(
-                    conn,
-                    exec.rowId(),
-                    nextProblemNo,
-                    kind,
-                    isLinkKind ? ProblemPositionKind.DEF : ProblemPositionKind.INSTANCE,
-                    targetInstanceRowId,
-                    fieldIdent,
-                    isLinkKind ? posText : null,
-                    validatedFoundAt,
-                    validatedJudgment,
-                    causeProblemRowId,
-                    initialHandTo,
-                    initialOutcome
-            );
-            insertProblemMaterials(conn, problemRowId, ProblemMaterialRole.CANDIDATE_SOURCE, resolvedCandSlices);
-            insertProblemMaterials(conn, problemRowId, ProblemMaterialRole.JUDGMENT_EVIDENCE, resolvedEvidenceSlices);
-
-            return loadSingleProblemSnapshot(conn, exec, lookupCtx.instancesById, problemRowId);
-        });
+        return loadSingleProblemSnapshot(conn, exec, lookupCtx.instancesById, problemRowId);
     }
 
     // =========================================================================
@@ -294,16 +346,7 @@ public final class ProbRuntimeService {
     // =========================================================================
 
     public ProblemSnapshot appendStep(String executionId, String problemId, String action, String result) {
-        // 第 2 层：① execution_id -> ② problem_id -> ③ action、result
-        requireExecutionIdLexical(executionId);
-        int problemNo = requireProblemIdLexical(problemId);
-        if (!InstRuntimeService.isPlainTextValid(action, false)
-                || !InstRuntimeService.isPlainTextValid(result, false)) {
-            throw new ProbException(
-                    ProbErrorCode.FORMAT_VALUE_INVALID,
-                    "append_step 的 action 与 result 必须为合法普通文本"
-            );
-        }
+        int problemNo = validateAppendStepLayer2(executionId, problemId, action, result);
 
         if (executionId.length() > MAX_EXECUTION_IDENT_LENGTH) {
             throw new ProbException(ProbErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + executionId);
@@ -319,30 +362,75 @@ public final class ProbRuntimeService {
             if (exec == null) {
                 throw new ProbException(ProbErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + executionId);
             }
-
-            Long problemRowId = findProblemRowIdInExecution(conn, exec.rowId(), problemNo);
-            if (problemRowId == null) {
-                throw new ProbException(ProbErrorCode.PROBLEM_NOT_FOUND, "本执行中未找到问题记录: p" + problemNo);
-            }
-
-            LockedProblemHeader prob = lockProblemById(conn, problemRowId);
-            if (prob.outcome() != null) {
-                throw new ProbException(
-                        ProbErrorCode.PROBLEM_ALREADY_RESOLVED,
-                        "已得出终局结局的问题不能继续追加处理步骤: p" + problemNo
-                );
-            }
-
-            if (action.length() > MAX_STEP_ACTION_LENGTH || result.length() > MAX_STEP_RESULT_LENGTH) {
-                throw new ProbException(ProbErrorCode.STORAGE_CONFLICT, "处理步骤 action 或 result 超过列宽上限");
-            }
-
-            int nextStepNo = queryMaxStepNoLockingByPk(conn, problemRowId) + 1;
-            insertProblemStepRow(conn, problemRowId, nextStepNo, action, result);
-
-            Map<Long, LookupInstanceRow> instancesById = loadLookupInstancesMap(conn, exec.rowId());
-            return loadSingleProblemSnapshot(conn, exec, instancesById, problemRowId);
+            return executeAppendStepLocked(conn, exec, problemNo, action, result);
         });
+    }
+
+    /**
+     * 在已按主键排他锁定所属 {@code run_execution} 的同一写事务连接上为未结问题追加一条处理步骤。
+     */
+    public ProblemSnapshot appendStepOnConnection(
+            Connection conn,
+            long lockedExecutionRowId,
+            String executionId,
+            String problemId,
+            String action,
+            String result
+    ) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        int problemNo = validateAppendStepLayer2(executionId, problemId, action, result);
+        ExecutionHeader exec = resolveLockedExecutionOnConnection(conn, lockedExecutionRowId, executionId);
+        return executeAppendStepLocked(conn, exec, problemNo, action, result);
+    }
+
+    private static int validateAppendStepLayer2(
+            String executionId,
+            String problemId,
+            String action,
+            String result
+    ) {
+        // 第 2 层：① execution_id -> ② problem_id -> ③ action、result
+        requireExecutionIdLexical(executionId);
+        int problemNo = requireProblemIdLexical(problemId);
+        if (!InstRuntimeService.isPlainTextValid(action, false)
+                || !InstRuntimeService.isPlainTextValid(result, false)) {
+            throw new ProbException(
+                    ProbErrorCode.FORMAT_VALUE_INVALID,
+                    "append_step 的 action 与 result 必须为合法普通文本"
+            );
+        }
+        return problemNo;
+    }
+
+    private static ProblemSnapshot executeAppendStepLocked(
+            Connection conn,
+            ExecutionHeader exec,
+            int problemNo,
+            String action,
+            String result
+    ) throws SQLException {
+        Long problemRowId = findProblemRowIdInExecution(conn, exec.rowId(), problemNo);
+        if (problemRowId == null) {
+            throw new ProbException(ProbErrorCode.PROBLEM_NOT_FOUND, "本执行中未找到问题记录: p" + problemNo);
+        }
+
+        LockedProblemHeader prob = lockProblemById(conn, problemRowId);
+        if (prob.outcome() != null) {
+            throw new ProbException(
+                    ProbErrorCode.PROBLEM_ALREADY_RESOLVED,
+                    "已得出终局结局的问题不能继续追加处理步骤: p" + problemNo
+            );
+        }
+
+        if (action.length() > MAX_STEP_ACTION_LENGTH || result.length() > MAX_STEP_RESULT_LENGTH) {
+            throw new ProbException(ProbErrorCode.STORAGE_CONFLICT, "处理步骤 action 或 result 超过列宽上限");
+        }
+
+        int nextStepNo = queryMaxStepNoLockingByPk(conn, problemRowId) + 1;
+        insertProblemStepRow(conn, problemRowId, nextStepNo, action, result);
+
+        Map<Long, LookupInstanceRow> instancesById = loadLookupInstancesMap(conn, exec.rowId());
+        return loadSingleProblemSnapshot(conn, exec, instancesById, problemRowId);
     }
 
     // =========================================================================
@@ -350,6 +438,49 @@ public final class ProbRuntimeService {
     // =========================================================================
 
     public ResolveProblemResult resolve(ResolveProblemInput input) {
+        ValidatedResolveInput parsed = validateResolveLayer2(input);
+
+        if (input.executionId().length() > MAX_EXECUTION_IDENT_LENGTH) {
+            throw new ProbException(ProbErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + input.executionId());
+        }
+        Long precheckedExecRowId = precheckExecutionRowIdReadOnly(input.executionId());
+        if (precheckedExecRowId == null) {
+            throw new ProbException(ProbErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + input.executionId());
+        }
+
+        return JdbcTransactions.write(dataSource, conn -> {
+            // 写事务首条 SQL 直接按主键排他锁定所属 run_execution
+            ExecutionHeader exec = lockExecutionByIdOrNull(conn, precheckedExecRowId);
+            if (exec == null) {
+                throw new ProbException(ProbErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + input.executionId());
+            }
+            return executeResolveLocked(conn, exec, input, parsed);
+        });
+    }
+
+    /**
+     * 在已按主键排他锁定所属 {@code run_execution} 的同一写事务连接上流转/交出问题并原子联动目标字段状态。
+     */
+    public ResolveProblemResult resolveOnConnection(
+            Connection conn,
+            long lockedExecutionRowId,
+            ResolveProblemInput input
+    ) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        ValidatedResolveInput parsed = validateResolveLayer2(input);
+        ExecutionHeader exec = resolveLockedExecutionOnConnection(conn, lockedExecutionRowId, input.executionId());
+        return executeResolveLocked(conn, exec, input, parsed);
+    }
+
+    private record ValidatedResolveInput(
+            int problemNo,
+            ProblemResolveAction action,
+            boolean hasInv,
+            List<InstancePosition> parsedInvolved
+    ) {
+    }
+
+    private static ValidatedResolveInput validateResolveLayer2(ResolveProblemInput input) {
         Objects.requireNonNull(input, "input");
 
         // 第 2 层：① execution_id -> ② problem_id -> ③ action -> ④ involved_fields -> ⑤ provided_by/provide_when -> ⑥ 静态动作配对
@@ -428,251 +559,247 @@ public final class ProbRuntimeService {
             throw new ProbException(ProbErrorCode.FORMAT_VALUE_INVALID, action.label() + " 动作必须提供 involved_fields");
         }
 
-        if (input.executionId().length() > MAX_EXECUTION_IDENT_LENGTH) {
-            throw new ProbException(ProbErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + input.executionId());
+        return new ValidatedResolveInput(problemNo, action, hasInv, parsedInvolved);
+    }
+
+    private static ResolveProblemResult executeResolveLocked(
+            Connection conn,
+            ExecutionHeader exec,
+            ResolveProblemInput input,
+            ValidatedResolveInput parsed
+    ) throws SQLException {
+        int problemNo = parsed.problemNo();
+        ProblemResolveAction action = parsed.action();
+        boolean hasInv = parsed.hasInv();
+        List<InstancePosition> finalParsedInvolved = parsed.parsedInvolved();
+
+        Long problemRowId = findProblemRowIdInExecution(conn, exec.rowId(), problemNo);
+        if (problemRowId == null) {
+            throw new ProbException(ProbErrorCode.PROBLEM_NOT_FOUND, "本执行中未找到问题记录: p" + problemNo);
         }
-        Long precheckedExecRowId = precheckExecutionRowIdReadOnly(input.executionId());
-        if (precheckedExecRowId == null) {
-            throw new ProbException(ProbErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + input.executionId());
+
+        // 锁序 ①：锁定目标 run_problem 行
+        LockedProblemHeader prob = lockProblemById(conn, problemRowId);
+        if (prob.outcome() != null) {
+            throw new ProbException(
+                    ProbErrorCode.PROBLEM_ALREADY_RESOLVED,
+                    "问题已得出终局结局，不能再次完结或流转: p" + problemNo
+            );
         }
 
-        final List<InstancePosition> finalParsedInvolved = parsedInvolved;
+        // 第 3 层 ④：生命周期与阻塞属性流转校验（PROBLEM_TRANSITION_INVALID）
+        ProblemKind probKind = prob.kind();
+        ProblemHandTo curHandTo = prob.handTo();
+        ProblemHandTo newHandTo;
+        ProblemOutcome newOutcome;
+        FieldStatus targetFieldStatus = null;
 
-        return JdbcTransactions.write(dataSource, conn -> {
-            // 写事务首条 SQL 直接按主键排他锁定所属 run_execution
-            ExecutionHeader exec = lockExecutionByIdOrNull(conn, precheckedExecRowId);
-            if (exec == null) {
-                throw new ProbException(ProbErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + input.executionId());
+        switch (action) {
+            case RESOLVE_AUTO -> {
+                if (curHandTo != null) {
+                    throw new ProbException(ProbErrorCode.PROBLEM_TRANSITION_INVALID, "已交出的问题不能自动解决");
+                }
+                newHandTo = null;
+                newOutcome = ProblemOutcome.RESOLVED_AUTO;
             }
-
-            Long problemRowId = findProblemRowIdInExecution(conn, exec.rowId(), problemNo);
-            if (problemRowId == null) {
-                throw new ProbException(ProbErrorCode.PROBLEM_NOT_FOUND, "本执行中未找到问题记录: p" + problemNo);
-            }
-
-            // 锁序 ①：锁定目标 run_problem 行
-            LockedProblemHeader prob = lockProblemById(conn, problemRowId);
-            if (prob.outcome() != null) {
-                throw new ProbException(
-                        ProbErrorCode.PROBLEM_ALREADY_RESOLVED,
-                        "问题已得出终局结局，不能再次完结或流转: p" + problemNo
-                );
-            }
-
-            // 第 3 层 ④：生命周期与阻塞属性流转校验（PROBLEM_TRANSITION_INVALID）
-            ProblemKind probKind = prob.kind();
-            ProblemHandTo curHandTo = prob.handTo();
-            ProblemHandTo newHandTo;
-            ProblemOutcome newOutcome;
-            FieldStatus targetFieldStatus = null;
-
-            switch (action) {
-                case RESOLVE_AUTO -> {
-                    if (curHandTo != null) {
-                        throw new ProbException(ProbErrorCode.PROBLEM_TRANSITION_INVALID, "已交出的问题不能自动解决");
-                    }
-                    newHandTo = null;
-                    newOutcome = ProblemOutcome.RESOLVED_AUTO;
-                }
-                case CONVERT_TO_OTHER -> {
-                    if (probKind != ProblemKind.DEFINITION_FAILED || curHandTo != null) {
-                        throw new ProbException(
-                                ProbErrorCode.PROBLEM_TRANSITION_INVALID,
-                                "仅未交出的 '定义失败' 问题允许转为其他问题"
-                        );
-                    }
-                    newHandTo = null;
-                    newOutcome = ProblemOutcome.CONVERTED;
-                }
-                case HAND_TO_USER -> {
-                    if (probKind.defaultHandTo() != ProblemHandTo.USER || curHandTo != null) {
-                        throw new ProbException(
-                                ProbErrorCode.PROBLEM_TRANSITION_INVALID,
-                                "当前问题配置去向或状态不允许交给用户"
-                        );
-                    }
-                    newHandTo = ProblemHandTo.USER;
-                    newOutcome = null;
-                    targetFieldStatus = FieldStatus.AWAITING_GUIDE;
-                }
-                case RESOLVE_USER -> {
-                    if (curHandTo != ProblemHandTo.USER) {
-                        throw new ProbException(
-                                ProbErrorCode.PROBLEM_TRANSITION_INVALID,
-                                "仅已交给用户且未结的问题允许用户补充解决"
-                        );
-                    }
-                    newHandTo = ProblemHandTo.USER;
-                    newOutcome = ProblemOutcome.RESOLVED_USER;
-                }
-                case MARK_MISSING_TEMP -> {
-                    if (curHandTo != ProblemHandTo.USER) {
-                        throw new ProbException(
-                                ProbErrorCode.PROBLEM_TRANSITION_INVALID,
-                                "仅已交给用户且未结的问题允许记为暂缺"
-                        );
-                    }
-                    newHandTo = ProblemHandTo.USER;
-                    newOutcome = ProblemOutcome.MISSING_TEMP;
-                    targetFieldStatus = FieldStatus.MISSING_TEMP;
-                }
-                case HAND_TO_DESIGN -> {
-                    if (probKind.defaultHandTo() != ProblemHandTo.DESIGN || curHandTo != null) {
-                        throw new ProbException(
-                                ProbErrorCode.PROBLEM_TRANSITION_INVALID,
-                                "当前问题配置去向或状态不允许交给设计"
-                        );
-                    }
-                    if (probKind.blocksField()) {
-                        if (!hasInv) {
-                            throw new ProbException(
-                                    ProbErrorCode.PROBLEM_TRANSITION_INVALID,
-                                    "阻塞字段的交给设计问题必须提供 involved_fields"
-                            );
-                        }
-                        targetFieldStatus = FieldStatus.BLOCKED;
-                    } else if (hasInv) {
-                        throw new ProbException(
-                                ProbErrorCode.PROBLEM_TRANSITION_INVALID,
-                                "不阻塞字段的问题交给设计时不能携带 involved_fields"
-                        );
-                    }
-                    newHandTo = ProblemHandTo.DESIGN;
-                    newOutcome = ProblemOutcome.HANDED_TO_DESIGN;
-                }
-                default -> throw new IllegalStateException("未处理的流转动作: " + action);
-            }
-
-            JdbcTypeCatalog catalog = JdbcTypeCatalog.onConnection(conn).withoutDrafts();
-            ResolveFieldContext fieldCtx = null;
-            List<ResolvedInvolvedTarget> resolvedTargets = List.of();
-
-            if (!finalParsedInvolved.isEmpty()) {
-                fieldCtx = loadResolveFieldContext(conn, catalog, exec);
-                // 按 run_instance -> run_field_state -> run_field_value 主键升序加锁（锁序 ② -> ③ -> ④）
-                lockCandidateFieldTargetsInPkOrder(conn, fieldCtx, finalParsedInvolved);
-
-                Map<HostFieldKey, TargetMode> seenFieldModes = new HashMap<>();
-                resolvedTargets = new ArrayList<>(finalParsedInvolved.size());
-                for (InstancePosition ip : finalParsedInvolved) {
-                    resolvedTargets.add(resolveInvolvedTargetInExec(fieldCtx, ip, seenFieldModes));
-                }
-            }
-
-            // 第 3 层 ⑥：列宽校验
-            if (action == ProblemResolveAction.MARK_MISSING_TEMP) {
-                if (input.providedBy().length() > MAX_MISSING_META_LENGTH
-                        || input.provideWhen().length() > MAX_MISSING_META_LENGTH) {
+            case CONVERT_TO_OTHER -> {
+                if (probKind != ProblemKind.DEFINITION_FAILED || curHandTo != null) {
                     throw new ProbException(
-                            ProbErrorCode.STORAGE_CONFLICT,
-                            "暂缺提供人或提供时间超过 255 列宽上限"
+                            ProbErrorCode.PROBLEM_TRANSITION_INVALID,
+                            "仅未交出的 '定义失败' 问题允许转为其他问题"
                     );
                 }
+                newHandTo = null;
+                newOutcome = ProblemOutcome.CONVERTED;
             }
+            case HAND_TO_USER -> {
+                if (probKind.defaultHandTo() != ProblemHandTo.USER || curHandTo != null) {
+                    throw new ProbException(
+                            ProbErrorCode.PROBLEM_TRANSITION_INVALID,
+                            "当前问题配置去向或状态不允许交给用户"
+                    );
+                }
+                newHandTo = ProblemHandTo.USER;
+                newOutcome = null;
+                targetFieldStatus = FieldStatus.AWAITING_GUIDE;
+            }
+            case RESOLVE_USER -> {
+                if (curHandTo != ProblemHandTo.USER) {
+                    throw new ProbException(
+                            ProbErrorCode.PROBLEM_TRANSITION_INVALID,
+                            "仅已交给用户且未结的问题允许用户补充解决"
+                    );
+                }
+                newHandTo = ProblemHandTo.USER;
+                newOutcome = ProblemOutcome.RESOLVED_USER;
+            }
+            case MARK_MISSING_TEMP -> {
+                if (curHandTo != ProblemHandTo.USER) {
+                    throw new ProbException(
+                            ProbErrorCode.PROBLEM_TRANSITION_INVALID,
+                            "仅已交给用户且未结的问题允许记为暂缺"
+                    );
+                }
+                newHandTo = ProblemHandTo.USER;
+                newOutcome = ProblemOutcome.MISSING_TEMP;
+                targetFieldStatus = FieldStatus.MISSING_TEMP;
+            }
+            case HAND_TO_DESIGN -> {
+                if (probKind.defaultHandTo() != ProblemHandTo.DESIGN || curHandTo != null) {
+                    throw new ProbException(
+                            ProbErrorCode.PROBLEM_TRANSITION_INVALID,
+                            "当前问题配置去向或状态不允许交给设计"
+                    );
+                }
+                if (probKind.blocksField()) {
+                    if (!hasInv) {
+                        throw new ProbException(
+                                ProbErrorCode.PROBLEM_TRANSITION_INVALID,
+                                "阻塞字段的交给设计问题必须提供 involved_fields"
+                        );
+                    }
+                    targetFieldStatus = FieldStatus.BLOCKED;
+                } else if (hasInv) {
+                    throw new ProbException(
+                            ProbErrorCode.PROBLEM_TRANSITION_INVALID,
+                            "不阻塞字段的问题交给设计时不能携带 involved_fields"
+                    );
+                }
+                newHandTo = ProblemHandTo.DESIGN;
+                newOutcome = ProblemOutcome.HANDED_TO_DESIGN;
+            }
+            default -> throw new IllegalStateException("未处理的流转动作: " + action);
+        }
 
-            // 原子更新 run_problem
-            updateProblemLifecycle(conn, problemRowId, newHandTo, newOutcome);
+        JdbcTypeCatalog catalog = JdbcTypeCatalog.onConnection(conn).withoutDrafts();
+        ResolveFieldContext fieldCtx = null;
+        List<ResolvedInvolvedTarget> resolvedTargets = List.of();
 
-            // 原子联动更新 run_field_state 与 run_field_value，并按 (hostInst.rowId ASC, fieldSeq ASC) 汇总
-            List<FieldStateSummary> updatedFields = new ArrayList<>();
-            if (targetFieldStatus != null && fieldCtx != null) {
-                String problemIdent = "p" + problemNo;
-                Long blockedProbRowId = targetFieldStatus == FieldStatus.BLOCKED ? problemRowId : null;
-                String blockedProbIdent = targetFieldStatus == FieldStatus.BLOCKED ? problemIdent : null;
-                String pby = targetFieldStatus == FieldStatus.MISSING_TEMP ? input.providedBy() : null;
-                String pwhen = targetFieldStatus == FieldStatus.MISSING_TEMP ? input.provideWhen() : null;
+        if (!finalParsedInvolved.isEmpty()) {
+            fieldCtx = loadResolveFieldContext(conn, catalog, exec);
+            // 按 run_instance -> run_field_state -> run_field_value 主键升序加锁（锁序 ② -> ③ -> ④）
+            lockCandidateFieldTargetsInPkOrder(conn, fieldCtx, finalParsedInvolved);
 
-                TreeMap<HostFieldOrderKey, MutableFieldState> touchedFields = new TreeMap<>();
-                for (ResolvedInvolvedTarget tgt : resolvedTargets) {
-                    LookupInstanceRow hostInst = tgt.hostInst();
-                    MutableFieldState fState = hostInst.fieldsByIdent.get(tgt.fieldIdent());
-                    if (tgt.mode() == TargetMode.FIELD) {
-                        fState.status = targetFieldStatus;
-                        fState.blockedByProblemRowId = blockedProbRowId;
-                        fState.blockedByProblemIdent = blockedProbIdent;
-                        fState.providedBy = pby;
-                        fState.provideWhen = pwhen;
-                        for (MutableFieldValue fv : fState.values) {
+            Map<HostFieldKey, TargetMode> seenFieldModes = new HashMap<>();
+            resolvedTargets = new ArrayList<>(finalParsedInvolved.size());
+            for (InstancePosition ip : finalParsedInvolved) {
+                resolvedTargets.add(resolveInvolvedTargetInExec(fieldCtx, ip, seenFieldModes));
+            }
+        }
+
+        // 第 3 层 ⑥：列宽校验
+        if (action == ProblemResolveAction.MARK_MISSING_TEMP) {
+            if (input.providedBy().length() > MAX_MISSING_META_LENGTH
+                    || input.provideWhen().length() > MAX_MISSING_META_LENGTH) {
+                throw new ProbException(
+                        ProbErrorCode.STORAGE_CONFLICT,
+                        "暂缺提供人或提供时间超过 255 列宽上限"
+                );
+            }
+        }
+
+        // 原子更新 run_problem
+        updateProblemLifecycle(conn, problemRowId, newHandTo, newOutcome);
+
+        // 原子联动更新 run_field_state 与 run_field_value，并按 (hostInst.rowId ASC, fieldSeq ASC) 汇总
+        List<FieldStateSummary> updatedFields = new ArrayList<>();
+        if (targetFieldStatus != null && fieldCtx != null) {
+            String problemIdent = "p" + problemNo;
+            Long blockedProbRowId = targetFieldStatus == FieldStatus.BLOCKED ? problemRowId : null;
+            String blockedProbIdent = targetFieldStatus == FieldStatus.BLOCKED ? problemIdent : null;
+            String pby = targetFieldStatus == FieldStatus.MISSING_TEMP ? input.providedBy() : null;
+            String pwhen = targetFieldStatus == FieldStatus.MISSING_TEMP ? input.provideWhen() : null;
+
+            TreeMap<HostFieldOrderKey, MutableFieldState> touchedFields = new TreeMap<>();
+            for (ResolvedInvolvedTarget tgt : resolvedTargets) {
+                LookupInstanceRow hostInst = tgt.hostInst();
+                MutableFieldState fState = hostInst.fieldsByIdent.get(tgt.fieldIdent());
+                if (tgt.mode() == TargetMode.FIELD) {
+                    fState.status = targetFieldStatus;
+                    fState.blockedByProblemRowId = blockedProbRowId;
+                    fState.blockedByProblemIdent = blockedProbIdent;
+                    fState.providedBy = pby;
+                    fState.provideWhen = pwhen;
+                    for (MutableFieldValue fv : fState.values) {
+                        fv.itemStatus = targetFieldStatus;
+                        fv.blockedByProblemRowId = blockedProbRowId;
+                        fv.blockedByProblemIdent = blockedProbIdent;
+                        fv.providedBy = pby;
+                        fv.provideWhen = pwhen;
+                    }
+                    updateFieldStateLinkage(conn, fState.rowId, targetFieldStatus, blockedProbRowId, pby, pwhen);
+                    if (!fState.values.isEmpty()) {
+                        updateAllFieldValuesLinkage(
+                                conn,
+                                fState.rowId,
+                                targetFieldStatus,
+                                blockedProbRowId,
+                                pby,
+                                pwhen
+                        );
+                    }
+                } else {
+                    for (MutableFieldValue fv : fState.values) {
+                        if (Objects.equals(fv.listItemRowId, tgt.itemRowId())) {
                             fv.itemStatus = targetFieldStatus;
                             fv.blockedByProblemRowId = blockedProbRowId;
                             fv.blockedByProblemIdent = blockedProbIdent;
                             fv.providedBy = pby;
                             fv.provideWhen = pwhen;
-                        }
-                        updateFieldStateLinkage(conn, fState.rowId, targetFieldStatus, blockedProbRowId, pby, pwhen);
-                        if (!fState.values.isEmpty()) {
-                            updateAllFieldValuesLinkage(
+                            updateSingleFieldValueLinkage(
                                     conn,
-                                    fState.rowId,
+                                    fv.rowId,
                                     targetFieldStatus,
                                     blockedProbRowId,
                                     pby,
                                     pwhen
                             );
+                            break;
                         }
-                    } else {
-                        for (MutableFieldValue fv : fState.values) {
-                            if (Objects.equals(fv.listItemRowId, tgt.itemRowId())) {
-                                fv.itemStatus = targetFieldStatus;
-                                fv.blockedByProblemRowId = blockedProbRowId;
-                                fv.blockedByProblemIdent = blockedProbIdent;
-                                fv.providedBy = pby;
-                                fv.provideWhen = pwhen;
-                                updateSingleFieldValueLinkage(
-                                        conn,
-                                        fv.rowId,
-                                        targetFieldStatus,
-                                        blockedProbRowId,
-                                        pby,
-                                        pwhen
-                                );
-                                break;
-                            }
-                        }
-                        MutableFieldValue aggItem = null;
-                        for (MutableFieldValue fv : fState.values) {
-                            if (aggItem == null
-                                    || fv.itemStatus.aggregationRank() > aggItem.itemStatus.aggregationRank()) {
-                                aggItem = fv;
-                            }
-                        }
-                        FieldStatus aggStatus = aggItem.itemStatus;
-                        Long aggBlockedRowId = aggStatus == FieldStatus.BLOCKED ? aggItem.blockedByProblemRowId : null;
-                        String aggBlockedIdent = aggStatus == FieldStatus.BLOCKED ? aggItem.blockedByProblemIdent : null;
-                        String aggPby = aggStatus == FieldStatus.MISSING_TEMP ? aggItem.providedBy : null;
-                        String aggPwhen = aggStatus == FieldStatus.MISSING_TEMP ? aggItem.provideWhen : null;
-
-                        fState.status = aggStatus;
-                        fState.blockedByProblemRowId = aggBlockedRowId;
-                        fState.blockedByProblemIdent = aggBlockedIdent;
-                        fState.providedBy = aggPby;
-                        fState.provideWhen = aggPwhen;
-                        updateFieldStateLinkage(conn, fState.rowId, aggStatus, aggBlockedRowId, aggPby, aggPwhen);
                     }
-                    touchedFields.put(new HostFieldOrderKey(hostInst.rowId, fState.fieldSeq), fState);
-                }
+                    MutableFieldValue aggItem = null;
+                    for (MutableFieldValue fv : fState.values) {
+                        if (aggItem == null
+                                || fv.itemStatus.aggregationRank() > aggItem.itemStatus.aggregationRank()) {
+                            aggItem = fv;
+                        }
+                    }
+                    FieldStatus aggStatus = aggItem.itemStatus;
+                    Long aggBlockedRowId = aggStatus == FieldStatus.BLOCKED ? aggItem.blockedByProblemRowId : null;
+                    String aggBlockedIdent = aggStatus == FieldStatus.BLOCKED ? aggItem.blockedByProblemIdent : null;
+                    String aggPby = aggStatus == FieldStatus.MISSING_TEMP ? aggItem.providedBy : null;
+                    String aggPwhen = aggStatus == FieldStatus.MISSING_TEMP ? aggItem.provideWhen : null;
 
-                for (MutableFieldState fs : touchedFields.values()) {
-                    LookupInstanceRow host = fieldCtx.instancesById.get(fs.instanceRowId);
-                    String hostPos = deriveLookupInstancePosition(host, fieldCtx.instancesById, exec.stageIdent());
-                    updatedFields.add(new FieldStateSummary(
-                            host.ident,
-                            fs.fieldIdent,
-                            hostPos + "/" + fs.fieldIdent,
-                            fs.status,
-                            fs.blockedByProblemIdent,
-                            fs.providedBy,
-                            fs.provideWhen
-                    ));
+                    fState.status = aggStatus;
+                    fState.blockedByProblemRowId = aggBlockedRowId;
+                    fState.blockedByProblemIdent = aggBlockedIdent;
+                    fState.providedBy = aggPby;
+                    fState.provideWhen = aggPwhen;
+                    updateFieldStateLinkage(conn, fState.rowId, aggStatus, aggBlockedRowId, aggPby, aggPwhen);
                 }
+                touchedFields.put(new HostFieldOrderKey(hostInst.rowId, fState.fieldSeq), fState);
             }
 
-            Map<Long, LookupInstanceRow> instancesById = fieldCtx != null
-                    ? fieldCtx.instancesById
-                    : loadLookupInstancesMap(conn, exec.rowId());
-            ProblemSnapshot updatedProblem = loadSingleProblemSnapshot(conn, exec, instancesById, problemRowId);
-            return new ResolveProblemResult(updatedProblem, updatedFields);
-        });
+            for (MutableFieldState fs : touchedFields.values()) {
+                LookupInstanceRow host = fieldCtx.instancesById.get(fs.instanceRowId);
+                String hostPos = deriveLookupInstancePosition(host, fieldCtx.instancesById, exec.stageIdent());
+                updatedFields.add(new FieldStateSummary(
+                        host.ident,
+                        fs.fieldIdent,
+                        hostPos + "/" + fs.fieldIdent,
+                        fs.status,
+                        fs.blockedByProblemIdent,
+                        fs.providedBy,
+                        fs.provideWhen
+                ));
+            }
+        }
+
+        Map<Long, LookupInstanceRow> instancesById = fieldCtx != null
+                ? fieldCtx.instancesById
+                : loadLookupInstancesMap(conn, exec.rowId());
+        ProblemSnapshot updatedProblem = loadSingleProblemSnapshot(conn, exec, instancesById, problemRowId);
+        return new ResolveProblemResult(updatedProblem, updatedFields);
     }
 
     // =========================================================================
@@ -718,6 +845,22 @@ public final class ProbRuntimeService {
             Map<Long, LookupInstanceRow> instancesById = loadLookupInstancesMap(conn, exec.rowId());
             return loadProblemsOfExecutionOrdered(conn, exec, instancesById);
         });
+    }
+
+    /**
+     * 按 {@code run_problem.problem_no ASC} 顺序读取指定执行下的全部问题快照。
+     */
+    public static List<ProblemSnapshot> queryProblemSnapshotsOfExecutionOrdered(
+            Connection conn,
+            long executionRowId
+    ) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        ExecutionHeader exec = findExecutionHeaderById(conn, executionRowId);
+        if (exec == null) {
+            return List.of();
+        }
+        Map<Long, LookupInstanceRow> instancesById = loadLookupInstancesMap(conn, exec.rowId());
+        return loadProblemsOfExecutionOrdered(conn, exec, instancesById);
     }
 
     /**
@@ -1507,6 +1650,34 @@ public final class ProbRuntimeService {
                 }
             }
         });
+    }
+
+    private static ExecutionHeader resolveLockedExecutionOnConnection(
+            Connection conn,
+            long lockedExecutionRowId,
+            String executionId
+    ) throws SQLException {
+        if (executionId.length() > MAX_EXECUTION_IDENT_LENGTH) {
+            throw new ProbException(ProbErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + executionId);
+        }
+        ExecutionHeader exec = findExecutionHeaderById(conn, lockedExecutionRowId);
+        if (exec == null || !exec.ident().equals(executionId)) {
+            throw new ProbException(ProbErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + executionId);
+        }
+        return exec;
+    }
+
+    private static ExecutionHeader findExecutionHeaderById(Connection conn, long executionRowId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT id, ident, stage_ident, entry_version_id FROM run_execution WHERE id = ?")) {
+            ps.setLong(1, executionRowId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return null;
+                }
+                return new ExecutionHeader(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getLong(4));
+            }
+        }
     }
 
     private static ExecutionHeader lockExecutionByIdOrNull(Connection conn, long executionRowId) throws SQLException {

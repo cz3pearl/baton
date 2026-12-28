@@ -96,6 +96,63 @@ public final class JdbcTransactions {
         }
     }
 
+    /**
+     * 一致性只读快照事务模板（步骤 5.1）：在开启显式事务前按需将隔离级别设为
+     * {@link Connection#TRANSACTION_REPEATABLE_READ} 并关闭自动提交，使跨多表查询共享同一一致性快照；
+     * 执行结束后无条件执行 {@code rollback()}，仅在回滚成功返回后才恢复原 {@code autoCommit} 与原隔离级别。
+     */
+    public static <T> T readConsistentSnapshot(DataSource dataSource, SqlFunction<T> action) {
+        Objects.requireNonNull(dataSource, "dataSource");
+        Objects.requireNonNull(action, "action");
+        try (Connection conn = dataSource.getConnection()) {
+            boolean origAutoCommit = conn.getAutoCommit();
+            int origIsolation = conn.getTransactionIsolation();
+            boolean isolationChanged = false;
+            if (origIsolation != Connection.TRANSACTION_REPEATABLE_READ) {
+                conn.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+                isolationChanged = true;
+            }
+            try {
+                conn.setAutoCommit(false);
+            } catch (SQLException | RuntimeException | Error ex) {
+                if (isolationChanged) {
+                    restoreIsolationQuietly(conn, origIsolation);
+                }
+                throw ex;
+            }
+            boolean canRestoreConnectionState = false;
+            T result;
+            try {
+                result = action.apply(conn);
+            } catch (RuntimeException | Error ex) {
+                canRestoreConnectionState = rollbackAndSuppress(conn, ex);
+                throw ex;
+            } catch (SQLException sqlEx) {
+                canRestoreConnectionState = rollbackAndSuppress(conn, sqlEx);
+                throw new DbAccessException("读取一致性快照失败: " + sqlEx.getMessage(), sqlEx);
+            } finally {
+                if (canRestoreConnectionState) {
+                    restoreAutoCommitQuietly(conn, origAutoCommit);
+                    if (isolationChanged) {
+                        restoreIsolationQuietly(conn, origIsolation);
+                    }
+                }
+            }
+            try {
+                conn.rollback();
+            } catch (SQLException rollbackEx) {
+                throw new DbAccessException("回滚一致性只读快照事务失败: " + rollbackEx.getMessage(), rollbackEx);
+            }
+            restoreAutoCommitQuietly(conn, origAutoCommit);
+            if (isolationChanged) {
+                restoreIsolationQuietly(conn, origIsolation);
+            }
+            return result;
+        } catch (SQLException ex) {
+            throw new DbAccessException("管理一致性只读快照事务失败: " + ex.getMessage(), ex);
+        }
+    }
+
     private static boolean rollbackAndSuppress(Connection conn, Throwable primary) {
         try {
             conn.rollback();
@@ -111,6 +168,14 @@ public final class JdbcTransactions {
             conn.setAutoCommit(origAutoCommit);
         } catch (SQLException ignored) {
             // 事务已完成（提交或回滚成功），连接即将关闭归还
+        }
+    }
+
+    private static void restoreIsolationQuietly(Connection conn, int origIsolation) {
+        try {
+            conn.setTransactionIsolation(origIsolation);
+        } catch (SQLException ignored) {
+            // 事务已完成（回滚成功），连接即将关闭归还
         }
     }
 }

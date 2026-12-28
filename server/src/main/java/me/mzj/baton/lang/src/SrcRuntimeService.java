@@ -98,15 +98,7 @@ public final class SrcRuntimeService {
             String content,
             String replacesDoc
     ) {
-        // 第 2 层：① execution_id -> ② source -> ③ replaces_doc -> ④ content
-        validateExecutionIdLexical(executionId);
-        MaterialSourceKind sourceKind = MaterialSourceKind.tryFromLabel(sourceLabel)
-                .orElseThrow(() -> new SrcException(
-                        SrcErrorCode.FORMAT_VALUE_INVALID,
-                        "素材文档来源取值不合法: " + sourceLabel
-                ));
-        Integer replacesDocNo = replacesDoc != null ? parseWholeDocNo(replacesDoc) : null;
-        int charCount = validateAndCountCodePoints(content);
+        ValidatedRegisterDocInput parsed = validateRegisterDocLayer2(executionId, sourceLabel, content, replacesDoc);
 
         // 第 3 层：① 执行存在 -> ② 替换规则 -> ③ 连续编号写入
         if (executionId.length() > RunIdentAllocator.MAX_IDENT_LENGTH) {
@@ -118,69 +110,132 @@ public final class SrcRuntimeService {
             if (executionRowId == null) {
                 throw new SrcException(SrcErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + executionId);
             }
-
-            Long replacesDocRowId = null;
-            String canonicalReplacesDoc = null;
-            if (replacesDocNo != null) {
-                if (sourceKind == MaterialSourceKind.USER_SUPPLEMENT) {
-                    throw new SrcException(
-                            SrcErrorCode.MATERIAL_REPLACE_INVALID,
-                            "用户补充文档不能替换既有文档: " + replacesDoc
-                    );
-                }
-                ReplaceTargetRow target = findReplaceTarget(conn, executionRowId, replacesDocNo);
-                if (target == null) {
-                    throw new SrcException(
-                            SrcErrorCode.MATERIAL_DOC_NOT_FOUND,
-                            "本执行中未找到待替换文档: src/d" + replacesDocNo
-                    );
-                }
-                if (target.sourceKind() != MaterialSourceKind.RAW_DATA || target.alreadyReplaced()) {
-                    throw new SrcException(
-                            SrcErrorCode.MATERIAL_REPLACE_INVALID,
-                            "待替换文档必须为尚未被替换过的原始数据: src/d" + replacesDocNo
-                    );
-                }
-                replacesDocRowId = target.rowId();
-                canonicalReplacesDoc = "src/d" + replacesDocNo;
-            }
-
-            int maxDocNo = queryMaxDocNo(conn, executionRowId);
-            if (maxDocNo >= Integer.MAX_VALUE) {
-                throw new IllegalStateException("执行内素材文档序号已达 32 位整数上限: " + executionId);
-            }
-            int nextDocNo = maxDocNo + 1;
-
-            String insertSql = """
-                    INSERT INTO run_material_doc (
-                        execution_id, doc_no, source_kind, content, char_count, replaces_doc_id
-                    ) VALUES (?, ?, ?, ?, ?, ?)
-                    """;
-            try (PreparedStatement ps = conn.prepareStatement(insertSql)) {
-                ps.setLong(1, executionRowId);
-                ps.setInt(2, nextDocNo);
-                ps.setString(3, sourceKind.code());
-                ps.setString(4, content);
-                ps.setInt(5, charCount);
-                if (replacesDocRowId != null) {
-                    ps.setLong(6, replacesDocRowId);
-                } else {
-                    ps.setNull(6, Types.BIGINT);
-                }
-                ps.executeUpdate();
-            }
-
-            return new MaterialDocRecord(
-                    executionId,
-                    "src/d" + nextDocNo,
-                    nextDocNo,
-                    sourceKind,
-                    charCount,
-                    canonicalReplacesDoc,
-                    null,
-                    content
-            );
+            return executeRegisterDocLocked(conn, executionRowId, executionId, content, parsed);
         });
+    }
+
+    /**
+     * 在已按主键排他锁定所属 {@code run_execution} 的同一写事务连接上登记新素材文档，按当前最大 {@code doc_no + 1} 连续编号（同事务后续立即可见）。
+     */
+    public MaterialDocRecord registerDocOnConnection(
+            Connection conn,
+            long lockedExecutionRowId,
+            String executionId,
+            String sourceLabel,
+            String content,
+            String replacesDoc
+    ) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        ValidatedRegisterDocInput parsed = validateRegisterDocLayer2(executionId, sourceLabel, content, replacesDoc);
+
+        if (executionId.length() > RunIdentAllocator.MAX_IDENT_LENGTH) {
+            throw new SrcException(SrcErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + executionId);
+        }
+        String actualIdent = findExecutionIdentById(conn, lockedExecutionRowId);
+        if (actualIdent == null || !actualIdent.equals(executionId)) {
+            throw new SrcException(SrcErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + executionId);
+        }
+        return executeRegisterDocLocked(conn, lockedExecutionRowId, executionId, content, parsed);
+    }
+
+    private record ValidatedRegisterDocInput(
+            MaterialSourceKind sourceKind,
+            String rawReplacesDoc,
+            Integer replacesDocNo,
+            int charCount
+    ) {
+    }
+
+    private static ValidatedRegisterDocInput validateRegisterDocLayer2(
+            String executionId,
+            String sourceLabel,
+            String content,
+            String replacesDoc
+    ) {
+        // 第 2 层：① execution_id -> ② source -> ③ replaces_doc -> ④ content
+        validateExecutionIdLexical(executionId);
+        MaterialSourceKind sourceKind = MaterialSourceKind.tryFromLabel(sourceLabel)
+                .orElseThrow(() -> new SrcException(
+                        SrcErrorCode.FORMAT_VALUE_INVALID,
+                        "素材文档来源取值不合法: " + sourceLabel
+                ));
+        Integer replacesDocNo = replacesDoc != null ? parseWholeDocNo(replacesDoc) : null;
+        int charCount = validateAndCountCodePoints(content);
+        return new ValidatedRegisterDocInput(sourceKind, replacesDoc, replacesDocNo, charCount);
+    }
+
+    private static MaterialDocRecord executeRegisterDocLocked(
+            Connection conn,
+            long executionRowId,
+            String executionId,
+            String content,
+            ValidatedRegisterDocInput parsed
+    ) throws SQLException {
+        MaterialSourceKind sourceKind = parsed.sourceKind();
+        Integer replacesDocNo = parsed.replacesDocNo();
+        int charCount = parsed.charCount();
+
+        Long replacesDocRowId = null;
+        String canonicalReplacesDoc = null;
+        if (replacesDocNo != null) {
+            if (sourceKind == MaterialSourceKind.USER_SUPPLEMENT) {
+                throw new SrcException(
+                        SrcErrorCode.MATERIAL_REPLACE_INVALID,
+                        "用户补充文档不能替换既有文档: " + parsed.rawReplacesDoc()
+                );
+            }
+            ReplaceTargetRow target = findReplaceTarget(conn, executionRowId, replacesDocNo);
+            if (target == null) {
+                throw new SrcException(
+                        SrcErrorCode.MATERIAL_DOC_NOT_FOUND,
+                        "本执行中未找到待替换文档: src/d" + replacesDocNo
+                );
+            }
+            if (target.sourceKind() != MaterialSourceKind.RAW_DATA || target.alreadyReplaced()) {
+                throw new SrcException(
+                        SrcErrorCode.MATERIAL_REPLACE_INVALID,
+                        "待替换文档必须为尚未被替换过的原始数据: src/d" + replacesDocNo
+                );
+            }
+            replacesDocRowId = target.rowId();
+            canonicalReplacesDoc = "src/d" + replacesDocNo;
+        }
+
+        int maxDocNo = queryMaxDocNo(conn, executionRowId);
+        if (maxDocNo >= Integer.MAX_VALUE) {
+            throw new IllegalStateException("执行内素材文档序号已达 32 位整数上限: " + executionId);
+        }
+        int nextDocNo = maxDocNo + 1;
+
+        String insertSql = """
+                INSERT INTO run_material_doc (
+                    execution_id, doc_no, source_kind, content, char_count, replaces_doc_id
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """;
+        try (PreparedStatement ps = conn.prepareStatement(insertSql)) {
+            ps.setLong(1, executionRowId);
+            ps.setInt(2, nextDocNo);
+            ps.setString(3, sourceKind.code());
+            ps.setString(4, content);
+            ps.setInt(5, charCount);
+            if (replacesDocRowId != null) {
+                ps.setLong(6, replacesDocRowId);
+            } else {
+                ps.setNull(6, Types.BIGINT);
+            }
+            ps.executeUpdate();
+        }
+
+        return new MaterialDocRecord(
+                executionId,
+                "src/d" + nextDocNo,
+                nextDocNo,
+                sourceKind,
+                charCount,
+                canonicalReplacesDoc,
+                null,
+                content
+        );
     }
 
     public MaterialReadResult readDoc(String executionId, String position) {
@@ -518,6 +573,18 @@ public final class SrcRuntimeService {
                     "素材位置词法不合法: " + position,
                     ex
             );
+        }
+    }
+
+    private static String findExecutionIdentById(Connection conn, long executionRowId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT ident FROM run_execution WHERE id = ?")) {
+            ps.setLong(1, executionRowId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return null;
+                }
+                return rs.getString(1);
+            }
         }
     }
 
