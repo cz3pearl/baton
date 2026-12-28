@@ -2099,4 +2099,1036 @@ class UnitRegenerateRuntimeTest {
                 """));
         return req;
     }
+
+    // =========================================================================
+    // 5. 多层祖先链（3 层与 4 层）兄弟字段校验失败跨层增量依赖传播与中途 AI 失败 G2 守恒单测
+    // =========================================================================
+
+    @Test
+    void multiLevelAncestorSiblingFieldCheckFailureIncrementalPropagationAndMidFlightAiAbortG2Conservation()
+            throws Exception {
+        CapabilityRegistry registry = DefaultCapabilities.registry();
+
+        // 5.1 3 层实例树（Root r01 -> Mid r02 -> Leaf r03）：
+        //     Mid 含未直接依赖 Leaf 但带 {sib_f} 不高于 {c_f.val} 表达式 field_check 的已确认兄弟字段 sib_f(40)、
+        //     依赖 {sib_f} 的复合列表 dep_list（已落地项 r04）及带自然语言 field_check 的后序已确认兄弟字段 mid_audit；
+        //     Root 含通过 {p1_f.dep_list} 按引用传参并持有指向 r04 引用的 consumer(r05)、传递依赖 {consumer.cnote} 的
+        //     post_consumer(r06) 及按值传参 {p1_f.sib_f} 的 sib_consumer(r07)。
+        ObjectNode threeLvState = buildThreeLevelSiblingFailurePropagationState();
+
+        // ① 3 层树正常完成路径
+        ObjectNode threeLvOkReq = NF.objectNode();
+        threeLvOkReq.set("state", threeLvState.deepCopy());
+        threeLvOkReq.put("target_instance_id", "r03");
+        threeLvOkReq.put("trigger", "显式重建");
+        threeLvOkReq.put("reason", "三层跨层兄弟校验失败增量传播测试");
+        threeLvOkReq.set("fake_ai", MAPPER.readTree("""
+                {
+                  "format": "baton-fake-ai/1",
+                  "steps": [
+                    {
+                      "call_kind": "抽取",
+                      "match": { "field_name": "叶值" },
+                      "reply_json": { "found": true, "value": "20", "quote": "20" }
+                    },
+                    {
+                      "call_kind": "字段校验（自然语言）",
+                      "match": { "field_name": "中层核准" },
+                      "reply_json": { "conclusion": "是", "evidence_quotes": ["核准"], "reason": "核准口径一致" }
+                    }
+                  ]
+                }
+                """));
+
+        CallContext threeLvCtx = registry.newCallContext();
+        JsonNode threeLvResp = threeLvCtx.call(UnitCapabilities.REGENERATE, threeLvOkReq);
+        assertThat(threeLvResp.has("ok")).as("3 层跨层传播正常路径必须成功: " + threeLvResp).isTrue();
+        assertThat(UnitStateExpectation.forCapability(UnitCapabilities.REGENERATE)
+                .verify(threeLvOkReq, threeLvResp, threeLvCtx.attachments())).isEmpty();
+
+        JsonNode ok3 = threeLvResp.get("ok");
+        assertThat(ok3.get("regenerated").booleanValue()).isTrue();
+        assertThat(ok3.get("new_target_instance_id").textValue()).isEqualTo("r08");
+
+        List<String> voided3 = new ArrayList<>();
+        ok3.get("voided_ids").forEach(n -> voided3.add(n.textValue()));
+        assertThat(voided3).containsExactly("r03", "r04", "r05", "r06", "r07");
+
+        Map<String, JsonNode> after3ById = indexInstancesById(
+                threeLvCtx.attachments().get(UnitCapabilities.STATE_ATTACHMENT).path("after").path("instances")
+        );
+        for (String vid : List.of("r03", "r04", "r05", "r06", "r07")) {
+            assertThat(after3ById.get(vid).get("voided").booleanValue()).isTrue();
+            assertThat(after3ById.get(vid).get("voided_by").textValue()).isEqualTo("r08");
+        }
+        assertThat(after3ById.get("r03").get("void_reason").textValue()).isEqualTo("三层跨层兄弟校验失败增量传播测试");
+        for (String propVid : List.of("r04", "r05", "r06", "r07")) {
+            assertThat(after3ById.get(propVid).get("void_reason").textValue()).isEqualTo("因上游依赖重新生成而作废");
+        }
+
+        // Root 上的 consumer、post_consumer、sib_consumer 均已重置为 "待处理" 且无残留结果
+        for (JsonNode fNode : after3ById.get("r01").get("fields")) {
+            String fn = fNode.get("field").textValue();
+            if ("p1_f".equals(fn)) {
+                assertThat(fNode.get("status").textValue()).isEqualTo("已确认");
+            } else {
+                assertThat(fNode.get("status").textValue()).isEqualTo("待处理");
+                assertThat(fNode.has("result")).isFalse();
+            }
+        }
+
+        JsonNode rf3 = ok3.get("regenerated_fields");
+        assertThat(rf3).hasSize(5);
+        assertThat(rf3.get(0)).isEqualTo(MAPPER.readTree("""
+                {"instance_id":"r02","field":"c_f","position":"inst/s1[r01]/p1_f[r02]/c_f","reason":"起点换绑","after_status":"已确认"}
+                """));
+        assertThat(rf3.get(1)).isEqualTo(MAPPER.readTree("""
+                {"instance_id":"r02","field":"dep_list","position":"inst/s1[r01]/p1_f[r02]/dep_list","reason":"依赖传播","after_status":"待处理"}
+                """));
+        assertThat(rf3.get(2)).isEqualTo(MAPPER.readTree("""
+                {"instance_id":"r01","field":"consumer","position":"inst/s1[r01]/consumer","reason":"依赖传播","after_status":"待处理"}
+                """));
+        assertThat(rf3.get(3)).isEqualTo(MAPPER.readTree("""
+                {"instance_id":"r01","field":"post_consumer","position":"inst/s1[r01]/post_consumer","reason":"依赖传播","after_status":"待处理"}
+                """));
+        assertThat(rf3.get(4)).isEqualTo(MAPPER.readTree("""
+                {"instance_id":"r01","field":"sib_consumer","position":"inst/s1[r01]/sib_consumer","reason":"依赖传播","after_status":"待处理"}
+                """));
+
+        // ②a 3 层树中途调用期 AI 失败部分提交路径（Mid.sib_f 失败作废 r04 后，外层循环尚未进入 Root 即在 Mid 中途失败）
+        Map<String, String> threeLvMidAbortScripts = new LinkedHashMap<>();
+        threeLvMidAbortScripts.put("FAKE_AI_NO_MATCH", """
+                {
+                  "format": "baton-fake-ai/1",
+                  "steps": [
+                    {
+                      "call_kind": "抽取",
+                      "match": { "field_name": "叶值" },
+                      "reply_json": { "found": true, "value": "20", "quote": "20" }
+                    }
+                  ]
+                }
+                """);
+        threeLvMidAbortScripts.put("AI_OUTPUT_INVALID", """
+                {
+                  "format": "baton-fake-ai/1",
+                  "steps": [
+                    {
+                      "call_kind": "抽取",
+                      "match": { "field_name": "叶值" },
+                      "reply_json": { "found": true, "value": "20", "quote": "20" }
+                    },
+                    {
+                      "call_kind": "字段校验（自然语言）",
+                      "match": { "field_name": "中层核准" },
+                      "reply_json": { "conclusion": "否", "evidence_quotes": ["不存在引文"], "reason": "模拟输出无效" }
+                    }
+                  ]
+                }
+                """);
+
+        for (Map.Entry<String, String> abortEntry : threeLvMidAbortScripts.entrySet()) {
+            String expectedErr = abortEntry.getKey();
+            try (H2SandboxDatabase sb = H2SandboxDatabase.open(true)) {
+                ObjectNode before = UnitStateSeeder.seed(
+                        sb.dataSource(),
+                        threeLvState.deepCopy(),
+                        true,
+                        UnitCapabilities.REGENERATE
+                );
+                ObjectNode body = NF.objectNode();
+                body.put("target_instance_id", "r03");
+                body.put("trigger", "显式重建");
+                body.put("reason", "三层中途AI失败G2测试");
+                body.set("fake_ai", MAPPER.readTree(abortEntry.getValue()));
+
+                UnitRuntimeService svc = new UnitRuntimeService(sb.dataSource());
+                assertThatThrownBy(() -> svc.regenerateFromJson(body, true))
+                        .isInstanceOf(UnitException.class)
+                        .satisfies(ex -> assertThat(((UnitException) ex).errorCode().name()).isEqualTo(expectedErr));
+
+                ObjectNode after = UnitStateExporter.read(sb.dataSource());
+                ObjectNode errResp = NF.objectNode().put("error", expectedErr);
+                ObjectNode fullReq = body.deepCopy();
+                fullReq.set("state", threeLvState.deepCopy());
+
+                assertThat(UnitStateExpectation.verify(
+                        UnitCapabilities.REGENERATE,
+                        fullReq,
+                        errResp,
+                        before,
+                        after
+                )).as("3 层中途 AI 失败 [" + expectedErr + "] 部分提交后必须满足全量不变量与 G2").isEmpty();
+
+                JdbcTransactions.read(sb.dataSource(), conn -> {
+                    long r08RowId = queryInstanceRowId(conn, "r08");
+                    for (String vid : List.of("r03", "r04", "r05", "r06", "r07")) {
+                        assertInstanceVoidedState(conn, vid, true, r08RowId);
+                    }
+                    assertInstanceVoidedState(conn, "r08", false, null);
+                    assertZeroBrokenReferencesSqlG2(conn);
+                    return null;
+                });
+            }
+        }
+
+        // 5.2 4 层实例树（Root r01 -> Upper r02 -> Mid r03 -> Leaf r04）：
+        //     Mid 自身无 PENDING 字段且配置引用 {c_f.val} 的自然语言 type_check，Upper 含依赖 {m_f.sib_f} 的复合列表
+        //     dep_list(r05)，Root 含按引用传参 {u_f.dep_list} 并内部持有指向 r05 引用的 consumer(r06)。
+        //     既验证连续跨两层增量依赖传播，又验证 Mid 在第 4 步执行自然语言 type_check 触发 FAKE_AI_NO_MATCH /
+        //     AI_OUTPUT_INVALID 部分提交时的跨多层 G2 守恒。
+        ObjectNode fourLvState = buildFourLevelMidNlTypeCheckPropagationState();
+
+        // ① 4 层树正常完成路径
+        ObjectNode fourLvOkReq = NF.objectNode();
+        fourLvOkReq.set("state", fourLvState.deepCopy());
+        fourLvOkReq.put("target_instance_id", "r04");
+        fourLvOkReq.put("trigger", "显式重建");
+        fourLvOkReq.put("reason", "四层跨两层增量传播正常完成测试");
+        fourLvOkReq.set("fake_ai", MAPPER.readTree("""
+                {
+                  "format": "baton-fake-ai/1",
+                  "steps": [
+                    {
+                      "call_kind": "抽取",
+                      "match": { "field_name": "叶值" },
+                      "reply_json": { "found": true, "value": "20", "quote": "20" }
+                    },
+                    {
+                      "call_kind": "类型校验（自然语言）",
+                      "reply_json": { "conclusion": "是", "reason": "中层口径一致" }
+                    }
+                  ]
+                }
+                """));
+
+        CallContext fourLvCtx = registry.newCallContext();
+        JsonNode fourLvResp = fourLvCtx.call(UnitCapabilities.REGENERATE, fourLvOkReq);
+        assertThat(fourLvResp.has("ok")).as("4 层跨两层传播正常路径必须成功: " + fourLvResp).isTrue();
+        assertThat(UnitStateExpectation.forCapability(UnitCapabilities.REGENERATE)
+                .verify(fourLvOkReq, fourLvResp, fourLvCtx.attachments())).isEmpty();
+
+        JsonNode ok4 = fourLvResp.get("ok");
+        assertThat(ok4.get("new_target_instance_id").textValue()).isEqualTo("r07");
+        List<String> voided4 = new ArrayList<>();
+        ok4.get("voided_ids").forEach(n -> voided4.add(n.textValue()));
+        assertThat(voided4).containsExactly("r04", "r05", "r06");
+
+        JsonNode rf4 = ok4.get("regenerated_fields");
+        assertThat(rf4).hasSize(3);
+        assertThat(rf4.get(0)).isEqualTo(MAPPER.readTree("""
+                {"instance_id":"r03","field":"c_f","position":"inst/s1[r01]/u_f[r02]/m_f[r03]/c_f","reason":"起点换绑","after_status":"已确认"}
+                """));
+        assertThat(rf4.get(1)).isEqualTo(MAPPER.readTree("""
+                {"instance_id":"r02","field":"dep_list","position":"inst/s1[r01]/u_f[r02]/dep_list","reason":"依赖传播","after_status":"待处理"}
+                """));
+        assertThat(rf4.get(2)).isEqualTo(MAPPER.readTree("""
+                {"instance_id":"r01","field":"consumer","position":"inst/s1[r01]/consumer","reason":"依赖传播","after_status":"待处理"}
+                """));
+
+        // ②b 4 层树在 Mid 第 4 步自然语言 type_check 触发 FAKE_AI_NO_MATCH 与 AI_OUTPUT_INVALID 部分提交路径
+        Map<String, String> fourLvMidTcAbortScripts = new LinkedHashMap<>();
+        fourLvMidTcAbortScripts.put("FAKE_AI_NO_MATCH", """
+                {
+                  "format": "baton-fake-ai/1",
+                  "steps": [
+                    {
+                      "call_kind": "抽取",
+                      "match": { "field_name": "叶值" },
+                      "reply_json": { "found": true, "value": "20", "quote": "20" }
+                    }
+                  ]
+                }
+                """);
+        fourLvMidTcAbortScripts.put("AI_OUTPUT_INVALID", """
+                {
+                  "format": "baton-fake-ai/1",
+                  "steps": [
+                    {
+                      "call_kind": "抽取",
+                      "match": { "field_name": "叶值" },
+                      "reply_json": { "found": true, "value": "20", "quote": "20" }
+                    },
+                    {
+                      "call_kind": "类型校验（自然语言）",
+                      "reply_json": { "conclusion": "否", "involved_fields": ["不存在字段"], "reason": "非法涉及字段" }
+                    }
+                  ]
+                }
+                """);
+
+        for (Map.Entry<String, String> abortEntry : fourLvMidTcAbortScripts.entrySet()) {
+            String expectedErr = abortEntry.getKey();
+            try (H2SandboxDatabase sb = H2SandboxDatabase.open(true)) {
+                ObjectNode before = UnitStateSeeder.seed(
+                        sb.dataSource(),
+                        fourLvState.deepCopy(),
+                        true,
+                        UnitCapabilities.REGENERATE
+                );
+                ObjectNode body = NF.objectNode();
+                body.put("target_instance_id", "r04");
+                body.put("trigger", "显式重建");
+                body.put("reason", "四层Mid第4步自然语言类型校验中途失败G2测试");
+                body.set("fake_ai", MAPPER.readTree(abortEntry.getValue()));
+
+                UnitRuntimeService svc = new UnitRuntimeService(sb.dataSource());
+                assertThatThrownBy(() -> svc.regenerateFromJson(body, true))
+                        .isInstanceOf(UnitException.class)
+                        .satisfies(ex -> assertThat(((UnitException) ex).errorCode().name()).isEqualTo(expectedErr));
+
+                ObjectNode after = UnitStateExporter.read(sb.dataSource());
+                ObjectNode errResp = NF.objectNode().put("error", expectedErr);
+                ObjectNode fullReq = body.deepCopy();
+                fullReq.set("state", fourLvState.deepCopy());
+
+                assertThat(UnitStateExpectation.verify(
+                        UnitCapabilities.REGENERATE,
+                        fullReq,
+                        errResp,
+                        before,
+                        after
+                )).as("4 层 Mid 第 4 步自然语言 type_check 失败 [" + expectedErr + "] 部分提交后必须满足 G2").isEmpty();
+
+                // 核验最后一条失败日志精确发生在 Mid(r03) 的 "类型校验（自然语言）"
+                JsonNode logs = after.get("ai_call_logs");
+                JsonNode lastLog = logs.get(logs.size() - 1);
+                assertThat(lastLog.get("call_kind").textValue()).isEqualTo("类型校验（自然语言）");
+                assertThat(lastLog.get("instance_position").textValue()).isEqualTo("inst/s1[r01]/u_f[r02]/m_f[r03]");
+                assertThat(lastLog.get("status").textValue()).isEqualTo("FAILED");
+
+                JdbcTransactions.read(sb.dataSource(), conn -> {
+                    long r07RowId = queryInstanceRowId(conn, "r07");
+                    for (String vid : List.of("r04", "r05", "r06")) {
+                        assertInstanceVoidedState(conn, vid, true, r07RowId);
+                    }
+                    assertInstanceVoidedState(conn, "r07", false, null);
+                    assertZeroBrokenReferencesSqlG2(conn);
+                    return null;
+                });
+            }
+        }
+    }
+
+    static void assertZeroBrokenReferencesSqlG2(Connection conn) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT COUNT(*)
+                FROM run_field_value fv
+                JOIN run_field_state fs ON fs.id = fv.field_state_id
+                JOIN run_instance host ON host.id = fs.instance_id
+                LEFT JOIN run_instance ch ON ch.id = fv.child_instance_id
+                LEFT JOIN run_instance rf ON rf.id = fv.ref_instance_id
+                LEFT JOIN run_instance li ON li.id = fv.list_item_instance_id
+                WHERE host.voided = 0
+                  AND ((ch.id IS NOT NULL AND ch.voided = 1)
+                    OR (rf.id IS NOT NULL AND rf.voided = 1)
+                    OR (li.id IS NOT NULL AND li.voided = 1))
+                """);
+             ResultSet rs = ps.executeQuery()) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getLong(1)).as("活跃实例字段不得持有任何指向已作废节点的引用 (G2)").isZero();
+        }
+    }
+
+    static ObjectNode buildThreeLevelSiblingFailurePropagationState() throws Exception {
+        return (ObjectNode) MAPPER.readTree("""
+                {
+                  "finalized": [
+                    {
+                      "identifier": "def/regen_3lv/leaf",
+                      "version": 1,
+                      "upgrade_reason": "自身修改",
+                      "name": "底层叶节点",
+                      "sentence": "叶数值{val}。",
+                      "fields": [
+                        {
+                          "identifier": "val",
+                          "name": "叶值",
+                          "quantity": "必填",
+                          "type": "def/core/number",
+                          "description": "底层叶数值"
+                        }
+                      ]
+                    },
+                    {
+                      "identifier": "def/regen_3lv/dep_item",
+                      "version": 1,
+                      "upgrade_reason": "自身修改",
+                      "name": "受控列表项",
+                      "params": [
+                        {
+                          "identifier": "floor_in",
+                          "name": "底线入参",
+                          "quantity": "必填",
+                          "type": "def/core/number"
+                        }
+                      ],
+                      "sentence": "项标{tag}。",
+                      "fields": [
+                        {
+                          "identifier": "tag",
+                          "name": "项标签",
+                          "quantity": "必填",
+                          "type": "def/core/text",
+                          "description": "受控项标签"
+                        }
+                      ],
+                      "type_checks": [
+                        {
+                          "scope": "本身",
+                          "form": "表达式",
+                          "content": "{$floor_in} 不低于 0"
+                        }
+                      ]
+                    },
+                    {
+                      "identifier": "def/regen_3lv/mid",
+                      "version": 1,
+                      "upgrade_reason": "自身修改",
+                      "name": "中层宿主",
+                      "sentence": "叶{c_f}，底线{sib_f}，派生表{dep_list}，核准{mid_audit}。",
+                      "fields": [
+                        {
+                          "identifier": "c_f",
+                          "name": "叶槽位",
+                          "quantity": "必填",
+                          "type": "def/regen_3lv/leaf@1"
+                        },
+                        {
+                          "identifier": "sib_f",
+                          "name": "兄弟底线",
+                          "quantity": "必填",
+                          "type": "def/core/number",
+                          "description": "中层底线数值",
+                          "field_checks": [
+                            {
+                              "scope": "本身",
+                              "form": "表达式",
+                              "content": "{sib_f} 不高于 {c_f.val}"
+                            }
+                          ]
+                        },
+                        {
+                          "identifier": "dep_list",
+                          "name": "派生复合表",
+                          "quantity": "列表",
+                          "list_spec": { "min_items": 1 },
+                          "type": "def/regen_3lv/dep_item@1",
+                          "arguments": [
+                            { "param": "floor_in", "value": "{sib_f}" }
+                          ]
+                        },
+                        {
+                          "identifier": "mid_audit",
+                          "name": "中层核准",
+                          "quantity": "必填",
+                          "type": "def/core/text",
+                          "description": "中层独立核准状态",
+                          "field_checks": [
+                            {
+                              "scope": "本身",
+                              "form": "自然语言",
+                              "content": "{mid_audit} 与 {c_f.val} 档位匹配"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "identifier": "def/regen_3lv/consumer",
+                      "version": 1,
+                      "upgrade_reason": "自身修改",
+                      "name": "跨层引用消费者",
+                      "params": [
+                        {
+                          "identifier": "items_in",
+                          "name": "候选列表",
+                          "quantity": "列表",
+                          "type": "def/regen_3lv/dep_item@1"
+                        }
+                      ],
+                      "sentence": "选{picked}记{cnote}。",
+                      "fields": [
+                        {
+                          "identifier": "picked",
+                          "name": "选中项",
+                          "quantity": "必填",
+                          "ref_target": "$items_in",
+                          "description": "按引用消费上层列表项"
+                        },
+                        {
+                          "identifier": "cnote",
+                          "name": "消费备注",
+                          "quantity": "必填",
+                          "type": "def/core/text",
+                          "description": "消费说明文本"
+                        }
+                      ]
+                    },
+                    {
+                      "identifier": "def/regen_3lv/note_echo",
+                      "version": 1,
+                      "upgrade_reason": "自身修改",
+                      "name": "后序传递消费者",
+                      "params": [
+                        {
+                          "identifier": "note_in",
+                          "name": "上游备注",
+                          "quantity": "必填",
+                          "type": "def/core/text"
+                        }
+                      ],
+                      "sentence": "回声{etxt}。",
+                      "fields": [
+                        {
+                          "identifier": "etxt",
+                          "name": "回声文本",
+                          "quantity": "必填",
+                          "type": "def/core/text",
+                          "description": "传递消费回声文本"
+                        }
+                      ],
+                      "type_checks": [
+                        {
+                          "scope": "本身",
+                          "form": "表达式",
+                          "content": "{etxt} 不等于 {$note_in}"
+                        }
+                      ]
+                    },
+                    {
+                      "identifier": "def/regen_3lv/sib_echo",
+                      "version": 1,
+                      "upgrade_reason": "自身修改",
+                      "name": "跨层按值消费者",
+                      "params": [
+                        {
+                          "identifier": "sib_in",
+                          "name": "底线入参",
+                          "quantity": "必填",
+                          "type": "def/core/number"
+                        }
+                      ],
+                      "sentence": "底回{sval}。",
+                      "fields": [
+                        {
+                          "identifier": "sval",
+                          "name": "底回数值",
+                          "quantity": "必填",
+                          "type": "def/core/number",
+                          "description": "跨层底线回显值"
+                        }
+                      ],
+                      "type_checks": [
+                        {
+                          "scope": "本身",
+                          "form": "表达式",
+                          "content": "{sval} 等于 {$sib_in}"
+                        }
+                      ]
+                    },
+                    {
+                      "identifier": "def/regen_3lv/root",
+                      "version": 1,
+                      "upgrade_reason": "自身修改",
+                      "name": "顶层宿主",
+                      "sentence": "中{p1_f}，消费{consumer}，传递{post_consumer}，底回{sib_consumer}。",
+                      "fields": [
+                        {
+                          "identifier": "p1_f",
+                          "name": "中层单元",
+                          "quantity": "必填",
+                          "type": "def/regen_3lv/mid@1"
+                        },
+                        {
+                          "identifier": "consumer",
+                          "name": "引用消费单元",
+                          "quantity": "必填",
+                          "type": "def/regen_3lv/consumer@1",
+                          "arguments": [
+                            { "param": "items_in", "value": "{p1_f.dep_list}" }
+                          ]
+                        },
+                        {
+                          "identifier": "post_consumer",
+                          "name": "传递后序单元",
+                          "quantity": "必填",
+                          "type": "def/regen_3lv/note_echo@1",
+                          "arguments": [
+                            { "param": "note_in", "value": "{consumer.cnote}" }
+                          ]
+                        },
+                        {
+                          "identifier": "sib_consumer",
+                          "name": "按值跨层单元",
+                          "quantity": "必填",
+                          "type": "def/regen_3lv/sib_echo@1",
+                          "arguments": [
+                            { "param": "sib_in", "value": "{p1_f.sib_f}" }
+                          ]
+                        }
+                      ]
+                    }
+                  ],
+                  "allocated_ids": ["r01", "r02", "r03", "r04", "r05", "r06", "r07"],
+                  "executions": [
+                    { "execution_id": "r01", "stage": "s1", "entry_type": "def/regen_3lv/root@1", "status": "执行中" }
+                  ],
+                  "material_docs": [
+                    {
+                      "execution_id": "r01",
+                      "doc": "src/d1",
+                      "source": "原始数据",
+                      "content": "叶初50叶新20，底线40，项甲，核准，消费甲，回声甲，底回40。"
+                    }
+                  ],
+                  "instances": [
+                    {
+                      "instance_id": "r01",
+                      "execution_id": "r01",
+                      "type": "def/regen_3lv/root@1",
+                      "status": "已完成",
+                      "materials": [{ "position": "src/d1", "source": "上层传下" }],
+                      "fields": [
+                        {
+                          "field": "p1_f", "quantity": "必填", "status": "已确认",
+                          "result": { "value_kind": "下层实例", "child_instance_id": "r02", "source": { "kind": "原文", "materials": ["src/d1/1~19"] }, "status": "已确认" }
+                        },
+                        {
+                          "field": "consumer", "quantity": "必填", "status": "已确认",
+                          "result": { "value_kind": "下层实例", "child_instance_id": "r05", "source": { "kind": "原文", "materials": ["src/d1/15~23"] }, "status": "已确认" }
+                        },
+                        {
+                          "field": "post_consumer", "quantity": "必填", "status": "已确认",
+                          "result": { "value_kind": "下层实例", "child_instance_id": "r06", "source": { "kind": "原文", "materials": ["src/d1/25~27"] }, "status": "已确认" }
+                        },
+                        {
+                          "field": "sib_consumer", "quantity": "必填", "status": "已确认",
+                          "result": { "value_kind": "下层实例", "child_instance_id": "r07", "source": { "kind": "原文", "materials": ["src/d1/29~32"] }, "status": "已确认" }
+                        }
+                      ]
+                    },
+                    {
+                      "instance_id": "r02",
+                      "execution_id": "r01",
+                      "type": "def/regen_3lv/mid@1",
+                      "parent_instance_id": "r01",
+                      "parent_field": "p1_f",
+                      "status": "已完成",
+                      "materials": [{ "position": "src/d1/1~19", "source": "上层传下" }],
+                      "fields": [
+                        {
+                          "field": "c_f", "quantity": "必填", "status": "已确认",
+                          "result": { "value_kind": "下层实例", "child_instance_id": "r03", "source": { "kind": "原文", "materials": ["src/d1/1~8"] }, "status": "已确认" }
+                        },
+                        {
+                          "field": "sib_f", "quantity": "必填", "status": "已确认",
+                          "result": { "value_kind": "字面量", "value": "40", "source": { "kind": "原文", "materials": ["src/d1/12~13"] }, "status": "已确认" }
+                        },
+                        {
+                          "field": "dep_list", "quantity": "列表", "status": "已确认",
+                          "items": [
+                            {
+                              "item_seq": 1, "item_id": "r04", "value_kind": "下层实例", "child_instance_id": "r04",
+                              "source": { "kind": "原文", "materials": ["src/d1/15~16"] }, "status": "已确认"
+                            }
+                          ]
+                        },
+                        {
+                          "field": "mid_audit", "quantity": "必填", "status": "已确认",
+                          "result": { "value_kind": "字面量", "value": "核准", "source": { "kind": "原文", "materials": ["src/d1/18~19"] }, "status": "已确认" }
+                        }
+                      ]
+                    },
+                    {
+                      "instance_id": "r03",
+                      "execution_id": "r01",
+                      "type": "def/regen_3lv/leaf@1",
+                      "parent_instance_id": "r02",
+                      "parent_field": "c_f",
+                      "status": "已完成",
+                      "materials": [{ "position": "src/d1/1~8", "source": "上层传下" }],
+                      "fields": [
+                        {
+                          "field": "val", "quantity": "必填", "status": "已确认",
+                          "result": { "value_kind": "字面量", "value": "50", "source": { "kind": "原文", "materials": ["src/d1/3~4"] }, "status": "已确认" }
+                        }
+                      ]
+                    },
+                    {
+                      "instance_id": "r04",
+                      "execution_id": "r01",
+                      "type": "def/regen_3lv/dep_item@1",
+                      "parent_instance_id": "r02",
+                      "parent_field": "dep_list",
+                      "item_seq": 1,
+                      "status": "已完成",
+                      "materials": [{ "position": "src/d1/15~16", "source": "上层传下" }],
+                      "fields": [
+                        {
+                          "field": "tag", "quantity": "必填", "status": "已确认",
+                          "result": { "value_kind": "字面量", "value": "项甲", "source": { "kind": "原文", "materials": ["src/d1/15~16"] }, "status": "已确认" }
+                        }
+                      ]
+                    },
+                    {
+                      "instance_id": "r05",
+                      "execution_id": "r01",
+                      "type": "def/regen_3lv/consumer@1",
+                      "parent_instance_id": "r01",
+                      "parent_field": "consumer",
+                      "status": "已完成",
+                      "materials": [{ "position": "src/d1/15~23", "source": "上层传下" }],
+                      "fields": [
+                        {
+                          "field": "picked", "quantity": "必填", "status": "已确认",
+                          "result": { "value_kind": "引用", "ref_target_id": "r04", "source": { "kind": "原文", "materials": ["src/d1/15~16"] }, "status": "已确认" }
+                        },
+                        {
+                          "field": "cnote", "quantity": "必填", "status": "已确认",
+                          "result": { "value_kind": "字面量", "value": "消费甲", "source": { "kind": "原文", "materials": ["src/d1/21~23"] }, "status": "已确认" }
+                        }
+                      ]
+                    },
+                    {
+                      "instance_id": "r06",
+                      "execution_id": "r01",
+                      "type": "def/regen_3lv/note_echo@1",
+                      "parent_instance_id": "r01",
+                      "parent_field": "post_consumer",
+                      "status": "已完成",
+                      "materials": [{ "position": "src/d1/25~27", "source": "上层传下" }],
+                      "fields": [
+                        {
+                          "field": "etxt", "quantity": "必填", "status": "已确认",
+                          "result": { "value_kind": "字面量", "value": "回声甲", "source": { "kind": "原文", "materials": ["src/d1/25~27"] }, "status": "已确认" }
+                        }
+                      ]
+                    },
+                    {
+                      "instance_id": "r07",
+                      "execution_id": "r01",
+                      "type": "def/regen_3lv/sib_echo@1",
+                      "parent_instance_id": "r01",
+                      "parent_field": "sib_consumer",
+                      "status": "已完成",
+                      "materials": [{ "position": "src/d1/29~32", "source": "上层传下" }],
+                      "fields": [
+                        {
+                          "field": "sval", "quantity": "必填", "status": "已确认",
+                          "result": { "value_kind": "字面量", "value": "40", "source": { "kind": "原文", "materials": ["src/d1/31~32"] }, "status": "已确认" }
+                        }
+                      ]
+                    }
+                  ]
+                }
+                """);
+    }
+
+    static ObjectNode buildFourLevelMidNlTypeCheckPropagationState() throws Exception {
+        return (ObjectNode) MAPPER.readTree("""
+                {
+                  "finalized": [
+                    {
+                      "identifier": "def/regen_3lv/leaf",
+                      "version": 1,
+                      "upgrade_reason": "自身修改",
+                      "name": "底层叶节点",
+                      "sentence": "叶数值{val}。",
+                      "fields": [
+                        {
+                          "identifier": "val",
+                          "name": "叶值",
+                          "quantity": "必填",
+                          "type": "def/core/number",
+                          "description": "底层叶数值"
+                        }
+                      ]
+                    },
+                    {
+                      "identifier": "def/regen_3lv/dep_item",
+                      "version": 1,
+                      "upgrade_reason": "自身修改",
+                      "name": "受控列表项",
+                      "params": [
+                        {
+                          "identifier": "floor_in",
+                          "name": "底线入参",
+                          "quantity": "必填",
+                          "type": "def/core/number"
+                        }
+                      ],
+                      "sentence": "项标{tag}。",
+                      "fields": [
+                        {
+                          "identifier": "tag",
+                          "name": "项标签",
+                          "quantity": "必填",
+                          "type": "def/core/text",
+                          "description": "受控项标签"
+                        }
+                      ],
+                      "type_checks": [
+                        {
+                          "scope": "本身",
+                          "form": "表达式",
+                          "content": "{$floor_in} 不低于 0"
+                        }
+                      ]
+                    },
+                    {
+                      "identifier": "def/regen_3lv/mid_tc",
+                      "version": 1,
+                      "upgrade_reason": "自身修改",
+                      "name": "带类型校验中层",
+                      "sentence": "叶{c_f}，底线{sib_f}，备注{mid_note}。",
+                      "fields": [
+                        {
+                          "identifier": "c_f",
+                          "name": "叶槽位",
+                          "quantity": "必填",
+                          "type": "def/regen_3lv/leaf@1"
+                        },
+                        {
+                          "identifier": "sib_f",
+                          "name": "兄弟底线",
+                          "quantity": "必填",
+                          "type": "def/core/number",
+                          "description": "中层底线数值",
+                          "field_checks": [
+                            {
+                              "scope": "本身",
+                              "form": "表达式",
+                              "content": "{sib_f} 不高于 {c_f.val}"
+                            }
+                          ]
+                        },
+                        {
+                          "identifier": "mid_note",
+                          "name": "中层备注",
+                          "quantity": "必填",
+                          "type": "def/core/text",
+                          "description": "中层备注文本"
+                        }
+                      ],
+                      "type_checks": [
+                        {
+                          "scope": "本身",
+                          "form": "自然语言",
+                          "content": "{c_f.val} 与 {mid_note} 口径一致"
+                        }
+                      ]
+                    },
+                    {
+                      "identifier": "def/regen_3lv/upper_tc",
+                      "version": 1,
+                      "upgrade_reason": "自身修改",
+                      "name": "次上层宿主",
+                      "sentence": "中层{m_f}，派生表{dep_list}。",
+                      "fields": [
+                        {
+                          "identifier": "m_f",
+                          "name": "中层槽位",
+                          "quantity": "必填",
+                          "type": "def/regen_3lv/mid_tc@1"
+                        },
+                        {
+                          "identifier": "dep_list",
+                          "name": "上层派生表",
+                          "quantity": "列表",
+                          "list_spec": { "min_items": 1 },
+                          "type": "def/regen_3lv/dep_item@1",
+                          "arguments": [
+                            { "param": "floor_in", "value": "{m_f.sib_f}" }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "identifier": "def/regen_3lv/consumer",
+                      "version": 1,
+                      "upgrade_reason": "自身修改",
+                      "name": "跨层引用消费者",
+                      "params": [
+                        {
+                          "identifier": "items_in",
+                          "name": "候选列表",
+                          "quantity": "列表",
+                          "type": "def/regen_3lv/dep_item@1"
+                        }
+                      ],
+                      "sentence": "选{picked}记{cnote}。",
+                      "fields": [
+                        {
+                          "identifier": "picked",
+                          "name": "选中项",
+                          "quantity": "必填",
+                          "ref_target": "$items_in",
+                          "description": "按引用消费上层列表项"
+                        },
+                        {
+                          "identifier": "cnote",
+                          "name": "消费备注",
+                          "quantity": "必填",
+                          "type": "def/core/text",
+                          "description": "消费说明文本"
+                        }
+                      ]
+                    },
+                    {
+                      "identifier": "def/regen_3lv/top_tc",
+                      "version": 1,
+                      "upgrade_reason": "自身修改",
+                      "name": "四层顶宿主",
+                      "sentence": "上层{u_f}，消费者{consumer}。",
+                      "fields": [
+                        {
+                          "identifier": "u_f",
+                          "name": "上层槽位",
+                          "quantity": "必填",
+                          "type": "def/regen_3lv/upper_tc@1"
+                        },
+                        {
+                          "identifier": "consumer",
+                          "name": "顶层消费者",
+                          "quantity": "必填",
+                          "type": "def/regen_3lv/consumer@1",
+                          "arguments": [
+                            { "param": "items_in", "value": "{u_f.dep_list}" }
+                          ]
+                        }
+                      ]
+                    }
+                  ],
+                  "allocated_ids": ["r01", "r02", "r03", "r04", "r05", "r06"],
+                  "executions": [
+                    { "execution_id": "r01", "stage": "s1", "entry_type": "def/regen_3lv/top_tc@1", "status": "执行中" }
+                  ],
+                  "material_docs": [
+                    {
+                      "execution_id": "r01",
+                      "doc": "src/d1",
+                      "source": "原始数据",
+                      "content": "叶初50叶新20，底线40，备核准，项甲，消费甲。"
+                    }
+                  ],
+                  "instances": [
+                    {
+                      "instance_id": "r01",
+                      "execution_id": "r01",
+                      "type": "def/regen_3lv/top_tc@1",
+                      "status": "已完成",
+                      "materials": [{ "position": "src/d1", "source": "上层传下" }],
+                      "fields": [
+                        {
+                          "field": "u_f", "quantity": "必填", "status": "已确认",
+                          "result": { "value_kind": "下层实例", "child_instance_id": "r02", "source": { "kind": "原文", "materials": ["src/d1/1~20"] }, "status": "已确认" }
+                        },
+                        {
+                          "field": "consumer", "quantity": "必填", "status": "已确认",
+                          "result": { "value_kind": "下层实例", "child_instance_id": "r06", "source": { "kind": "原文", "materials": ["src/d1/19~24"] }, "status": "已确认" }
+                        }
+                      ]
+                    },
+                    {
+                      "instance_id": "r02",
+                      "execution_id": "r01",
+                      "type": "def/regen_3lv/upper_tc@1",
+                      "parent_instance_id": "r01",
+                      "parent_field": "u_f",
+                      "status": "已完成",
+                      "materials": [{ "position": "src/d1/1~20", "source": "上层传下" }],
+                      "fields": [
+                        {
+                          "field": "m_f", "quantity": "必填", "status": "已确认",
+                          "result": { "value_kind": "下层实例", "child_instance_id": "r03", "source": { "kind": "原文", "materials": ["src/d1/1~17"] }, "status": "已确认" }
+                        },
+                        {
+                          "field": "dep_list", "quantity": "列表", "status": "已确认",
+                          "items": [
+                            {
+                              "item_seq": 1, "item_id": "r05", "value_kind": "下层实例", "child_instance_id": "r05",
+                              "source": { "kind": "原文", "materials": ["src/d1/19~20"] }, "status": "已确认"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "instance_id": "r03",
+                      "execution_id": "r01",
+                      "type": "def/regen_3lv/mid_tc@1",
+                      "parent_instance_id": "r02",
+                      "parent_field": "m_f",
+                      "status": "已完成",
+                      "materials": [{ "position": "src/d1/1~17", "source": "上层传下" }],
+                      "fields": [
+                        {
+                          "field": "c_f", "quantity": "必填", "status": "已确认",
+                          "result": { "value_kind": "下层实例", "child_instance_id": "r04", "source": { "kind": "原文", "materials": ["src/d1/1~8"] }, "status": "已确认" }
+                        },
+                        {
+                          "field": "sib_f", "quantity": "必填", "status": "已确认",
+                          "result": { "value_kind": "字面量", "value": "40", "source": { "kind": "原文", "materials": ["src/d1/12~13"] }, "status": "已确认" }
+                        },
+                        {
+                          "field": "mid_note", "quantity": "必填", "status": "已确认",
+                          "result": { "value_kind": "字面量", "value": "核准", "source": { "kind": "原文", "materials": ["src/d1/16~17"] }, "status": "已确认" }
+                        }
+                      ]
+                    },
+                    {
+                      "instance_id": "r04",
+                      "execution_id": "r01",
+                      "type": "def/regen_3lv/leaf@1",
+                      "parent_instance_id": "r03",
+                      "parent_field": "c_f",
+                      "status": "已完成",
+                      "materials": [{ "position": "src/d1/1~8", "source": "上层传下" }],
+                      "fields": [
+                        {
+                          "field": "val", "quantity": "必填", "status": "已确认",
+                          "result": { "value_kind": "字面量", "value": "50", "source": { "kind": "原文", "materials": ["src/d1/3~4"] }, "status": "已确认" }
+                        }
+                      ]
+                    },
+                    {
+                      "instance_id": "r05",
+                      "execution_id": "r01",
+                      "type": "def/regen_3lv/dep_item@1",
+                      "parent_instance_id": "r02",
+                      "parent_field": "dep_list",
+                      "item_seq": 1,
+                      "status": "已完成",
+                      "materials": [{ "position": "src/d1/19~20", "source": "上层传下" }],
+                      "fields": [
+                        {
+                          "field": "tag", "quantity": "必填", "status": "已确认",
+                          "result": { "value_kind": "字面量", "value": "项甲", "source": { "kind": "原文", "materials": ["src/d1/19~20"] }, "status": "已确认" }
+                        }
+                      ]
+                    },
+                    {
+                      "instance_id": "r06",
+                      "execution_id": "r01",
+                      "type": "def/regen_3lv/consumer@1",
+                      "parent_instance_id": "r01",
+                      "parent_field": "consumer",
+                      "status": "已完成",
+                      "materials": [{ "position": "src/d1/19~24", "source": "上层传下" }],
+                      "fields": [
+                        {
+                          "field": "picked", "quantity": "必填", "status": "已确认",
+                          "result": { "value_kind": "引用", "ref_target_id": "r05", "source": { "kind": "原文", "materials": ["src/d1/19~20"] }, "status": "已确认" }
+                        },
+                        {
+                          "field": "cnote", "quantity": "必填", "status": "已确认",
+                          "result": { "value_kind": "字面量", "value": "消费甲", "source": { "kind": "原文", "materials": ["src/d1/22~24"] }, "status": "已确认" }
+                        }
+                      ]
+                    }
+                  ]
+                }
+                """);
+    }
 }

@@ -5772,7 +5772,8 @@ public final class UnitRuntimeService {
         // 沿活跃祖先链 [P1, P2, ..., Root] 逐层向上复核与重跑受依赖传播字段
         List<RegeneratedFieldEntry> regeneratedFieldsOut = new ArrayList<>();
 
-        for (AncestorPreLevelRecord ancRec : preLevelRecordsByAnc) {
+        for (int ancIdx = 0; ancIdx < preLevelRecordsByAnc.size(); ancIdx++) {
+            AncestorPreLevelRecord ancRec = preLevelRecordsByAnc.get(ancIdx);
             String pInstId = ancRec.ancestorInstanceId();
             String ancOriginFid = ancRec.originFidInParent();
             Set<String> affectedFields = ancRec.affectedFields();
@@ -5956,6 +5957,7 @@ public final class UnitRuntimeService {
                             ? "相对时间先后无法确定，不自动重试，直接请用户确认"
                             : "上层复核字段校验未通过，转交用户引导";
                     handProblemDirectlyToUser(ctx, prob.problemId(), stepMsg, List.of(sibPos));
+                    int prevAffectedSize = affectedFields.size();
                     affectedFields.add(sibF);
 
                     // 若有依赖 sibF 的已落地后序字段，按 S4 传递作废其旧子节点并重置回待处理
@@ -5997,6 +5999,19 @@ public final class UnitRuntimeService {
                             affectedFields.add(depF);
                             levelRecords.put(depF, "依赖传播");
                         }
+                    }
+
+                    // 当本层 affectedFields 因兄弟字段校验失败而新增字段时，当场沿更高层祖先增量传播并预作废下游节点（保障 G2）
+                    if (affectedFields.size() > prevAffectedSize && ancIdx + 1 < preLevelRecordsByAnc.size()) {
+                        propagateIncrementalAffectedToUpperAncestors(
+                                ctx,
+                                preLevelRecordsByAnc,
+                                ancIdx + 1,
+                                Set.copyOf(affectedFields),
+                                propVoidReason,
+                                newStart.rowId(),
+                                newlyVoidedRowIds
+                        );
                     }
                 }
             }
@@ -6075,6 +6090,87 @@ public final class UnitRuntimeService {
         ctx.invalidateInstancesCache();
 
         return new RegenerateCoreOutcome(newId, voidedIds, List.copyOf(regeneratedFieldsOut));
+    }
+
+    private void propagateIncrementalAffectedToUpperAncestors(
+            ExecutionScheduleContext ctx,
+            List<AncestorPreLevelRecord> preLevelRecordsByAnc,
+            int startUpperIdx,
+            Set<String> initialChildAffected,
+            String propVoidReason,
+            long newStartRowId,
+            List<Long> newlyVoidedRowIds
+    ) throws SQLException {
+        Connection conn = ctx.connection();
+        long execRowId = ctx.executionRowId();
+        Set<String> latestChildAffected = initialChildAffected;
+
+        for (int upperIdx = startUpperIdx; upperIdx < preLevelRecordsByAnc.size(); upperIdx++) {
+            AncestorPreLevelRecord upperRec = preLevelRecordsByAnc.get(upperIdx);
+            String upperInstId = upperRec.ancestorInstanceId();
+            String upperOriginFid = upperRec.originFidInParent();
+            Set<String> upperAffected = upperRec.affectedFields();
+            Map<String, String> upperLevelRecords = upperRec.levelRecords();
+
+            InstanceSnapshot upperInst = Objects.requireNonNull(ctx.findComposite(upperInstId));
+            TypePlanEntry upperTp = Objects.requireNonNull(ctx.planIndex().typePlan(upperInst.type()));
+
+            int prevSize = upperAffected.size();
+            List<String> upperFieldOrder = upperTp.fieldOrder();
+            int upperOriginFoIdx = upperFieldOrder.indexOf(upperOriginFid);
+            for (int ufi = upperOriginFoIdx + 1; ufi < upperFieldOrder.size(); ufi++) {
+                String uAfter = upperFieldOrder.get(ufi);
+                if (upperAffected.contains(uAfter)) {
+                    continue;
+                }
+                boolean isAffected = false;
+                for (DependencyEdge dep : upperTp.dependencies()) {
+                    if (!uAfter.equals(dep.toField()) || !"字段".equals(dep.fromKind())) {
+                        continue;
+                    }
+                    String ff = dep.fromField();
+                    if (!upperAffected.contains(ff)) {
+                        continue;
+                    }
+                    if (ff.equals(upperOriginFid)) {
+                        List<String> fpSegs = dep.fromPath();
+                        if (fpSegs.size() >= 2 && !latestChildAffected.contains(fpSegs.get(1))) {
+                            continue;
+                        }
+                    }
+                    isAffected = true;
+                    break;
+                }
+                if (!isAffected) {
+                    continue;
+                }
+
+                FieldStateSnapshot curRec = Objects.requireNonNull(UnitValueCodec.findFieldState(upperInst, uAfter));
+                boolean wasUntouchedPending = curRec.status() == FieldStatus.PENDING
+                        && curRec.result() == null
+                        && (curRec.items() == null || curRec.items().isEmpty());
+                if (!wasUntouchedPending) {
+                    List<Long> propVoided = instService.voidAndResetFieldForPropagationOnConnection(
+                            conn,
+                            execRowId,
+                            upperInstId,
+                            uAfter,
+                            propVoidReason,
+                            newStartRowId
+                    );
+                    newlyVoidedRowIds.addAll(propVoided);
+                    ctx.invalidateInstancesCache();
+                    upperInst = Objects.requireNonNull(ctx.findComposite(upperInstId));
+                }
+                upperAffected.add(uAfter);
+                upperLevelRecords.put(uAfter, "依赖传播");
+            }
+
+            if (upperAffected.size() == prevSize) {
+                break;
+            }
+            latestChildAffected = Set.copyOf(upperAffected);
+        }
     }
 
     private void runReadyExprTypeChecks56(

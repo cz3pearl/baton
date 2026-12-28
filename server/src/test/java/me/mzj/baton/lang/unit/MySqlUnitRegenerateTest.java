@@ -48,6 +48,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 真实临时 MySQL 库（{@code @Tag("mysql")}，强制校验 {@code baton_check_} 库名前缀白名单）上的步骤 5.6 完整验证：
@@ -1268,6 +1269,167 @@ class MySqlUnitRegenerateTest {
             assertThat(queryLong(conn, "SELECT COUNT(*) FROM ai_cache")).isEqualTo(1L);
             assertThat(queryLong(conn, "SELECT COUNT(*) FROM ai_call_log WHERE status = 'SUCCESS'"))
                     .isEqualTo(totalExecs);
+        }
+    }
+
+    // =========================================================================
+    // 4. 真实 MySQL 多层祖先链兄弟字段校验失败跨层增量传播与中途 AI 失败 G2 守恒验证
+    // =========================================================================
+
+    @Test
+    void multiLevelAncestorSiblingFieldCheckFailureIncrementalPropagationAndMidFlightG2OnMySql() throws Exception {
+        CapabilityRegistry.Builder builder = CapabilityRegistry.builder();
+        UnitCapabilities.registerAll(builder, MySqlUnitRegenerateTest::openCleanMySqlUnitSession);
+        CapabilityRegistry registry = builder.build();
+        UnitRuntimeService directService = new UnitRuntimeService(mysqlDataSource);
+
+        // 4.1 3 层实例树正常完成路径（Root r01 -> Mid r02 -> Leaf r03）
+        ObjectNode threeLvState = UnitRegenerateRuntimeTest.buildThreeLevelSiblingFailurePropagationState();
+        ObjectNode threeLvOkReq = NF.objectNode();
+        threeLvOkReq.set("state", threeLvState.deepCopy());
+        threeLvOkReq.put("target_instance_id", "r03");
+        threeLvOkReq.put("trigger", "显式重建");
+        threeLvOkReq.put("reason", "MySQL三层跨层兄弟校验失败传播");
+        threeLvOkReq.set("fake_ai", MAPPER.readTree("""
+                {
+                  "format": "baton-fake-ai/1",
+                  "steps": [
+                    {
+                      "call_kind": "抽取",
+                      "match": { "field_name": "叶值" },
+                      "reply_json": { "found": true, "value": "20", "quote": "20" }
+                    },
+                    {
+                      "call_kind": "字段校验（自然语言）",
+                      "match": { "field_name": "中层核准" },
+                      "reply_json": { "conclusion": "是", "evidence_quotes": ["核准"], "reason": "核准口径一致" }
+                    }
+                  ]
+                }
+                """));
+
+        CallContext okCtx = registry.newCallContext();
+        JsonNode okResp = okCtx.call(UnitCapabilities.REGENERATE, threeLvOkReq);
+        assertThat(okResp.has("ok")).as("MySQL 3 层跨层传播正常路径必须成功: " + okResp).isTrue();
+        assertThat(UnitStateExpectation.forCapability(UnitCapabilities.REGENERATE)
+                .verify(threeLvOkReq, okResp, okCtx.attachments())).isEmpty();
+        assertThat(okResp.path("ok").path("new_target_instance_id").asText()).isEqualTo("r08");
+
+        List<String> voidedIds = new ArrayList<>();
+        okResp.path("ok").path("voided_ids").forEach(n -> voidedIds.add(n.textValue()));
+        assertThat(voidedIds).containsExactly("r03", "r04", "r05", "r06", "r07");
+
+        try (Connection conn = mysqlDataSource.getConnection()) {
+            UnitRegenerateRuntimeTest.assertZeroBrokenReferencesSqlG2(conn);
+            long r08Id = queryLong(conn, "SELECT id FROM run_instance WHERE ident = 'r08'");
+            for (String vid : List.of("r03", "r04", "r05", "r06", "r07")) {
+                assertThat(queryLong(
+                        conn,
+                        "SELECT COUNT(*) FROM run_instance WHERE ident = '" + vid
+                                + "' AND voided = 1 AND active_marker IS NULL AND voided_by_instance_id = " + r08Id
+                )).isEqualTo(1L);
+            }
+        }
+
+        // 4.2 3 层实例树中途调用期 AI 失败部分提交路径（FAKE_AI_NO_MATCH）
+        openCleanMySqlUnitSession(true);
+        ObjectNode before3Abort = UnitStateSeeder.seed(
+                mysqlDataSource,
+                threeLvState.deepCopy(),
+                true,
+                UnitCapabilities.REGENERATE
+        );
+        ObjectNode abort3Body = NF.objectNode();
+        abort3Body.put("target_instance_id", "r03");
+        abort3Body.put("trigger", "显式重建");
+        abort3Body.put("reason", "MySQL三层中途AI失败G2");
+        abort3Body.set("fake_ai", MAPPER.readTree("""
+                {
+                  "format": "baton-fake-ai/1",
+                  "steps": [
+                    {
+                      "call_kind": "抽取",
+                      "match": { "field_name": "叶值" },
+                      "reply_json": { "found": true, "value": "20", "quote": "20" }
+                    }
+                  ]
+                }
+                """));
+        assertThatThrownBy(() -> directService.regenerateFromJson(abort3Body, true))
+                .isInstanceOf(UnitException.class)
+                .satisfies(ex -> assertThat(((UnitException) ex).errorCode()).isEqualTo(UnitErrorCode.FAKE_AI_NO_MATCH));
+
+        ObjectNode after3Abort = UnitStateExporter.read(mysqlDataSource);
+        ObjectNode full3AbortReq = abort3Body.deepCopy();
+        full3AbortReq.set("state", threeLvState.deepCopy());
+        assertThat(UnitStateExpectation.verify(
+                UnitCapabilities.REGENERATE,
+                full3AbortReq,
+                NF.objectNode().put("error", "FAKE_AI_NO_MATCH"),
+                before3Abort,
+                after3Abort
+        )).isEmpty();
+        try (Connection conn = mysqlDataSource.getConnection()) {
+            UnitRegenerateRuntimeTest.assertZeroBrokenReferencesSqlG2(conn);
+            long r08Id = queryLong(conn, "SELECT id FROM run_instance WHERE ident = 'r08'");
+            for (String vid : List.of("r03", "r04", "r05", "r06", "r07")) {
+                assertThat(queryLong(
+                        conn,
+                        "SELECT COUNT(*) FROM run_instance WHERE ident = '" + vid
+                                + "' AND voided = 1 AND voided_by_instance_id = " + r08Id
+                )).isEqualTo(1L);
+            }
+        }
+
+        // 4.3 4 层实例树在 Mid 第 4 步自然语言 type_check 触发 FAKE_AI_NO_MATCH 部分提交路径
+        ObjectNode fourLvState = UnitRegenerateRuntimeTest.buildFourLevelMidNlTypeCheckPropagationState();
+        openCleanMySqlUnitSession(true);
+        ObjectNode before4Abort = UnitStateSeeder.seed(
+                mysqlDataSource,
+                fourLvState.deepCopy(),
+                true,
+                UnitCapabilities.REGENERATE
+        );
+        ObjectNode abort4Body = NF.objectNode();
+        abort4Body.put("target_instance_id", "r04");
+        abort4Body.put("trigger", "显式重建");
+        abort4Body.put("reason", "MySQL四层Mid类型校验中途失败G2");
+        abort4Body.set("fake_ai", MAPPER.readTree("""
+                {
+                  "format": "baton-fake-ai/1",
+                  "steps": [
+                    {
+                      "call_kind": "抽取",
+                      "match": { "field_name": "叶值" },
+                      "reply_json": { "found": true, "value": "20", "quote": "20" }
+                    }
+                  ]
+                }
+                """));
+        assertThatThrownBy(() -> directService.regenerateFromJson(abort4Body, true))
+                .isInstanceOf(UnitException.class)
+                .satisfies(ex -> assertThat(((UnitException) ex).errorCode()).isEqualTo(UnitErrorCode.FAKE_AI_NO_MATCH));
+
+        ObjectNode after4Abort = UnitStateExporter.read(mysqlDataSource);
+        ObjectNode full4AbortReq = abort4Body.deepCopy();
+        full4AbortReq.set("state", fourLvState.deepCopy());
+        assertThat(UnitStateExpectation.verify(
+                UnitCapabilities.REGENERATE,
+                full4AbortReq,
+                NF.objectNode().put("error", "FAKE_AI_NO_MATCH"),
+                before4Abort,
+                after4Abort
+        )).isEmpty();
+        try (Connection conn = mysqlDataSource.getConnection()) {
+            UnitRegenerateRuntimeTest.assertZeroBrokenReferencesSqlG2(conn);
+            long r07Id = queryLong(conn, "SELECT id FROM run_instance WHERE ident = 'r07'");
+            for (String vid : List.of("r04", "r05", "r06")) {
+                assertThat(queryLong(
+                        conn,
+                        "SELECT COUNT(*) FROM run_instance WHERE ident = '" + vid
+                                + "' AND voided = 1 AND voided_by_instance_id = " + r07Id
+                )).isEqualTo(1L);
+            }
         }
     }
 
