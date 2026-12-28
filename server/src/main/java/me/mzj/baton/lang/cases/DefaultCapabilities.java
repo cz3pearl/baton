@@ -30,6 +30,7 @@ public final class DefaultCapabilities {
         EvalCapabilities.registerAll(builder);
         ProbCapabilities.registerAll(builder);
         AiCapabilities.registerAll(builder);
+        UnitCapabilities.registerAll(builder);
         RunCapabilities.registerAll(builder);
         return builder.build();
     }

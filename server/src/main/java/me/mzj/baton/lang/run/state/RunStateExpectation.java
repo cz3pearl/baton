@@ -219,44 +219,17 @@ public final class RunStateExpectation {
         JsonNode ok = response.get("ok");
 
         // 核对 after.instances 与 after.problems 每项结构与固定键序（复用阶段 4 既有校验器）
+        Optional<Mismatch> structErr = verifyAfterInstancesAndProblemsStructure(before, after);
+        if (structErr.isPresent()) {
+            return structErr;
+        }
         JsonNode afterInsts = after.get("instances");
-        for (int i = 0; i < afterInsts.size(); i++) {
-            Optional<String> instErr = InstStateExpectation.verifyInstanceSnapshotStructureAndOrder(
-                    afterInsts.get(i),
-                    "after.instances[" + i + "]"
-            );
-            if (instErr.isPresent()) {
-                return Optional.of(new Mismatch(instErr.get(), before, after));
-            }
-        }
         JsonNode afterProbs = after.get("problems");
-        for (int i = 0; i < afterProbs.size(); i++) {
-            Optional<String> probErr = ProbStateExpectation.verifyProblemSnapshotStructureAndOrder(
-                    afterProbs.get(i),
-                    "after.problems[" + i + "]"
-            );
-            if (probErr.isPresent()) {
-                return Optional.of(new Mismatch(probErr.get(), before, after));
-            }
-        }
 
         // ==================== 不变量 3：单调追加与不可篡改守恒（R1、R4、R7、G3） ====================
-        JsonNode beforeAlloc = before.get("allocated_ids");
-        JsonNode afterAlloc = after.get("allocated_ids");
-        if (afterAlloc.size() < beforeAlloc.size()) {
-            return Optional.of(new Mismatch("不变量 3 违反：allocated_ids 原有前缀被删除", before, after));
-        }
-        for (int i = 0; i < beforeAlloc.size(); i++) {
-            if (!Objects.equals(beforeAlloc.get(i).textValue(), afterAlloc.get(i).textValue())) {
-                return Optional.of(new Mismatch("不变量 3 违反：allocated_ids 原有前缀被修改", before, after));
-            }
-        }
-        Set<String> seenAllocIds = new HashSet<>();
-        for (int i = 0; i < afterAlloc.size(); i++) {
-            JsonNode idNode = afterAlloc.get(i);
-            if (idNode == null || !idNode.isTextual() || !seenAllocIds.add(idNode.textValue())) {
-                return Optional.of(new Mismatch("不变量 3 违反：allocated_ids 存在非字符串或重复标识（违反 G3）", before, after));
-            }
+        Optional<Mismatch> allocErr = verifyAllocatedIdsMonotonicAndUnique(before, after);
+        if (allocErr.isPresent()) {
+            return allocErr;
         }
 
         Map<ExecDocKey, JsonNode> beforeDocsMap = new LinkedHashMap<>();
@@ -287,303 +260,29 @@ public final class RunStateExpectation {
             }
         }
 
-        Map<ExecProblemKey, JsonNode> beforeProbsMap = new LinkedHashMap<>();
-        for (JsonNode p : before.get("problems")) {
-            String pEid = textOrNull(p, "execution_id");
-            String pid = textOrNull(p, "problem_id");
-            if (pEid != null && pid != null) {
-                beforeProbsMap.put(new ExecProblemKey(pEid, pid), p);
-            }
-        }
-        Map<ExecProblemKey, JsonNode> afterProbsMap = new HashMap<>();
-        for (JsonNode p : afterProbs) {
-            String pEid = textOrNull(p, "execution_id");
-            String pid = textOrNull(p, "problem_id");
-            if (pEid != null && pid != null) {
-                afterProbsMap.put(new ExecProblemKey(pEid, pid), p);
-            }
-        }
-        for (Map.Entry<ExecProblemKey, JsonNode> entry : beforeProbsMap.entrySet()) {
-            JsonNode bp = entry.getValue();
-            JsonNode ap = afterProbsMap.get(entry.getKey());
-            if (ap == null) {
-                return Optional.of(new Mismatch(
-                        "不变量 3 违反：既有问题记录 (" + entry.getKey().executionId() + ", "
-                                + entry.getKey().problemId() + ") 被删除（违反 R7）",
-                        before,
-                        after
-                ));
-            }
-            for (String ik : IMMUTABLE_PROBLEM_KEYS) {
-                if (bp.has(ik) != ap.has(ik) || (bp.has(ik) && !equalsValueAndKeyOrder(bp.get(ik), ap.get(ik)))) {
-                    return Optional.of(new Mismatch(
-                            "不变量 3 违反：既有问题 (" + entry.getKey().executionId() + ", "
-                                    + entry.getKey().problemId() + ") 的固定属性 " + ik + " 被篡改",
-                            before,
-                            after
-                    ));
-                }
-            }
-            JsonNode bSteps = bp.get("steps");
-            JsonNode aSteps = ap.get("steps");
-            if (aSteps == null || bSteps == null || aSteps.size() < bSteps.size()) {
-                return Optional.of(new Mismatch(
-                        "不变量 3 违反：既有问题 (" + entry.getKey().executionId() + ", "
-                                + entry.getKey().problemId() + ") 的已有 steps 前缀被删除",
-                        before,
-                        after
-                ));
-            }
-            for (int i = 0; i < bSteps.size(); i++) {
-                if (!equalsValueAndKeyOrder(bSteps.get(i), aSteps.get(i))) {
-                    return Optional.of(new Mismatch(
-                            "不变量 3 违反：既有问题 (" + entry.getKey().executionId() + ", "
-                                    + entry.getKey().problemId() + ") 的已有 steps 前缀被篡改",
-                            before,
-                            after
-                    ));
-                }
-            }
+        Optional<Mismatch> probImmErr = verifyExistingProblemsImmutableAndStepsMonotonic(before, after);
+        if (probImmErr.isPresent()) {
+            return probImmErr;
         }
 
-        // ==================== 不变量 4：G4 不可变与作废留痕守恒 ====================
-        JsonNode beforeInsts = before.get("instances");
-        if (afterInsts.size() < beforeInsts.size()) {
-            return Optional.of(new Mismatch("不变量 4 违反：instances 发生了物理删除（违反 R2/R7）", before, after));
-        }
-        Map<String, JsonNode> afterInstById = new LinkedHashMap<>();
-        for (JsonNode ai : afterInsts) {
-            String iid = textOrNull(ai, "instance_id");
-            if (iid == null || afterInstById.put(iid, ai) != null) {
-                return Optional.of(new Mismatch("不变量 4 违反：after.instances 含空或重复 instance_id", before, after));
-            }
-        }
-        Map<String, JsonNode> beforeInstById = new LinkedHashMap<>();
-        for (int idx = 0; idx < beforeInsts.size(); idx++) {
-            JsonNode bi = beforeInsts.get(idx);
-            JsonNode ai = afterInsts.get(idx);
-            String biId = textOrNull(bi, "instance_id");
-            String aiId = textOrNull(ai, "instance_id");
-            if (biId != null) {
-                beforeInstById.put(biId, bi);
-            }
-            if (!Objects.equals(biId, aiId)) {
-                return Optional.of(new Mismatch("不变量 4 违反：既有 instances 的物理顺序发生了改变", before, after));
-            }
-            if (bi.path("voided").asBoolean(false) && !equalsValueAndKeyOrder(bi, ai)) {
-                return Optional.of(new Mismatch("不变量 4 违反：已作废实例 " + biId + " 在执行后被篡改", before, after));
-            }
-        }
-
+        // ==================== 不变量 4–7：G4、G1、G2 与实例完成/祖先联动守恒 ====================
         Set<String> regenAncestorIds = new HashSet<>();
-        for (int idx = 0; idx < beforeInsts.size(); idx++) {
-            JsonNode bi = beforeInsts.get(idx);
-            JsonNode ai = afterInsts.get(idx);
-            if (!bi.path("voided").asBoolean(false) && ai.path("voided").asBoolean(false)) {
-                String nvId = textOrNull(ai, "instance_id");
-                String vReason = textOrNull(ai, "void_reason");
-                String vBy = textOrNull(ai, "voided_by");
-                if (!InstRuntimeService.isPlainTextValid(vReason, false)) {
-                    return Optional.of(new Mismatch(
-                            "不变量 4 违反：新置作废实例 " + nvId + " 的 void_reason 非无双引号普通文本",
-                            before,
-                            after
-                    ));
-                }
-                if (vBy == null || !afterInstById.containsKey(vBy)) {
-                    return Optional.of(new Mismatch(
-                            "不变量 4 违反：新置作废实例 " + nvId + " 缺少有效 voided_by",
-                            before,
-                            after
-                    ));
-                }
-                String curPid = textOrNull(ai, "parent_instance_id");
-                Set<String> visitedAnc = new HashSet<>();
-                while (curPid != null && afterInstById.containsKey(curPid) && visitedAnc.add(curPid)) {
-                    regenAncestorIds.add(curPid);
-                    curPid = textOrNull(afterInstById.get(curPid), "parent_instance_id");
-                }
-            }
+        Optional<Mismatch> g4Err = verifyG4AndCollectRegenAncestors(before, after, regenAncestorIds);
+        if (g4Err.isPresent()) {
+            return g4Err;
         }
-        for (int idx = 0; idx < beforeInsts.size(); idx++) {
-            JsonNode bi = beforeInsts.get(idx);
-            JsonNode ai = afterInsts.get(idx);
-            String iid = textOrNull(bi, "instance_id");
-            if ("已完成".equals(textOrNull(bi, "status"))
-                    && !bi.path("voided").asBoolean(false)
-                    && !ai.path("voided").asBoolean(false)
-                    && !regenAncestorIds.contains(iid)
-                    && !equalsValueAndKeyOrder(bi, ai)) {
-                return Optional.of(new Mismatch(
-                        "不变量 4 违反：不在重新生成祖先链上的已完成实例 " + iid + " 被修改（违反 G4）",
-                        before,
-                        after
-                ));
-            }
-        }
-
-        // ==================== 不变量 5：G1 未落地列表零脏项与无孤儿活跃子实例 ====================
         List<JsonNode> activeComps = new ArrayList<>();
-        Map<String, JsonNode> activeCompMap = new LinkedHashMap<>();
-        Map<String, ActiveLeafEntry> activeLeafMap = new HashMap<>();
-        for (JsonNode x : afterInsts) {
-            if (!x.path("voided").asBoolean(false)) {
-                activeComps.add(x);
-                activeCompMap.put(textOrNull(x, "instance_id"), x);
-                String xEid = textOrNull(x, "execution_id");
-                for (JsonNode fSnap : x.get("fields")) {
-                    if ("列表".equals(textOrNull(fSnap, "quantity"))) {
-                        String fStatus = textOrNull(fSnap, "status");
-                        JsonNode items = fSnap.get("items");
-                        if (("待处理".equals(fStatus) || "受阻".equals(fStatus)) && items.size() > 0) {
-                            return Optional.of(new Mismatch(
-                                    "不变量 5 违反：实例 " + textOrNull(x, "instance_id") + " 未落地列表字段 "
-                                            + textOrNull(fSnap, "field") + " (status=" + fStatus
-                                            + ") 残留非空 items（违反 G1）",
-                                    before,
-                                    after
-                            ));
-                        }
-                        for (JsonNode it : items) {
-                            String vk = textOrNull(it, "value_kind");
-                            if ("字面量".equals(vk) || "引用".equals(vk)) {
-                                activeLeafMap.put(textOrNull(it, "item_id"), new ActiveLeafEntry(xEid, it));
-                            }
-                        }
-                    }
-                }
-            }
+        Optional<Mismatch> g1g2Err = verifyG1AndG2ActiveInstanceGraph(before, after, activeComps);
+        if (g1g2Err.isPresent()) {
+            return g1g2Err;
         }
-
-        for (JsonNode x : activeComps) {
-            if (x.has("parent_instance_id")) {
-                String xId = textOrNull(x, "instance_id");
-                String pid = textOrNull(x, "parent_instance_id");
-                String pField = textOrNull(x, "parent_field");
-                JsonNode p = activeCompMap.get(pid);
-                if (p == null || !Objects.equals(textOrNull(x, "execution_id"), textOrNull(p, "execution_id"))) {
-                    return Optional.of(new Mismatch(
-                            "不变量 5/6 违反：活跃子实例 " + xId + " 的父实例不存在、跨执行或已作废",
-                            before,
-                            after
-                    ));
-                }
-                JsonNode pfSnap = findFieldByName(p.get("fields"), pField);
-                if (pfSnap == null) {
-                    return Optional.of(new Mismatch(
-                            "不变量 5 违反：活跃子实例 " + xId + " 的 parent_field 在父实例中未找到: " + pField,
-                            before,
-                            after
-                    ));
-                }
-                if ("列表".equals(textOrNull(pfSnap, "quantity"))) {
-                    boolean bound = false;
-                    for (JsonNode it : pfSnap.get("items")) {
-                        if (xId.equals(textOrNull(it, "child_instance_id"))) {
-                            bound = true;
-                            break;
-                        }
-                    }
-                    if (!bound) {
-                        return Optional.of(new Mismatch(
-                                "不变量 5 违反：活跃列表子实例 " + xId + " 未绑定在父列表 items 中（违反 G1）",
-                                before,
-                                after
-                        ));
-                    }
-                } else {
-                    JsonNode resNode = pfSnap.get("result");
-                    if (resNode == null || !xId.equals(textOrNull(resNode, "child_instance_id"))) {
-                        return Optional.of(new Mismatch(
-                                "不变量 5 违反：活跃子实例 " + xId + " 未绑定在父单值字段 result 中",
-                                before,
-                                after
-                        ));
-                    }
-                }
-            }
+        Optional<Mismatch> compErr = verifyInstanceCompletionAndAncestors(
+                before, after, false, false, regenAncestorIds, capability
+        );
+        if (compErr.isPresent()) {
+            return compErr;
         }
-
-        // ==================== 不变量 6：G2 零作废引用与零作废子绑定 ====================
-        for (JsonNode x : activeComps) {
-            String xId = textOrNull(x, "instance_id");
-            String xEid = textOrNull(x, "execution_id");
-            for (JsonNode fSnap : x.get("fields")) {
-                String fname = textOrNull(fSnap, "field");
-                if ("列表".equals(textOrNull(fSnap, "quantity"))) {
-                    for (JsonNode er : fSnap.get("items")) {
-                        Optional<Mismatch> erErr = verifyActiveExtractionTarget(
-                                xId, xEid, fname, er, activeCompMap, activeLeafMap, before, after
-                        );
-                        if (erErr.isPresent()) {
-                            return erErr;
-                        }
-                    }
-                } else if (fSnap.has("result")) {
-                    Optional<Mismatch> erErr = verifyActiveExtractionTarget(
-                            xId, xEid, fname, fSnap.get("result"), activeCompMap, activeLeafMap, before, after
-                    );
-                    if (erErr.isPresent()) {
-                        return erErr;
-                    }
-                }
-            }
-        }
-
-        // ==================== 不变量 7：实例完成与祖先联动守恒 ====================
-        Map<String, List<JsonNode>> activeChildrenByParent = new HashMap<>();
-        for (JsonNode x : activeComps) {
-            if (x.has("parent_instance_id")) {
-                activeChildrenByParent
-                        .computeIfAbsent(textOrNull(x, "parent_instance_id"), k -> new ArrayList<>())
-                        .add(x);
-            }
-        }
-        for (JsonNode x : activeComps) {
-            String xId = textOrNull(x, "instance_id");
-            if ("已完成".equals(textOrNull(x, "status"))) {
-                JsonNode bPrev = beforeInstById.get(xId);
-                boolean newlyCompleted = (bPrev == null || !"已完成".equals(textOrNull(bPrev, "status")));
-                if (newlyCompleted) {
-                    for (JsonNode f : x.get("fields")) {
-                        if (!"已确认".equals(textOrNull(f, "status"))) {
-                            return Optional.of(new Mismatch(
-                                    "不变量 7 违反：新变为 '已完成' 的实例 " + xId + " 含非 '已确认' 字段 "
-                                            + textOrNull(f, "field"),
-                                    before,
-                                    after
-                            ));
-                        }
-                    }
-                    for (JsonNode ch : activeChildrenByParent.getOrDefault(xId, List.of())) {
-                        if (!"已完成".equals(textOrNull(ch, "status"))) {
-                            return Optional.of(new Mismatch(
-                                    "不变量 7 违反：新变为 '已完成' 的实例 " + xId + " 存在未完成活跃子实例 "
-                                            + textOrNull(ch, "instance_id"),
-                                    before,
-                                    after
-                            ));
-                        }
-                    }
-                }
-            } else {
-                String curPid = textOrNull(x, "parent_instance_id");
-                Set<String> visitedAnc = new HashSet<>();
-                while (curPid != null && activeCompMap.containsKey(curPid) && visitedAnc.add(curPid)) {
-                    JsonNode anc = activeCompMap.get(curPid);
-                    JsonNode bAnc = beforeInstById.get(curPid);
-                    boolean ancNewlyCompleted = (bAnc == null || !"已完成".equals(textOrNull(bAnc, "status")));
-                    if ("已完成".equals(textOrNull(anc, "status")) && ancNewlyCompleted) {
-                        return Optional.of(new Mismatch(
-                                "不变量 7 违反：子实例 " + xId + " 尚处 '处理中'，其祖先 " + curPid + " 却被置为 '已完成'",
-                                before,
-                                after
-                        ));
-                    }
-                    curPid = textOrNull(anc, "parent_instance_id");
-                }
-            }
-        }
+        JsonNode beforeInsts = before.get("instances");
 
         // ==================== 不变量 8：执行状态机对齐 ====================
         if (input == null || !input.isObject() || textOrNull(input, "execution_id") == null) {
@@ -863,6 +562,423 @@ public final class RunStateExpectation {
         return Optional.empty();
     }
 
+    // ==================== 阶段 5（第 7 层与第 8 层）同源共享强不变量核验方法 ====================
+
+    public static Optional<Mismatch> verifyAfterInstancesAndProblemsStructure(JsonNode before, JsonNode after) {
+        JsonNode afterInsts = after.get("instances");
+        for (int i = 0; i < afterInsts.size(); i++) {
+            Optional<String> instErr = InstStateExpectation.verifyInstanceSnapshotStructureAndOrder(
+                    afterInsts.get(i),
+                    "after.instances[" + i + "]"
+            );
+            if (instErr.isPresent()) {
+                return Optional.of(new Mismatch(instErr.get(), before, after));
+            }
+        }
+        JsonNode afterProbs = after.get("problems");
+        for (int i = 0; i < afterProbs.size(); i++) {
+            Optional<String> probErr = ProbStateExpectation.verifyProblemSnapshotStructureAndOrder(
+                    afterProbs.get(i),
+                    "after.problems[" + i + "]"
+            );
+            if (probErr.isPresent()) {
+                return Optional.of(new Mismatch(probErr.get(), before, after));
+            }
+        }
+        return Optional.empty();
+    }
+
+    public static Optional<Mismatch> verifyAllocatedIdsMonotonicAndUnique(JsonNode before, JsonNode after) {
+        JsonNode beforeAlloc = before.get("allocated_ids");
+        JsonNode afterAlloc = after.get("allocated_ids");
+        if (afterAlloc.size() < beforeAlloc.size()) {
+            return Optional.of(new Mismatch("不变量 3 违反：allocated_ids 原有前缀被删除", before, after));
+        }
+        for (int i = 0; i < beforeAlloc.size(); i++) {
+            if (!Objects.equals(beforeAlloc.get(i).textValue(), afterAlloc.get(i).textValue())) {
+                return Optional.of(new Mismatch("不变量 3 违反：allocated_ids 原有前缀被修改", before, after));
+            }
+        }
+        Set<String> seenAllocIds = new HashSet<>();
+        for (int i = 0; i < afterAlloc.size(); i++) {
+            JsonNode idNode = afterAlloc.get(i);
+            if (idNode == null || !idNode.isTextual() || !seenAllocIds.add(idNode.textValue())) {
+                return Optional.of(new Mismatch("不变量 3 违反：allocated_ids 存在非字符串或重复标识（违反 G3）", before, after));
+            }
+        }
+        return Optional.empty();
+    }
+
+    public static Optional<Mismatch> verifyExistingProblemsImmutableAndStepsMonotonic(
+            JsonNode before,
+            JsonNode after
+    ) {
+        Map<ExecProblemKey, JsonNode> beforeProbsMap = new LinkedHashMap<>();
+        for (JsonNode p : before.get("problems")) {
+            String pEid = textOrNull(p, "execution_id");
+            String pid = textOrNull(p, "problem_id");
+            if (pEid != null && pid != null) {
+                beforeProbsMap.put(new ExecProblemKey(pEid, pid), p);
+            }
+        }
+        Map<ExecProblemKey, JsonNode> afterProbsMap = new HashMap<>();
+        for (JsonNode p : after.get("problems")) {
+            String pEid = textOrNull(p, "execution_id");
+            String pid = textOrNull(p, "problem_id");
+            if (pEid != null && pid != null) {
+                afterProbsMap.put(new ExecProblemKey(pEid, pid), p);
+            }
+        }
+        for (Map.Entry<ExecProblemKey, JsonNode> entry : beforeProbsMap.entrySet()) {
+            JsonNode bp = entry.getValue();
+            JsonNode ap = afterProbsMap.get(entry.getKey());
+            if (ap == null) {
+                return Optional.of(new Mismatch(
+                        "不变量 3 违反：既有问题记录 (" + entry.getKey().executionId() + ", "
+                                + entry.getKey().problemId() + ") 被删除（违反 R7）",
+                        before,
+                        after
+                ));
+            }
+            for (String ik : IMMUTABLE_PROBLEM_KEYS) {
+                if (bp.has(ik) != ap.has(ik) || (bp.has(ik) && !equalsValueAndKeyOrder(bp.get(ik), ap.get(ik)))) {
+                    return Optional.of(new Mismatch(
+                            "不变量 3 违反：既有问题 (" + entry.getKey().executionId() + ", "
+                                    + entry.getKey().problemId() + ") 的固定属性 " + ik + " 被篡改",
+                            before,
+                            after
+                    ));
+                }
+            }
+            JsonNode bSteps = bp.get("steps");
+            JsonNode aSteps = ap.get("steps");
+            if (aSteps == null || bSteps == null || aSteps.size() < bSteps.size()) {
+                return Optional.of(new Mismatch(
+                        "不变量 3 违反：既有问题 (" + entry.getKey().executionId() + ", "
+                                + entry.getKey().problemId() + ") 的已有 steps 前缀被删除",
+                        before,
+                        after
+                ));
+            }
+            for (int i = 0; i < bSteps.size(); i++) {
+                if (!equalsValueAndKeyOrder(bSteps.get(i), aSteps.get(i))) {
+                    return Optional.of(new Mismatch(
+                            "不变量 3 违反：既有问题 (" + entry.getKey().executionId() + ", "
+                                    + entry.getKey().problemId() + ") 的已有 steps 前缀被篡改",
+                            before,
+                            after
+                    ));
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    public static Optional<Mismatch> verifyG4AndCollectRegenAncestors(
+            JsonNode before,
+            JsonNode after,
+            Set<String> regenAncestorIdsOut
+    ) {
+        JsonNode beforeInsts = before.get("instances");
+        JsonNode afterInsts = after.get("instances");
+        if (afterInsts.size() < beforeInsts.size()) {
+            return Optional.of(new Mismatch("不变量 4 违反：instances 发生了物理删除（违反 R2/R7）", before, after));
+        }
+        Map<String, JsonNode> afterInstById = new LinkedHashMap<>();
+        for (JsonNode ai : afterInsts) {
+            String iid = textOrNull(ai, "instance_id");
+            if (iid == null || afterInstById.put(iid, ai) != null) {
+                return Optional.of(new Mismatch("不变量 4 违反：after.instances 含空或重复 instance_id", before, after));
+            }
+        }
+        for (int idx = 0; idx < beforeInsts.size(); idx++) {
+            JsonNode bi = beforeInsts.get(idx);
+            JsonNode ai = afterInsts.get(idx);
+            String biId = textOrNull(bi, "instance_id");
+            String aiId = textOrNull(ai, "instance_id");
+            if (!Objects.equals(biId, aiId)) {
+                return Optional.of(new Mismatch("不变量 4 违反：既有 instances 的物理顺序发生了改变", before, after));
+            }
+            if (bi.path("voided").asBoolean(false) && !equalsValueAndKeyOrder(bi, ai)) {
+                return Optional.of(new Mismatch("不变量 4 违反：已作废实例 " + biId + " 在执行后被篡改", before, after));
+            }
+        }
+
+        for (int idx = 0; idx < beforeInsts.size(); idx++) {
+            JsonNode bi = beforeInsts.get(idx);
+            JsonNode ai = afterInsts.get(idx);
+            if (!bi.path("voided").asBoolean(false) && ai.path("voided").asBoolean(false)) {
+                String nvId = textOrNull(ai, "instance_id");
+                String vReason = textOrNull(ai, "void_reason");
+                String vBy = textOrNull(ai, "voided_by");
+                if (!InstRuntimeService.isPlainTextValid(vReason, false)) {
+                    return Optional.of(new Mismatch(
+                            "不变量 4 违反：新置作废实例 " + nvId + " 的 void_reason 非无双引号普通文本",
+                            before,
+                            after
+                    ));
+                }
+                if (vBy == null || !afterInstById.containsKey(vBy)) {
+                    return Optional.of(new Mismatch(
+                            "不变量 4 违反：新置作废实例 " + nvId + " 缺少有效 voided_by",
+                            before,
+                            after
+                    ));
+                }
+                String curPid = textOrNull(ai, "parent_instance_id");
+                Set<String> visitedAnc = new HashSet<>();
+                while (curPid != null && afterInstById.containsKey(curPid) && visitedAnc.add(curPid)) {
+                    if (regenAncestorIdsOut != null) {
+                        regenAncestorIdsOut.add(curPid);
+                    }
+                    curPid = textOrNull(afterInstById.get(curPid), "parent_instance_id");
+                }
+            }
+        }
+        Set<String> effectiveRegenAncestors = regenAncestorIdsOut != null ? regenAncestorIdsOut : Set.of();
+        for (int idx = 0; idx < beforeInsts.size(); idx++) {
+            JsonNode bi = beforeInsts.get(idx);
+            JsonNode ai = afterInsts.get(idx);
+            String iid = textOrNull(bi, "instance_id");
+            if ("已完成".equals(textOrNull(bi, "status"))
+                    && !bi.path("voided").asBoolean(false)
+                    && !ai.path("voided").asBoolean(false)
+                    && !effectiveRegenAncestors.contains(iid)
+                    && !equalsValueAndKeyOrder(bi, ai)) {
+                return Optional.of(new Mismatch(
+                        "不变量 4 违反：不在重新生成祖先链上的已完成实例 " + iid + " 被修改（违反 G4）",
+                        before,
+                        after
+                ));
+            }
+        }
+        return Optional.empty();
+    }
+
+    public static Optional<Mismatch> verifyG1AndG2ActiveInstanceGraph(
+            JsonNode before,
+            JsonNode after,
+            List<JsonNode> activeCompsOut
+    ) {
+        JsonNode afterInsts = after.get("instances");
+        List<JsonNode> activeComps = new ArrayList<>();
+        Map<String, JsonNode> activeCompMap = new LinkedHashMap<>();
+        Map<String, ActiveLeafEntry> activeLeafMap = new HashMap<>();
+        for (JsonNode x : afterInsts) {
+            if (!x.path("voided").asBoolean(false)) {
+                activeComps.add(x);
+                activeCompMap.put(textOrNull(x, "instance_id"), x);
+                String xEid = textOrNull(x, "execution_id");
+                for (JsonNode fSnap : x.get("fields")) {
+                    if ("列表".equals(textOrNull(fSnap, "quantity"))) {
+                        String fStatus = textOrNull(fSnap, "status");
+                        JsonNode items = fSnap.get("items");
+                        if (("待处理".equals(fStatus) || "受阻".equals(fStatus)) && items.size() > 0) {
+                            return Optional.of(new Mismatch(
+                                    "不变量 5 违反：实例 " + textOrNull(x, "instance_id") + " 未落地列表字段 "
+                                            + textOrNull(fSnap, "field") + " (status=" + fStatus
+                                            + ") 残留非空 items（违反 G1）",
+                                    before,
+                                    after
+                            ));
+                        }
+                        for (JsonNode it : items) {
+                            String vk = textOrNull(it, "value_kind");
+                            if ("字面量".equals(vk) || "引用".equals(vk)) {
+                                activeLeafMap.put(textOrNull(it, "item_id"), new ActiveLeafEntry(xEid, it));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (activeCompsOut != null) {
+            activeCompsOut.addAll(activeComps);
+        }
+
+        for (JsonNode x : activeComps) {
+            if (x.has("parent_instance_id")) {
+                String xId = textOrNull(x, "instance_id");
+                String pid = textOrNull(x, "parent_instance_id");
+                String pField = textOrNull(x, "parent_field");
+                JsonNode p = activeCompMap.get(pid);
+                if (p == null || !Objects.equals(textOrNull(x, "execution_id"), textOrNull(p, "execution_id"))) {
+                    return Optional.of(new Mismatch(
+                            "不变量 5/6 违反：活跃子实例 " + xId + " 的父实例不存在、跨执行或已作废",
+                            before,
+                            after
+                    ));
+                }
+                JsonNode pfSnap = findFieldByName(p.get("fields"), pField);
+                if (pfSnap == null) {
+                    return Optional.of(new Mismatch(
+                            "不变量 5 违反：活跃子实例 " + xId + " 的 parent_field 在父实例中未找到: " + pField,
+                            before,
+                            after
+                    ));
+                }
+                if ("列表".equals(textOrNull(pfSnap, "quantity"))) {
+                    boolean bound = false;
+                    for (JsonNode it : pfSnap.get("items")) {
+                        if (xId.equals(textOrNull(it, "child_instance_id"))) {
+                            bound = true;
+                            break;
+                        }
+                    }
+                    if (!bound) {
+                        return Optional.of(new Mismatch(
+                                "不变量 5 违反：活跃列表子实例 " + xId + " 未绑定在父列表 items 中（违反 G1）",
+                                before,
+                                after
+                        ));
+                    }
+                } else {
+                    JsonNode resNode = pfSnap.get("result");
+                    if (resNode == null || !xId.equals(textOrNull(resNode, "child_instance_id"))) {
+                        return Optional.of(new Mismatch(
+                                "不变量 5 违反：活跃子实例 " + xId + " 未绑定在父单值字段 result 中",
+                                before,
+                                after
+                        ));
+                    }
+                }
+            }
+        }
+
+        // 不变量 6：G2 零作废引用与零作废子绑定
+        for (JsonNode x : activeComps) {
+            String xId = textOrNull(x, "instance_id");
+            String xEid = textOrNull(x, "execution_id");
+            for (JsonNode fSnap : x.get("fields")) {
+                String fname = textOrNull(fSnap, "field");
+                if ("列表".equals(textOrNull(fSnap, "quantity"))) {
+                    for (JsonNode er : fSnap.get("items")) {
+                        Optional<Mismatch> erErr = verifyActiveExtractionTarget(
+                                xId, xEid, fname, er, activeCompMap, activeLeafMap, before, after
+                        );
+                        if (erErr.isPresent()) {
+                            return erErr;
+                        }
+                    }
+                } else if (fSnap.has("result")) {
+                    Optional<Mismatch> erErr = verifyActiveExtractionTarget(
+                            xId, xEid, fname, fSnap.get("result"), activeCompMap, activeLeafMap, before, after
+                    );
+                    if (erErr.isPresent()) {
+                        return erErr;
+                    }
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    public static Optional<Mismatch> verifyInstanceCompletionAndAncestors(
+            JsonNode before,
+            JsonNode after,
+            boolean forbidNewlyCompleted,
+            boolean requireRegenAncestorsInProgress,
+            Set<String> regenAncestorIds,
+            String capability
+    ) {
+        Map<String, JsonNode> beforeInstById = new LinkedHashMap<>();
+        for (JsonNode bi : before.get("instances")) {
+            String biId = textOrNull(bi, "instance_id");
+            if (biId != null) {
+                beforeInstById.put(biId, bi);
+            }
+        }
+
+        List<JsonNode> activeComps = new ArrayList<>();
+        Map<String, JsonNode> activeCompMap = new LinkedHashMap<>();
+        for (JsonNode x : after.get("instances")) {
+            if (!x.path("voided").asBoolean(false)) {
+                activeComps.add(x);
+                activeCompMap.put(textOrNull(x, "instance_id"), x);
+            }
+        }
+
+        Set<String> effectiveRegenAncestors = regenAncestorIds != null ? regenAncestorIds : Set.of();
+        if (forbidNewlyCompleted) {
+            for (JsonNode x : activeComps) {
+                String xId = textOrNull(x, "instance_id");
+                JsonNode bPrev = beforeInstById.get(xId);
+                boolean wasCompleted = (bPrev != null && "已完成".equals(textOrNull(bPrev, "status")));
+                if ("已完成".equals(textOrNull(x, "status")) && !wasCompleted) {
+                    return Optional.of(new Mismatch(
+                            "不变量 7 违反：第 7 层非还原检查单元 " + capability + " 将实例 " + xId + " 新置为 '已完成'",
+                            before,
+                            after
+                    ));
+                }
+                if (requireRegenAncestorsInProgress
+                        && effectiveRegenAncestors.contains(xId)
+                        && !"处理中".equals(textOrNull(x, "status"))) {
+                    return Optional.of(new Mismatch(
+                            "不变量 7 违反：" + capability + " 重建祖先链上的实例 " + xId + " 未保持 '处理中'",
+                            before,
+                            after
+                    ));
+                }
+            }
+        }
+
+        Map<String, List<JsonNode>> activeChildrenByParent = new HashMap<>();
+        for (JsonNode x : activeComps) {
+            if (x.has("parent_instance_id")) {
+                activeChildrenByParent
+                        .computeIfAbsent(textOrNull(x, "parent_instance_id"), k -> new ArrayList<>())
+                        .add(x);
+            }
+        }
+        for (JsonNode x : activeComps) {
+            String xId = textOrNull(x, "instance_id");
+            if ("已完成".equals(textOrNull(x, "status"))) {
+                JsonNode bPrev = beforeInstById.get(xId);
+                boolean newlyCompleted = (bPrev == null || !"已完成".equals(textOrNull(bPrev, "status")));
+                if (newlyCompleted) {
+                    for (JsonNode f : x.get("fields")) {
+                        if (!"已确认".equals(textOrNull(f, "status"))) {
+                            return Optional.of(new Mismatch(
+                                    "不变量 7 违反：新变为 '已完成' 的实例 " + xId + " 含非 '已确认' 字段 "
+                                            + textOrNull(f, "field"),
+                                    before,
+                                    after
+                            ));
+                        }
+                    }
+                    for (JsonNode ch : activeChildrenByParent.getOrDefault(xId, List.of())) {
+                        if (!"已完成".equals(textOrNull(ch, "status"))) {
+                            return Optional.of(new Mismatch(
+                                    "不变量 7 违反：新变为 '已完成' 的实例 " + xId + " 存在未完成活跃子实例 "
+                                            + textOrNull(ch, "instance_id"),
+                                    before,
+                                    after
+                            ));
+                        }
+                    }
+                }
+            } else {
+                String curPid = textOrNull(x, "parent_instance_id");
+                Set<String> visitedAnc = new HashSet<>();
+                while (curPid != null && activeCompMap.containsKey(curPid) && visitedAnc.add(curPid)) {
+                    JsonNode anc = activeCompMap.get(curPid);
+                    JsonNode bAnc = beforeInstById.get(curPid);
+                    boolean ancNewlyCompleted = (bAnc == null || !"已完成".equals(textOrNull(bAnc, "status")));
+                    if ("已完成".equals(textOrNull(anc, "status")) && ancNewlyCompleted) {
+                        return Optional.of(new Mismatch(
+                                "不变量 7 违反：子实例 " + xId + " 尚处 '处理中'，其祖先 " + curPid + " 却被置为 '已完成'",
+                                before,
+                                after
+                        ));
+                    }
+                    curPid = textOrNull(anc, "parent_instance_id");
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
     private static Optional<Mismatch> verifyActiveExtractionTarget(
             String hostInstId,
             String hostExecId,
@@ -998,13 +1114,13 @@ public final class RunStateExpectation {
         return null;
     }
 
-    private static List<String> actualFieldNames(JsonNode node) {
+    public static List<String> actualFieldNames(JsonNode node) {
         List<String> names = new ArrayList<>();
         node.fieldNames().forEachRemaining(names::add);
         return names;
     }
 
-    private static String textOrNull(JsonNode obj, String key) {
+    public static String textOrNull(JsonNode obj, String key) {
         if (obj == null) {
             return null;
         }
@@ -1023,7 +1139,7 @@ public final class RunStateExpectation {
         return null;
     }
 
-    private static boolean equalsValueAndKeyOrder(JsonNode a, JsonNode b) {
+    public static boolean equalsValueAndKeyOrder(JsonNode a, JsonNode b) {
         if (a == null || b == null) {
             return a == b;
         }
@@ -1031,7 +1147,7 @@ public final class RunStateExpectation {
                 && CanonicalJsonPrinter.printJsonNode(a).equals(CanonicalJsonPrinter.printJsonNode(b));
     }
 
-    private static Optional<Mismatch> compare(String summary, JsonNode expected, JsonNode actual) {
+    public static Optional<Mismatch> compare(String summary, JsonNode expected, JsonNode actual) {
         if (!JsonResultComparator.equalsStrict(expected, actual)) {
             List<String> diffs = new ArrayList<>();
             diff("", expected, actual, diffs);

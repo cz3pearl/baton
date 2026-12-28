@@ -1409,7 +1409,18 @@ public class AiRuntimeTest {
                 "me/mzj/baton/lang/ai/state/AiStateSeeder.class",
                 "me/mzj/baton/lang/ai/state/AiStateExporter.class",
                 "me/mzj/baton/lang/ai/state/AiStateExpectation.class",
-                "me/mzj/baton/lang/cases/AiCapabilities.class"
+                "me/mzj/baton/lang/cases/AiCapabilities.class",
+                "me/mzj/baton/lang/run/InstanceSentenceRenderer.class",
+                "me/mzj/baton/lang/unit/UnitErrorCode.class",
+                "me/mzj/baton/lang/unit/UnitException.class",
+                "me/mzj/baton/lang/unit/DeferredCheckEntry.class",
+                "me/mzj/baton/lang/unit/ValueFieldResult.class",
+                "me/mzj/baton/lang/unit/UnitValueCodec.class",
+                "me/mzj/baton/lang/unit/UnitRuntimeService.class",
+                "me/mzj/baton/lang/unit/state/UnitStateSeeder.class",
+                "me/mzj/baton/lang/unit/state/UnitStateExporter.class",
+                "me/mzj/baton/lang/unit/state/UnitStateExpectation.class",
+                "me/mzj/baton/lang/cases/UnitCapabilities.class"
         )) {
             assertThat(Files.exists(classesOutDir.resolve(expectedClassRel)))
                     .as("编译产物必须存在: " + expectedClassRel)

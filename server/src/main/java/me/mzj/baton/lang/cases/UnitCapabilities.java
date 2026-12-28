@@ -1,0 +1,151 @@
+package me.mzj.baton.lang.cases;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import me.mzj.baton.lang.capability.CallContext;
+import me.mzj.baton.lang.capability.CapabilityHandler;
+import me.mzj.baton.lang.capability.CapabilityInputException;
+import me.mzj.baton.lang.capability.CapabilityLayer;
+import me.mzj.baton.lang.capability.CapabilityRegistry;
+import me.mzj.baton.lang.capability.InputFormat;
+import me.mzj.baton.lang.capability.RegisteredCapability;
+import me.mzj.baton.lang.cases.DbCapabilities.SandboxDatabaseProvider;
+import me.mzj.baton.lang.cases.DbCapabilities.SandboxSession;
+import me.mzj.baton.lang.db.DbAccessException;
+import me.mzj.baton.lang.library.state.StateRejectedException;
+import me.mzj.baton.lang.unit.UnitErrorCode;
+import me.mzj.baton.lang.unit.UnitException;
+import me.mzj.baton.lang.unit.UnitRuntimeService;
+import me.mzj.baton.lang.unit.ValueFieldResult;
+import me.mzj.baton.lang.unit.state.UnitStateExpectation;
+import me.mzj.baton.lang.unit.state.UnitStateExporter;
+import me.mzj.baton.lang.unit.state.UnitStateSeeder;
+
+import javax.sql.DataSource;
+import java.sql.SQLException;
+import java.util.List;
+import java.util.Objects;
+
+/**
+ * 验证台第 7 层（{@code 7 运行单元}，{@link CapabilityLayer#RUNTIME_UNIT}）能力 JSON 适配（步骤 5.2）：
+ * {@code unit.value_field}（关联用例组 {@code TC-RUN-VAL}）。
+ */
+public final class UnitCapabilities {
+
+    public static final String VALUE_FIELD = UnitErrorCode.CAP_VALUE_FIELD;
+
+    /** 附件名：{@code {"before": 状态快照, "after": 状态快照}}。 */
+    public static final String STATE_ATTACHMENT = UnitStateExpectation.STATE_ATTACHMENT;
+
+    public static final String RUN_VAL_GROUP = "TC-RUN-VAL";
+
+    private static final JsonNodeFactory NF = JsonNodeFactory.instance;
+
+    private UnitCapabilities() {
+    }
+
+    public static void registerAll(CapabilityRegistry.Builder builder) {
+        registerAll(builder, H2SandboxDatabase::open);
+    }
+
+    public static void registerAll(CapabilityRegistry.Builder builder, SandboxDatabaseProvider provider) {
+        Objects.requireNonNull(builder, "builder");
+        Objects.requireNonNull(provider, "provider");
+
+        CapabilityHandler handler = (input, ctx) -> runStateful(VALUE_FIELD, input, ctx, provider);
+        builder.register(new RegisteredCapability(
+                CapabilityLayer.RUNTIME_UNIT,
+                VALUE_FIELD,
+                "单值（必填/可选）内置值字段抽取、选择、校验与自动重试运行单元",
+                InputFormat.JSON,
+                "见 docs/tests/README.md 三、9（{\"instance\": …, \"deferred_checks\": […], \"problems\": […]}，或 FORMAT_* / INSTANCE_ID_INVALID / IDENTIFIER_INVALID / PARAM_BINDING_INVALID / FAKE_AI_SCRIPT_INVALID / INSTANCE_NOT_FOUND / INSTANCE_IMMUTABLE / FIELD_NOT_DECLARED / FIELD_KIND_MISMATCH / FIELD_NOT_PENDING / INSTANCE_MATERIAL_EMPTY / MODEL_INSTANCE_NOT_FOUND / MODEL_INSTANCE_DISABLED / FAKE_AI_NO_MATCH / AI_INVOCATION_FAILED / AI_OUTPUT_INVALID / STORAGE_CONFLICT）",
+                List.of(RUN_VAL_GROUP),
+                handler,
+                null,
+                null,
+                null,
+                UnitStateExpectation.forCapability(VALUE_FIELD)
+        ));
+    }
+
+    private static JsonNode runStateful(
+            String capability,
+            JsonNode input,
+            CallContext ctx,
+            SandboxDatabaseProvider provider
+    ) {
+        // 第 0 层（1）：顶层输入非 JSON 对象 -> 不装入 state，挂空前后状态快照，返回 FORMAT_STRUCTURE_INVALID
+        if (input == null || !input.isObject()) {
+            ObjectNode empty = UnitStateExporter.emptyState();
+            attachStates(ctx, empty, empty.deepCopy());
+            return error(capability, UnitErrorCode.FORMAT_STRUCTURE_INVALID);
+        }
+
+        // 第 0 层（2）：装入第 B 级 10 键前置 state（或空库核对）
+        boolean hasState = input.has("state");
+        JsonNode stateNode = input.get("state");
+        ObjectNode body = ((ObjectNode) input).deepCopy();
+        body.remove("state");
+
+        try (SandboxSession session = provider.open(true)) {
+            DataSource ds = session.dataSource();
+            ObjectNode before;
+            try {
+                before = UnitStateSeeder.seed(ds, stateNode, hasState, capability);
+            } catch (StateRejectedException ex) {
+                throw new CapabilityInputException("前置 state 不合规: " + ex.getMessage(), ex);
+            }
+
+            JsonNode response;
+            try {
+                response = executeStateful(capability, body, hasState, new UnitRuntimeService(ds));
+            } catch (StateRejectedException ex) {
+                throw new CapabilityInputException("前置 state 运行态不合规: " + ex.getMessage(), ex);
+            }
+
+            ObjectNode after = UnitStateExporter.read(ds);
+            attachStates(ctx, before, after);
+            return response;
+        } catch (SQLException ex) {
+            throw new DbAccessException("关闭或准备沙盒数据库失败: " + ex.getMessage(), ex);
+        }
+    }
+
+    private static JsonNode executeStateful(
+            String capability,
+            ObjectNode body,
+            boolean hasState,
+            UnitRuntimeService service
+    ) {
+        try {
+            if (VALUE_FIELD.equals(capability)) {
+                ValueFieldResult result = service.valueFieldFromJson(body, hasState);
+                return ok(UnitStateExporter.toValueFieldResultJson(result));
+            }
+            throw new IllegalStateException("未知的第 7 层运行单元能力: " + capability);
+        } catch (UnitException ex) {
+            return error(capability, ex.errorCode());
+        }
+    }
+
+    private static ObjectNode ok(JsonNode payload) {
+        ObjectNode root = NF.objectNode();
+        root.set("ok", payload);
+        return root;
+    }
+
+    private static ObjectNode error(String capability, UnitErrorCode code) {
+        UnitErrorCode.requireAllowed(capability, code);
+        ObjectNode root = NF.objectNode();
+        root.put("error", code.name());
+        return root;
+    }
+
+    private static void attachStates(CallContext ctx, ObjectNode before, ObjectNode after) {
+        ObjectNode attachment = NF.objectNode();
+        attachment.set("before", before);
+        attachment.set("after", after);
+        ctx.attach(STATE_ATTACHMENT, attachment);
+    }
+}

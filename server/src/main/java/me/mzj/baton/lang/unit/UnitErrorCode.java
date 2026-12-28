@@ -1,0 +1,92 @@
+package me.mzj.baton.lang.unit;
+
+import java.util.Collections;
+import java.util.EnumSet;
+import java.util.Objects;
+import java.util.Set;
+
+/**
+ * 阶段 5 第 7 层（{@code unit.*} 运行单元）错误码定义及能力级白名单守卫（步骤 5.2 实现 {@code unit.value_field}）。
+ */
+public enum UnitErrorCode {
+    FORMAT_STRUCTURE_INVALID,
+    FORMAT_KEY_UNKNOWN,
+    FORMAT_KEY_MISSING,
+    FORMAT_VALUE_INVALID,
+    INSTANCE_ID_INVALID,
+    IDENTIFIER_INVALID,
+    PARAM_BINDING_INVALID,
+    FAKE_AI_SCRIPT_INVALID,
+    INSTANCE_NOT_FOUND,
+    INSTANCE_IMMUTABLE,
+    FIELD_NOT_DECLARED,
+    FIELD_KIND_MISMATCH,
+    FIELD_NOT_PENDING,
+    INSTANCE_MATERIAL_EMPTY,
+    MODEL_INSTANCE_NOT_FOUND,
+    MODEL_INSTANCE_DISABLED,
+    FAKE_AI_NO_MATCH,
+    AI_INVOCATION_FAILED,
+    AI_OUTPUT_INVALID,
+    STORAGE_CONFLICT;
+
+    public static final String CAP_VALUE_FIELD = "unit.value_field";
+
+    /**
+     * 调用期 AI 三类已留痕失败错误码（外层单连接事务须提交已写入的失败 {@code ai_call_log} 及前序轮次留痕）。
+     */
+    public static final Set<UnitErrorCode> INVOCATION_AI_ERRORS = Collections.unmodifiableSet(
+            EnumSet.of(
+                    FAKE_AI_NO_MATCH,
+                    AI_INVOCATION_FAILED,
+                    AI_OUTPUT_INVALID
+            )
+    );
+
+    private static final Set<UnitErrorCode> VALUE_FIELD_ALLOWED = Collections.unmodifiableSet(
+            EnumSet.of(
+                    FORMAT_STRUCTURE_INVALID,
+                    FORMAT_KEY_UNKNOWN,
+                    FORMAT_KEY_MISSING,
+                    FORMAT_VALUE_INVALID,
+                    INSTANCE_ID_INVALID,
+                    IDENTIFIER_INVALID,
+                    PARAM_BINDING_INVALID,
+                    FAKE_AI_SCRIPT_INVALID,
+                    INSTANCE_NOT_FOUND,
+                    INSTANCE_IMMUTABLE,
+                    FIELD_NOT_DECLARED,
+                    FIELD_KIND_MISMATCH,
+                    FIELD_NOT_PENDING,
+                    INSTANCE_MATERIAL_EMPTY,
+                    MODEL_INSTANCE_NOT_FOUND,
+                    MODEL_INSTANCE_DISABLED,
+                    FAKE_AI_NO_MATCH,
+                    AI_INVOCATION_FAILED,
+                    AI_OUTPUT_INVALID,
+                    STORAGE_CONFLICT
+            )
+    );
+
+    public boolean isInvocationAiError() {
+        return INVOCATION_AI_ERRORS.contains(this);
+    }
+
+    public static Set<UnitErrorCode> allowedForCapability(String capability) {
+        Objects.requireNonNull(capability, "capability");
+        if (CAP_VALUE_FIELD.equals(capability)) {
+            return VALUE_FIELD_ALLOWED;
+        }
+        throw new IllegalArgumentException("未知的第 7 层运行单元能力: " + capability);
+    }
+
+    public static UnitErrorCode requireAllowed(String capability, UnitErrorCode code) {
+        Objects.requireNonNull(capability, "capability");
+        if (code == null || !allowedForCapability(capability).contains(code)) {
+            throw new IllegalStateException(
+                    "能力 " + capability + " 产生了不在允许白名单内的错误码: " + code
+            );
+        }
+        return code;
+    }
+}

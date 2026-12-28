@@ -81,6 +81,37 @@ public final class PlanSnapshotIndex {
                 ));
             }
 
+            JsonNode checksArr = tpNode.get("checks");
+            List<CheckPlanEntry> checks = new ArrayList<>(checksArr.size());
+            for (int cIdx = 0; cIdx < checksArr.size(); cIdx++) {
+                JsonNode cNode = checksArr.get(cIdx);
+                JsonNode ufArr = cNode.get("used_fields");
+                List<String> usedFields = List.of();
+                if (ufArr != null && ufArr.isArray()) {
+                    List<String> ufList = new ArrayList<>(ufArr.size());
+                    for (int uIdx = 0; uIdx < ufArr.size(); uIdx++) {
+                        ufList.add(ufArr.get(uIdx).textValue());
+                    }
+                    usedFields = List.copyOf(ufList);
+                }
+                JsonNode whenNode = cNode.get("when");
+                CheckWhenEntry whenEntry = new CheckWhenEntry(
+                        whenNode.get("trigger").textValue(),
+                        optionalText(whenNode, "after_field"),
+                        optionalText(whenNode, "condition")
+                );
+                checks.add(new CheckPlanEntry(
+                        cNode.get("at").textValue(),
+                        cNode.get("kind").textValue(),
+                        optionalText(cNode, "field"),
+                        cNode.get("scope").textValue(),
+                        cNode.get("form").textValue(),
+                        cNode.get("judge").textValue(),
+                        usedFields,
+                        whenEntry
+                ));
+            }
+
             JsonNode depsArr = tpNode.get("dependencies");
             List<DependencyEdge> dependencies = new ArrayList<>(depsArr.size());
             for (int dIdx = 0; dIdx < depsArr.size(); dIdx++) {
@@ -110,6 +141,7 @@ public final class PlanSnapshotIndex {
                     params,
                     fieldOrder,
                     fields,
+                    checks,
                     dependencies
             ));
         }
@@ -156,6 +188,9 @@ public final class PlanSnapshotIndex {
         private final List<String> fieldOrder;
         private final List<FieldPlanEntry> fields;
         private final Map<String, FieldPlanEntry> fieldsByIdentifier;
+        private final List<CheckPlanEntry> checks;
+        private final Map<String, List<CheckPlanEntry>> fieldChecksByField;
+        private final List<CheckPlanEntry> typeChecks;
         private final List<DependencyEdge> dependencies;
         private final Map<String, List<DependencyEdge>> dependenciesByToField;
 
@@ -169,6 +204,20 @@ public final class PlanSnapshotIndex {
                 List<FieldPlanEntry> fields,
                 List<DependencyEdge> dependencies
         ) {
+            this(type, identifier, version, name, params, fieldOrder, fields, List.of(), dependencies);
+        }
+
+        public TypePlanEntry(
+                String type,
+                String identifier,
+                int version,
+                String name,
+                List<ParamPlanEntry> params,
+                List<String> fieldOrder,
+                List<FieldPlanEntry> fields,
+                List<CheckPlanEntry> checks,
+                List<DependencyEdge> dependencies
+        ) {
             this.type = Objects.requireNonNull(type, "type");
             this.identifier = Objects.requireNonNull(identifier, "identifier");
             this.version = version;
@@ -176,6 +225,7 @@ public final class PlanSnapshotIndex {
             this.params = List.copyOf(Objects.requireNonNull(params, "params"));
             this.fieldOrder = List.copyOf(Objects.requireNonNull(fieldOrder, "fieldOrder"));
             this.fields = List.copyOf(Objects.requireNonNull(fields, "fields"));
+            this.checks = List.copyOf(Objects.requireNonNull(checks, "checks"));
             this.dependencies = List.copyOf(Objects.requireNonNull(dependencies, "dependencies"));
 
             Map<String, ParamPlanEntry> pMap = new LinkedHashMap<>(this.params.size());
@@ -189,6 +239,22 @@ public final class PlanSnapshotIndex {
                 fMap.put(f.identifier(), f);
             }
             this.fieldsByIdentifier = Collections.unmodifiableMap(fMap);
+
+            Map<String, List<CheckPlanEntry>> fcMutable = new LinkedHashMap<>();
+            List<CheckPlanEntry> tcMutable = new ArrayList<>();
+            for (CheckPlanEntry ck : this.checks) {
+                if ("字段校验".equals(ck.kind()) && ck.field() != null) {
+                    fcMutable.computeIfAbsent(ck.field(), k -> new ArrayList<>()).add(ck);
+                } else if ("类型校验".equals(ck.kind())) {
+                    tcMutable.add(ck);
+                }
+            }
+            Map<String, List<CheckPlanEntry>> fcImm = new LinkedHashMap<>(fcMutable.size());
+            for (Map.Entry<String, List<CheckPlanEntry>> e : fcMutable.entrySet()) {
+                fcImm.put(e.getKey(), List.copyOf(e.getValue()));
+            }
+            this.fieldChecksByField = Collections.unmodifiableMap(fcImm);
+            this.typeChecks = List.copyOf(tcMutable);
 
             Map<String, List<DependencyEdge>> dMutable = new LinkedHashMap<>();
             for (DependencyEdge dep : this.dependencies) {
@@ -237,12 +303,61 @@ public final class PlanSnapshotIndex {
             return fieldsByIdentifier.get(fieldIdent);
         }
 
+        public List<CheckPlanEntry> checks() {
+            return checks;
+        }
+
+        public List<CheckPlanEntry> fieldChecks(String fieldIdent) {
+            return fieldChecksByField.getOrDefault(fieldIdent, List.of());
+        }
+
+        public List<CheckPlanEntry> typeChecks() {
+            return typeChecks;
+        }
+
         public List<DependencyEdge> dependencies() {
             return dependencies;
         }
 
         public List<DependencyEdge> dependenciesToField(String toField) {
             return dependenciesByToField.getOrDefault(toField, List.of());
+        }
+    }
+
+    /**
+     * 校验安排条目（对应 {@code baton-plan/1} 的 {@code type_plans[*].checks[*]}）。
+     */
+    public record CheckPlanEntry(
+            String at,
+            String kind,
+            String field,
+            String scope,
+            String form,
+            String judge,
+            List<String> usedFields,
+            CheckWhenEntry when
+    ) {
+        public CheckPlanEntry {
+            Objects.requireNonNull(at, "at");
+            Objects.requireNonNull(kind, "kind");
+            Objects.requireNonNull(scope, "scope");
+            Objects.requireNonNull(form, "form");
+            Objects.requireNonNull(judge, "judge");
+            usedFields = usedFields == null ? List.of() : List.copyOf(usedFields);
+            Objects.requireNonNull(when, "when");
+        }
+    }
+
+    /**
+     * 校验判定时机安排条目（对应 {@code baton-plan/1} 的 {@code type_plans[*].checks[*].when}）。
+     */
+    public record CheckWhenEntry(
+            String trigger,
+            String afterField,
+            String condition
+    ) {
+        public CheckWhenEntry {
+            Objects.requireNonNull(trigger, "trigger");
         }
     }
 

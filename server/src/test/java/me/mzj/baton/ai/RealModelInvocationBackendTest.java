@@ -42,9 +42,18 @@ import me.mzj.baton.lang.ai.state.AiStateExporter;
 import me.mzj.baton.lang.ai.state.AiStateSeeder;
 import me.mzj.baton.lang.cases.AiCapabilities;
 import me.mzj.baton.lang.cases.H2SandboxDatabase;
+import me.mzj.baton.lang.inst.FieldStatus;
+import me.mzj.baton.lang.inst.InstanceStatus;
+import me.mzj.baton.lang.prob.ProblemOutcome;
 import me.mzj.baton.lang.src.SrcErrorCode;
 import me.mzj.baton.lang.src.SrcException;
 import me.mzj.baton.lang.src.SrcRuntimeService;
+import me.mzj.baton.lang.unit.UnitErrorCode;
+import me.mzj.baton.lang.unit.UnitRuntimeService;
+import me.mzj.baton.lang.unit.ValueFieldResult;
+import me.mzj.baton.lang.unit.state.UnitStateExpectation;
+import me.mzj.baton.lang.unit.state.UnitStateExporter;
+import me.mzj.baton.lang.unit.state.UnitStateSeeder;
 import me.mzj.baton.security.ApiKeyCryptoService;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -726,6 +735,135 @@ class RealModelInvocationBackendTest {
                 assertThat(queryCount(conn, "SELECT COUNT(*) FROM ai_call_log")).isEqualTo(1L);
                 assertThat(queryCount(conn, "SELECT COUNT(*) FROM ai_call_log WHERE call_kind IS NULL")).isEqualTo(1L);
             }
+        }
+    }
+
+    @Test
+    void unitValueFieldEndToEndAutoRetryLoopWithRealModelInvocationBackendOnLocalStub() throws Exception {
+        String personEntryV1 = """
+                {
+                  "identifier": "def/ai_demo/person",
+                  "version": 1,
+                  "upgrade_reason": "自身修改",
+                  "name": "体检档案",
+                  "sentence": "身高为{height}。",
+                  "fields": [
+                    {
+                      "identifier": "height",
+                      "name": "身高",
+                      "quantity": "必填",
+                      "type": "def/core/number",
+                      "description": "实测身高米数",
+                      "field_checks": [
+                        { "scope": "本身", "form": "表达式", "content": "{height} 不低于 1 且 {height} 不高于 3" }
+                      ]
+                    }
+                  ]
+                }
+                """;
+
+        try (H2SandboxDatabase sandbox = H2SandboxDatabase.open(true)) {
+            DataSource dataSource = sandbox.dataSource();
+            JsonNode state = MAPPER.readTree("""
+                    {
+                      "finalized": [%s],
+                      "allocated_ids": ["r01"],
+                      "executions": [
+                        { "execution_id": "r01", "stage": "s1", "entry_type": "def/ai_demo/person@1", "status": "执行中" }
+                      ],
+                      "material_docs": [
+                        { "execution_id": "r01", "doc": "src/d1", "source": "原始数据", "content": "候选人实测身高为1.78米，体检合格。" }
+                      ],
+                      "instances": [
+                        {
+                          "instance_id": "r01",
+                          "execution_id": "r01",
+                          "type": "def/ai_demo/person@1",
+                          "status": "处理中",
+                          "voided": false,
+                          "materials": [{ "position": "src/d1", "source": "上层传下" }],
+                          "fields": [
+                            { "field": "height", "quantity": "必填", "status": "待处理" }
+                          ]
+                        }
+                      ],
+                      "model_instances": [
+                        {
+                          "instance_key": "stub-claude-cli",
+                          "name": "本地确定性桩Claude实例",
+                          "provider_key": "prov-claude-cli",
+                          "provider_type": "claude-cli",
+                          "provider_enabled": true,
+                          "model_id": "claude-sonnet-4-stub",
+                          "enabled": true,
+                          "is_default": true
+                        }
+                      ]
+                    }
+                    """.formatted(personEntryV1));
+            ObjectNode before = UnitStateSeeder.seed(dataSource, state, true, UnitErrorCode.CAP_VALUE_FIELD);
+
+            DeterministicStubCli stubCli = new DeterministicStubCli();
+            // 第 1 轮返回带单位的 "1.78米" -> 字面量类型检查不通过记 p1 "不清楚"
+            stubCli.enqueueJsonReply("{\"found\":true,\"value\":\"1.78米\",\"quote\":\"身高为1.78米\"}");
+            // 第 2 轮携带 previous_problem 自动重试 1 次返回规范数值 "1.78" -> 类型检查与表达式校验均通过，p1 自动解决
+            stubCli.enqueueJsonReply("{\"found\":true,\"value\":\"1.78\",\"quote\":\"1.78\"}");
+
+            AiService aiService = buildAiService(dataSource, stubCli);
+            RealModelInvocationBackend backend = new RealModelInvocationBackend(aiService);
+            UnitRuntimeService unitService = new UnitRuntimeService(dataSource);
+
+            ValueFieldResult result = unitService.valueField(
+                    "r01",
+                    "height",
+                    Map.of(),
+                    "stub-claude-cli",
+                    "v1",
+                    backend
+            );
+
+            assertThat(result.instance().status()).isEqualTo(InstanceStatus.PROCESSING);
+            assertThat(result.instance().fields()).hasSize(1);
+            assertThat(result.instance().fields().get(0).status()).isEqualTo(FieldStatus.CONFIRMED);
+            assertThat(result.instance().fields().get(0).result().literalValue()).isEqualTo("1.78");
+            assertThat(result.instance().fields().get(0).result().source().materials())
+                    .containsExactly("src/d1/9~12");
+            assertThat(result.deferredChecks()).isEmpty();
+            assertThat(result.problems()).hasSize(1);
+            assertThat(result.problems().get(0).problemId()).isEqualTo("p1");
+            assertThat(result.problems().get(0).outcome()).isEqualTo(ProblemOutcome.RESOLVED_AUTO);
+            assertThat(result.problems().get(0).steps()).hasSize(1);
+            assertThat(result.problems().get(0).steps().get(0).action()).isEqualTo("重新抽取");
+            assertThat(result.problems().get(0).steps().get(0).result()).isEqualTo("自动重试通过");
+
+            // 核对第 2 轮底层提示词已携带 previous_problem 确定性投影
+            assertThat(stubCli.calls()).hasSize(2);
+            assertThat(stubCli.calls().get(0).prompt()).doesNotContain("\"previous_problem\":");
+            assertThat(stubCli.calls().get(1).prompt())
+                    .contains("\"previous_problem\":")
+                    .contains("\"inst/s1[r01]/height\"")
+                    .contains("\"类型检查\"");
+
+            // 核对 ai_cache 仅 2 条、ai_call_log 仅 2 条框架日志（call_kind IS NULL 直调日志为 0），且满足十项强不变量
+            try (Connection conn = dataSource.getConnection()) {
+                assertThat(queryCount(conn, "SELECT COUNT(*) FROM ai_cache")).isEqualTo(2L);
+                assertThat(queryCount(conn, "SELECT COUNT(*) FROM ai_call_log")).isEqualTo(2L);
+                assertThat(queryCount(conn, "SELECT COUNT(*) FROM ai_call_log WHERE call_kind IS NULL")).isZero();
+            }
+
+            ObjectNode after = UnitStateExporter.read(dataSource);
+            ObjectNode okResp = MAPPER.createObjectNode();
+            okResp.set("ok", UnitStateExporter.toValueFieldResultJson(result));
+            ObjectNode syntheticReq = MAPPER.createObjectNode();
+            syntheticReq.put("instance_id", "r01");
+            syntheticReq.put("field", "height");
+            assertThat(UnitStateExpectation.verify(
+                    UnitErrorCode.CAP_VALUE_FIELD,
+                    syntheticReq,
+                    okResp,
+                    before,
+                    after
+            )).isEmpty();
         }
     }
 

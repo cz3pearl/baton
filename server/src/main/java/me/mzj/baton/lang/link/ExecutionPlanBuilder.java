@@ -534,7 +534,9 @@ public final class ExecutionPlanBuilder {
      * 规范 五、8 与 DEC-20261216-02：循环剥去任意多层外层 {@link ExprNode.GroupExpr} 括号结点后，
      * 根结点恰好为 {@code {本字段} 属于 {集合字面量}}。
      */
-    private static boolean isBelongsToSetExpr(String fieldIdent, CheckDef check) {
+    public static boolean isBelongsToSetExpr(String fieldIdent, CheckDef check) {
+        Objects.requireNonNull(fieldIdent, "fieldIdent");
+        Objects.requireNonNull(check, "check");
         if (check.form() != CheckForm.EXPRESSION
                 || (check.scope() != CheckScope.SELF && check.scope() != CheckScope.EACH)) {
             return false;
