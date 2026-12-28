@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import me.mzj.baton.lang.capability.PostStateVerifier;
 import me.mzj.baton.lang.cases.JsonResultComparator;
+import me.mzj.baton.lang.inst.InstRuntimeService;
 import me.mzj.baton.lang.run.state.RunStateExpectation;
 import me.mzj.baton.lang.run.state.RunStateExpectation.Mismatch;
 import me.mzj.baton.lang.unit.UnitErrorCode;
@@ -20,7 +21,8 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * 阶段 5 第 7 层第 B 级运行态（步骤 5.2 {@code unit.value_field}、步骤 5.3 {@code unit.composite_field}）
+ * 阶段 5 第 7 层第 B 级运行态（步骤 5.2 {@code unit.value_field}、步骤 5.3 {@code unit.composite_field}、
+ * 步骤 5.4 {@code unit.list_field} 与 {@code unit.ref_field}）
  * 后状态强不变量与响应规范键序核验器（实现 {@link PostStateVerifier}，对齐 {@code docs/tests/README.md}
  * 三、9（三）1–10 项与 {@code reference_unit.py#verify_stage5_invariants(..., is_layer8=False)}）：
  * <ul>
@@ -30,8 +32,8 @@ import java.util.Set;
  *       既有 {@code problems} 不删除、固定属性与既有 {@code steps} 前缀不篡改（{@code R7}）；既有 {@code ai_cache} 与
  *       {@code ai_call_logs} 前缀不变且新增调用日志与缓存指纹严格双向耦合守恒；</li>
  *   <li>不变量 4–7：同源复用 {@link RunStateExpectation} 核验 {@code G4}、{@code G1}、{@code G2} 及第 7 层严禁新置实例为 {@code "已完成"}；</li>
- *   <li>不变量 9：核验 {@code ok} 顶层规范键序、{@code ok.instance}（及 {@code ok.child_instance}）与 {@code after.instances}
- *       逐字节一致、{@code child_instance} 与 {@code child_args} 同现/同省及父字段绑定一致性、{@code ok.deferred_checks[*]}
+ *   <li>不变量 9：核验 {@code ok} 顶层规范键序、{@code ok.instance}（及 {@code ok.child_instance} / {@code ok.child_instances[*]}）与
+ *       {@code after.instances} 逐字节一致、各单元专属子实例/列表项双向绑定与 {@code G1} 零废标识守恒、{@code ok.deferred_checks[*]}
  *       四键顺序与 {@code ok.problems} 新增问题切片一致性。</li>
  * </ul>
  */
@@ -70,6 +72,19 @@ public final class UnitStateExpectation implements PostStateVerifier {
             "instance",
             "child_instance",
             "child_args",
+            "deferred_checks",
+            "problems"
+    );
+
+    private static final List<String> LIST_FIELD_NO_CHILDREN_OK_KEYS = List.of(
+            "instance",
+            "deferred_checks",
+            "problems"
+    );
+
+    private static final List<String> LIST_FIELD_WITH_CHILDREN_OK_KEYS = List.of(
+            "instance",
+            "child_instances",
             "deferred_checks",
             "problems"
     );
@@ -163,7 +178,9 @@ public final class UnitStateExpectation implements PostStateVerifier {
             JsonNode after
     ) {
         if (!UnitErrorCode.CAP_VALUE_FIELD.equals(capability)
-                && !UnitErrorCode.CAP_COMPOSITE_FIELD.equals(capability)) {
+                && !UnitErrorCode.CAP_COMPOSITE_FIELD.equals(capability)
+                && !UnitErrorCode.CAP_LIST_FIELD.equals(capability)
+                && !UnitErrorCode.CAP_REF_FIELD.equals(capability)) {
             return Optional.of(new Mismatch("后状态核对尚未支持: " + capability, before, after));
         }
 
@@ -304,7 +321,8 @@ public final class UnitStateExpectation implements PostStateVerifier {
         // ==================== 不变量 9：输出与库表同源一致及递归固定键序 ====================
         JsonNode ok = response.get("ok");
         List<String> okKeys = RunStateExpectation.actualFieldNames(ok);
-        if (UnitErrorCode.CAP_VALUE_FIELD.equals(capability)) {
+        if (UnitErrorCode.CAP_VALUE_FIELD.equals(capability)
+                || UnitErrorCode.CAP_REF_FIELD.equals(capability)) {
             if (!VALUE_FIELD_OK_KEYS.equals(okKeys)) {
                 return Optional.of(new Mismatch(
                         "不变量 9 违反：" + capability + " 的 ok 顶层固定键序须为 " + VALUE_FIELD_OK_KEYS
@@ -313,13 +331,24 @@ public final class UnitStateExpectation implements PostStateVerifier {
                         after
                 ));
             }
-        } else {
+        } else if (UnitErrorCode.CAP_COMPOSITE_FIELD.equals(capability)) {
             if (!COMPOSITE_FIELD_NO_CHILD_OK_KEYS.equals(okKeys)
                     && !COMPOSITE_FIELD_WITH_CHILD_OK_KEYS.equals(okKeys)) {
                 return Optional.of(new Mismatch(
                         "不变量 9 违反：" + capability + " 的 ok 顶层固定键序须为 "
                                 + COMPOSITE_FIELD_NO_CHILD_OK_KEYS + " 或 " + COMPOSITE_FIELD_WITH_CHILD_OK_KEYS
                                 + "（child_instance 与 child_args 必须同现或同省），实际为 " + okKeys,
+                        before,
+                        after
+                ));
+            }
+        } else {
+            if (!LIST_FIELD_NO_CHILDREN_OK_KEYS.equals(okKeys)
+                    && !LIST_FIELD_WITH_CHILDREN_OK_KEYS.equals(okKeys)) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：" + capability + " 的 ok 顶层固定键序须为 "
+                                + LIST_FIELD_NO_CHILDREN_OK_KEYS + " 或 " + LIST_FIELD_WITH_CHILDREN_OK_KEYS
+                                + "，实际为 " + okKeys,
                         before,
                         after
                 ));
@@ -371,6 +400,29 @@ public final class UnitStateExpectation implements PostStateVerifier {
             );
             if (compSpecificErr.isPresent()) {
                 return compSpecificErr;
+            }
+        } else if (UnitErrorCode.CAP_REF_FIELD.equals(capability)) {
+            Optional<Mismatch> refSpecificErr = verifyRefFieldSpecificInvariant9(
+                    input,
+                    okInst,
+                    before,
+                    after
+            );
+            if (refSpecificErr.isPresent()) {
+                return refSpecificErr;
+            }
+        } else if (UnitErrorCode.CAP_LIST_FIELD.equals(capability)) {
+            Optional<Mismatch> listSpecificErr = verifyListFieldSpecificInvariant9(
+                    input,
+                    ok,
+                    okInst,
+                    okInstId,
+                    before,
+                    after,
+                    afterInstById
+            );
+            if (listSpecificErr.isPresent()) {
+                return listSpecificErr;
             }
         }
 
@@ -572,6 +624,319 @@ public final class UnitStateExpectation implements PostStateVerifier {
         }
 
         return Optional.empty();
+    }
+
+    private static Optional<Mismatch> verifyRefFieldSpecificInvariant9(
+            JsonNode input,
+            JsonNode okInst,
+            JsonNode before,
+            JsonNode after
+    ) {
+        if (after.get("instances").size() != before.get("instances").size()
+                || after.get("allocated_ids").size() != before.get("allocated_ids").size()) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：unit.ref_field 单值引用单元绝不创建新实例且绝不分配 run_ident",
+                    before,
+                    after
+            ));
+        }
+
+        String inputField = (input != null && input.isObject())
+                ? RunStateExpectation.textOrNull(input, "field")
+                : null;
+        if (inputField != null) {
+            JsonNode targetFieldSnap = findFieldSnapshot(okInst, inputField);
+            if (targetFieldSnap == null) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：ok.instance.fields 中未找到目标引用字段: " + inputField,
+                        before,
+                        after
+                ));
+            }
+            if (targetFieldSnap.has("result")) {
+                JsonNode resNode = targetFieldSnap.get("result");
+                if (resNode == null
+                        || !resNode.isObject()
+                        || !"引用".equals(RunStateExpectation.textOrNull(resNode, "value_kind"))) {
+                    return Optional.of(new Mismatch(
+                            "不变量 9 违反：unit.ref_field 目标字段 result.value_kind 必须为 \"引用\"",
+                            before,
+                            after
+                    ));
+                }
+            }
+        }
+
+        return Optional.empty();
+    }
+
+    private static Optional<Mismatch> verifyListFieldSpecificInvariant9(
+            JsonNode input,
+            JsonNode ok,
+            JsonNode okInst,
+            String okInstId,
+            JsonNode before,
+            JsonNode after,
+            Map<String, JsonNode> afterInstById
+    ) {
+        String targetField = (input != null && input.isObject())
+                ? RunStateExpectation.textOrNull(input, "field")
+                : null;
+        if (targetField == null) {
+            return Optional.of(new Mismatch("不变量 9 违反：unit.list_field 请求缺少合法 field", before, after));
+        }
+
+        String hostType = RunStateExpectation.textOrNull(okInst, "type");
+        JsonNode fieldDefJson = findFinalizedFieldDefJson(before, hostType, targetField);
+        if (fieldDefJson == null) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：未在 before.library.finalized 中找到宿主类型与列表字段定义: "
+                            + hostType + "#" + targetField,
+                    before,
+                    after
+            ));
+        }
+
+        String rawTypeText = RunStateExpectation.textOrNull(fieldDefJson, "type");
+        boolean isStaticCompositeList = !fieldDefJson.has("ref_target")
+                && rawTypeText != null
+                && !rawTypeText.startsWith("{")
+                && !InstRuntimeService.BUILTIN_LITERAL_TYPES.contains(rawTypeText);
+
+        JsonNode targetFieldSnap = findFieldSnapshot(okInst, targetField);
+        if (targetFieldSnap == null
+                || !"列表".equals(RunStateExpectation.textOrNull(targetFieldSnap, "quantity"))
+                || !targetFieldSnap.has("items")
+                || !targetFieldSnap.get("items").isArray()) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：ok.instance.fields 中目标列表字段快照缺失或结构非法: " + targetField,
+                    before,
+                    after
+            ));
+        }
+
+        String fStatus = RunStateExpectation.textOrNull(targetFieldSnap, "status");
+        JsonNode itemsArr = targetFieldSnap.get("items");
+
+        JsonNode bAlloc = before.get("allocated_ids");
+        JsonNode aAlloc = after.get("allocated_ids");
+        List<String> newAllocatedIds = new ArrayList<>();
+        for (int i = bAlloc.size(); i < aAlloc.size(); i++) {
+            newAllocatedIds.add(aAlloc.get(i).asText());
+        }
+
+        if (!isStaticCompositeList) {
+            if (ok.has("child_instances")) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：非静态复合列表（内置值列表或引用列表）严禁输出 ok.child_instances",
+                        before,
+                        after
+                ));
+            }
+            if (after.get("instances").size() != before.get("instances").size()) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：内置值列表或引用列表严禁创建新 COMPOSITE 实例",
+                        before,
+                        after
+                ));
+            }
+            if (!"已确认".equals(fStatus)) {
+                if (!itemsArr.isEmpty() || !newAllocatedIds.isEmpty()) {
+                    return Optional.of(new Mismatch(
+                            "不变量 9 违反：未确认落地的列表字段必须保持 items: [] 且零 allocated_ids 消耗 (G1)",
+                            before,
+                            after
+                    ));
+                }
+                return Optional.empty();
+            }
+
+            String expectedVk = fieldDefJson.has("ref_target") ? "引用" : "字面量";
+            List<String> itemIds = new ArrayList<>(itemsArr.size());
+            for (int i = 0; i < itemsArr.size(); i++) {
+                JsonNode it = itemsArr.get(i);
+                if (!expectedVk.equals(RunStateExpectation.textOrNull(it, "value_kind"))
+                        || it.path("item_seq").asInt(-1) != i + 1) {
+                    return Optional.of(new Mismatch(
+                            "不变量 9 违反：已落地列表项 items[" + i + "] 的 value_kind 或 item_seq 不匹配",
+                            before,
+                            after
+                    ));
+                }
+                itemIds.add(RunStateExpectation.textOrNull(it, "item_id"));
+            }
+            if (!newAllocatedIds.equals(itemIds)) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：已落地值/引用列表新增 allocated_ids (" + newAllocatedIds
+                                + ") 与 items[*].item_id (" + itemIds + ") 不一致",
+                        before,
+                        after
+                ));
+            }
+            return Optional.empty();
+        }
+
+        // 静态复合列表分支
+        if (!ok.has("child_instances")) {
+            if ("已确认".equals(fStatus)) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：已确认落地的静态复合列表必须输出 ok.child_instances（含 0 项 []）",
+                        before,
+                        after
+                ));
+            }
+            if (!itemsArr.isEmpty()
+                    || after.get("instances").size() != before.get("instances").size()
+                    || !newAllocatedIds.isEmpty()) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：落地前失败的静态复合列表必须零新实例创建、items: [] 且零 allocated_ids 消耗 (G1)",
+                        before,
+                        after
+                ));
+            }
+            return Optional.empty();
+        }
+
+        // 已落地静态复合列表（输出了 ok.child_instances）
+        boolean validLandedStatus = "已确认".equals(fStatus);
+        if (!validLandedStatus && "待引导".equals(fStatus)) {
+            String expectedFieldPos = RunStateExpectation.textOrNull(okInst, "position") + "/" + targetField;
+            JsonNode probsNode = ok.get("problems");
+            if (probsNode != null && probsNode.isArray()) {
+                for (JsonNode p : probsNode) {
+                    if (Objects.equals(expectedFieldPos, RunStateExpectation.textOrNull(p, "position"))
+                            && !p.has("candidate_sources")
+                            && !p.has("cause_problem_id")) {
+                        validLandedStatus = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!validLandedStatus) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：输出了 ok.child_instances 但父列表字段不处于合法已落地状态 (status=" + fStatus + ")",
+                    before,
+                    after
+            ));
+        }
+
+        JsonNode okChildren = ok.get("child_instances");
+        if (okChildren == null || !okChildren.isArray() || okChildren.size() != itemsArr.size()) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：ok.child_instances 必须是长度与目标列表 items 相等的数组",
+                    before,
+                    after
+            ));
+        }
+
+        if (okChildren.isEmpty()) {
+            if (after.get("instances").size() != before.get("instances").size() || !newAllocatedIds.isEmpty()) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：0 项静态复合列表落地时必须零新实例创建且零 allocated_ids 消耗",
+                        before,
+                        after
+                ));
+            }
+            return Optional.empty();
+        }
+
+        Set<String> beforeInstIds = new HashSet<>();
+        for (JsonNode bi : before.get("instances")) {
+            String bid = RunStateExpectation.textOrNull(bi, "instance_id");
+            if (bid != null) {
+                beforeInstIds.add(bid);
+            }
+        }
+
+        for (int i = 0; i < okChildren.size(); i++) {
+            JsonNode childSnap = okChildren.get(i);
+            String label = "ok.child_instances[" + i + "]";
+            if (childSnap == null || !childSnap.isObject()) {
+                return Optional.of(new Mismatch("不变量 9 违反：" + label + " 必须是对象", before, after));
+            }
+            String cid = RunStateExpectation.textOrNull(childSnap, "instance_id");
+            if (cid == null || beforeInstIds.contains(cid) || childSnap.path("voided").asBoolean(true)) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：" + label + " 必须是本次新建的未作废 COMPOSITE 子实例: " + cid,
+                        before,
+                        after
+                ));
+            }
+            JsonNode afterChild = afterInstById.get(cid);
+            if (afterChild == null || !RunStateExpectation.equalsValueAndKeyOrder(afterChild, childSnap)) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：" + label + " 与 after.instances 对应记录取值或规范键序不一致",
+                        before,
+                        after
+                ));
+            }
+            if (!Objects.equals(okInstId, RunStateExpectation.textOrNull(childSnap, "parent_instance_id"))
+                    || !Objects.equals(targetField, RunStateExpectation.textOrNull(childSnap, "parent_field"))
+                    || !childSnap.has("item_seq")
+                    || !childSnap.get("item_seq").isInt()
+                    || childSnap.get("item_seq").intValue() != i + 1) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：" + label + " 的 parent_instance_id / parent_field / item_seq 与列表槽位不匹配",
+                        before,
+                        after
+                ));
+            }
+
+            JsonNode parentItem = itemsArr.get(i);
+            if (!"下层实例".equals(RunStateExpectation.textOrNull(parentItem, "value_kind"))
+                    || parentItem.path("item_seq").asInt(-1) != i + 1
+                    || !Objects.equals(cid, RunStateExpectation.textOrNull(parentItem, "item_id"))
+                    || !Objects.equals(cid, RunStateExpectation.textOrNull(parentItem, "child_instance_id"))) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：父列表字段 items[" + i + "] 与 " + label + " (" + cid + ") 双向绑定不一致",
+                        before,
+                        after
+                ));
+            }
+        }
+
+        return Optional.empty();
+    }
+
+    private static JsonNode findFieldSnapshot(JsonNode instSnap, String fieldIdent) {
+        JsonNode fieldsArr = instSnap.get("fields");
+        if (fieldsArr != null && fieldsArr.isArray()) {
+            for (JsonNode fNode : fieldsArr) {
+                if (Objects.equals(fieldIdent, RunStateExpectation.textOrNull(fNode, "field"))) {
+                    return fNode;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static JsonNode findFinalizedFieldDefJson(JsonNode stateNode, String versionedType, String fieldIdent) {
+        if (versionedType == null || fieldIdent == null) {
+            return null;
+        }
+        JsonNode finalizedArr = stateNode.path("library").path("finalized");
+        if (!finalizedArr.isArray()) {
+            return null;
+        }
+        for (JsonNode entry : finalizedArr) {
+            String ident = RunStateExpectation.textOrNull(entry, "identifier");
+            JsonNode verNode = entry.get("version");
+            if (ident != null && verNode != null && verNode.isInt()) {
+                String fullVerType = ident + "@" + verNode.intValue();
+                if (versionedType.equals(fullVerType)) {
+                    JsonNode fields = entry.get("fields");
+                    if (fields != null && fields.isArray()) {
+                        for (JsonNode fDef : fields) {
+                            if (fieldIdent.equals(RunStateExpectation.textOrNull(fDef, "identifier"))) {
+                                return fDef;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     private static Optional<Mismatch> verifyAiCacheAndLogsMonotonicAndCoupled(JsonNode before, JsonNode after) {

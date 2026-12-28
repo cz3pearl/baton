@@ -74,9 +74,10 @@ class WorkbenchCoreTest {
                 "TC-AI",
                 "TC-RUN-VAL",
                 "TC-RUN-COMP",
+                "TC-RUN-LIST",
                 "TC-RUN-EXEC"
         );
-        assertThat(reg.registeredCaseGroups()).hasSize(27);
+        assertThat(reg.registeredCaseGroups()).hasSize(28);
         assertThat(reg.all())
                 .extracting(RegisteredCapability::name)
                 .containsExactly(
@@ -140,11 +141,13 @@ class WorkbenchCoreTest {
                         "ai.call_sequence",
                         "unit.value_field",
                         "unit.composite_field",
+                        "unit.list_field",
+                        "unit.ref_field",
                         "run.start_skeleton",
                         "run.resume_skeleton",
                         "run.get_state"
                 );
-        assertThat(reg.all()).hasSize(63);
+        assertThat(reg.all()).hasSize(65);
 
         // 核对第 6 层（运行原子）src.locate_quote 与三个 ai.* 能力的分层归属与元数据
         RegisteredCapability srcLocCap = reg.getRequired("src.locate_quote");
@@ -166,7 +169,7 @@ class WorkbenchCoreTest {
                 .extracting(RegisteredCapability::name)
                 .endsWith("ai.validate_script", "ai.call", "ai.call_sequence");
 
-        // 核对第 7 层（运行单元）unit.value_field 与 unit.composite_field 能力的分层归属与元数据
+        // 核对第 7 层（运行单元）unit.value_field、unit.composite_field、unit.list_field、unit.ref_field 能力的分层归属与元数据
         RegisteredCapability valFieldCap = reg.getRequired("unit.value_field");
         assertThat(valFieldCap.layer()).isEqualTo(CapabilityLayer.RUNTIME_UNIT);
         assertThat(valFieldCap.inputFormat()).isEqualTo(InputFormat.JSON);
@@ -178,9 +181,17 @@ class WorkbenchCoreTest {
         assertThat(compFieldCap.inputFormat()).isEqualTo(InputFormat.JSON);
         assertThat(compFieldCap.caseGroups()).containsExactly("TC-RUN-COMP");
         assertThat(compFieldCap.postStateVerifier()).isNotNull();
+
+        for (String listRefCapName : List.of("unit.list_field", "unit.ref_field")) {
+            RegisteredCapability lrCap = reg.getRequired(listRefCapName);
+            assertThat(lrCap.layer()).isEqualTo(CapabilityLayer.RUNTIME_UNIT);
+            assertThat(lrCap.inputFormat()).isEqualTo(InputFormat.JSON);
+            assertThat(lrCap.caseGroups()).containsExactly("TC-RUN-LIST");
+            assertThat(lrCap.postStateVerifier()).isNotNull();
+        }
         assertThat(reg.byLayer(CapabilityLayer.RUNTIME_UNIT))
                 .extracting(RegisteredCapability::name)
-                .containsExactly("unit.value_field", "unit.composite_field");
+                .containsExactly("unit.value_field", "unit.composite_field", "unit.list_field", "unit.ref_field");
 
         // 核对第 8 层（实例与环节）三个 run.* 执行器骨架能力的分层归属与元数据
         for (String runCapName : List.of("run.start_skeleton", "run.resume_skeleton", "run.get_state")) {
@@ -224,6 +235,12 @@ class WorkbenchCoreTest {
         assertThat(runCompGroupRun.failedCases()).isZero();
         assertThat(runCompGroupRun.failures()).isEmpty();
 
+        RunNodeResponse runListGroupRun = wbService.runNode("group:TC-RUN-LIST");
+        assertThat(runListGroupRun.totalCases()).isEqualTo(93);
+        assertThat(runListGroupRun.passedCases()).isEqualTo(93);
+        assertThat(runListGroupRun.failedCases()).isZero();
+        assertThat(runListGroupRun.failures()).isEmpty();
+
         RunNodeResponse runExecGroupRun = wbService.runNode("group:TC-RUN-EXEC");
         assertThat(runExecGroupRun.totalCases()).isEqualTo(61);
         assertThat(runExecGroupRun.passedCases()).isEqualTo(61);
@@ -231,8 +248,8 @@ class WorkbenchCoreTest {
         assertThat(runExecGroupRun.failures()).isEmpty();
 
         RunNodeResponse rootRun = wbService.runNode("root");
-        assertThat(rootRun.totalCases()).isEqualTo(2317);
-        assertThat(rootRun.passedCases()).isEqualTo(2317);
+        assertThat(rootRun.totalCases()).isEqualTo(2410);
+        assertThat(rootRun.passedCases()).isEqualTo(2410);
         assertThat(rootRun.failedCases()).isZero();
         assertThat(rootRun.failures()).isEmpty();
 

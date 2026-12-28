@@ -1497,6 +1497,8 @@ public class AiRuntimeTest {
                 "me/mzj/baton/lang/unit/DeferredCheckEntry.class",
                 "me/mzj/baton/lang/unit/ValueFieldResult.class",
                 "me/mzj/baton/lang/unit/CompositeFieldResult.class",
+                "me/mzj/baton/lang/unit/RefFieldResult.class",
+                "me/mzj/baton/lang/unit/ListFieldResult.class",
                 "me/mzj/baton/lang/unit/UnitValueCodec.class",
                 "me/mzj/baton/lang/unit/UnitRuntimeService.class",
                 "me/mzj/baton/lang/unit/state/UnitStateSeeder.class",

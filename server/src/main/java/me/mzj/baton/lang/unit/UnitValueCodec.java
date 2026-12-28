@@ -587,6 +587,34 @@ public final class UnitValueCodec {
         return ExpressionEvaluator.evaluate(refs.ast(), env);
     }
 
+    /**
+     * 将已落地列表字段单项提取结果转换为顶层 {@code self_override} 求值绑定对象
+     *（供已落地列表字段 {@code "每项"} 表达式校验使用，对齐 {@code reference_unit.py#_landed_list_item_to_top_eval_binding}）。
+     */
+    public static ObjectNode landedListItemToTopEvalBinding(
+            ExecutionScheduleContext ctx,
+            FieldDef fieldDef,
+            ExtractionResultSnapshot item
+    ) {
+        Objects.requireNonNull(ctx, "ctx");
+        Objects.requireNonNull(fieldDef, "fieldDef");
+        Objects.requireNonNull(item, "item");
+        return switch (item.valueKind()) {
+            case LITERAL -> {
+                ObjectNode out = NF.objectNode();
+                out.put("type", fieldDef.type().format());
+                out.put("value", item.literalValue());
+                yield out;
+            }
+            case COMPOSITE -> {
+                InstanceSnapshot childInst = Objects.requireNonNull(ctx.findComposite(item.childInstanceId()));
+                yield instToEvalCompBinding(ctx, childInst, true, false, null);
+            }
+            case REF -> refRowToEvalRefBinding(ctx, item.refTargetId(), true, false, null);
+            default -> throw new IllegalStateException("意外的已落地列表项 valueKind: " + item.valueKind());
+        };
+    }
+
     public static ObjectNode refRowToEvalRefBinding(
             ExecutionScheduleContext ctx,
             String refTargetId,
@@ -990,6 +1018,15 @@ public final class UnitValueCodec {
      *（固定键序 {@code ["kind", "position", "found_at", "reason"]}）。
      */
     public static ObjectNode projectPreviousProblem(ProblemSnapshot probSnap) {
+        return projectPreviousProblem(probSnap, false);
+    }
+
+    /**
+     * 将 {@link ProblemSnapshot} 按确定性规则投影为 AI 调用输入的 {@code previous_problem} 对象
+     *（{@code includeCandidateSources == true} 且含非空 {@code candidateSources} 时固定键序为
+     * {@code ["kind", "position", "candidate_sources", "found_at", "reason"]}）。
+     */
+    public static ObjectNode projectPreviousProblem(ProblemSnapshot probSnap, boolean includeCandidateSources) {
         Objects.requireNonNull(probSnap, "probSnap");
         String foundAtStr = probSnap.foundAt().kind() == ProblemFoundAtKind.CHECK
                 ? probSnap.foundAt().position()
@@ -1005,6 +1042,15 @@ public final class UnitValueCodec {
         ObjectNode out = NF.objectNode();
         out.put("kind", probSnap.kind().label());
         out.put("position", probSnap.position());
+        if (includeCandidateSources
+                && probSnap.candidateSources() != null
+                && !probSnap.candidateSources().isEmpty()) {
+            ArrayNode csArr = NF.arrayNode(probSnap.candidateSources().size());
+            for (String cs : probSnap.candidateSources()) {
+                csArr.add(cs);
+            }
+            out.set("candidate_sources", csArr);
+        }
         out.put("found_at", foundAtStr);
         out.put("reason", reasonStr);
         return out;

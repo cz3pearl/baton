@@ -51,10 +51,14 @@ import me.mzj.baton.lang.link.LinkException;
 import me.mzj.baton.lang.link.LinkRuntimeService;
 import me.mzj.baton.lang.link.LinkRuntimeService.ExecutionMetadataRow;
 import me.mzj.baton.lang.link.LinkRuntimeService.StoredPlanSnapshotRow;
+import me.mzj.baton.lang.model.BuiltinTypes;
 import me.mzj.baton.lang.model.CheckDef;
 import me.mzj.baton.lang.model.CompositeTypeDef;
 import me.mzj.baton.lang.model.FieldDef;
+import me.mzj.baton.lang.model.ListSpec;
 import me.mzj.baton.lang.model.Quantity;
+import me.mzj.baton.lang.model.RefTarget;
+import me.mzj.baton.lang.model.ValueTypeEntry;
 import me.mzj.baton.lang.prob.ProbErrorCode;
 import me.mzj.baton.lang.prob.ProbException;
 import me.mzj.baton.lang.prob.ProbRuntimeService;
@@ -106,21 +110,26 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * 步骤 5.2–5.3 第 7 层运行单元核心服务（{@code unit.value_field} 与 {@code unit.composite_field}）：
+ * 步骤 5.2–5.4 第 7 层运行单元核心服务（{@code unit.value_field}、{@code unit.composite_field}、
+ * {@code unit.list_field} 与 {@code unit.ref_field}）：
  * <ul>
  *   <li>严格按第 0–3 层优先级核对入参、实例状态、R6 内置定义部件拦截、依据参数绑定、字段种类与待处理状态、
- *       入边依赖解锁（{@code unit.composite_field}）、实例素材非空与模型启用状态；</li>
+ *       入边依赖解锁（{@code unit.composite_field}、{@code unit.list_field}、{@code unit.ref_field}）、实例素材非空与模型启用状态；</li>
  *   <li>写事务外只读预查目标复合实例与所属执行不可变主键，进入单连接写事务后首条 SQL 直接按主键 {@code FOR UPDATE}
  *       锁定所属 {@code run_execution}，全程在同一 JDBC {@link Connection} 上执行素材读取、引文唯一定位、{@code ai_cache}
- *       （带 {@code Savepoint}）与 {@code ai_call_log} 写入、问题记录、子实例创建绑定与字段落表；</li>
- *   <li>{@code unit.value_field}：支持 {@code "抽取"} 与可枚举/布尔 {@code "选择"}、{@code found: false} 可选/必填分支、
- *       6 类内置值规范字面量类型检查、表达式与自然语言字段校验、{@code deferred_checks} 与最多 1 次同级自动重试；</li>
+ *       （带 {@code Savepoint}）与 {@code ai_call_log} 写入、问题记录、子实例创建或列表项标识分配绑定与字段落表；</li>
+ *   <li>{@code unit.value_field} 与 {@code unit.ref_field}：统一收敛于 {@code runSingleValueOrRefCore}，支持 {@code "抽取"}、
+ *       可枚举/布尔 {@code "选择"} 及前序列表或按引用列表参数的去标识序号 {@code "选择"}（目标列表 0 项免调 AI、{@code E1} 槽位身份绑定、
+ *       未完结复合目标校验暂缓、{@code deferred_checks} 与最多 1 次同级自动重试）；</li>
  *   <li>{@code unit.composite_field}：支持最多 2 轮 {@code "定位出处"} + 进入子实例前的自然语言字段校验与同级自动重试、
- *       {@code found: false} 零标识消耗的可选置空/必填缺失直交用户、创建子实例与全形态传参求值、{@code enter_child} 永久固定
- *       {@code "53_only"} 递归推进（含子实例内兄弟字段暂缓校验解锁复核与局部重抽）及子实例落地后的字段校验判定；</li>
+ *       创建子实例与全形态传参求值、{@code enter_child} 永久固定 {@code "53_only"} 递归推进及子实例落地后的字段校验判定；</li>
+ *   <li>{@code unit.list_field}：支持值列表、引用列表与静态复合列表四步流程（{@code "列项"} -> {@code "列全核验"} 与项数上下界 ->
+ *       逐项切片提取/选择与落地前校验 -> 最多 1 次 {@code "重新列项"} 与 {@code G1} 零废标识一次性落地）、{@code enter_children}
+ *       永久固定 {@code "54_static"} 递归推进（含子实例内前序单值值/引用字段暂缓解锁局部重抽/重选）及落地后列表字段校验判定；</li>
  *   <li>仅当调用期触发三类 AI 错误（{@code FAKE_AI_NO_MATCH}、{@code AI_INVOCATION_FAILED}、{@code AI_OUTPUT_INVALID}）时提交已落表留痕，
  *       其余一切错误（含 {@code STORAGE_CONFLICT}）整事务原子回滚（{@code after == before}）。</li>
  * </ul>
@@ -157,6 +166,46 @@ public final class UnitRuntimeService {
             "prompt_version",
             "fake_ai"
     );
+
+    private static final List<String> LIST_FIELD_REQUIRED_KEYS = List.of(
+            "instance_id",
+            "field",
+            "fake_ai"
+    );
+    private static final Set<String> LIST_FIELD_ALLOWED_KEYS = Set.of(
+            "instance_id",
+            "field",
+            "params",
+            "enter_children",
+            "model_instance",
+            "prompt_version",
+            "fake_ai"
+    );
+
+    private static final List<String> REF_FIELD_REQUIRED_KEYS = List.of(
+            "instance_id",
+            "field",
+            "fake_ai"
+    );
+    private static final Set<String> REF_FIELD_ALLOWED_KEYS = Set.of(
+            "instance_id",
+            "field",
+            "params",
+            "model_instance",
+            "prompt_version",
+            "fake_ai"
+    );
+
+    private static final Set<String> STATIC_LIST_VALUE_KINDS = Set.of(
+            "内置值类型",
+            "静态复合类型",
+            "引用"
+    );
+
+    private enum ChildRecurseMode {
+        MODE_53_ONLY,
+        MODE_54_STATIC
+    }
 
     private static final String PRECHECK_INSTANCE_SQL =
             "SELECT id, execution_id, node_kind FROM run_instance WHERE ident = ?";
@@ -350,6 +399,160 @@ public final class UnitRuntimeService {
             );
         } catch (UnitException ex) {
             UnitErrorCode.requireAllowed(UnitErrorCode.CAP_COMPOSITE_FIELD, ex.errorCode());
+            throw ex;
+        }
+    }
+
+    /**
+     * 验证台 {@code unit.list_field} JSON 入口（假 AI 脚本驱动，输入为剥离顶层 {@code state} 后的请求体对象）。
+     */
+    public ListFieldResult listFieldFromJson(JsonNode rawBody, boolean hasState) {
+        try {
+            if (rawBody == null || !rawBody.isObject()) {
+                throw UnitException.precheck(
+                        UnitErrorCode.FORMAT_STRUCTURE_INVALID,
+                        "unit.list_field 顶层输入必须是 JSON 对象"
+                );
+            }
+            ObjectNode body = (ObjectNode) rawBody;
+            checkBodyLayer1(body, LIST_FIELD_REQUIRED_KEYS, LIST_FIELD_ALLOWED_KEYS, hasState);
+
+            // 第 2 层：① instance_id -> ② field -> ③ params -> ④ enter_children -> ⑤ model_instance / prompt_version -> ⑥ fake_ai
+            String instanceId = requireInstanceIdLex(body.get("instance_id"));
+            String fieldIdent = requireIdentifierLex(body.get("field"));
+            ObjectNode paramsObj = validateOptionalParamsLayer2(body);
+
+            boolean enterChildren = true;
+            if (body.has("enter_children")) {
+                JsonNode ecNode = body.get("enter_children");
+                if (ecNode == null || !ecNode.isBoolean()) {
+                    throw UnitException.precheck(
+                            UnitErrorCode.FORMAT_VALUE_INVALID,
+                            "enter_children 必须是 JSON 布尔值"
+                    );
+                }
+                enterChildren = ecNode.booleanValue();
+            }
+
+            String modelInstance = validateModelInstanceLayer2(body.get("model_instance"));
+            String promptVersion = validatePromptVersionLayer2(body.get("prompt_version"));
+            FakeAiScript script = validateFakeAiLayer2(body.get("fake_ai"));
+
+            return executeListFieldSingleTx(
+                    instanceId,
+                    fieldIdent,
+                    paramsObj,
+                    enterChildren,
+                    modelInstance,
+                    promptVersion,
+                    new FakeAiScriptEngine(script)
+            );
+        } catch (UnitException ex) {
+            UnitErrorCode.requireAllowed(UnitErrorCode.CAP_LIST_FIELD, ex.errorCode());
+            throw ex;
+        }
+    }
+
+    /**
+     * 编程式 {@code unit.list_field} 入口（支持注入 {@code RealModelInvocationBackend} 或任意 {@link AiInvocationBackend}；
+     * {@code enterChildren} 传 {@code null} 时按默认 {@code true} 处理）。
+     */
+    public ListFieldResult listField(
+            String instanceId,
+            String field,
+            Map<String, JsonNode> rawParams,
+            Boolean enterChildren,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) {
+        Objects.requireNonNull(backend, "backend");
+        try {
+            validateProgrammaticInstanceAndFieldLex(instanceId, field);
+            ObjectNode paramsObj = validateProgrammaticParamsLayer2(rawParams);
+            boolean effectiveEnterChildren = enterChildren == null || enterChildren;
+            String effectiveMi = validateProgrammaticModelInstance(modelInstance);
+            String effectivePv = validateProgrammaticPromptVersion(promptVersion);
+
+            return executeListFieldSingleTx(
+                    instanceId,
+                    field,
+                    paramsObj,
+                    effectiveEnterChildren,
+                    effectiveMi,
+                    effectivePv,
+                    backend
+            );
+        } catch (UnitException ex) {
+            UnitErrorCode.requireAllowed(UnitErrorCode.CAP_LIST_FIELD, ex.errorCode());
+            throw ex;
+        }
+    }
+
+    /**
+     * 验证台 {@code unit.ref_field} JSON 入口（假 AI 脚本驱动，输入为剥离顶层 {@code state} 后的请求体对象）。
+     */
+    public RefFieldResult refFieldFromJson(JsonNode rawBody, boolean hasState) {
+        try {
+            if (rawBody == null || !rawBody.isObject()) {
+                throw UnitException.precheck(
+                        UnitErrorCode.FORMAT_STRUCTURE_INVALID,
+                        "unit.ref_field 顶层输入必须是 JSON 对象"
+                );
+            }
+            ObjectNode body = (ObjectNode) rawBody;
+            checkBodyLayer1(body, REF_FIELD_REQUIRED_KEYS, REF_FIELD_ALLOWED_KEYS, hasState);
+
+            // 第 2 层：① instance_id -> ② field -> ③ params -> ④ model_instance / prompt_version -> ⑤ fake_ai
+            String instanceId = requireInstanceIdLex(body.get("instance_id"));
+            String fieldIdent = requireIdentifierLex(body.get("field"));
+            ObjectNode paramsObj = validateOptionalParamsLayer2(body);
+            String modelInstance = validateModelInstanceLayer2(body.get("model_instance"));
+            String promptVersion = validatePromptVersionLayer2(body.get("prompt_version"));
+            FakeAiScript script = validateFakeAiLayer2(body.get("fake_ai"));
+
+            return executeRefFieldSingleTx(
+                    instanceId,
+                    fieldIdent,
+                    paramsObj,
+                    modelInstance,
+                    promptVersion,
+                    new FakeAiScriptEngine(script)
+            );
+        } catch (UnitException ex) {
+            UnitErrorCode.requireAllowed(UnitErrorCode.CAP_REF_FIELD, ex.errorCode());
+            throw ex;
+        }
+    }
+
+    /**
+     * 编程式 {@code unit.ref_field} 入口（支持注入 {@code RealModelInvocationBackend} 或任意 {@link AiInvocationBackend}）。
+     */
+    public RefFieldResult refField(
+            String instanceId,
+            String field,
+            Map<String, JsonNode> rawParams,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) {
+        Objects.requireNonNull(backend, "backend");
+        try {
+            validateProgrammaticInstanceAndFieldLex(instanceId, field);
+            ObjectNode paramsObj = validateProgrammaticParamsLayer2(rawParams);
+            String effectiveMi = validateProgrammaticModelInstance(modelInstance);
+            String effectivePv = validateProgrammaticPromptVersion(promptVersion);
+
+            return executeRefFieldSingleTx(
+                    instanceId,
+                    field,
+                    paramsObj,
+                    effectiveMi,
+                    effectivePv,
+                    backend
+            );
+        } catch (UnitException ex) {
+            UnitErrorCode.requireAllowed(UnitErrorCode.CAP_REF_FIELD, ex.errorCode());
             throw ex;
         }
     }
@@ -848,7 +1051,7 @@ public final class UnitRuntimeService {
 
         int prevProblemCount = ctx.queryProblems().size();
 
-        List<DeferredCheckEntry> deferredChecks = runSingleValueFieldCore(
+        List<DeferredCheckEntry> deferredChecks = runSingleValueOrRefCore(
                 ctx,
                 inst,
                 typeDef,
@@ -983,6 +1186,7 @@ public final class UnitRuntimeService {
                 boundParams,
                 fieldDef,
                 enterChild,
+                enterChild ? ChildRecurseMode.MODE_53_ONLY : null,
                 modelInstance,
                 promptVersion,
                 resolvedProvider,
@@ -1002,6 +1206,268 @@ public final class UnitRuntimeService {
                 outcome.deferredChecks(),
                 newProblems
         );
+    }
+
+    private ListFieldResult executeListFieldSingleTx(
+            String instanceId,
+            String fieldIdent,
+            ObjectNode rawParamsObj,
+            boolean enterChildren,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) {
+        return runInSingleUnitTransaction(
+                UnitErrorCode.CAP_LIST_FIELD,
+                instanceId,
+                (conn, lockedExecRowId, lockedMeta) -> executeListFieldOnLockedConnection(
+                        conn,
+                        lockedExecRowId,
+                        lockedMeta,
+                        instanceId,
+                        fieldIdent,
+                        rawParamsObj,
+                        enterChildren,
+                        modelInstance,
+                        promptVersion,
+                        backend
+                )
+        );
+    }
+
+    private ListFieldResult executeListFieldOnLockedConnection(
+            Connection conn,
+            long lockedExecRowId,
+            ExecutionMetadataRow lockedMeta,
+            String instanceId,
+            String fieldIdent,
+            ObjectNode rawParamsObj,
+            boolean enterChildren,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) throws SQLException {
+        LockedHostContext host = prepareLockedHostAndBindParamsLayer3(
+                conn,
+                lockedExecRowId,
+                lockedMeta,
+                instanceId,
+                rawParamsObj
+        );
+        ExecutionScheduleContext ctx = host.ctx();
+        InstanceSnapshot inst = host.inst();
+        CompositeTypeDef typeDef = host.typeDef();
+        TypePlanEntry typePlan = host.typePlan();
+        Map<String, BoundParam> boundParams = host.boundParams();
+
+        // 第 3 层 ⑤：字段在宿主复合类型中已声明
+        FieldDef fieldDef = findDeclaredField(typeDef, fieldIdent);
+        if (fieldDef == null) {
+            throw UnitException.precheck(
+                    UnitErrorCode.FIELD_NOT_DECLARED,
+                    "类型 " + inst.type() + " 未声明字段: " + fieldIdent
+            );
+        }
+
+        // 第 3 层 ⑥：字段须为列表（内置值列表、静态复合列表或引用列表），严格优先于 ⑦–⑩
+        FieldPlanEntry fieldPlan = typePlan.field(fieldIdent);
+        if (fieldPlan == null) {
+            throw new StateRejectedException("执行计划类型 " + inst.type() + " 缺少字段条目: " + fieldIdent);
+        }
+        if (fieldDef.quantity() != Quantity.LIST || !STATIC_LIST_VALUE_KINDS.contains(fieldPlan.valueKind())) {
+            throw UnitException.precheck(
+                    UnitErrorCode.FIELD_KIND_MISMATCH,
+                    "unit.list_field 仅支持内置值类型、静态复合类型或引用列表字段: " + fieldIdent
+            );
+        }
+
+        // 第 3 层 ⑦：字段当前状态须为 "待处理"
+        FieldStateSnapshot fieldState = UnitValueCodec.findFieldState(inst, fieldIdent);
+        if (fieldState == null || fieldState.status() != FieldStatus.PENDING) {
+            throw UnitException.precheck(
+                    UnitErrorCode.FIELD_NOT_PENDING,
+                    "目标列表字段当前不处于待处理状态: " + fieldIdent
+            );
+        }
+
+        // 第 3 层 ⑧：字段入边依赖与传参来源均已完结解锁
+        if (!DependencyPredicates.areFieldDependenciesReady(ctx, inst, typePlan, fieldIdent, boundParams)) {
+            throw UnitException.precheck(
+                    UnitErrorCode.DEPENDENCY_NOT_READY,
+                    "目标列表字段的入边依赖或传参来源尚未完结就绪: " + fieldIdent
+            );
+        }
+
+        // 第 3 层 ⑨：宿主实例已绑定素材非空
+        if (inst.materials().isEmpty()) {
+            throw UnitException.precheck(
+                    UnitErrorCode.INSTANCE_MATERIAL_EMPTY,
+                    "目标实例尚未绑定任何素材片段: " + instanceId
+            );
+        }
+
+        // 第 3 层 ⑩：模型实例存在且已启用
+        ResolvedModelProvider resolvedProvider = resolveEnabledModelOrThrowLayer3(conn, modelInstance);
+
+        int prevProblemCount = ctx.queryProblems().size();
+
+        ListCoreOutcome outcome = runListFieldCore(
+                ctx,
+                inst,
+                typeDef,
+                typePlan,
+                boundParams,
+                fieldDef,
+                fieldPlan,
+                enterChildren,
+                enterChildren ? ChildRecurseMode.MODE_54_STATIC : null,
+                modelInstance,
+                promptVersion,
+                resolvedProvider,
+                backend
+        );
+
+        InstanceSnapshot finalInst = Objects.requireNonNull(ctx.findComposite(instanceId));
+        List<InstanceSnapshot> finalChildren = null;
+        if (outcome.isCompListLanded()) {
+            List<InstanceSnapshot> childSnaps = new ArrayList<>(outcome.childInstanceIds().size());
+            for (String cid : outcome.childInstanceIds()) {
+                childSnaps.add(Objects.requireNonNull(ctx.findComposite(cid)));
+            }
+            finalChildren = List.copyOf(childSnaps);
+        }
+        List<ProblemSnapshot> allProblems = ctx.queryProblems();
+        List<ProblemSnapshot> newProblems = List.copyOf(allProblems.subList(prevProblemCount, allProblems.size()));
+        return new ListFieldResult(
+                finalInst,
+                finalChildren,
+                outcome.deferredChecks(),
+                newProblems
+        );
+    }
+
+    private RefFieldResult executeRefFieldSingleTx(
+            String instanceId,
+            String fieldIdent,
+            ObjectNode rawParamsObj,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) {
+        return runInSingleUnitTransaction(
+                UnitErrorCode.CAP_REF_FIELD,
+                instanceId,
+                (conn, lockedExecRowId, lockedMeta) -> executeRefFieldOnLockedConnection(
+                        conn,
+                        lockedExecRowId,
+                        lockedMeta,
+                        instanceId,
+                        fieldIdent,
+                        rawParamsObj,
+                        modelInstance,
+                        promptVersion,
+                        backend
+                )
+        );
+    }
+
+    private RefFieldResult executeRefFieldOnLockedConnection(
+            Connection conn,
+            long lockedExecRowId,
+            ExecutionMetadataRow lockedMeta,
+            String instanceId,
+            String fieldIdent,
+            ObjectNode rawParamsObj,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) throws SQLException {
+        LockedHostContext host = prepareLockedHostAndBindParamsLayer3(
+                conn,
+                lockedExecRowId,
+                lockedMeta,
+                instanceId,
+                rawParamsObj
+        );
+        ExecutionScheduleContext ctx = host.ctx();
+        InstanceSnapshot inst = host.inst();
+        CompositeTypeDef typeDef = host.typeDef();
+        TypePlanEntry typePlan = host.typePlan();
+        Map<String, BoundParam> boundParams = host.boundParams();
+
+        // 第 3 层 ⑤：字段在宿主复合类型中已声明
+        FieldDef fieldDef = findDeclaredField(typeDef, fieldIdent);
+        if (fieldDef == null) {
+            throw UnitException.precheck(
+                    UnitErrorCode.FIELD_NOT_DECLARED,
+                    "类型 " + inst.type() + " 未声明字段: " + fieldIdent
+            );
+        }
+
+        // 第 3 层 ⑥：字段须为单值（必填/可选）引用字段，严格优先于 ⑦–⑩
+        FieldPlanEntry fieldPlan = typePlan.field(fieldIdent);
+        if (fieldPlan == null) {
+            throw new StateRejectedException("执行计划类型 " + inst.type() + " 缺少字段条目: " + fieldIdent);
+        }
+        if ((fieldDef.quantity() != Quantity.REQUIRED && fieldDef.quantity() != Quantity.OPTIONAL)
+                || !"引用".equals(fieldPlan.valueKind())) {
+            throw UnitException.precheck(
+                    UnitErrorCode.FIELD_KIND_MISMATCH,
+                    "unit.ref_field 仅支持必填或可选的单值引用字段: " + fieldIdent
+            );
+        }
+
+        // 第 3 层 ⑦：字段当前状态须为 "待处理"
+        FieldStateSnapshot fieldState = UnitValueCodec.findFieldState(inst, fieldIdent);
+        if (fieldState == null || fieldState.status() != FieldStatus.PENDING) {
+            throw UnitException.precheck(
+                    UnitErrorCode.FIELD_NOT_PENDING,
+                    "目标引用字段当前不处于待处理状态: " + fieldIdent
+            );
+        }
+
+        // 第 3 层 ⑧：被引用目标列表字段已确认（或按引用列表参数已绑定）
+        if (!DependencyPredicates.areFieldDependenciesReady(ctx, inst, typePlan, fieldIdent, boundParams)) {
+            throw UnitException.precheck(
+                    UnitErrorCode.DEPENDENCY_NOT_READY,
+                    "目标单值引用字段的被引用列表尚未完结解锁: " + fieldIdent
+            );
+        }
+
+        // 第 3 层 ⑨：宿主实例已绑定素材非空
+        if (inst.materials().isEmpty()) {
+            throw UnitException.precheck(
+                    UnitErrorCode.INSTANCE_MATERIAL_EMPTY,
+                    "目标实例尚未绑定任何素材片段: " + instanceId
+            );
+        }
+
+        // 第 3 层 ⑩：模型实例存在且已启用
+        ResolvedModelProvider resolvedProvider = resolveEnabledModelOrThrowLayer3(conn, modelInstance);
+
+        int prevProblemCount = ctx.queryProblems().size();
+
+        List<DeferredCheckEntry> deferredChecks = runSingleValueOrRefCore(
+                ctx,
+                inst,
+                typeDef,
+                typePlan,
+                boundParams,
+                fieldDef,
+                fieldPlan,
+                modelInstance,
+                promptVersion,
+                resolvedProvider,
+                backend,
+                null,
+                true,
+                null
+        );
+
+        InstanceSnapshot finalInst = Objects.requireNonNull(ctx.findComposite(instanceId));
+        List<ProblemSnapshot> allProblems = ctx.queryProblems();
+        List<ProblemSnapshot> newProblems = List.copyOf(allProblems.subList(prevProblemCount, allProblems.size()));
+        return new RefFieldResult(finalInst, deferredChecks, newProblems);
     }
 
     private static PlanSnapshotIndex loadOrDerivePlanOnConnection(
@@ -1080,6 +1546,42 @@ public final class UnitRuntimeService {
     ) {
     }
 
+    private record ListCoreOutcome(
+            boolean isCompListLanded,
+            List<String> childInstanceIds,
+            List<DeferredCheckEntry> deferredChecks
+    ) {
+    }
+
+    private record QuoteAndPos(
+            String quote,
+            String position
+    ) {
+    }
+
+    private record RefCandidate(
+            String itemId,
+            String label
+    ) {
+    }
+
+    private record PreLandedListCandItem(
+            String val,
+            String quote,
+            String pos,
+            boolean ready,
+            InstanceSnapshot compInst
+    ) {
+    }
+
+    private record ListRoundFailure(
+            ProblemKind kind,
+            FoundAtInput foundAt,
+            JudgmentInput judgment,
+            boolean noRetryRelTime
+    ) {
+    }
+
     private record PrimaryAiOutcome(
             JsonNode output,
             String locatedPos
@@ -1092,7 +1594,19 @@ public final class UnitRuntimeService {
     ) {
     }
 
-    private List<DeferredCheckEntry> runSingleValueFieldCore(
+    private record ListItemsAiOutcome(
+            JsonNode output,
+            List<String> itemPositions
+    ) {
+    }
+
+    private record VerifyCompletenessAiOutcome(
+            JsonNode output,
+            List<String> evidencePositions
+    ) {
+    }
+
+    private List<DeferredCheckEntry> runSingleValueOrRefCore(
             ExecutionScheduleContext ctx,
             InstanceSnapshot initialInst,
             CompositeTypeDef typeDef,
@@ -1112,10 +1626,63 @@ public final class UnitRuntimeService {
         String fid = fieldDef.identifier().value();
         String fname = fieldDef.name();
         Quantity fq = fieldDef.quantity();
+        boolean isRef = (fieldDef.refTarget() != null);
         String fillMode = fieldPlan.fillMode();
         boolean isSelectMode = "选择".equals(fillMode);
         String retryAction = isSelectMode ? "重新选择" : "重新抽取";
         String fieldPos = inst.position() + "/" + fid;
+
+        // 单值引用特判：被引用目标列表已确认但为 0 项空列表时，不发起 "选择" AI 调用
+        List<RefCandidate> refCandidates = null;
+        if (isRef) {
+            refCandidates = getRefTargetCandidates(ctx, inst, fieldDef, boundParams);
+            if (refCandidates.isEmpty()) {
+                if (fq == Quantity.OPTIONAL) {
+                    ctx.putFieldOnConnection(new PutFieldInput(
+                            inst.instanceId(),
+                            fid,
+                            FieldStatus.CONFIRMED,
+                            null,
+                            null,
+                            false,
+                            null,
+                            false,
+                            null
+                    ));
+                    return List.of();
+                }
+                ProblemSnapshot pMiss = ctx.recordProblemOnConnection(new RecordProblemInput(
+                        ctx.executionId(),
+                        ProblemKind.MISSING.label(),
+                        fieldPos,
+                        null,
+                        FoundAtInput.ofVerification("抽取查找"),
+                        JudgmentInput.ofJudgment(
+                                "未找到",
+                                null,
+                                "被引用目标列表为空，无法填写必填引用字段" + fname
+                        ),
+                        causeProblemForNoRetry != null ? causeProblemForNoRetry.problemId() : null
+                ));
+                if (causeProblemForNoRetry != null) {
+                    finalizeRetryFailureChain(
+                            ctx,
+                            causeProblemForNoRetry.problemId(),
+                            retryAction,
+                            pMiss,
+                            List.of(fieldPos)
+                    );
+                } else {
+                    handProblemDirectlyToUser(
+                            ctx,
+                            pMiss.problemId(),
+                            "本实例素材未找到内容，转交用户引导补充",
+                            List.of(fieldPos)
+                    );
+                }
+                return List.of();
+            }
+        }
 
         List<String> materialPositions = new ArrayList<>(inst.materials().size());
         List<String> materialTexts = new ArrayList<>(inst.materials().size());
@@ -1139,7 +1706,9 @@ public final class UnitRuntimeService {
 
             PrimaryAiOutcome primaryAi;
             if (isSelectMode) {
-                ArrayNode optionsNode = buildValueSelectOptions(fieldDef);
+                ArrayNode optionsNode = isRef
+                        ? buildRefSelectOptions(refCandidates)
+                        : buildValueSelectOptions(fieldDef);
                 ObjectNode aiInput = NF.objectNode();
                 aiInput.set("materials", toTextArrayNode(materialTexts));
                 ObjectNode fieldObj = NF.objectNode();
@@ -1254,13 +1823,23 @@ public final class UnitRuntimeService {
 
             String locatedPos = Objects.requireNonNull(primaryAi.locatedPos(), "found==true 时必须有定位出处");
             String quoteText = aiOut.get("quote").textValue();
-            String candVal = isSelectMode
-                    ? aiOut.get("selected").textValue()
-                    : aiOut.get("value").textValue();
 
-            // 步骤 A：6 类内置值规范字面量类型检查（无外层引号）
-            String targetTypeName = fieldDef.type().format();
-            boolean typeOk = InstRuntimeService.isBuiltinLiteralValueValid(targetTypeName, candVal, false);
+            String candValOrRefId;
+            if (isRef) {
+                int selIdx = Integer.parseInt(aiOut.get("selected").textValue());
+                candValOrRefId = refCandidates.get(selIdx - 1).itemId();
+            } else if (isSelectMode) {
+                candValOrRefId = aiOut.get("selected").textValue();
+            } else {
+                candValOrRefId = aiOut.get("value").textValue();
+            }
+
+            // 步骤 A：单值内置值字段执行 6 类规范字面量类型检查；单值引用字段已由序号精确绑定目标槽位
+            boolean typeOk = true;
+            if (!isRef) {
+                String targetTypeName = fieldDef.type().format();
+                typeOk = InstRuntimeService.isBuiltinLiteralValueValid(targetTypeName, candValOrRefId, false);
+            }
 
             CheckFailureInfo failInfo = null;
             List<DeferredCheckEntry> deferred = List.of();
@@ -1275,14 +1854,15 @@ public final class UnitRuntimeService {
                         false
                 );
             } else {
-                FieldChecksOutcome checkOutcome = evaluateValueFieldChecks(
+                FieldChecksOutcome checkOutcome = evaluateSingleValueOrRefFieldChecks(
                         ctx,
                         inst,
                         typeDef,
                         typePlan,
                         boundParams,
                         fieldDef,
-                        candVal,
+                        isRef,
+                        candValOrRefId,
                         quoteText,
                         materialPositions,
                         modelInstance,
@@ -1299,16 +1879,27 @@ public final class UnitRuntimeService {
 
             if (failInfo == null) {
                 // 通过类型检查与全部可立即判定的字段校验：写入 run_field_value 并确认字段
-                ExtractionInput extractionInput = new ExtractionInput(
-                        ValueKind.LITERAL,
-                        candVal,
-                        null,
-                        null,
-                        new SourceInput(ValueSourceKind.ORIGINAL, null, List.of(locatedPos)),
-                        FieldStatus.CONFIRMED,
-                        null,
-                        null
-                );
+                ExtractionInput extractionInput = isRef
+                        ? new ExtractionInput(
+                                ValueKind.REF,
+                                null,
+                                null,
+                                candValOrRefId,
+                                new SourceInput(ValueSourceKind.ORIGINAL, null, List.of(locatedPos)),
+                                FieldStatus.CONFIRMED,
+                                null,
+                                null
+                        )
+                        : new ExtractionInput(
+                                ValueKind.LITERAL,
+                                candValOrRefId,
+                                null,
+                                null,
+                                new SourceInput(ValueSourceKind.ORIGINAL, null, List.of(locatedPos)),
+                                FieldStatus.CONFIRMED,
+                                null,
+                                null
+                        );
                 ctx.putFieldOnConnection(new PutFieldInput(
                         inst.instanceId(),
                         fid,
@@ -1381,14 +1972,15 @@ public final class UnitRuntimeService {
         return List.of();
     }
 
-    private FieldChecksOutcome evaluateValueFieldChecks(
+    private FieldChecksOutcome evaluateSingleValueOrRefFieldChecks(
             ExecutionScheduleContext ctx,
             InstanceSnapshot inst,
             CompositeTypeDef typeDef,
             TypePlanEntry typePlan,
             Map<String, BoundParam> boundParams,
             FieldDef fieldDef,
-            String candVal,
+            boolean isRef,
+            String candValOrRefId,
             String candQuote,
             List<String> materialPositions,
             String modelInstance,
@@ -1406,6 +1998,18 @@ public final class UnitRuntimeService {
             );
         }
 
+        InstanceSnapshot candCompInst = null;
+        boolean candReady = true;
+        if (isRef) {
+            ChasedActiveItem chased = ctx.chaseActiveListItem(candValOrRefId);
+            if (chased == null || chased.extraction().status() != FieldStatus.CONFIRMED) {
+                candReady = false;
+            } else if (chased.isComposite()) {
+                candCompInst = chased.compositeChild();
+                candReady = DependencyPredicates.isCompositeSubtreeDataReady(ctx, candCompInst);
+            }
+        }
+
         List<DeferredCheckEntry> deferred = new ArrayList<>();
         boolean isOpt = (fieldDef.quantity() == Quantity.OPTIONAL);
 
@@ -1416,16 +2020,26 @@ public final class UnitRuntimeService {
             if ("表达式".equals(cPlan.form())) {
                 ExprReferencedHeads refs = UnitValueCodec.extractExprReferencedHeads(cDef.content());
                 boolean extReady = areExternalExprRefsReady(ctx, inst, boundParams, fid, cPlan, refs);
-                if (!extReady) {
+                boolean selfReady = !refs.fieldHeads().contains(fid) || candReady;
+                if (!(extReady && selfReady)) {
                     deferred.add(makeDeferredEntry(cPlan));
                     continue;
                 }
 
-                ObjectNode selfBind = NF.objectNode();
-                selfBind.put("type", fieldDef.type().format());
-                selfBind.put("value", candVal);
-                if (isOpt) {
-                    selfBind.put("optional", true);
+                String overrideFid = null;
+                ObjectNode selfBind = null;
+                if (refs.fieldHeads().contains(fid)) {
+                    overrideFid = fid;
+                    if (!isRef) {
+                        selfBind = NF.objectNode();
+                        selfBind.put("type", fieldDef.type().format());
+                        selfBind.put("value", candValOrRefId);
+                        if (isOpt) {
+                            selfBind.put("optional", true);
+                        }
+                    } else {
+                        selfBind = UnitValueCodec.refRowToEvalRefBinding(ctx, candValOrRefId, true, isOpt, null);
+                    }
                 }
 
                 EvalResult evalRes = UnitValueCodec.evaluateExpressionOnDemand(
@@ -1435,7 +2049,7 @@ public final class UnitRuntimeService {
                         boundParams,
                         cDef.content(),
                         null,
-                        fid,
+                        overrideFid,
                         selfBind
                 );
                 if (evalRes != EvalResult.TRUE) {
@@ -1447,17 +2061,20 @@ public final class UnitRuntimeService {
                 }
             } else {
                 List<BracePath> bracePaths = UnitValueCodec.extractNlBracePaths(cDef.content());
-                if (!areExternalNlBraceRefsReady(ctx, inst, boundParams, fid, bracePaths)) {
+                if (!candReady || !areExternalNlBraceRefsReady(ctx, inst, boundParams, fid, bracePaths)) {
                     deferred.add(makeDeferredEntry(cPlan));
                     continue;
                 }
 
-                SelfOverride selfOverride = new SelfOverride(fid, NF.textNode(candVal), null);
+                String curEncoded = isRef
+                        ? UnitValueCodec.encodeRefTargetTopValue(ctx, candValOrRefId)
+                        : candValOrRefId;
+                SelfOverride selfOverride = new SelfOverride(fid, NF.textNode(curEncoded), candCompInst);
                 ArrayNode nlBindings = buildNlBindingsArray(ctx, inst, typeDef, boundParams, bracePaths, selfOverride);
 
                 ObjectNode fldMeta = buildFieldMetaJson(fieldDef);
                 ObjectNode currentObj = NF.objectNode();
-                currentObj.put("value", candVal);
+                currentObj.put("value", curEncoded);
                 currentObj.put("quote", candQuote);
 
                 ObjectNode nlInput = NF.objectNode();
@@ -1511,6 +2128,7 @@ public final class UnitRuntimeService {
             Map<String, BoundParam> boundParams,
             FieldDef fieldDef,
             boolean enterChild,
+            ChildRecurseMode childRecurseMode,
             String modelInstance,
             String promptVersion,
             ResolvedModelProvider provider,
@@ -1641,7 +2259,8 @@ public final class UnitRuntimeService {
                     typePlan,
                     boundParams,
                     fieldDef,
-                    quoteText,
+                    List.of(new QuoteAndPos(quoteText, locatedPos)),
+                    false,
                     materialPositions,
                     modelInstance,
                     promptVersion,
@@ -1723,11 +2342,12 @@ public final class UnitRuntimeService {
                     targetTypePlan
             );
 
-            if (enterChild) {
-                advanceInstanceByMode53Only(
+            if (enterChild && childRecurseMode != null) {
+                advanceInstanceByMode(
                         ctx,
                         childId,
                         computedArgs.boundParams(),
+                        childRecurseMode,
                         modelInstance,
                         promptVersion,
                         provider,
@@ -1769,7 +2389,8 @@ public final class UnitRuntimeService {
             TypePlanEntry typePlan,
             Map<String, BoundParam> boundParams,
             FieldDef fieldDef,
-            String quoteText,
+            List<QuoteAndPos> quotesAndPositions,
+            boolean isList,
             List<String> materialPositions,
             String modelInstance,
             String promptVersion,
@@ -1795,6 +2416,11 @@ public final class UnitRuntimeService {
             if ("表达式".equals(cPlan.form())) {
                 continue;
             }
+            String cScope = cPlan.scope();
+            if (isList && quotesAndPositions.isEmpty() && "每项".equals(cScope)) {
+                executedAts.add(cPlan.at());
+                continue;
+            }
 
             List<BracePath> bracePaths = UnitValueCodec.extractNlBracePaths(cDef.content());
             boolean usesSelfSubfield = false;
@@ -1813,49 +2439,931 @@ public final class UnitRuntimeService {
                 continue;
             }
 
-            SelfOverride selfOverride = new SelfOverride(fid, NF.textNode(quoteText), null);
-            ArrayNode nlBindings = buildNlBindingsArray(ctx, inst, typeDef, boundParams, bracePaths, selfOverride);
+            if ("本身".equals(cScope) || "每项".equals(cScope)) {
+                for (QuoteAndPos qp : quotesAndPositions) {
+                    SelfOverride selfOverride = new SelfOverride(fid, NF.textNode(qp.quote()), null);
+                    ArrayNode nlBindings = buildNlBindingsArray(ctx, inst, typeDef, boundParams, bracePaths, selfOverride);
 
-            ObjectNode currentObj = NF.objectNode();
-            currentObj.put("quote", quoteText);
+                    ObjectNode currentObj = NF.objectNode();
+                    currentObj.put("quote", qp.quote());
 
-            ObjectNode nlInput = NF.objectNode();
-            nlInput.set("field", fldMeta.deepCopy());
-            nlInput.put("scope", cPlan.scope());
-            nlInput.put("check_text", cDef.content());
-            nlInput.set("current", currentObj);
-            nlInput.set("bindings", nlBindings);
+                    ObjectNode nlInput = NF.objectNode();
+                    nlInput.set("field", fldMeta.deepCopy());
+                    nlInput.put("scope", cScope);
+                    nlInput.put("check_text", cDef.content());
+                    nlInput.set("current", currentObj);
+                    nlInput.set("bindings", nlBindings);
 
-            NlCheckAiOutcome nlAi = invokeFieldCheckNlAi(
+                    NlCheckAiOutcome nlAi = invokeFieldCheckNlAi(
+                            ctx,
+                            inst,
+                            fid,
+                            nlInput,
+                            materialPositions,
+                            modelInstance,
+                            promptVersion,
+                            provider,
+                            backend
+                    );
+                    JsonNode nlOut = nlAi.output();
+                    if ("否".equals(nlOut.get("conclusion").textValue())) {
+                        List<String> evList = nlAi.evidencePositions().isEmpty()
+                                ? null
+                                : nlAi.evidencePositions();
+                        return PreChildNlOutcome.fail(new CheckFailureInfo(
+                                FoundAtInput.ofCheck(cPlan.at(), null),
+                                JudgmentInput.ofJudgment(
+                                        "否",
+                                        evList,
+                                        nlOut.get("reason").textValue()
+                                ),
+                                false
+                        ));
+                    }
+                }
+            } else {
+                ArrayNode allQuotesArr = NF.arrayNode(quotesAndPositions.size());
+                ArrayNode curItemsArr = NF.arrayNode(quotesAndPositions.size());
+                for (QuoteAndPos qp : quotesAndPositions) {
+                    allQuotesArr.add(qp.quote());
+                    ObjectNode itemObj = NF.objectNode();
+                    itemObj.put("quote", qp.quote());
+                    curItemsArr.add(itemObj);
+                }
+                SelfOverride selfOverride = new SelfOverride(fid, allQuotesArr, null);
+                ArrayNode nlBindings = buildNlBindingsArray(ctx, inst, typeDef, boundParams, bracePaths, selfOverride);
+
+                ObjectNode currentObj = NF.objectNode();
+                currentObj.set("items", curItemsArr);
+
+                ObjectNode nlInput = NF.objectNode();
+                nlInput.set("field", fldMeta.deepCopy());
+                nlInput.put("scope", "整体");
+                nlInput.put("check_text", cDef.content());
+                nlInput.set("current", currentObj);
+                nlInput.set("bindings", nlBindings);
+
+                NlCheckAiOutcome nlAi = invokeFieldCheckNlAi(
+                        ctx,
+                        inst,
+                        fid,
+                        nlInput,
+                        materialPositions,
+                        modelInstance,
+                        promptVersion,
+                        provider,
+                        backend
+                );
+                JsonNode nlOut = nlAi.output();
+                if ("否".equals(nlOut.get("conclusion").textValue())) {
+                    List<String> evList = nlAi.evidencePositions().isEmpty()
+                            ? null
+                            : nlAi.evidencePositions();
+                    return PreChildNlOutcome.fail(new CheckFailureInfo(
+                            FoundAtInput.ofCheck(cPlan.at(), null),
+                            JudgmentInput.ofJudgment(
+                                    "否",
+                                    evList,
+                                    nlOut.get("reason").textValue()
+                            ),
+                            false
+                    ));
+                }
+            }
+            executedAts.add(cPlan.at());
+        }
+
+        return PreChildNlOutcome.ok(executedAts);
+    }
+
+    // =========================================================================
+    // 4b. 列表字段（5.4：内置值列表、引用列表、静态复合列表）四步流程核心执行逻辑
+    // =========================================================================
+
+    private ListCoreOutcome runListFieldCore(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot initialInst,
+            CompositeTypeDef typeDef,
+            TypePlanEntry typePlan,
+            Map<String, BoundParam> boundParams,
+            FieldDef fieldDef,
+            FieldPlanEntry fieldPlan,
+            boolean enterChildren,
+            ChildRecurseMode childRecurseMode,
+            String modelInstance,
+            String promptVersion,
+            ResolvedModelProvider provider,
+            AiInvocationBackend backend
+    ) throws SQLException {
+        InstanceSnapshot inst = Objects.requireNonNull(ctx.findComposite(initialInst.instanceId()));
+        String fid = fieldDef.identifier().value();
+        String fname = fieldDef.name();
+        String vk = fieldPlan.valueKind();
+        boolean isCompList = "静态复合类型".equals(vk);
+        boolean isRefList = "引用".equals(vk);
+        String fillMode = fieldPlan.fillMode();
+        ListSpec listSpec = Objects.requireNonNull(fieldDef.listSpec(), "列表字段必须携带 listSpec");
+        int minItems = listSpec.minItems();
+        Integer maxItems = listSpec.maxItems();
+        String fieldPos = inst.position() + "/" + fid;
+
+        ObjectNode elemMeta = buildListElementTypeMeta(ctx, typeDef, fieldDef, fieldPlan);
+        List<RefCandidate> refCandidates = isRefList
+                ? getRefTargetCandidates(ctx, inst, fieldDef, boundParams)
+                : null;
+
+        List<String> materialPositions = new ArrayList<>(inst.materials().size());
+        List<String> materialTexts = new ArrayList<>(inst.materials().size());
+        for (InstanceMaterialEntry m : inst.materials()) {
+            materialPositions.add(m.position());
+            MaterialReadResult slice = srcService.readDocOnConnection(
+                    ctx.connection(),
+                    ctx.executionRowId(),
+                    ctx.executionId(),
+                    m.position()
+            );
+            materialTexts.add(slice.text());
+        }
+
+        ProblemSnapshot prevProbSnap = null;
+        ProblemSnapshot p1ForRetry = null;
+
+        for (int attempt = 0; attempt < 2; attempt++) {
+            boolean isRetryRound = (attempt == 1);
+            inst = Objects.requireNonNull(ctx.findComposite(inst.instanceId()));
+            ObjectNode fldMeta = buildFieldMetaJson(fieldDef);
+
+            // 第 ① 步："列项" 调用及引文唯一定位
+            ObjectNode listInput = NF.objectNode();
+            listInput.set("materials", toTextArrayNode(materialTexts));
+            listInput.set("field", fldMeta);
+            listInput.set("element_type", elemMeta.deepCopy());
+            if (prevProbSnap != null) {
+                listInput.set("previous_problem", UnitValueCodec.projectPreviousProblem(prevProbSnap, true));
+            }
+            ListItemsAiOutcome listAi = invokeListItemsAi(
                     ctx,
                     inst,
                     fid,
-                    nlInput,
+                    listInput,
                     materialPositions,
                     modelInstance,
                     promptVersion,
                     provider,
                     backend
             );
-            JsonNode nlOut = nlAi.output();
-            if ("否".equals(nlOut.get("conclusion").textValue())) {
-                List<String> evList = nlAi.evidencePositions().isEmpty()
-                        ? null
-                        : nlAi.evidencePositions();
-                return PreChildNlOutcome.fail(new CheckFailureInfo(
-                        FoundAtInput.ofCheck(cPlan.at(), null),
+            JsonNode rawItemsArr = listAi.output().get("items");
+            List<String> itemQuotes = new ArrayList<>(rawItemsArr.size());
+            for (JsonNode itNode : rawItemsArr) {
+                itemQuotes.add(itNode.get("quote").textValue());
+            }
+            List<String> itemPositions = listAi.itemPositions();
+            int k = itemPositions.size();
+            List<String> candSources = k >= 1 ? itemPositions : null;
+
+            // 第 ② 步："列全核验"（0 项照常核验；同轮同时重复与未列全时严格优先记 "重复"）与项数上下界检查
+            ArrayNode compItemsArr = NF.arrayNode(k);
+            for (int idx = 0; idx < k; idx++) {
+                ObjectNode cItem = NF.objectNode();
+                cItem.put("index", idx + 1);
+                cItem.put("quote", itemQuotes.get(idx));
+                compItemsArr.add(cItem);
+            }
+            ObjectNode compInput = NF.objectNode();
+            compInput.set("materials", toTextArrayNode(materialTexts));
+            compInput.set("field", fldMeta.deepCopy());
+            compInput.set("items", compItemsArr);
+
+            VerifyCompletenessAiOutcome compAi = invokeVerifyCompletenessAi(
+                    ctx,
+                    inst,
+                    fid,
+                    compInput,
+                    materialPositions,
+                    modelInstance,
+                    promptVersion,
+                    provider,
+                    backend
+            );
+            JsonNode compOut = compAi.output();
+
+            ListRoundFailure roundFail = null;
+            if (compOut.get("has_duplicate").booleanValue()) {
+                Set<Integer> dupIndices = new TreeSet<>();
+                for (JsonNode grp : compOut.get("duplicate_groups")) {
+                    for (JsonNode idxNode : grp) {
+                        dupIndices.add(idxNode.intValue());
+                    }
+                }
+                List<String> dupEv = new ArrayList<>(dupIndices.size());
+                for (int dupIdx : dupIndices) {
+                    dupEv.add(itemPositions.get(dupIdx - 1));
+                }
+                roundFail = new ListRoundFailure(
+                        ProblemKind.DUPLICATE,
+                        FoundAtInput.ofVerification("列全核验"),
                         JudgmentInput.ofJudgment(
-                                "否",
-                                evList,
-                                nlOut.get("reason").textValue()
+                                "存在重复项",
+                                dupEv,
+                                compOut.get("reason").textValue()
                         ),
                         false
+                );
+            } else if (!compOut.get("complete").booleanValue()) {
+                List<String> evList = compAi.evidencePositions().isEmpty()
+                        ? null
+                        : compAi.evidencePositions();
+                roundFail = new ListRoundFailure(
+                        ProblemKind.INCOMPLETE_LIST,
+                        FoundAtInput.ofVerification("列全核验"),
+                        JudgmentInput.ofJudgment(
+                                "未列全",
+                                evList,
+                                compOut.get("reason").textValue()
+                        ),
+                        false
+                );
+            } else if (k < minItems) {
+                roundFail = new ListRoundFailure(
+                        ProblemKind.MISSING,
+                        FoundAtInput.ofVerification("列表项数检查"),
+                        JudgmentInput.ofJudgment(
+                                "项数不足",
+                                null,
+                                "列项数量为" + k + "项，少于最少" + minItems + "项的要求"
+                        ),
+                        false
+                );
+            } else if (maxItems != null && k > maxItems) {
+                roundFail = new ListRoundFailure(
+                        ProblemKind.UNCLEAR,
+                        FoundAtInput.ofVerification("列表项数检查"),
+                        JudgmentInput.ofJudgment(
+                                "项数超限",
+                                null,
+                                "列项数量为" + k + "项，多于最多" + maxItems + "项的限制"
+                        ),
+                        false
+                );
+            }
+
+            // 第 ③ 步：落地前确定性逐项提取/类型检查（1..k）+ 可立即判定的本字段 field_checks（1..m）
+            List<PreLandedListCandItem> candItems = new ArrayList<>(k);
+            List<DeferredCheckEntry> deferred = List.of();
+            Set<String> executedAts = Set.of();
+
+            if (roundFail == null) {
+                if (isCompList) {
+                    List<QuoteAndPos> quotesAndPositions = new ArrayList<>(k);
+                    for (int idx = 0; idx < k; idx++) {
+                        quotesAndPositions.add(new QuoteAndPos(itemQuotes.get(idx), itemPositions.get(idx)));
+                    }
+                    PreChildNlOutcome preOutcome = checkPreChildCompositeNlFieldChecks(
+                            ctx,
+                            inst,
+                            typeDef,
+                            typePlan,
+                            boundParams,
+                            fieldDef,
+                            quotesAndPositions,
+                            true,
+                            materialPositions,
+                            modelInstance,
+                            promptVersion,
+                            provider,
+                            backend
+                    );
+                    if (!preOutcome.passed()) {
+                        CheckFailureInfo preFail = preOutcome.failureInfo();
+                        roundFail = new ListRoundFailure(
+                                ProblemKind.UNCLEAR,
+                                preFail.foundAt(),
+                                preFail.judgment(),
+                                false
+                        );
+                    } else {
+                        executedAts = preOutcome.executedAts();
+                    }
+                } else {
+                    // 阶段 3A：值列表或引用列表严格先按 1..k 以单元素 [itemPos] 切片为唯一素材与定位范围完成逐项提取/选择与类型检查
+                    for (int idx = 0; idx < k; idx++) {
+                        int idxI = idx + 1;
+                        String itemPos = itemPositions.get(idx);
+                        if (isRefList && refCandidates.isEmpty()) {
+                            roundFail = new ListRoundFailure(
+                                    ProblemKind.UNCLEAR,
+                                    FoundAtInput.ofVerification("抽取查找"),
+                                    JudgmentInput.ofJudgment(
+                                            "无法选择",
+                                            List.of(itemPos),
+                                            "被引用目标列表为空，无法选择引用项"
+                                    ),
+                                    false
+                            );
+                            break;
+                        }
+
+                        String itemSlice = srcService.readDocOnConnection(
+                                ctx.connection(),
+                                ctx.executionRowId(),
+                                ctx.executionId(),
+                                itemPos
+                        ).text();
+
+                        if ("选择".equals(fillMode)) {
+                            ArrayNode opts = isRefList
+                                    ? buildRefSelectOptions(refCandidates)
+                                    : buildValueSelectOptions(fieldDef);
+                            ObjectNode selInput = NF.objectNode();
+                            selInput.set("materials", toTextArrayNode(List.of(itemSlice)));
+                            ObjectNode fieldObj = NF.objectNode();
+                            fieldObj.put("name", fname);
+                            fieldObj.put("description", fieldDef.description());
+                            selInput.set("field", fieldObj);
+                            selInput.set("options", opts);
+
+                            PrimaryAiOutcome selAi = invokePrimaryFieldAi(
+                                    ctx,
+                                    inst,
+                                    AiCallKind.SELECT.label(),
+                                    fid,
+                                    selInput,
+                                    List.of(itemPos),
+                                    modelInstance,
+                                    promptVersion,
+                                    provider,
+                                    backend
+                            );
+                            JsonNode selOut = selAi.output();
+                            if (!selOut.get("found").booleanValue()) {
+                                roundFail = new ListRoundFailure(
+                                        ProblemKind.UNCLEAR,
+                                        FoundAtInput.ofVerification("抽取查找"),
+                                        JudgmentInput.ofJudgment(
+                                                "列表项无法提取",
+                                                List.of(itemPos),
+                                                "第" + idxI + "项按其出处无法提取或选择有效值"
+                                        ),
+                                        false
+                                );
+                                break;
+                            }
+                            String subPos = Objects.requireNonNull(selAi.locatedPos());
+                            String subQt = selOut.get("quote").textValue();
+                            if (isRefList) {
+                                String rid = refCandidates.get(
+                                        Integer.parseInt(selOut.get("selected").textValue()) - 1
+                                ).itemId();
+                                ChasedActiveItem chased = ctx.chaseActiveListItem(rid);
+                                InstanceSnapshot cInst = (chased != null && chased.isComposite())
+                                        ? chased.compositeChild()
+                                        : null;
+                                boolean rdy = chased != null
+                                        && chased.extraction().status() == FieldStatus.CONFIRMED
+                                        && (cInst == null || DependencyPredicates.isCompositeSubtreeDataReady(ctx, cInst));
+                                candItems.add(new PreLandedListCandItem(rid, subQt, subPos, rdy, cInst));
+                            } else {
+                                candItems.add(new PreLandedListCandItem(
+                                        selOut.get("selected").textValue(),
+                                        subQt,
+                                        subPos,
+                                        true,
+                                        null
+                                ));
+                            }
+                        } else {
+                            ObjectNode extInput = NF.objectNode();
+                            extInput.set("materials", toTextArrayNode(List.of(itemSlice)));
+                            ObjectNode fieldObj = NF.objectNode();
+                            fieldObj.put("name", fname);
+                            if (fieldDef.description() != null) {
+                                fieldObj.put("description", fieldDef.description());
+                            }
+                            ObjectNode typeObj = NF.objectNode();
+                            typeObj.put("base", fieldDef.type().format());
+                            fieldObj.set("type", typeObj);
+                            extInput.set("field", fieldObj);
+                            extInput.set("params", UnitValueCodec.buildParamsForExtract(ctx, typeDef, boundParams));
+                            extInput.set(
+                                    "prior_fields",
+                                    UnitValueCodec.buildPriorFieldsForExtract(ctx, inst, typeDef, typePlan, fid)
+                            );
+
+                            PrimaryAiOutcome extAi = invokePrimaryFieldAi(
+                                    ctx,
+                                    inst,
+                                    AiCallKind.EXTRACT.label(),
+                                    fid,
+                                    extInput,
+                                    List.of(itemPos),
+                                    modelInstance,
+                                    promptVersion,
+                                    provider,
+                                    backend
+                            );
+                            JsonNode extOut = extAi.output();
+                            if (!extOut.get("found").booleanValue()) {
+                                roundFail = new ListRoundFailure(
+                                        ProblemKind.UNCLEAR,
+                                        FoundAtInput.ofVerification("抽取查找"),
+                                        JudgmentInput.ofJudgment(
+                                                "列表项无法提取",
+                                                List.of(itemPos),
+                                                "第" + idxI + "项按其出处无法提取或选择有效值"
+                                        ),
+                                        false
+                                );
+                                break;
+                            }
+                            String subPos = Objects.requireNonNull(extAi.locatedPos());
+                            String subQt = extOut.get("quote").textValue();
+                            String vStr = extOut.get("value").textValue();
+                            if (!InstRuntimeService.isBuiltinLiteralValueValid(fieldDef.type().format(), vStr, false)) {
+                                roundFail = new ListRoundFailure(
+                                        ProblemKind.UNCLEAR,
+                                        FoundAtInput.ofVerification("类型检查"),
+                                        JudgmentInput.ofJudgment(
+                                                "类型不符",
+                                                List.of(subPos),
+                                                "第" + idxI + "项提取内容不符合目标值类型的规范字面量写法"
+                                        ),
+                                        false
+                                );
+                                break;
+                            }
+                            candItems.add(new PreLandedListCandItem(vStr, subQt, subPos, true, null));
+                        }
+                    }
+
+                    // 阶段 3B：全部 1..k 项提取与字面量类型检查均通过后，按 1..m 执行可立即判定的每项/整体 field_checks
+                    if (roundFail == null) {
+                        FieldChecksOutcome fcOutcome = checkPreLandedValueOrRefListChecks(
+                                ctx,
+                                inst,
+                                typeDef,
+                                typePlan,
+                                boundParams,
+                                fieldDef,
+                                isRefList,
+                                candItems,
+                                materialPositions,
+                                modelInstance,
+                                promptVersion,
+                                provider,
+                                backend
+                        );
+                        if (!fcOutcome.passed()) {
+                            CheckFailureInfo fcFail = fcOutcome.failureInfo();
+                            roundFail = new ListRoundFailure(
+                                    ProblemKind.UNCLEAR,
+                                    fcFail.foundAt(),
+                                    fcFail.judgment(),
+                                    fcFail.noRetryRelTime()
+                            );
+                        } else {
+                            deferred = fcOutcome.deferredChecks();
+                        }
+                    }
+                }
+            }
+
+            // 第 ④ 步：落地前任一步失败 -> 最多 1 次重新列项（相对时间无法比较不重列直交用户）；仍失败则 items: [] 零标识消耗 (G1)
+            if (roundFail != null) {
+                ProblemSnapshot prob = ctx.recordProblemOnConnection(new RecordProblemInput(
+                        ctx.executionId(),
+                        roundFail.kind().label(),
+                        fieldPos,
+                        candSources,
+                        roundFail.foundAt(),
+                        roundFail.judgment(),
+                        isRetryRound && p1ForRetry != null ? p1ForRetry.problemId() : null
+                ));
+                if (!isRetryRound && roundFail.noRetryRelTime()) {
+                    handProblemDirectlyToUser(
+                            ctx,
+                            prob.problemId(),
+                            "相对时间先后无法确定，不自动重试，直接请用户确认",
+                            List.of(fieldPos)
+                    );
+                    return new ListCoreOutcome(false, null, List.of());
+                }
+                if (!isRetryRound) {
+                    p1ForRetry = prob;
+                    prevProbSnap = prob;
+                    continue;
+                }
+                finalizeRetryFailureChain(ctx, p1ForRetry.problemId(), "重新列项", prob, List.of(fieldPos));
+                return new ListCoreOutcome(false, null, List.of());
+            }
+
+            // 落地前全部通过：若曾触发重新列项则先自动结案 p1，随后一次性分配全局唯一标识落地
+            if (p1ForRetry != null) {
+                ctx.appendProblemStepOnConnection(p1ForRetry.problemId(), "重新列项", "自动重试通过");
+                ctx.resolveProblemOnConnection(new ResolveProblemInput(
+                        ctx.executionId(),
+                        p1ForRetry.problemId(),
+                        "自动解决",
+                        null,
+                        null,
+                        null
                 ));
             }
-            executedAts.add(cPlan.at());
+
+            if (!isCompList) {
+                List<ExtractionInput> erItems = new ArrayList<>(candItems.size());
+                for (PreLandedListCandItem ci : candItems) {
+                    if (isRefList) {
+                        erItems.add(new ExtractionInput(
+                                ValueKind.REF,
+                                null,
+                                null,
+                                ci.val(),
+                                new SourceInput(ValueSourceKind.ORIGINAL, null, List.of(ci.pos())),
+                                FieldStatus.CONFIRMED,
+                                null,
+                                null
+                        ));
+                    } else {
+                        erItems.add(new ExtractionInput(
+                                ValueKind.LITERAL,
+                                ci.val(),
+                                null,
+                                null,
+                                new SourceInput(ValueSourceKind.ORIGINAL, null, List.of(ci.pos())),
+                                FieldStatus.CONFIRMED,
+                                null,
+                                null
+                        ));
+                    }
+                }
+                ctx.putFieldOnConnection(new PutFieldInput(
+                        inst.instanceId(),
+                        fid,
+                        FieldStatus.CONFIRMED,
+                        null,
+                        null,
+                        false,
+                        null,
+                        true,
+                        erItems
+                ));
+                return new ListCoreOutcome(false, null, deferred);
+            }
+
+            // 静态复合列表：一次性创建 1..k 个 COMPOSITE 子实例（0 项时不创建子实例）并绑定落地
+            String childTypeName = fieldDef.type().format();
+            TypePlanEntry childTypePlan = ctx.planIndex().typePlan(childTypeName);
+            if (childTypePlan == null) {
+                throw new StateRejectedException("执行计划缺少列表下层静态复合类型安排: " + childTypeName);
+            }
+            List<String> childIds = new ArrayList<>(itemPositions.size());
+            List<ExtractionInput> erItems = new ArrayList<>(itemPositions.size());
+            for (int idx = 0; idx < itemPositions.size(); idx++) {
+                int seqI = idx + 1;
+                String itemPos = itemPositions.get(idx);
+                InstanceSnapshot createdChild = ctx.createChildOnConnection(
+                        inst.instanceId(),
+                        fid,
+                        seqI,
+                        childTypeName,
+                        List.of(itemPos)
+                );
+                String cid = createdChild.instanceId();
+                childIds.add(cid);
+                erItems.add(new ExtractionInput(
+                        ValueKind.COMPOSITE,
+                        null,
+                        cid,
+                        null,
+                        new SourceInput(ValueSourceKind.ORIGINAL, null, List.of(itemPos)),
+                        FieldStatus.CONFIRMED,
+                        null,
+                        null
+                ));
+            }
+
+            ctx.putFieldOnConnection(new PutFieldInput(
+                    inst.instanceId(),
+                    fid,
+                    FieldStatus.CONFIRMED,
+                    null,
+                    null,
+                    false,
+                    null,
+                    true,
+                    erItems
+            ));
+
+            for (String cid : childIds) {
+                inst = Objects.requireNonNull(ctx.findComposite(inst.instanceId()));
+                ComputedChildArguments computedArgs = DependencyPredicates.computeChildArguments(
+                        ctx,
+                        inst,
+                        typeDef,
+                        boundParams,
+                        fieldDef,
+                        childTypePlan
+                );
+                if (enterChildren && childRecurseMode != null) {
+                    advanceInstanceByMode(
+                            ctx,
+                            cid,
+                            computedArgs.boundParams(),
+                            childRecurseMode,
+                            modelInstance,
+                            promptVersion,
+                            provider,
+                            backend
+                    );
+                }
+            }
+
+            // 子实例落表并可选推进后（含 0 项静态复合列表确认落地 items: [] 后）：判定表达式与延后自然语言 field_checks
+            inst = Objects.requireNonNull(ctx.findComposite(inst.instanceId()));
+            FieldChecksOutcome postOutcome = evaluatePostLandedFieldChecks(
+                    ctx,
+                    inst,
+                    typeDef,
+                    typePlan,
+                    boundParams,
+                    fieldDef,
+                    executedAts,
+                    null,
+                    modelInstance,
+                    promptVersion,
+                    provider,
+                    backend
+            );
+            if (!postOutcome.passed()) {
+                recordAndHandPostLandedCompositeCheckFailure(ctx, fieldPos, postOutcome.failureInfo());
+                return new ListCoreOutcome(true, List.copyOf(childIds), List.of());
+            }
+
+            return new ListCoreOutcome(true, List.copyOf(childIds), postOutcome.deferredChecks());
         }
 
-        return PreChildNlOutcome.ok(executedAts);
+        return new ListCoreOutcome(false, null, List.of());
+    }
+
+    private FieldChecksOutcome checkPreLandedValueOrRefListChecks(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot inst,
+            CompositeTypeDef typeDef,
+            TypePlanEntry typePlan,
+            Map<String, BoundParam> boundParams,
+            FieldDef fieldDef,
+            boolean isRefList,
+            List<PreLandedListCandItem> candItems,
+            List<String> materialPositions,
+            String modelInstance,
+            String promptVersion,
+            ResolvedModelProvider provider,
+            AiInvocationBackend backend
+    ) throws SQLException {
+        String fid = fieldDef.identifier().value();
+        List<CheckDef> checkDefs = fieldDef.fieldChecks();
+        List<CheckPlanEntry> checkPlans = typePlan.fieldChecks(fid);
+        if (checkDefs.size() != checkPlans.size()) {
+            throw new StateRejectedException(
+                    "执行计划字段校验条数 (" + checkPlans.size() + ") 与类型定义 (" + checkDefs.size() + ") 不一致: "
+                            + inst.type() + "#" + fid
+            );
+        }
+
+        int k = candItems.size();
+        List<DeferredCheckEntry> deferred = new ArrayList<>();
+        String tgtElemTy = isRefList
+                ? UnitValueCodec.resolveRefUltimateElemType(typeDef, fieldDef)
+                : fieldDef.type().format();
+
+        boolean anyCandNotReady = false;
+        for (PreLandedListCandItem ci : candItems) {
+            if (!ci.ready()) {
+                anyCandNotReady = true;
+                break;
+            }
+        }
+
+        for (int i = 0; i < checkDefs.size(); i++) {
+            CheckDef cDef = checkDefs.get(i);
+            CheckPlanEntry cPlan = checkPlans.get(i);
+            String at = cPlan.at();
+            String cScope = cPlan.scope();
+            if (k == 0 && "每项".equals(cScope)) {
+                continue;
+            }
+
+            if ("表达式".equals(cPlan.form())) {
+                ExprReferencedHeads refs = UnitValueCodec.extractExprReferencedHeads(cDef.content());
+                boolean extReady = areExternalExprRefsReady(ctx, inst, boundParams, fid, cPlan, refs);
+                if (!extReady) {
+                    deferred.add(makeDeferredEntry(cPlan));
+                    continue;
+                }
+                boolean usesSelf = refs.fieldHeads().contains(fid);
+                if (usesSelf && anyCandNotReady) {
+                    deferred.add(makeDeferredEntry(cPlan));
+                    continue;
+                }
+
+                if ("每项".equals(cScope)) {
+                    for (PreLandedListCandItem ci : candItems) {
+                        ObjectNode itemBind = null;
+                        if (usesSelf) {
+                            if (isRefList) {
+                                itemBind = UnitValueCodec.refRowToEvalRefBinding(ctx, ci.val(), true, false, null);
+                            } else {
+                                itemBind = NF.objectNode();
+                                itemBind.put("type", tgtElemTy);
+                                itemBind.put("value", ci.val());
+                            }
+                        }
+                        EvalResult evalRes = UnitValueCodec.evaluateExpressionOnDemand(
+                                ctx,
+                                inst,
+                                typeDef,
+                                boundParams,
+                                cDef.content(),
+                                fid,
+                                usesSelf ? fid : null,
+                                itemBind
+                        );
+                        if (evalRes != EvalResult.TRUE) {
+                            return FieldChecksOutcome.fail(new CheckFailureInfo(
+                                    FoundAtInput.ofCheck(at, null),
+                                    JudgmentInput.ofSystemExpr(cDef.content(), evalRes.label()),
+                                    evalRes == EvalResult.UNCLEAR
+                            ));
+                        }
+                    }
+                } else {
+                    ObjectNode listBind = null;
+                    if (usesSelf) {
+                        listBind = NF.objectNode();
+                        if (isRefList) {
+                            ArrayNode itemsArr = NF.arrayNode(k);
+                            for (PreLandedListCandItem ci : candItems) {
+                                itemsArr.add(UnitValueCodec.refRowToEvalRefBinding(ctx, ci.val(), false, false, null));
+                            }
+                            listBind.put("kind", "ref_list");
+                            listBind.put("target_type", tgtElemTy);
+                            listBind.set("items", itemsArr);
+                        } else {
+                            ArrayNode itemsArr = NF.arrayNode(k);
+                            for (PreLandedListCandItem ci : candItems) {
+                                ObjectNode elem = NF.objectNode();
+                                elem.put("type", tgtElemTy);
+                                elem.put("value", ci.val());
+                                itemsArr.add(elem);
+                            }
+                            listBind.put("type", tgtElemTy);
+                            listBind.set("items", itemsArr);
+                        }
+                    }
+                    EvalResult evalRes = UnitValueCodec.evaluateExpressionOnDemand(
+                            ctx,
+                            inst,
+                            typeDef,
+                            boundParams,
+                            cDef.content(),
+                            null,
+                            usesSelf ? fid : null,
+                            listBind
+                    );
+                    if (evalRes != EvalResult.TRUE) {
+                        return FieldChecksOutcome.fail(new CheckFailureInfo(
+                                FoundAtInput.ofCheck(at, null),
+                                JudgmentInput.ofSystemExpr(cDef.content(), evalRes.label()),
+                                evalRes == EvalResult.UNCLEAR
+                        ));
+                    }
+                }
+            } else {
+                List<BracePath> bracePaths = UnitValueCodec.extractNlBracePaths(cDef.content());
+                boolean extReady = areExternalNlBraceRefsReady(ctx, inst, boundParams, fid, bracePaths);
+                if (!extReady || anyCandNotReady) {
+                    deferred.add(makeDeferredEntry(cPlan));
+                    continue;
+                }
+
+                ObjectNode fldMeta = buildFieldMetaJson(fieldDef);
+                if ("每项".equals(cScope)) {
+                    for (PreLandedListCandItem ci : candItems) {
+                        String encVal = isRefList
+                                ? UnitValueCodec.encodeRefTargetTopValue(ctx, ci.val())
+                                : ci.val();
+                        SelfOverride selfOverride = new SelfOverride(fid, NF.textNode(encVal), ci.compInst());
+                        ArrayNode nlBindings = buildNlBindingsArray(
+                                ctx,
+                                inst,
+                                typeDef,
+                                boundParams,
+                                bracePaths,
+                                selfOverride
+                        );
+
+                        ObjectNode currentObj = NF.objectNode();
+                        currentObj.put("value", encVal);
+                        currentObj.put("quote", ci.quote());
+
+                        ObjectNode nlInput = NF.objectNode();
+                        nlInput.set("field", fldMeta.deepCopy());
+                        nlInput.put("scope", "每项");
+                        nlInput.put("check_text", cDef.content());
+                        nlInput.set("current", currentObj);
+                        nlInput.set("bindings", nlBindings);
+
+                        NlCheckAiOutcome nlAi = invokeFieldCheckNlAi(
+                                ctx,
+                                inst,
+                                fid,
+                                nlInput,
+                                materialPositions,
+                                modelInstance,
+                                promptVersion,
+                                provider,
+                                backend
+                        );
+                        JsonNode nlOut = nlAi.output();
+                        if ("否".equals(nlOut.get("conclusion").textValue())) {
+                            List<String> evList = nlAi.evidencePositions().isEmpty()
+                                    ? null
+                                    : nlAi.evidencePositions();
+                            return FieldChecksOutcome.fail(new CheckFailureInfo(
+                                    FoundAtInput.ofCheck(at, null),
+                                    JudgmentInput.ofJudgment(
+                                            "否",
+                                            evList,
+                                            nlOut.get("reason").textValue()
+                                    ),
+                                    false
+                            ));
+                        }
+                    }
+                } else {
+                    ArrayNode allEncNode = NF.arrayNode(k);
+                    ArrayNode curItemsArr = NF.arrayNode(k);
+                    for (PreLandedListCandItem ci : candItems) {
+                        String ev = isRefList
+                                ? UnitValueCodec.encodeRefTargetTopValue(ctx, ci.val())
+                                : ci.val();
+                        allEncNode.add(ev);
+                        ObjectNode curItemObj = NF.objectNode();
+                        curItemObj.put("value", ev);
+                        curItemObj.put("quote", ci.quote());
+                        curItemsArr.add(curItemObj);
+                    }
+                    SelfOverride selfOverride = new SelfOverride(fid, allEncNode, null);
+                    ArrayNode nlBindings = buildNlBindingsArray(
+                            ctx,
+                            inst,
+                            typeDef,
+                            boundParams,
+                            bracePaths,
+                            selfOverride
+                    );
+
+                    ObjectNode currentObj = NF.objectNode();
+                    currentObj.set("items", curItemsArr);
+
+                    ObjectNode nlInput = NF.objectNode();
+                    nlInput.set("field", fldMeta.deepCopy());
+                    nlInput.put("scope", "整体");
+                    nlInput.put("check_text", cDef.content());
+                    nlInput.set("current", currentObj);
+                    nlInput.set("bindings", nlBindings);
+
+                    NlCheckAiOutcome nlAi = invokeFieldCheckNlAi(
+                            ctx,
+                            inst,
+                            fid,
+                            nlInput,
+                            materialPositions,
+                            modelInstance,
+                            promptVersion,
+                            provider,
+                            backend
+                    );
+                    JsonNode nlOut = nlAi.output();
+                    if ("否".equals(nlOut.get("conclusion").textValue())) {
+                        List<String> evList = nlAi.evidencePositions().isEmpty()
+                                ? null
+                                : nlAi.evidencePositions();
+                        return FieldChecksOutcome.fail(new CheckFailureInfo(
+                                FoundAtInput.ofCheck(at, null),
+                                JudgmentInput.ofJudgment(
+                                        "否",
+                                        evList,
+                                        nlOut.get("reason").textValue()
+                                ),
+                                false
+                        ));
+                    }
+                }
+            }
+        }
+
+        return FieldChecksOutcome.ok(List.copyOf(deferred));
     }
 
     private FieldChecksOutcome evaluatePostLandedFieldChecks(
@@ -1905,6 +3413,10 @@ public final class UnitRuntimeService {
             if (onlyCheckAts != null && !onlyCheckAts.contains(at)) {
                 continue;
             }
+            String cScope = cPlan.scope();
+            if (fq == Quantity.LIST && fRec.status() == FieldStatus.CONFIRMED && fRec.items().isEmpty() && "每项".equals(cScope)) {
+                continue;
+            }
 
             if ("表达式".equals(cPlan.form())) {
                 ExprReferencedHeads refs = UnitValueCodec.extractExprReferencedHeads(cDef.content());
@@ -1914,22 +3426,45 @@ public final class UnitRuntimeService {
                     continue;
                 }
 
-                EvalResult evalRes = UnitValueCodec.evaluateExpressionOnDemand(
-                        ctx,
-                        inst,
-                        typeDef,
-                        boundParams,
-                        cDef.content(),
-                        null,
-                        null,
-                        null
-                );
-                if (evalRes != EvalResult.TRUE) {
-                    return FieldChecksOutcome.fail(new CheckFailureInfo(
-                            FoundAtInput.ofCheck(at, null),
-                            JudgmentInput.ofSystemExpr(cDef.content(), evalRes.label()),
-                            evalRes == EvalResult.UNCLEAR
-                    ));
+                if (fq == Quantity.LIST && "每项".equals(cScope)) {
+                    for (ExtractionResultSnapshot it : fRec.items()) {
+                        ObjectNode itemBind = UnitValueCodec.landedListItemToTopEvalBinding(ctx, fieldDef, it);
+                        EvalResult evalRes = UnitValueCodec.evaluateExpressionOnDemand(
+                                ctx,
+                                inst,
+                                typeDef,
+                                boundParams,
+                                cDef.content(),
+                                fid,
+                                fid,
+                                itemBind
+                        );
+                        if (evalRes != EvalResult.TRUE) {
+                            return FieldChecksOutcome.fail(new CheckFailureInfo(
+                                    FoundAtInput.ofCheck(at, null),
+                                    JudgmentInput.ofSystemExpr(cDef.content(), evalRes.label()),
+                                    evalRes == EvalResult.UNCLEAR
+                            ));
+                        }
+                    }
+                } else {
+                    EvalResult evalRes = UnitValueCodec.evaluateExpressionOnDemand(
+                            ctx,
+                            inst,
+                            typeDef,
+                            boundParams,
+                            cDef.content(),
+                            null,
+                            null,
+                            null
+                    );
+                    if (evalRes != EvalResult.TRUE) {
+                        return FieldChecksOutcome.fail(new CheckFailureInfo(
+                                FoundAtInput.ofCheck(at, null),
+                                JudgmentInput.ofSystemExpr(cDef.content(), evalRes.label()),
+                                evalRes == EvalResult.UNCLEAR
+                        ));
+                    }
                 }
             } else {
                 List<BracePath> bracePaths = UnitValueCodec.extractNlBracePaths(cDef.content());
@@ -1939,62 +3474,189 @@ public final class UnitRuntimeService {
                     continue;
                 }
 
-                ExtractionResultSnapshot er = Objects.requireNonNull(fRec.result());
-                String quoteText = srcService.readDocOnConnection(
-                        ctx.connection(),
-                        ctx.executionRowId(),
-                        ctx.executionId(),
-                        er.source().materials().get(0)
-                ).text();
-                JsonNode curValNode = UnitValueCodec.encodeInstanceFieldForAi(ctx, inst, fid);
-                InstanceSnapshot compInst = resolveErTargetCompInst(ctx, er);
-                SelfOverride selfOverride = new SelfOverride(fid, curValNode, compInst);
-                ArrayNode nlBindings = buildNlBindingsArray(
-                        ctx,
-                        inst,
-                        typeDef,
-                        boundParams,
-                        bracePaths,
-                        selfOverride
-                );
-
                 ObjectNode fldMeta = buildFieldMetaJson(fieldDef);
-                ObjectNode currentObj = NF.objectNode();
-                currentObj.put("value", curValNode.textValue());
-                currentObj.put("quote", quoteText);
+                if (fq != Quantity.LIST) {
+                    ExtractionResultSnapshot er = Objects.requireNonNull(fRec.result());
+                    String quoteText = srcService.readDocOnConnection(
+                            ctx.connection(),
+                            ctx.executionRowId(),
+                            ctx.executionId(),
+                            er.source().materials().get(0)
+                    ).text();
+                    JsonNode curValNode = UnitValueCodec.encodeInstanceFieldForAi(ctx, inst, fid);
+                    InstanceSnapshot compInst = resolveErTargetCompInst(ctx, er);
+                    SelfOverride selfOverride = new SelfOverride(fid, curValNode, compInst);
+                    ArrayNode nlBindings = buildNlBindingsArray(
+                            ctx,
+                            inst,
+                            typeDef,
+                            boundParams,
+                            bracePaths,
+                            selfOverride
+                    );
 
-                ObjectNode nlInput = NF.objectNode();
-                nlInput.set("field", fldMeta);
-                nlInput.put("scope", "本身");
-                nlInput.put("check_text", cDef.content());
-                nlInput.set("current", currentObj);
-                nlInput.set("bindings", nlBindings);
+                    ObjectNode currentObj = NF.objectNode();
+                    currentObj.put("value", curValNode.textValue());
+                    currentObj.put("quote", quoteText);
 
-                NlCheckAiOutcome nlAi = invokeFieldCheckNlAi(
-                        ctx,
-                        inst,
-                        fid,
-                        nlInput,
-                        hostMaterialPositions,
-                        modelInstance,
-                        promptVersion,
-                        provider,
-                        backend
-                );
-                JsonNode nlOut = nlAi.output();
-                if ("否".equals(nlOut.get("conclusion").textValue())) {
-                    List<String> evList = nlAi.evidencePositions().isEmpty()
-                            ? null
-                            : nlAi.evidencePositions();
-                    return FieldChecksOutcome.fail(new CheckFailureInfo(
-                            FoundAtInput.ofCheck(at, null),
-                            JudgmentInput.ofJudgment(
-                                    "否",
-                                    evList,
-                                    nlOut.get("reason").textValue()
-                            ),
-                            false
-                    ));
+                    ObjectNode nlInput = NF.objectNode();
+                    nlInput.set("field", fldMeta);
+                    nlInput.put("scope", "本身");
+                    nlInput.put("check_text", cDef.content());
+                    nlInput.set("current", currentObj);
+                    nlInput.set("bindings", nlBindings);
+
+                    NlCheckAiOutcome nlAi = invokeFieldCheckNlAi(
+                            ctx,
+                            inst,
+                            fid,
+                            nlInput,
+                            hostMaterialPositions,
+                            modelInstance,
+                            promptVersion,
+                            provider,
+                            backend
+                    );
+                    JsonNode nlOut = nlAi.output();
+                    if ("否".equals(nlOut.get("conclusion").textValue())) {
+                        List<String> evList = nlAi.evidencePositions().isEmpty()
+                                ? null
+                                : nlAi.evidencePositions();
+                        return FieldChecksOutcome.fail(new CheckFailureInfo(
+                                FoundAtInput.ofCheck(at, null),
+                                JudgmentInput.ofJudgment(
+                                        "否",
+                                        evList,
+                                        nlOut.get("reason").textValue()
+                                ),
+                                false
+                        ));
+                    }
+                } else if ("每项".equals(cScope)) {
+                    ArrayNode encList = (ArrayNode) UnitValueCodec.encodeInstanceFieldForAi(ctx, inst, fid);
+                    List<ExtractionResultSnapshot> landedItems = fRec.items();
+                    for (int idx = 0; idx < landedItems.size(); idx++) {
+                        ExtractionResultSnapshot it = landedItems.get(idx);
+                        String itemVal = encList.get(idx).textValue();
+                        String quoteText = srcService.readDocOnConnection(
+                                ctx.connection(),
+                                ctx.executionRowId(),
+                                ctx.executionId(),
+                                it.source().materials().get(0)
+                        ).text();
+                        InstanceSnapshot compInst = resolveErTargetCompInst(ctx, it);
+                        SelfOverride selfOverride = new SelfOverride(fid, NF.textNode(itemVal), compInst);
+                        ArrayNode nlBindings = buildNlBindingsArray(
+                                ctx,
+                                inst,
+                                typeDef,
+                                boundParams,
+                                bracePaths,
+                                selfOverride
+                        );
+
+                        ObjectNode currentObj = NF.objectNode();
+                        currentObj.put("value", itemVal);
+                        currentObj.put("quote", quoteText);
+
+                        ObjectNode nlInput = NF.objectNode();
+                        nlInput.set("field", fldMeta.deepCopy());
+                        nlInput.put("scope", "每项");
+                        nlInput.put("check_text", cDef.content());
+                        nlInput.set("current", currentObj);
+                        nlInput.set("bindings", nlBindings);
+
+                        NlCheckAiOutcome nlAi = invokeFieldCheckNlAi(
+                                ctx,
+                                inst,
+                                fid,
+                                nlInput,
+                                hostMaterialPositions,
+                                modelInstance,
+                                promptVersion,
+                                provider,
+                                backend
+                        );
+                        JsonNode nlOut = nlAi.output();
+                        if ("否".equals(nlOut.get("conclusion").textValue())) {
+                            List<String> evList = nlAi.evidencePositions().isEmpty()
+                                    ? null
+                                    : nlAi.evidencePositions();
+                            return FieldChecksOutcome.fail(new CheckFailureInfo(
+                                    FoundAtInput.ofCheck(at, null),
+                                    JudgmentInput.ofJudgment(
+                                            "否",
+                                            evList,
+                                            nlOut.get("reason").textValue()
+                                    ),
+                                    false
+                            ));
+                        }
+                    }
+                } else {
+                    ArrayNode encList = (ArrayNode) UnitValueCodec.encodeInstanceFieldForAi(ctx, inst, fid);
+                    List<ExtractionResultSnapshot> landedItems = fRec.items();
+                    ArrayNode curItemsArr = NF.arrayNode(landedItems.size());
+                    for (int idx = 0; idx < landedItems.size(); idx++) {
+                        ExtractionResultSnapshot it = landedItems.get(idx);
+                        String itemVal = encList.get(idx).textValue();
+                        String quoteText = srcService.readDocOnConnection(
+                                ctx.connection(),
+                                ctx.executionRowId(),
+                                ctx.executionId(),
+                                it.source().materials().get(0)
+                        ).text();
+                        ObjectNode curItemObj = NF.objectNode();
+                        curItemObj.put("value", itemVal);
+                        curItemObj.put("quote", quoteText);
+                        curItemsArr.add(curItemObj);
+                    }
+                    SelfOverride selfOverride = new SelfOverride(fid, encList, null);
+                    ArrayNode nlBindings = buildNlBindingsArray(
+                            ctx,
+                            inst,
+                            typeDef,
+                            boundParams,
+                            bracePaths,
+                            selfOverride
+                    );
+
+                    ObjectNode currentObj = NF.objectNode();
+                    currentObj.set("items", curItemsArr);
+
+                    ObjectNode nlInput = NF.objectNode();
+                    nlInput.set("field", fldMeta.deepCopy());
+                    nlInput.put("scope", "整体");
+                    nlInput.put("check_text", cDef.content());
+                    nlInput.set("current", currentObj);
+                    nlInput.set("bindings", nlBindings);
+
+                    NlCheckAiOutcome nlAi = invokeFieldCheckNlAi(
+                            ctx,
+                            inst,
+                            fid,
+                            nlInput,
+                            hostMaterialPositions,
+                            modelInstance,
+                            promptVersion,
+                            provider,
+                            backend
+                    );
+                    JsonNode nlOut = nlAi.output();
+                    if ("否".equals(nlOut.get("conclusion").textValue())) {
+                        List<String> evList = nlAi.evidencePositions().isEmpty()
+                                ? null
+                                : nlAi.evidencePositions();
+                        return FieldChecksOutcome.fail(new CheckFailureInfo(
+                                FoundAtInput.ofCheck(at, null),
+                                JudgmentInput.ofJudgment(
+                                        "否",
+                                        evList,
+                                        nlOut.get("reason").textValue()
+                                ),
+                                false
+                        ));
+                    }
                 }
             }
         }
@@ -2002,10 +3664,11 @@ public final class UnitRuntimeService {
         return FieldChecksOutcome.ok(List.copyOf(deferred));
     }
 
-    private void advanceInstanceByMode53Only(
+    private void advanceInstanceByMode(
             ExecutionScheduleContext ctx,
             String instId,
             Map<String, BoundParam> boundParams,
+            ChildRecurseMode mode,
             String modelInstance,
             String promptVersion,
             ResolvedModelProvider provider,
@@ -2027,19 +3690,26 @@ public final class UnitRuntimeService {
             }
             FieldDef subFDef = Objects.requireNonNull(fDefMap.get(subFid));
             FieldPlanEntry subFPlan = Objects.requireNonNull(tPlan.field(subFid));
+            Quantity fq = subFDef.quantity();
             String vk = subFPlan.valueKind();
 
-            // "53_only" 永久固定推进过滤：仅按 S4 推进单值内置值类型字段（5.2）与单值静态复合类型字段（5.3）
-            if (subFDef.quantity() == Quantity.LIST
-                    || (!"内置值类型".equals(vk) && !"静态复合类型".equals(vk))) {
-                continue;
+            if (mode == ChildRecurseMode.MODE_53_ONLY) {
+                // "53_only" 永久固定推进过滤：仅按 S4 推进单值内置值类型字段（5.2）与单值静态复合类型字段（5.3）
+                if (fq == Quantity.LIST || (!"内置值类型".equals(vk) && !"静态复合类型".equals(vk))) {
+                    continue;
+                }
+            } else {
+                // "54_static" 永久固定推进过滤：按 S4 推进 5.2–5.4 全部静态字段（跳过定义字段与动态类型字段）
+                if (!STATIC_LIST_VALUE_KINDS.contains(vk)) {
+                    continue;
+                }
             }
             if (!DependencyPredicates.areFieldDependenciesReady(ctx, curInst, tPlan, subFid, boundParams)) {
                 continue;
             }
 
-            if ("内置值类型".equals(vk)) {
-                runSingleValueFieldCore(
+            if (fq != Quantity.LIST && ("内置值类型".equals(vk) || "引用".equals(vk))) {
+                runSingleValueOrRefCore(
                         ctx,
                         curInst,
                         tDef,
@@ -2055,7 +3725,7 @@ public final class UnitRuntimeService {
                         true,
                         null
                 );
-            } else {
+            } else if (fq != Quantity.LIST && "静态复合类型".equals(vk)) {
                 runCompositeFieldCore(
                         ctx,
                         curInst,
@@ -2064,6 +3734,23 @@ public final class UnitRuntimeService {
                         boundParams,
                         subFDef,
                         true,
+                        mode,
+                        modelInstance,
+                        promptVersion,
+                        provider,
+                        backend
+                );
+            } else if (fq == Quantity.LIST) {
+                runListFieldCore(
+                        ctx,
+                        curInst,
+                        tDef,
+                        tPlan,
+                        boundParams,
+                        subFDef,
+                        subFPlan,
+                        true,
+                        mode,
                         modelInstance,
                         promptVersion,
                         provider,
@@ -2157,7 +3844,7 @@ public final class UnitRuntimeService {
                         fcFail.judgment(),
                         null
                 ));
-                if (!fcFail.noRetryRelTime() && canLocallyReextractUnusedSingleValueField(curInst, tPlan, prevFid)) {
+                if (!fcFail.noRetryRelTime() && canLocallyReextractUnusedSingleField(curInst, tPlan, prevFid)) {
                     FieldPlanEntry prevFPlan = Objects.requireNonNull(tPlan.field(prevFid));
                     String retryAct = "选择".equals(prevFPlan.fillMode()) ? "重新选择" : "重新抽取";
                     InstanceSnapshot resetInst = ctx.putFieldOnConnection(new PutFieldInput(
@@ -2171,7 +3858,7 @@ public final class UnitRuntimeService {
                             false,
                             null
                     ));
-                    runSingleValueFieldCore(
+                    runSingleValueOrRefCore(
                             ctx,
                             resetInst,
                             tDef,
@@ -2230,13 +3917,15 @@ public final class UnitRuntimeService {
         handProblemDirectlyToUser(ctx, prob.problemId(), stepMsg, List.of(fieldPos));
     }
 
-    private static boolean canLocallyReextractUnusedSingleValueField(
+    private static boolean canLocallyReextractUnusedSingleField(
             InstanceSnapshot inst,
             TypePlanEntry typePlan,
             String fieldIdent
     ) {
         FieldPlanEntry fp = typePlan.field(fieldIdent);
-        if (fp == null || fp.quantity() == Quantity.LIST || !"内置值类型".equals(fp.valueKind())) {
+        if (fp == null
+                || fp.quantity() == Quantity.LIST
+                || (!"内置值类型".equals(fp.valueKind()) && !"引用".equals(fp.valueKind()))) {
             return false;
         }
         for (DependencyEdge dep : typePlan.dependencies()) {
@@ -2248,6 +3937,84 @@ public final class UnitRuntimeService {
             }
         }
         return true;
+    }
+
+    private static List<RefCandidate> getRefTargetCandidates(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot inst,
+            FieldDef fieldDef,
+            Map<String, BoundParam> boundParams
+    ) {
+        RefTarget rt = Objects.requireNonNull(fieldDef.refTarget(), "refTarget");
+        List<String> itemIds;
+        if (rt.param()) {
+            BoundParam bp = Objects.requireNonNull(
+                    boundParams.get(rt.identifier().value()),
+                    "未找到按引用列表参数绑定: $" + rt.identifier().value()
+            );
+            itemIds = bp.itemIds();
+        } else {
+            FieldStateSnapshot targetFieldState = Objects.requireNonNull(
+                    UnitValueCodec.findFieldState(inst, rt.identifier().value()),
+                    "未找到被引用前序列表字段状态: " + rt.identifier().value()
+            );
+            List<String> ids = new ArrayList<>(targetFieldState.items().size());
+            for (ExtractionResultSnapshot it : targetFieldState.items()) {
+                ids.add(it.itemId());
+            }
+            itemIds = ids;
+        }
+        List<RefCandidate> out = new ArrayList<>(itemIds.size());
+        for (String iid : itemIds) {
+            out.add(new RefCandidate(iid, UnitValueCodec.encodeRefTargetTopValue(ctx, iid)));
+        }
+        return List.copyOf(out);
+    }
+
+    private static ArrayNode buildRefSelectOptions(List<RefCandidate> refCandidates) {
+        ArrayNode arr = NF.arrayNode(refCandidates.size());
+        for (int i = 0; i < refCandidates.size(); i++) {
+            ObjectNode opt = NF.objectNode();
+            opt.put("key", Integer.toString(i + 1));
+            opt.put("label", refCandidates.get(i).label());
+            arr.add(opt);
+        }
+        return arr;
+    }
+
+    private static ObjectNode buildListElementTypeMeta(
+            ExecutionScheduleContext ctx,
+            CompositeTypeDef typeDef,
+            FieldDef fieldDef,
+            FieldPlanEntry fieldPlan
+    ) {
+        String vk = fieldPlan.valueKind();
+        String elemType = ("内置值类型".equals(vk) || "静态复合类型".equals(vk))
+                ? fieldDef.type().format()
+                : UnitValueCodec.resolveRefUltimateElemType(typeDef, fieldDef);
+
+        if (InstRuntimeService.SIX_VALUE_BUILTINS.contains(elemType)) {
+            for (ValueTypeEntry vt : BuiltinTypes.packageDef().valueTypes()) {
+                if (elemType.equals(vt.identifier().format())) {
+                    ObjectNode out = NF.objectNode();
+                    out.put("name", vt.name());
+                    if (vt.description() != null) {
+                        out.put("description", vt.description());
+                    }
+                    return out;
+                }
+            }
+            throw new IllegalStateException("内置类型包中未找到内置值类型: " + elemType);
+        }
+
+        CompositeTypeDef compDef = ctx.requireCompositeTypeDef(elemType);
+        ObjectNode out = NF.objectNode();
+        out.put("name", compDef.name());
+        if (compDef.description() != null) {
+            out.put("description", compDef.description());
+        }
+        out.put("sentence", compDef.sentence());
+        return out;
     }
 
     private static boolean fieldCheckReferencesAny(
@@ -2455,6 +4222,94 @@ public final class UnitRuntimeService {
         return new NlCheckAiOutcome(callResult.output(), List.copyOf(evidencePositions));
     }
 
+    private ListItemsAiOutcome invokeListItemsAi(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot inst,
+            String fieldIdent,
+            ObjectNode rawInput,
+            List<String> scopePositions,
+            String modelInstance,
+            String promptVersion,
+            ResolvedModelProvider provider,
+            AiInvocationBackend backend
+    ) throws SQLException {
+        String logInstancePosition = requireValidLogInstancePosition(inst, fieldIdent);
+        List<String> itemPositions = new ArrayList<>();
+        AiOutputPostValidator postValidator = canonOut -> {
+            itemPositions.clear();
+            JsonNode itemsArr = canonOut.get("items");
+            if (itemsArr != null && itemsArr.isArray()) {
+                for (JsonNode itemNode : itemsArr) {
+                    itemPositions.add(locateUniqueQuoteOrThrowAiInvalid(
+                            ctx,
+                            scopePositions,
+                            itemNode.get("quote").textValue()
+                    ));
+                }
+            }
+        };
+        AiCallResult callResult = invokeAiOnConnection(
+                ctx,
+                AiCallKind.LIST_ITEMS.label(),
+                logInstancePosition,
+                rawInput,
+                modelInstance,
+                promptVersion,
+                provider,
+                backend,
+                postValidator
+        );
+        return new ListItemsAiOutcome(callResult.output(), List.copyOf(itemPositions));
+    }
+
+    private VerifyCompletenessAiOutcome invokeVerifyCompletenessAi(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot inst,
+            String fieldIdent,
+            ObjectNode rawInput,
+            List<String> scopePositions,
+            String modelInstance,
+            String promptVersion,
+            ResolvedModelProvider provider,
+            AiInvocationBackend backend
+    ) throws SQLException {
+        String logInstancePosition = requireValidLogInstancePosition(inst, fieldIdent);
+        List<String> evidencePositions = new ArrayList<>();
+        AiOutputPostValidator postValidator = canonOut -> {
+            evidencePositions.clear();
+            JsonNode missingArr = canonOut.get("missing_items");
+            if (missingArr != null && missingArr.isArray()) {
+                for (JsonNode mItem : missingArr) {
+                    evidencePositions.add(locateUniqueQuoteOrThrowAiInvalid(
+                            ctx,
+                            scopePositions,
+                            mItem.get("quote").textValue()
+                    ));
+                }
+            }
+            JsonNode explicitMoreNode = canonOut.get("explicit_more_quote");
+            if (explicitMoreNode != null && explicitMoreNode.isTextual()) {
+                evidencePositions.add(locateUniqueQuoteOrThrowAiInvalid(
+                        ctx,
+                        scopePositions,
+                        explicitMoreNode.textValue()
+                ));
+            }
+        };
+        AiCallResult callResult = invokeAiOnConnection(
+                ctx,
+                AiCallKind.VERIFY_LIST_COMPLETENESS.label(),
+                logInstancePosition,
+                rawInput,
+                modelInstance,
+                promptVersion,
+                provider,
+                backend,
+                postValidator
+        );
+        return new VerifyCompletenessAiOutcome(callResult.output(), List.copyOf(evidencePositions));
+    }
+
     private AiCallResult invokeAiOnConnection(
             ExecutionScheduleContext ctx,
             String callKindLabel,
@@ -2618,15 +4473,27 @@ public final class UnitRuntimeService {
     ) {
         String p2Id = p2Snap.problemId();
         ctx.appendProblemStepOnConnection(p1Id, retryAction, "自动重试未解决，引出问题 " + p2Id);
-        ctx.appendProblemStepOnConnection(p2Id, "交给用户", "自动处理1次后仍未解决，转交用户引导");
-        ctx.resolveProblemOnConnection(new ResolveProblemInput(
-                ctx.executionId(),
-                p2Id,
-                "交给用户",
-                involvedFields,
-                null,
-                null
-        ));
+        if (p2Snap.kind() == ProblemKind.DUPLICATE) {
+            ctx.appendProblemStepOnConnection(p2Id, "交给设计", "自动重新列项1次后仍存在重复，转交设计处理");
+            ctx.resolveProblemOnConnection(new ResolveProblemInput(
+                    ctx.executionId(),
+                    p2Id,
+                    "交给设计",
+                    involvedFields,
+                    null,
+                    null
+            ));
+        } else {
+            ctx.appendProblemStepOnConnection(p2Id, "交给用户", "自动处理1次后仍未解决，转交用户引导");
+            ctx.resolveProblemOnConnection(new ResolveProblemInput(
+                    ctx.executionId(),
+                    p2Id,
+                    "交给用户",
+                    involvedFields,
+                    null,
+                    null
+            ));
+        }
     }
 
     private static ArrayNode toTextArrayNode(List<String> items) {
