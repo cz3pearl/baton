@@ -20,9 +20,9 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * 阶段 5 第 7 层第 B 级运行态（步骤 5.2 {@code unit.value_field}）后状态强不变量与响应规范键序核验器
- *（实现 {@link PostStateVerifier}，对齐 {@code docs/tests/README.md} 三、9（三）1–10 项与
- * {@code reference_unit.py#verify_stage5_invariants(..., is_layer8=False)}）：
+ * 阶段 5 第 7 层第 B 级运行态（步骤 5.2 {@code unit.value_field}、步骤 5.3 {@code unit.composite_field}）
+ * 后状态强不变量与响应规范键序核验器（实现 {@link PostStateVerifier}，对齐 {@code docs/tests/README.md}
+ * 三、9（三）1–10 项与 {@code reference_unit.py#verify_stage5_invariants(..., is_layer8=False)}）：
  * <ul>
  *   <li>不变量 1：{@code after.library == before.library} 且 {@code after.model_instances == before.model_instances}；</li>
  *   <li>不变量 2：错误码归属能力允许白名单，且非调用期三类 AI 错误强制 {@code after == before}（含全部键序）；</li>
@@ -30,9 +30,9 @@ import java.util.Set;
  *       既有 {@code problems} 不删除、固定属性与既有 {@code steps} 前缀不篡改（{@code R7}）；既有 {@code ai_cache} 与
  *       {@code ai_call_logs} 前缀不变且新增调用日志与缓存指纹严格双向耦合守恒；</li>
  *   <li>不变量 4–7：同源复用 {@link RunStateExpectation} 核验 {@code G4}、{@code G1}、{@code G2} 及第 7 层严禁新置实例为 {@code "已完成"}；</li>
- *   <li>不变量 9：核验 {@code ok} 顶层键序 {@code ["instance", "deferred_checks", "problems"]}、{@code ok.instance} 与
- *       {@code after.instances} 逐字节一致、{@code ok.deferred_checks[*]} 键序 {@code ["at", "scope", "form", "reason"]}、
- *       {@code ok.problems} 精确等于目标执行在本次单元调用期间的新增问题切片。</li>
+ *   <li>不变量 9：核验 {@code ok} 顶层规范键序、{@code ok.instance}（及 {@code ok.child_instance}）与 {@code after.instances}
+ *       逐字节一致、{@code child_instance} 与 {@code child_args} 同现/同省及父字段绑定一致性、{@code ok.deferred_checks[*]}
+ *       四键顺序与 {@code ok.problems} 新增问题切片一致性。</li>
  * </ul>
  */
 public final class UnitStateExpectation implements PostStateVerifier {
@@ -58,6 +58,31 @@ public final class UnitStateExpectation implements PostStateVerifier {
             "instance",
             "deferred_checks",
             "problems"
+    );
+
+    private static final List<String> COMPOSITE_FIELD_NO_CHILD_OK_KEYS = List.of(
+            "instance",
+            "deferred_checks",
+            "problems"
+    );
+
+    private static final List<String> COMPOSITE_FIELD_WITH_CHILD_OK_KEYS = List.of(
+            "instance",
+            "child_instance",
+            "child_args",
+            "deferred_checks",
+            "problems"
+    );
+
+    private static final List<String> CHILD_ARG_KEYS = List.of(
+            "param",
+            "passing_mode",
+            "value"
+    );
+
+    private static final Set<String> PASSING_MODES = Set.of(
+            "按值",
+            "按引用"
     );
 
     private static final List<String> DEFERRED_CHECK_KEYS = List.of(
@@ -137,7 +162,8 @@ public final class UnitStateExpectation implements PostStateVerifier {
             JsonNode before,
             JsonNode after
     ) {
-        if (!UnitErrorCode.CAP_VALUE_FIELD.equals(capability)) {
+        if (!UnitErrorCode.CAP_VALUE_FIELD.equals(capability)
+                && !UnitErrorCode.CAP_COMPOSITE_FIELD.equals(capability)) {
             return Optional.of(new Mismatch("后状态核对尚未支持: " + capability, before, after));
         }
 
@@ -277,13 +303,27 @@ public final class UnitStateExpectation implements PostStateVerifier {
 
         // ==================== 不变量 9：输出与库表同源一致及递归固定键序 ====================
         JsonNode ok = response.get("ok");
-        if (!VALUE_FIELD_OK_KEYS.equals(RunStateExpectation.actualFieldNames(ok))) {
-            return Optional.of(new Mismatch(
-                    "不变量 9 违反：" + capability + " 的 ok 顶层固定键序须为 " + VALUE_FIELD_OK_KEYS
-                            + "，实际为 " + RunStateExpectation.actualFieldNames(ok),
-                    before,
-                    after
-            ));
+        List<String> okKeys = RunStateExpectation.actualFieldNames(ok);
+        if (UnitErrorCode.CAP_VALUE_FIELD.equals(capability)) {
+            if (!VALUE_FIELD_OK_KEYS.equals(okKeys)) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：" + capability + " 的 ok 顶层固定键序须为 " + VALUE_FIELD_OK_KEYS
+                                + "，实际为 " + okKeys,
+                        before,
+                        after
+                ));
+            }
+        } else {
+            if (!COMPOSITE_FIELD_NO_CHILD_OK_KEYS.equals(okKeys)
+                    && !COMPOSITE_FIELD_WITH_CHILD_OK_KEYS.equals(okKeys)) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：" + capability + " 的 ok 顶层固定键序须为 "
+                                + COMPOSITE_FIELD_NO_CHILD_OK_KEYS + " 或 " + COMPOSITE_FIELD_WITH_CHILD_OK_KEYS
+                                + "（child_instance 与 child_args 必须同现或同省），实际为 " + okKeys,
+                        before,
+                        after
+                ));
+            }
         }
 
         JsonNode okInst = ok.get("instance");
@@ -291,6 +331,18 @@ public final class UnitStateExpectation implements PostStateVerifier {
             return Optional.of(new Mismatch("不变量 9 违反：ok.instance 必须是对象", before, after));
         }
         String okInstId = RunStateExpectation.textOrNull(okInst, "instance_id");
+        String inputInstId = (input != null && input.isObject())
+                ? RunStateExpectation.textOrNull(input, "instance_id")
+                : null;
+        if (inputInstId != null && !Objects.equals(inputInstId, okInstId)) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：ok.instance.instance_id (" + okInstId
+                            + ") 与 input.instance_id (" + inputInstId + ") 不一致",
+                    before,
+                    after
+            ));
+        }
+
         Map<String, JsonNode> afterInstById = new LinkedHashMap<>();
         for (JsonNode x : after.get("instances")) {
             String xId = RunStateExpectation.textOrNull(x, "instance_id");
@@ -305,6 +357,21 @@ public final class UnitStateExpectation implements PostStateVerifier {
                     before,
                     after
             ));
+        }
+
+        if (UnitErrorCode.CAP_COMPOSITE_FIELD.equals(capability)) {
+            Optional<Mismatch> compSpecificErr = verifyCompositeFieldSpecificInvariant9(
+                    input,
+                    ok,
+                    okInst,
+                    okInstId,
+                    before,
+                    after,
+                    afterInstById
+            );
+            if (compSpecificErr.isPresent()) {
+                return compSpecificErr;
+            }
         }
 
         JsonNode defChecks = ok.get("deferred_checks");
@@ -357,6 +424,151 @@ public final class UnitStateExpectation implements PostStateVerifier {
                     before,
                     after
             ));
+        }
+
+        return Optional.empty();
+    }
+
+    private static Optional<Mismatch> verifyCompositeFieldSpecificInvariant9(
+            JsonNode input,
+            JsonNode ok,
+            JsonNode okInst,
+            String okInstId,
+            JsonNode before,
+            JsonNode after,
+            Map<String, JsonNode> afterInstById
+    ) {
+        String inputField = (input != null && input.isObject())
+                ? RunStateExpectation.textOrNull(input, "field")
+                : null;
+
+        if (!ok.has("child_instance")) {
+            if (after.get("instances").size() != before.get("instances").size()
+                    || after.get("allocated_ids").size() != before.get("allocated_ids").size()) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：unit.composite_field 未返回 child_instance 时必须零子实例创建且零标识消耗",
+                        before,
+                        after
+                ));
+            }
+            return Optional.empty();
+        }
+
+        JsonNode okChild = ok.get("child_instance");
+        if (okChild == null || !okChild.isObject()) {
+            return Optional.of(new Mismatch("不变量 9 违反：ok.child_instance 必须是对象", before, after));
+        }
+        String okChildId = RunStateExpectation.textOrNull(okChild, "instance_id");
+        Set<String> beforeInstIds = new HashSet<>();
+        for (JsonNode bi : before.get("instances")) {
+            String bid = RunStateExpectation.textOrNull(bi, "instance_id");
+            if (bid != null) {
+                beforeInstIds.add(bid);
+            }
+        }
+        if (okChildId == null || beforeInstIds.contains(okChildId)) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：ok.child_instance 必须是本次新创建的子实例: " + okChildId,
+                    before,
+                    after
+            ));
+        }
+
+        JsonNode afterChild = afterInstById.get(okChildId);
+        if (afterChild == null || !RunStateExpectation.equalsValueAndKeyOrder(afterChild, okChild)) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：ok.child_instance 与 after.instances 对应记录取值或规范键序不一致",
+                    before,
+                    after
+            ));
+        }
+        if (okChild.path("voided").asBoolean(true)) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：ok.child_instance 必须是未作废活跃子实例: " + okChildId,
+                    before,
+                    after
+            ));
+        }
+
+        String childParentId = RunStateExpectation.textOrNull(okChild, "parent_instance_id");
+        String childParentField = RunStateExpectation.textOrNull(okChild, "parent_field");
+        if (!Objects.equals(okInstId, childParentId)
+                || (inputField != null && !Objects.equals(inputField, childParentField))
+                || okChild.has("item_seq")) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：ok.child_instance 的 parent_instance_id / parent_field / item_seq 与目标单值复合字段不匹配",
+                    before,
+                    after
+            ));
+        }
+
+        String targetField = inputField != null ? inputField : childParentField;
+        JsonNode parentFieldSnap = null;
+        JsonNode fieldsArr = okInst.get("fields");
+        if (fieldsArr != null && fieldsArr.isArray()) {
+            for (JsonNode fNode : fieldsArr) {
+                if (Objects.equals(targetField, RunStateExpectation.textOrNull(fNode, "field"))) {
+                    parentFieldSnap = fNode;
+                    break;
+                }
+            }
+        }
+        if (parentFieldSnap == null || !parentFieldSnap.has("result") || !parentFieldSnap.get("result").isObject()) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：父实例目标字段 " + targetField + " 未包含已绑定子实例的 result 对象",
+                    before,
+                    after
+            ));
+        }
+        JsonNode parentRes = parentFieldSnap.get("result");
+        if (!"下层实例".equals(RunStateExpectation.textOrNull(parentRes, "value_kind"))
+                || !Objects.equals(okChildId, RunStateExpectation.textOrNull(parentRes, "child_instance_id"))) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：父实例字段 " + targetField + " 的 result 未指向 ok.child_instance (" + okChildId + ")",
+                    before,
+                    after
+            ));
+        }
+
+        JsonNode childArgs = ok.get("child_args");
+        if (childArgs == null || !childArgs.isArray()) {
+            return Optional.of(new Mismatch("不变量 9 违反：ok.child_args 必须是数组", before, after));
+        }
+        for (int i = 0; i < childArgs.size(); i++) {
+            JsonNode ca = childArgs.get(i);
+            String label = "ok.child_args[" + i + "]";
+            if (ca == null || !ca.isObject() || !CHILD_ARG_KEYS.equals(RunStateExpectation.actualFieldNames(ca))) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：" + label + " 固定键序须为 " + CHILD_ARG_KEYS,
+                        before,
+                        after
+                ));
+            }
+            String paramName = RunStateExpectation.textOrNull(ca, "param");
+            String pmode = RunStateExpectation.textOrNull(ca, "passing_mode");
+            JsonNode valNode = ca.get("value");
+            if (paramName == null || paramName.isEmpty() || pmode == null || !PASSING_MODES.contains(pmode)) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：" + label + " 的 param 或 passing_mode 取值不合法",
+                        before,
+                        after
+                ));
+            }
+            if (valNode == null || !valNode.isObject() || valNode.isEmpty()) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：" + label + ".value 必须是非空结构化绑定对象",
+                        before,
+                        after
+                ));
+            }
+            String bindKind = RunStateExpectation.textOrNull(valNode, "kind");
+            if (!"value".equals(bindKind) && !"ref_list".equals(bindKind)) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：" + label + ".value.kind 取值不合法: " + bindKind,
+                        before,
+                        after
+                ));
+            }
         }
 
         return Optional.empty();

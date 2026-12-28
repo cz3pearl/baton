@@ -6,7 +6,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.sun.net.httpserver.HttpServer;
+import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -48,6 +51,7 @@ import me.mzj.baton.lang.prob.ProblemOutcome;
 import me.mzj.baton.lang.src.SrcErrorCode;
 import me.mzj.baton.lang.src.SrcException;
 import me.mzj.baton.lang.src.SrcRuntimeService;
+import me.mzj.baton.lang.unit.CompositeFieldResult;
 import me.mzj.baton.lang.unit.UnitErrorCode;
 import me.mzj.baton.lang.unit.UnitRuntimeService;
 import me.mzj.baton.lang.unit.ValueFieldResult;
@@ -864,6 +868,270 @@ class RealModelInvocationBackendTest {
                     before,
                     after
             )).isEmpty();
+        }
+    }
+
+    @Test
+    void unitCompositeFieldEndToEndWithLocalHttpServerStubAndRealModelInvocationBackend() throws Exception {
+        record CapturedHttpCall(String path, String authHeader, String model, String prompt) {
+        }
+        List<CapturedHttpCall> capturedHttpCalls = new ArrayList<>();
+        Deque<String> stubReplies = new ArrayDeque<>();
+        stubReplies.addLast("{\"found\":true,\"quote\":\"总部地址：杭州文三路。\"}");
+        stubReplies.addLast("{\"conclusion\":\"是\",\"evidence_quotes\":[\"杭州文三路\"],\"reason\":\"出处明确为杭州总部办公地址\"}");
+        stubReplies.addLast("{\"found\":true,\"value\":\"杭州\",\"quote\":\"杭州\"}");
+        stubReplies.addLast("{\"found\":true,\"value\":\"文三路\",\"quote\":\"文三路\"}");
+
+        HttpServer httpServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        httpServer.createContext("/v1/chat/completions", exchange -> {
+            byte[] reqBytes = exchange.getRequestBody().readAllBytes();
+            JsonNode reqJson = MAPPER.readTree(new String(reqBytes, StandardCharsets.UTF_8));
+            String auth = exchange.getRequestHeaders().getFirst("Authorization");
+            String model = reqJson.path("model").asText();
+            String prompt = reqJson.path("messages").path(0).path("content").asText();
+            synchronized (capturedHttpCalls) {
+                capturedHttpCalls.add(new CapturedHttpCall(
+                        exchange.getRequestURI().getPath(),
+                        auth,
+                        model,
+                        prompt
+                ));
+            }
+            String replyContent;
+            synchronized (stubReplies) {
+                replyContent = stubReplies.pollFirst();
+            }
+            if (replyContent == null) {
+                byte[] errBytes = "{\"error\":{\"message\":\"unexpected extra call\"}}".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(500, errBytes.length);
+                exchange.getResponseBody().write(errBytes);
+                exchange.close();
+                return;
+            }
+            String respBody = MAPPER.writeValueAsString(Map.of(
+                    "choices", List.of(Map.of(
+                            "message", Map.of("role", "assistant", "content", replyContent)
+                    ))
+            ));
+            byte[] respBytes = respBody.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json; charset=utf-8");
+            exchange.sendResponseHeaders(200, respBytes.length);
+            exchange.getResponseBody().write(respBytes);
+            exchange.close();
+        });
+        httpServer.start();
+
+        String leafAddrV1 = """
+                {
+                  "identifier": "def/ai_demo/leaf_addr",
+                  "version": 1,
+                  "upgrade_reason": "自身修改",
+                  "name": "办公地址",
+                  "description": "办公地址详情",
+                  "params": [
+                    {
+                      "identifier": "region_hint",
+                      "name": "大区提示",
+                      "quantity": "必填",
+                      "type": "def/core/text"
+                    }
+                  ],
+                  "sentence": "{city}市{street}。",
+                  "fields": [
+                    {
+                      "identifier": "city",
+                      "name": "城市",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "所在城市",
+                      "field_checks": [
+                        {
+                          "scope": "本身",
+                          "form": "表达式",
+                          "content": "{city} 不等于 {$region_hint}"
+                        }
+                      ]
+                    },
+                    {
+                      "identifier": "street",
+                      "name": "街道",
+                      "quantity": "必填",
+                      "type": "def/core/text",
+                      "description": "所在街道"
+                    }
+                  ]
+                }
+                """;
+        String compHostV1 = """
+                {
+                  "identifier": "def/ai_demo/comp_host",
+                  "version": 1,
+                  "upgrade_reason": "自身修改",
+                  "name": "企业档案",
+                  "sentence": "企业总部位于{hq_addr}。",
+                  "fields": [
+                    {
+                      "identifier": "hq_addr",
+                      "name": "总部地址",
+                      "quantity": "必填",
+                      "type": "def/ai_demo/leaf_addr@1",
+                      "description": "企业正式总部地址",
+                      "arguments": [
+                        { "param": "region_hint", "value": "\\"华东\\"" }
+                      ],
+                      "field_checks": [
+                        {
+                          "scope": "本身",
+                          "form": "自然语言",
+                          "content": "出处片段 {hq_addr} 明确指向正式总部地址"
+                        }
+                      ]
+                    }
+                  ]
+                }
+                """;
+
+        try (H2SandboxDatabase sandbox = H2SandboxDatabase.open(true)) {
+            DataSource dataSource = sandbox.dataSource();
+            int port = httpServer.getAddress().getPort();
+            JsonNode state = MAPPER.readTree("""
+                    {
+                      "finalized": [%s, %s],
+                      "allocated_ids": ["r01"],
+                      "executions": [
+                        {
+                          "execution_id": "r01",
+                          "stage": "s1",
+                          "entry_type": "def/ai_demo/comp_host@1",
+                          "status": "执行中"
+                        }
+                      ],
+                      "material_docs": [
+                        {
+                          "execution_id": "r01",
+                          "doc": "src/d1",
+                          "source": "原始数据",
+                          "content": "档案摘要—总部地址：杭州文三路。"
+                        }
+                      ],
+                      "instances": [
+                        {
+                          "instance_id": "r01",
+                          "execution_id": "r01",
+                          "type": "def/ai_demo/comp_host@1",
+                          "status": "处理中",
+                          "voided": false,
+                          "materials": [{ "position": "src/d1", "source": "上层传下" }]
+                        }
+                      ],
+                      "model_instances": [
+                        {
+                          "instance_key": "stub-openai-http",
+                          "name": "本地HTTP桩OpenAI实例",
+                          "provider_key": "prov-local-openai",
+                          "provider_type": "openai",
+                          "provider_enabled": true,
+                          "model_id": "gpt-4o-stub",
+                          "enabled": true,
+                          "is_default": true
+                        }
+                      ]
+                    }
+                    """.formatted(leafAddrV1, compHostV1));
+            UnitStateSeeder.seed(dataSource, state, true, UnitErrorCode.CAP_COMPOSITE_FIELD);
+
+            // 为本地 HTTP 桩通道写入回环地址与加密密钥（不计入 UnitStateExporter 导出的确定性模型切片）
+            ApiKeyCryptoService crypto = ApiKeyCryptoService.withRawKeyMaterial("baton-test-raw-key-5-2");
+            try (Connection conn = dataSource.getConnection();
+                 PreparedStatement ps = conn.prepareStatement(
+                         "UPDATE ai_provider_config SET base_url = ?, api_key = ? WHERE config_key = ?")) {
+                ps.setString(1, "http://127.0.0.1:" + port + "/v1");
+                ps.setString(2, crypto.encrypt("stub-local-http-key"));
+                ps.setString(3, "prov-local-openai");
+                assertThat(ps.executeUpdate()).isEqualTo(1);
+            }
+            ObjectNode before = UnitStateExporter.read(dataSource);
+
+            DeterministicStubCli unusedCli = new DeterministicStubCli();
+            AiService aiService = buildAiService(dataSource, unusedCli);
+            RealModelInvocationBackend backend = new RealModelInvocationBackend(aiService);
+            UnitRuntimeService unitService = new UnitRuntimeService(dataSource);
+
+            CompositeFieldResult result = unitService.compositeField(
+                    "r01",
+                    "hq_addr",
+                    Map.of(),
+                    true,
+                    "stub-openai-http",
+                    "v1",
+                    backend
+            );
+
+            assertThat(result.instance().status()).isEqualTo(InstanceStatus.PROCESSING);
+            assertThat(result.instance().fields()).hasSize(1);
+            assertThat(result.instance().fields().get(0).status()).isEqualTo(FieldStatus.CONFIRMED);
+            assertThat(result.instance().fields().get(0).result().childInstanceId()).isEqualTo("r02");
+            assertThat(result.instance().fields().get(0).result().source().materials())
+                    .containsExactly("src/d1/6~16");
+
+            assertThat(result.childInstance()).isNotNull();
+            assertThat(result.childInstance().instanceId()).isEqualTo("r02");
+            assertThat(result.childInstance().status()).isEqualTo(InstanceStatus.PROCESSING);
+            assertThat(result.childInstance().fields()).hasSize(2);
+            assertThat(result.childInstance().fields().get(0).result().literalValue()).isEqualTo("杭州");
+            assertThat(result.childInstance().fields().get(1).result().literalValue()).isEqualTo("文三路");
+
+            assertThat(result.childArgs()).hasSize(1);
+            assertThat(result.childArgs().get(0).param()).isEqualTo("region_hint");
+            assertThat(result.childArgs().get(0).passingMode()).isEqualTo("按值");
+            assertThat(result.childArgs().get(0).value().path("value").asText()).isEqualTo("华东");
+            assertThat(result.deferredChecks()).isEmpty();
+            assertThat(result.problems()).isEmpty();
+
+            // 核对本地 HttpServer 精确收到 4 次请求（定位出处 -> 前置自然语言字段校验 -> 子字段 city 抽取 -> 子字段 street 抽取）
+            assertThat(unusedCli.calls()).isEmpty();
+            assertThat(capturedHttpCalls).hasSize(4);
+            for (CapturedHttpCall call : capturedHttpCalls) {
+                assertThat(call.path()).isEqualTo("/v1/chat/completions");
+                assertThat(call.authHeader()).isEqualTo("Bearer stub-local-http-key");
+                assertThat(call.model()).isEqualTo("gpt-4o-stub");
+                assertThat(call.prompt()).doesNotContain(PromptTemplateLoader.INPUT_JSON_PLACEHOLDER);
+            }
+            assertThat(capturedHttpCalls.get(0).prompt()).contains("[baton-prompt/v1] 定位出处");
+            assertThat(capturedHttpCalls.get(1).prompt())
+                    .contains("“字段校验（自然语言）”调用模型（模板版本：v1）")
+                    .contains("\"current\":{\"quote\":\"总部地址：杭州文三路。\"}");
+            assertThat(capturedHttpCalls.get(2).prompt())
+                    .contains("“抽取”调用模型（模板版本：v1）")
+                    .contains("\"大区提示\"")
+                    .contains("\"华东\"");
+            assertThat(capturedHttpCalls.get(3).prompt())
+                    .contains("“抽取”调用模型（模板版本：v1）")
+                    .contains("\"prior_fields\":[{\"name\":\"城市\",\"value\":\"杭州\"}]");
+
+            // 核对 ai_cache 精确 4 条、ai_call_log 精确 4 条框架日志（直调日志 0 条），且通过 UnitStateExpectation 全量不变量核验
+            try (Connection conn = dataSource.getConnection()) {
+                assertThat(queryCount(conn, "SELECT COUNT(*) FROM ai_cache")).isEqualTo(4L);
+                assertThat(queryCount(conn, "SELECT COUNT(*) FROM ai_call_log")).isEqualTo(4L);
+                assertThat(queryCount(conn, "SELECT COUNT(*) FROM ai_call_log WHERE call_kind IS NULL")).isZero();
+            }
+
+            ObjectNode after = UnitStateExporter.read(dataSource);
+            ObjectNode okResp = MAPPER.createObjectNode();
+            okResp.set("ok", UnitStateExporter.toCompositeFieldResultJson(result));
+            ObjectNode syntheticReq = MAPPER.createObjectNode();
+            syntheticReq.put("instance_id", "r01");
+            syntheticReq.put("field", "hq_addr");
+            assertThat(UnitStateExpectation.verify(
+                    UnitErrorCode.CAP_COMPOSITE_FIELD,
+                    syntheticReq,
+                    okResp,
+                    before,
+                    after
+            )).isEmpty();
+        } finally {
+            httpServer.stop(0);
         }
     }
 

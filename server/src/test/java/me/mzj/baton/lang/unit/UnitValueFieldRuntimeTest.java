@@ -926,13 +926,14 @@ class UnitValueFieldRuntimeTest {
     }
 
     // =========================================================================
-    // 6. UnitErrorCode 20 项白名单守卫单测
+    // 6. UnitErrorCode 能力级错误码白名单守卫单测（unit.value_field 20 项 / unit.composite_field 21 项）
     // =========================================================================
 
     @Test
     void unitErrorCodeWhitelistContainsExact20CodesAndRejectsUnlistedOrNull() {
         assertThat(UnitErrorCode.allowedForCapability(UnitErrorCode.CAP_VALUE_FIELD))
                 .hasSize(20)
+                .doesNotContain(UnitErrorCode.DEPENDENCY_NOT_READY)
                 .containsExactlyInAnyOrder(
                         UnitErrorCode.FORMAT_STRUCTURE_INVALID,
                         UnitErrorCode.FORMAT_KEY_UNKNOWN,
@@ -955,6 +956,10 @@ class UnitValueFieldRuntimeTest {
                         UnitErrorCode.AI_OUTPUT_INVALID,
                         UnitErrorCode.STORAGE_CONFLICT
                 );
+        assertThat(UnitErrorCode.allowedForCapability(UnitErrorCode.CAP_COMPOSITE_FIELD))
+                .hasSize(21)
+                .contains(UnitErrorCode.DEPENDENCY_NOT_READY)
+                .containsAll(UnitErrorCode.allowedForCapability(UnitErrorCode.CAP_VALUE_FIELD));
         assertThat(UnitErrorCode.INVOCATION_AI_ERRORS)
                 .containsExactlyInAnyOrder(
                         UnitErrorCode.FAKE_AI_NO_MATCH,
@@ -962,10 +967,20 @@ class UnitValueFieldRuntimeTest {
                         UnitErrorCode.AI_OUTPUT_INVALID
                 );
 
-        for (UnitErrorCode code : UnitErrorCode.values()) {
+        for (UnitErrorCode code : UnitErrorCode.allowedForCapability(UnitErrorCode.CAP_VALUE_FIELD)) {
             assertThat(UnitErrorCode.requireAllowed(UnitErrorCode.CAP_VALUE_FIELD, code)).isEqualTo(code);
         }
+        assertThatThrownBy(() -> UnitErrorCode.requireAllowed(
+                UnitErrorCode.CAP_VALUE_FIELD,
+                UnitErrorCode.DEPENDENCY_NOT_READY
+        )).isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> UnitErrorCode.requireAllowed(UnitErrorCode.CAP_VALUE_FIELD, null))
+                .isInstanceOf(IllegalStateException.class);
+
+        for (UnitErrorCode code : UnitErrorCode.values()) {
+            assertThat(UnitErrorCode.requireAllowed(UnitErrorCode.CAP_COMPOSITE_FIELD, code)).isEqualTo(code);
+        }
+        assertThatThrownBy(() -> UnitErrorCode.requireAllowed(UnitErrorCode.CAP_COMPOSITE_FIELD, null))
                 .isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> UnitErrorCode.allowedForCapability("unit.unknown"))
                 .isInstanceOf(IllegalArgumentException.class);
