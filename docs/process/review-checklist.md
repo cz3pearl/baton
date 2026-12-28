@@ -25,6 +25,9 @@
    - **只要存在任何需要修改之处，必须列为 `BLOCKING` 并判 `verdict = "REVISE"`；严禁“判 `PASS` 但附修改建议”**。
    - 自洽性红线：`verdict == "PASS"` 时 `BLOCKING` 条数必须为 `0`（且 `needs_spec_change == false`、`needs_product_decision == false`）；`verdict == "REVISE"` 时 `BLOCKING` 条数必须 `>= 1`（且在 `VERIFY_IMPL` 中给出明确的原子修正子目标 `fix_subgoals`；硬性红线由实施模板统一注入，子目标提示词只写本子目标要修改的事，不必重复禁止事项）。违反自洽性会被调度脚本直接判停。
    - **升级用户裁决（`verdict = "ESCALATE_USER"`）**：凡涉及修改 `AGENTS.md` 第 5 节指定的规范文件（置 `needs_spec_change = true`）、发现既有受保护测试用例疑似有误需要修订、或存在两种做法都说得通的产品取舍（置 `needs_product_decision = true`），一律判 `ESCALATE_USER`，严禁代用户拍板。
+   - **方案审查全章一次性穷尽核查与复审改动清单阻塞边界（`DEC-20261228-01`）**：
+     - 首轮 `REVIEW_PLAN` 必须从第一章范围复述直至最后一章子目标拆分与每步验证命令**一次性审透并报齐全部阻塞项**（含参考实现 `reference_*.py` 逐函数一致性、既有符号/属性 `grep` 实测、交付说明草案 `R1`–`R8` 脚本核对、各子目标中间态测试命令在 `server/pom.xml` 下的真实可运行性），避免前面轮次漏审未改动章节、到后几轮才挤牙膏式暴露；
+     - 第 2 轮起用 `diff -u` 对照上一版与本版时：把上一版原本正确的技术内容改错/删掉，或本版有实质性正文技术改动未列入“本版改动清单”的，判 `BLOCKING`；若当前版方案正文技术内容完全正确，仅改动清单自身在追述更早历史版次时的旧文字引述或措辞有细微出入，列为 `NON_BLOCKING`，不为此单独判 `REVISE` 空耗修订轮次。
 
 ---
 
@@ -184,6 +187,7 @@
 
 1. **存在与机械核对**：
    - 本步交付说明已提交；`VERIFY_SUITE` 第 4 项（文件存在且 `format`、`step` 相符）通过；P.1a 合入之后，`mvn test` 中 T5 的反例测试全部通过；P.1b 合入之后，`mvn test` 中的 T1–T5（见 `docs/design/build-progress.md` 第三节，T1 即对真实仓库跑 R1–R8）全部通过。
+   - **跨子目标 `R6` 中间态标准验证口径（`DEC-20261228-01`）**：按规定交付说明排在最后一个子目标；若前面子目标已向 `DefaultCapabilities` 注册新能力，在最后一个子目标提交 `docs/delivery/<步骤>.json` 前，真实仓库 `R6` 尚未闭环，默认 `mvn -f server/pom.xml test` 中的 `RealRepositoryDeliveryTest` **与** `ProgressControllerTests` 都会暂时失败。方案与实施在中间子目标显式采用 `mvn -f server/pom.xml test -Dtest='!RealRepositoryDeliveryTest,!ProgressControllerTests'` 验证其余测试全绿（或将 `DefaultCapabilities` 注册挂载与交付说明同放最后子目标）、并在最后子目标跑完整无过滤 `mvn -f server/pom.xml test`，即为标准合规做法。
 2. **文字与实际一致**：
    - 逐条核对 `summary`、每个功能的 `description` 与每条试验的 `look_for`：能力类对照所指用例的输入与期望；页面类按操作步骤对照页面实现与冒烟测试断言；接口类对照接口实现与所指测试。凡有不符、夸大，或写了本步没有实现的内容，一律列为 `BLOCKING`。
 3. **覆盖完整**：

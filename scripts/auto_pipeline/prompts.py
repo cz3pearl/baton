@@ -7,7 +7,7 @@ import json
 import pathlib
 from typing import Dict, List, Optional, Sequence
 
-from .config import CASECHECK_CMD, DELIVERY_NOTE_FORMAT, PlanStepInfo, delivery_note_rel
+from .config import CASECHECK_CMD, DELIVERY_NOTE_FORMAT, PlanStepInfo, delivery_note_rel, step_slug
 
 FULL_CASECHECK_STR = " ".join(CASECHECK_CMD)
 
@@ -78,6 +78,8 @@ def build_gen_plan_prompt(
         "4. 否则输出 `verdict=\"READY\"`，在 `plan_prompt_markdown` 中写出完整、清晰的第一阶段方案提示词：\n"
         "   - 要求实施者只读调研现有代码与规范，复述本步做什么、不做什么，给出模块/类/接口/测试与反例测试方案；\n"
         "   - 硬性红线由实施模板统一注入，子目标提示词（及方案提示词）只写本子目标要做的事，不必重复禁止事项；\n"
+        "   - 若本步已有已封板的参考实现（`docs/tests/tools/reference_*.py`）与 `docs/tests/README.md` 能力契约，必须要求实施者动笔前逐函数对齐输入键、第 0–3 层检查顺序、状态流转与错误码白名单，严禁脱离参考实现脑补协议字段（`DEC-20261228-01`）；\n"
+        "   - 跨子目标 `R6` 中间态约定：当新能力在前面子目标注册进 `DefaultCapabilities`、而交付说明 `docs/delivery/<步骤>.json` 排在最后一个子目标时，中间子目标因真实仓库 `R6` 尚未闭环会导致默认 `mvn test` 中的 `RealRepositoryDeliveryTest` 与 `ProgressControllerTests` 同时暂时失败——要求方案显式写明中间子目标用 `mvn -f server/pom.xml test -Dtest='!RealRepositoryDeliveryTest,!ProgressControllerTests'` 验证其余测试全绿（或将 `DefaultCapabilities` 注册入口挂载与交付说明同放最后子目标），最后子目标提交交付说明后跑完整无过滤 `mvn -f server/pom.xml test`（`DEC-20261228-01`）；\n"
         "   - 不要求实施者在方案中写行号或带行号的链接；引用仓库中的文件一律写文件路径加类名、方法名、字段名或章节标题（`DEC-20261221-03`）；\n"
         "   - 不写死带版本号的规范或计划文件名；涉及 casecheck 全量核对一律写完整命令：\n"
         f"     `{FULL_CASECHECK_STR}`\n"
@@ -102,8 +104,12 @@ def build_draft_plan_prompt(
     allow_paths: Sequence[str],
     dry_run: bool,
     port_8080: int = 8080,
+    run_id: str = "",
+    step_slug_val: str = "",
 ) -> str:
     allow_json = json.dumps(list(allow_paths), ensure_ascii=False)
+    slug_eff = step_slug_val or step_slug(step_info.step_id)
+    tmp_draft_dir = f"/tmp/baton-draft-{run_id}-{slug_eff}" if run_id else f"/tmp/baton-draft-{slug_eff}"
     prev_plan_block = ""
     if prev_plan_path is not None:
         pp_label = prev_plan_round if prev_plan_round is not None else max(1, plan_round - 1)
@@ -114,6 +120,7 @@ def build_draft_plan_prompt(
             "2. 只修改下方审查意见（或上报原因）要求修改的地方，以及因此必须连带修改的地方；其余章节、表格和条目一律原样保留，不删减、不改写、不调整顺序。\n"
             f"3. 输出修订后的**完整**方案：调度脚本把你的输出原样存为第 {plan_round} 版，没有改动的部分也必须完整写出。\n"
             "4. 方案开头增加 `## 本版改动清单` 一节：逐条列出每一处改动的位置、改了什么、对应哪一条审查意见（写明意见标题）；连带修改也要列出，并写明由哪条意见引起。清单之外不得有任何改动。\n"
+            f"5. **强制基于真实 `diff -u` 生成清单（`DEC-20261228-01`）**：先以 `{prev_plan_path}` 为底稿在 `{tmp_draft_dir}/plan-draft.md` 完成编辑，**亲自运行 `diff -u {prev_plan_path} {tmp_draft_dir}/plan-draft.md`**，清理任何无意改动，逐个 diff hunk 对照核实 `## 本版改动清单` 完整覆盖本版相对第 {pp_label} 版的全部改动且引述准确后，再原样输出 `plan-draft.md` 全文（严禁未跑 `diff -u` 凭记忆流式手写清单）。\n"
         )
     rev_block = ""
     if prev_review_md:
@@ -133,13 +140,18 @@ def build_draft_plan_prompt(
         f"你是 Baton 自动推进框架中的实施者，当前处于步骤 `{step_info.step_id}` 的{mode_tag}（第 `{plan_round}` 轮方案）。\n"
         f"当前工作目录：`{worktree_dir}`。\n\n"
         "## 第一阶段硬性红线（脚本将在你返回后机械校验，违反任一条立即停机）\n"
-        "1. 本阶段**只产出完整设计方案正文**，严禁修改、新建或删除工作树内的任何文件，严禁执行 `git commit`、`git push` 或切换分支。\n"
+        f"1. 本阶段**只产出完整设计方案正文**，严禁修改、新建或删除仓库工作树内的任何文件，严禁执行 `git commit`、`git push` 或切换分支（方案草稿与只读自检脚本仅允许写在仓库外的 `{tmp_draft_dir}/` 下）。\n"
         f"2. **严禁调用 `scripts/req-cli.py`**（需求单由调度脚本统一管理）；**严禁执行 `./bin/restart.sh`、`start.sh`、`stop.sh`**（只允许用 `lsof -nP -iTCP:{port_8080} -sTCP:LISTEN` 只读检查）；严禁向 `{port_8080}` 发送任何写请求或操作正式库 `baton`；严禁调用浏览器或 MCP 工具；严禁留存任何自启的临时 Java 监听进程；严禁使用递归强制删除命令。\n"
         f"3. 本步 `allow_paths` 白名单为 `{allow_json}`；方案不得设计对未放行受保护路径的修改，也不得写死带版本号的规范/计划文件名。\n"
         "4. 回报中的所有文件名、哈希、行号、计数必须直接取自你本次只读命令的真实输出，末尾必须包含 `## 与提示不一致之处` 一节（无则写“无”）。\n"
         "5. `docs/process/decisions.md` 中凡是针对本步的决定，必须照办；审查时，凡违反这些决定的，判为阻塞项。\n"
         "6. 方案引用仓库中的文件时，写文件路径加类名、方法名、字段名或章节标题，**不写行号，也不写带行号的链接**（如 `#L12-L30`）。行号随代码变动而失效，出现即判阻塞（`DEC-20261221-03`）；只有“本版改动清单”引述被删去的旧写法时例外。方案提示词若要求写行号，以本条为准。\n\n"
         + _common_must_read_block(repo_root, spec_rel, plan_rel, step_info, include_checklist=False)
+        + "\n## 输出前强制落盘与只读机械自检（严禁流式盲写直出，`DEC-20261228-01`）\n"
+        f"在输出最终方案回复前，你必须先把方案草稿写到 `{tmp_draft_dir}/plan-draft.md`，并在 `{tmp_draft_dir}/` 下运行只读脚本逐项核实以下内容（全部通过后再将 `plan-draft.md` 原样作为最终回复输出）：\n"
+        "1. **参考实现逐函数对齐**：凡本步已有 `docs/tests/tools/reference_*.py` 与 `docs/tests/README.md` 契约的，动笔前必须完整通读对应参考实现函数，逐函数核对输入键、第 0–3 层检查顺序、状态流转与错误码白名单，严禁脱离参考实现自行脑补协议字段或错误码。\n"
+        "2. **仓库路径、符号与参数 `grep` 实测**：方案中引用的所有既有文件路径、Java 类名/方法名/枚举常量、`server/pom.xml` 系统属性名（如 `baton.mysql.test.url`），均须在当前工作树中实测存在，严禁凭记忆拼写。\n"
+        f"3. **交付说明草案与跨子目标 `R6` 口径预检**：若方案含 `{delivery_note_rel(step_info.step_id)}` 草案，须用 Python 脚本按 `docs/design/build-progress.md`（`{DELIVERY_NOTE_FORMAT}`）校验必填键、白名单键与各字段字数上限；且当新能力在前面子目标注册进 `DefaultCapabilities`、而交付说明排在最后一个子目标时，中间子目标因真实仓库 `R6` 未闭环会导致默认 `mvn test` 中的 `RealRepositoryDeliveryTest` 与 `ProgressControllerTests` 同时暂时失败——方案须显式写明中间子目标用 `mvn -f server/pom.xml test -Dtest='!RealRepositoryDeliveryTest,!ProgressControllerTests'` 验证其余测试全绿（或将 `DefaultCapabilities` 注册挂载与交付说明同放最后子目标），最后子目标提交交付说明后跑完整无过滤 `mvn -f server/pom.xml test`。\n"
         + "\n## 本步方案任务说明\n\n"
         + plan_prompt_md
         + "\n"
@@ -179,7 +191,7 @@ def build_review_plan_prompt(
         recheck_block = (
             f"\n## 复审（第 `{plan_round}` 轮；先做这三项，再按下一节全面审查）\n"
             "1. **上轮阻塞项落实情况**：逐条核对上一轮审查意见中的每个阻塞项。`review_markdown` 中单列一节“上轮阻塞项落实情况”，逐条写明已落实或未落实及依据；未落实的列为 `BLOCKING`。\n"
-            f"2. **对照两版**：用 `diff -u` 比较上一版与本版。本版开头的“本版改动清单”必须完整列出全部改动；清单之外的改动，以及把上一版原本正确的内容改错或删掉的，列为 `BLOCKING`。核对用的临时文件只能写在 `/tmp/baton-review-{run_id}-{step_slug_val}/` 下。\n"
+            f"2. **对照两版**：用 `diff -u` 比较上一版与本版。把上一版原本正确的技术内容改错或删掉、或本版相对上一版有实质性正文技术改动未列入本版开头的“本版改动清单”的，列为 `BLOCKING`；若当前版方案正文技术内容完全正确，仅改动清单自身在追述更早历史版次时的旧文字引述或措辞有细微出入，列为 `NON_BLOCKING`，不得仅因此判 `REVISE` 空耗修订轮次（`DEC-20261228-01`）。核对用的临时文件只能写在 `/tmp/baton-review-{run_id}-{step_slug_val}/` 下。\n"
             "3. **全面审查**：然后照常审查整份方案，没有改动的部分也不放过。\n"
         )
     baseline_block = ""
@@ -202,7 +214,7 @@ def build_review_plan_prompt(
         + recheck_block
         + "\n"
         "## 审查与结构化输出要求（严守 R9、R12，不粉饰太平）\n"
-        "1. 对照规范、`review-checklist.md`（若为 `x.0` 步须重点对照第二章“用例设计步骤（x.0）”全部 6 项）及现有代码，逐项核查方案边界、分层同源、并发/事务安全、受保护路径合规性与反例测试覆盖。\n"
+        "1. **全章一次性穷尽核查（严禁挤牙膏式跨轮次延迟暴露，`DEC-20261228-01`）**：从首轮审查起，必须一次性审透方案全部章节（从第一章范围复述直至最后一章子目标拆分与每步验证命令）：对照规范、`review-checklist.md`（若为 `x.0` 步须重点对照第二章“用例设计步骤（x.0）”全部 6 项）、参考实现 `reference_*.py` 及现有代码，逐项实测核查方案边界、既有符号/属性存在性、分层同源、并发/事务安全、错误码全表、受保护路径合规性、反例测试覆盖、交付说明草案 `R1`–`R8` 合规性，以及每个子目标中间态测试命令在当前 `server/pom.xml` 下的真实可运行性（注意：前面子目标注册新能力、最后子目标才提交 `docs/delivery/<步骤>.json` 时，中间态 `R6` 会同时令默认 `mvn test` 中的 `RealRepositoryDeliveryTest` 与 `ProgressControllerTests` 暂时失败，显式排除这两个类或将 `DefaultCapabilities` 挂载与交付说明同放最后子目标均为合规做法）。\n"
         "2. 每条发现必须标注 `severity`（`BLOCKING` 或 `NON_BLOCKING`）：\n"
         "   - **凡方案中存在任何需要修改或补齐之处，一律标为 `BLOCKING` 并输出 `verdict=\"REVISE\"`；严禁“判 `PASS` 但附修改建议”**（`PASS` 含 `BLOCKING` 或 `REVISE` 无 `BLOCKING` 会被脚本判为自相矛盾直接停机）。\n"
         "   - 若发现需修改规范文件（置 `needs_spec_change=true`）、既有受保护用例疑似有误、或存在两种做法都说得通的产品取舍（置 `needs_product_decision=true`），输出 `verdict=\"ESCALATE_USER\"`。\n"
@@ -243,7 +255,7 @@ def build_gen_impl_prompt(
         f"   - 该子目标只做什么、改哪些文件、提交说明必须包含步骤号 `{step_info.step_id}`，完成后立即 `git push -u origin step-{step_slug_val}`；\n"
         "   - 硬性红线由实施模板统一注入，子目标提示词只写本子目标要做的事，不必重复禁止事项；\n"
         f"   - 提交前在步骤工作树执行必要测试及 `{FULL_CASECHECK_STR}`，回报末尾包含 `## 与方案不一致之处` 一节。\n"
-        f"3. 最后一个子目标必须写入本步交付说明 `{delivery_note_rel(step_info.step_id)}`（`format` 为 `{DELIVERY_NOTE_FORMAT}`，`step` 为 `{step_info.step_id}`，其余写法见 `docs/design/build-progress.md`）；本步若改变了已有功能的试法，同一子目标一并更新受影响步骤的交付说明。`VERIFY_SUITE` 会机械核对该文件，缺失或 `format`、`step` 不符即判失败。\n"
+        f"3. 最后一个子目标必须写入本步交付说明 `{delivery_note_rel(step_info.step_id)}`（`format` 为 `{DELIVERY_NOTE_FORMAT}`，`step` 为 `{step_info.step_id}`，其余写法见 `docs/design/build-progress.md`）；本步若改变了已有功能的试法，同一子目标一并更新受影响步骤的交付说明。若前面子目标已向 `DefaultCapabilities` 注册新能力，须在该中间子目标提示词写明用 `mvn -f server/pom.xml test -Dtest='!RealRepositoryDeliveryTest,!ProgressControllerTests'` 跳过尚未闭环 `R6` 的两个真实仓库进度核对测试类，并在最后一个子目标写完交付说明后运行完整无过滤的 `mvn -f server/pom.xml test`（`DEC-20261228-01`）。`VERIFY_SUITE` 会机械核对该文件，缺失或 `format`、`step` 不符即判失败。\n"
     )
 
 

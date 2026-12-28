@@ -1113,6 +1113,103 @@ class TestAgyRunnerAndSchemaValidation(unittest.TestCase):
         self.assertIn("REVIEW_R1_TEXT", p2)
         self.assertLess(p2.index("上一版方案"), p2.index("REVIEW_R1_TEXT"))
 
+    def test_plan_anti_churn_selfcheck_r6_subgoal_and_changelist_calibration(self):
+        """DEC-20261228-01：/tmp 落盘机械自检、跨子目标 R6 标准验证口径、改动清单阻塞边界校准与首轮全章穷尽审查。"""
+        step_info = PlanStepInfo(
+            step_id="5.1",
+            raw_row="| 5.1 | 执行器骨架 | TC-RUN 中执行器的用例通过 | 五、4 |",
+            what_to_do="执行器骨架",
+            acceptance="TC-RUN 中执行器的用例通过",
+            spec_section="五、4",
+            case_groups=("TC-RUN",),
+        )
+        p_gen = build_gen_plan_prompt(
+            repo_root=self.repo_root,
+            run_id="20261228-010000",
+            step_slug_val="5.1",
+            spec_rel="docs/spec.md",
+            plan_rel="docs/plan.md",
+            step_info=step_info,
+            allow_paths=(),
+            dry_run=False,
+        )
+        self.assertIn("reference_*.py", p_gen)
+        self.assertIn("!RealRepositoryDeliveryTest,!ProgressControllerTests", p_gen)
+
+        p_draft_r1 = build_draft_plan_prompt(
+            repo_root=self.repo_root,
+            worktree_dir=self.tmp_root,
+            spec_rel="docs/spec.md",
+            plan_rel="docs/plan.md",
+            step_info=step_info,
+            plan_prompt_md="任务正文",
+            plan_round=1,
+            prev_review_md=None,
+            allow_paths=(),
+            dry_run=False,
+            run_id="20261228-010000",
+            step_slug_val="5.1",
+        )
+        self.assertIn("/tmp/baton-draft-20261228-010000-5.1/plan-draft.md", p_draft_r1)
+        self.assertIn("参考实现逐函数对齐", p_draft_r1)
+        self.assertIn("grep", p_draft_r1)
+        self.assertIn("!RealRepositoryDeliveryTest,!ProgressControllerTests", p_draft_r1)
+        self.assertNotIn("## 本版改动清单", p_draft_r1)
+
+        prev_plan = self.tmp_root / "02-plan-r1.md"
+        p_draft_r2 = build_draft_plan_prompt(
+            repo_root=self.repo_root,
+            worktree_dir=self.tmp_root,
+            spec_rel="docs/spec.md",
+            plan_rel="docs/plan.md",
+            step_info=step_info,
+            plan_prompt_md="任务正文",
+            plan_round=2,
+            prev_review_md="R1_REVIEW",
+            prev_review_round=1,
+            prev_plan_path=prev_plan,
+            prev_plan_round=1,
+            allow_paths=(),
+            dry_run=False,
+            run_id="20261228-010000",
+            step_slug_val="5.1",
+        )
+        self.assertIn(f"diff -u {prev_plan} /tmp/baton-draft-20261228-010000-5.1/plan-draft.md", p_draft_r2)
+
+        p_rev_r2 = build_review_plan_prompt(
+            repo_root=self.repo_root,
+            run_id="20261228-010000",
+            step_slug_val="5.1",
+            spec_rel="docs/spec.md",
+            plan_rel="docs/plan.md",
+            step_info=step_info,
+            plan_prompt_path=self.tmp_root / "01-plan-prompt.md",
+            draft_plan_path=self.tmp_root / "02-plan-r2.md",
+            plan_round=2,
+            allow_paths=(),
+            base_main_sha="a" * 64,
+            prev_plan_path=prev_plan,
+            prev_review_path=self.tmp_root / "03-review-plan-r1.md",
+            prev_round=1,
+        )
+        self.assertIn("全章一次性穷尽核查", p_rev_r2)
+        self.assertIn("ProgressControllerTests", p_rev_r2)
+        self.assertIn("追述更早历史版次时的旧文字引述或措辞有细微出入，列为 `NON_BLOCKING`", p_rev_r2)
+
+        from auto_pipeline.prompts import build_gen_impl_prompt
+        p_gen_impl = build_gen_impl_prompt(
+            repo_root=self.repo_root,
+            run_id="20261228-010000",
+            step_slug_val="5.1",
+            spec_rel="docs/spec.md",
+            plan_rel="docs/plan.md",
+            step_info=step_info,
+            approved_plan_path=self.tmp_root / "02-plan-r2.md",
+            approved_review_path=self.tmp_root / "03-review-plan-r2.md",
+            allow_paths=(),
+        )
+        self.assertIn("!RealRepositoryDeliveryTest,!ProgressControllerTests", p_gen_impl)
+
 
 class TestGitGuardsWithLocalBareRemote(unittest.TestCase):
     """在 /tmp/baton-pipeline-test-* 下自建裸仓库作为 origin，逐一测试全部 Git 护栏正反例。"""

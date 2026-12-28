@@ -1370,6 +1370,8 @@ class PipelineEngine:
                 allow_paths=item.allow_paths,
                 dry_run=True,
                 port_8080=self.cfg.port_8080,
+                run_id=state["run_id"],
+                step_slug_val=slug,
             )
             r2 = self._call_readonly_role(
                 run_dir=run_dir,
@@ -1618,6 +1620,8 @@ class PipelineEngine:
                     allow_paths=item.allow_paths,
                     dry_run=False,
                     port_8080=self.cfg.port_8080,
+                    run_id=state["run_id"],
+                    step_slug_val=slug,
                 )
                 r2 = self._call_readonly_role(
                     run_dir=run_dir,

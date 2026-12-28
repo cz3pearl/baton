@@ -263,9 +263,9 @@ if json_schema_path is not None:
 - **第一阶段（`DRAFT_PLAN`）模板核心段落**：
   - 绑定工作目录（正式模式 `.worktrees/step-{{STEP_SLUG}}`，试运行 `.worktrees/dryrun-ro`）；
   - 第一步只读执行 `lsof -nP -iTCP:8080 -sTCP:LISTEN` 查看 `8080` 状态（**不执行 `restart.sh`，不调用 `scripts/req-cli.py` 建单或改单**）；
-  - 第二步通读必读文件与相关现有代码；
-  - 第三步复述本步做什么、不做什么，输出完整方案（若发现规范漏洞、既有受保护用例疑似有误、或产品两可取舍，明确列出问题，绝不自行猜测决定）；
-  - 硬性约束：本阶段只出方案，**严禁修改或新建任何仓库文件，严禁 `git commit` 或 `git push`，严禁触碰 `main` 或正式库任何表（含 `requirement` 表），严禁调用浏览器/MCP 工具或留存临时监听进程**；末尾必含“与提示不一致之处”一节。
+  - 第二步通读必读文件、对应 `reference_*.py` 参考实现（逐函数对齐，禁脑补协议字段）与相关现有代码；
+  - 第三步先在仓库外 `/tmp/baton-draft-{{RUN_ID}}-{{STEP_SLUG}}/plan-draft.md` 落盘方案草稿，输出前强制运行只读机械自检（既有路径/符号/`pom.xml` 属性 `grep` 存在性核对、交付说明草案 `baton-delivery/1` 键与字数脚本预检、跨子目标 `R6` 中间态显式排除 `RealRepositoryDeliveryTest` 与 `ProgressControllerTests`、第 2 版起亲自运行 `diff -u <上一版> plan-draft.md` 逐 hunk 生成 `## 本版改动清单`），自检通过后原样输出完整方案（若发现规范漏洞、既有受保护用例疑似有误、或产品两可取舍，明确列出问题，绝不自行猜测决定）；
+  - 硬性约束：本阶段只出方案，**严禁修改或新建任何仓库工作树文件，严禁 `git commit` 或 `git push`，严禁触碰 `main` 或正式库任何表（含 `requirement` 表），严禁调用浏览器/MCP 工具或留存临时监听进程**；末尾必含“与提示不一致之处”一节。
 - **第二阶段（`IMPLEMENT` / `FIX_LOOP` 单原子子目标）模板核心段落**：
   - 绑定工作目录 `.worktrees/step-{{STEP_SLUG}}`（分支 `step-{{STEP_SLUG}}`）；
   - 明确仅实现当前原子子目标 `subgoal {{S}}/{{M}}`；**不调用 `scripts/req-cli.py`，不启停 `8080` 服务**；
@@ -490,7 +490,7 @@ if json_schema_path is not None:
 
 | 编号与规矩 | 脚本机械保证 | 审查者核对 | 实施者遵守 |
 |---|---|---|---|
-| **1. 两阶段与不等逐步确认（R8）** | 状态机硬编码 `DRAFT_PLAN → REVIEW_PLAN(PASS) → GEN_IMPL_PROMPT → IMPLEMENT → VERIFY_SUITE → VERIFY_IMPL(PASS) → MERGE_STAGE_1..3`；方案轮次按步骤目录已有 `02-plan-r*.md` 最大编号 `+1` 机械推出、自动附上最大号审查文件且不覆盖任何已有文件；`DRAFT_PLAN` 后强制校验零提交与正式库零变化；所有 `PLAN_STEP`（含 `x.0`）核验通过直接合入，停在 `MILESTONE_GATE` | `REVIEW_PLAN` 严审方案（凡违反 `docs/process/decisions.md` 中针对本步决定的判为阻塞项）；`x.0` 步按审查规程专章做双向规范追溯与覆盖矩阵完整性把关 | 第一阶段只出方案不改文件，严格照办 `docs/process/decisions.md` 中针对本步的决定；第二阶段严格按获批方案实现 |
+| **1. 两阶段与不等逐步确认（R8、`DEC-20261228-01`）** | 状态机硬编码 `DRAFT_PLAN → REVIEW_PLAN(PASS) → GEN_IMPL_PROMPT → IMPLEMENT → VERIFY_SUITE → VERIFY_IMPL(PASS) → MERGE_STAGE_1..3`；方案轮次按步骤目录已有 `02-plan-r*.md` 最大编号 `+1` 机械推出、自动附上最大号审查文件且不覆盖任何已有文件；`DRAFT_PLAN` 后强制校验零提交与正式库零变化；所有 `PLAN_STEP`（含 `x.0`）核验通过直接合入，停在 `MILESTONE_GATE` | `REVIEW_PLAN` 首轮一次性审透全部章节（含子目标中间态 `R6` 测试可运行性，防挤牙膏式延迟暴露），严审方案（凡违反 `docs/process/decisions.md` 中针对本步决定的判为阻塞项；复审 `diff -u` 严拦改坏正确内容与漏列实质技术改动，仅改动清单追述更早历史旧文字的细微措辞偏差归 `NON_BLOCKING`）；`x.0` 步按审查规程专章做双向规范追溯与覆盖矩阵完整性把关 | 第一阶段只出方案不改仓库文件，先在 `/tmp/baton-draft-*/` 落盘草稿并跑通参考实现对齐、符号 `grep`、交付说明脚本预检与第 2 版起真实 `diff -u` 改动清单自检，严格照办 `docs/process/decisions.md`；第二阶段严格按获批方案实现 |
 | **2. 每个子目标单独提交推送与分支落后处理（R14）** | 按 `subgoals` 逐轮调用，每轮后核对四项（工作区干净、本地头==远端头、新增提交恰好 1 个且带步骤号、原锚点是新头祖先）；期间 `origin/main` 前进立即停机，不自动变基；合入固定 `--ff-only` | `GEN_IMPL_PROMPT` 拆分原子子目标；`VERIFY_IMPL` 逐提交审查 `git show` 纯粹性 | 每个子目标单独 `git commit`（带步骤号）并立即 `git push`；修正轮追加新提交，严禁 `--amend` 或强推 |
 | **3. 脚本全套验证与合入三段预期值推导（R2、R3、DEC-20261217-01）** | 在 `.worktrees/suite-<slug>` 亲自跑 `./bin/check.sh`、`baton_check_auto_<slug_u>` `@Tag("mysql")` 测试与 casecheck 全量核对，并核对本步交付说明 `docs/delivery/<步骤>.json` 存在且 `format`、`step` 精确相符，解析退出码与 Surefire 汇总行，失败直接进 `FIX_LOOP`；合入要求 `verified_sha == suite_sha == origin/step-<slug>`；`MERGE_STAGE_1` 持久化 `pre_restart_pid` 与 `08-pre-restart-db.json`，并在清理后逐项核对远端分支、三个工作树与本地分支已清空；`MERGE_STAGE_2` 强制读取 `pre_restart_pid` 核对重启后 PID 已更新；`MERGE_STAGE_3` 强制读取 `08-pre-restart-db.json`（缺失即停）并由脚本从 `main` 双口径推导全仓 casecheck 用例数、Java 已注册用例数与最大 Flyway V 号核对 | 读取 `VERIFY_SUITE` 日志后重点做参考实现对照、反例核查与逐行审查；新增迁移步在临时库实测输出 `declared_db_delta`（`REVIEW_PLAN` 不再预测预期值） | 实施者不执行合入、不碰 `main` |
 | **4. 正式库整库校验和与只读备份（R4）** | 步骤开始时 `mysqldump --single-transaction baton` 只读备份至 `00-prod-backup.sql`；每次模型调用前后核对全部表 `COUNT(*) + CHECKSUM TABLE + flyway_schema_history` 最后一行完全相同；核对 `SHOW DATABASES LIKE 'baton_check_%'` 为空；`MERGE_STAGE_2` 迁移失败立停不修 | 临时 MySQL 实测只用 `baton_check_` 前缀库并在退出前删库确认；核查代码无直连正式库跑测试能力隐患 | MySQL 自测只用 `baton_check_` 临时库，用完删库并确认；绝不起连正式库的额外实例 |
