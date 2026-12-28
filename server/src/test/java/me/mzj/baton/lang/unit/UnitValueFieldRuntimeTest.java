@@ -933,7 +933,13 @@ class UnitValueFieldRuntimeTest {
     void unitErrorCodeWhitelistContainsExact20CodesAndRejectsUnlistedOrNull() {
         assertThat(UnitErrorCode.allowedForCapability(UnitErrorCode.CAP_VALUE_FIELD))
                 .hasSize(20)
-                .doesNotContain(UnitErrorCode.DEPENDENCY_NOT_READY, UnitErrorCode.CHECK_NOT_DECLARED)
+                .doesNotContain(
+                        UnitErrorCode.DEPENDENCY_NOT_READY,
+                        UnitErrorCode.CHECK_NOT_DECLARED,
+                        UnitErrorCode.PROBLEM_ID_INVALID,
+                        UnitErrorCode.INSTANCE_ALREADY_VOIDED,
+                        UnitErrorCode.PROBLEM_NOT_FOUND
+                )
                 .containsExactlyInAnyOrder(
                         UnitErrorCode.FORMAT_STRUCTURE_INVALID,
                         UnitErrorCode.FORMAT_KEY_UNKNOWN,
@@ -958,7 +964,12 @@ class UnitValueFieldRuntimeTest {
                 );
         assertThat(UnitErrorCode.allowedForCapability(UnitErrorCode.CAP_COMPOSITE_FIELD))
                 .hasSize(21)
-                .doesNotContain(UnitErrorCode.CHECK_NOT_DECLARED)
+                .doesNotContain(
+                        UnitErrorCode.CHECK_NOT_DECLARED,
+                        UnitErrorCode.PROBLEM_ID_INVALID,
+                        UnitErrorCode.INSTANCE_ALREADY_VOIDED,
+                        UnitErrorCode.PROBLEM_NOT_FOUND
+                )
                 .contains(UnitErrorCode.DEPENDENCY_NOT_READY)
                 .containsAll(UnitErrorCode.allowedForCapability(UnitErrorCode.CAP_VALUE_FIELD));
         assertThat(UnitErrorCode.INVOCATION_AI_ERRORS)
@@ -971,24 +982,31 @@ class UnitValueFieldRuntimeTest {
         for (UnitErrorCode code : UnitErrorCode.allowedForCapability(UnitErrorCode.CAP_VALUE_FIELD)) {
             assertThat(UnitErrorCode.requireAllowed(UnitErrorCode.CAP_VALUE_FIELD, code)).isEqualTo(code);
         }
-        assertThatThrownBy(() -> UnitErrorCode.requireAllowed(
-                UnitErrorCode.CAP_VALUE_FIELD,
-                UnitErrorCode.DEPENDENCY_NOT_READY
-        )).isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(() -> UnitErrorCode.requireAllowed(
-                UnitErrorCode.CAP_VALUE_FIELD,
-                UnitErrorCode.CHECK_NOT_DECLARED
-        )).isInstanceOf(IllegalStateException.class);
+        for (UnitErrorCode forbidden : List.of(
+                UnitErrorCode.DEPENDENCY_NOT_READY,
+                UnitErrorCode.CHECK_NOT_DECLARED,
+                UnitErrorCode.PROBLEM_ID_INVALID,
+                UnitErrorCode.INSTANCE_ALREADY_VOIDED,
+                UnitErrorCode.PROBLEM_NOT_FOUND
+        )) {
+            assertThatThrownBy(() -> UnitErrorCode.requireAllowed(UnitErrorCode.CAP_VALUE_FIELD, forbidden))
+                    .isInstanceOf(IllegalStateException.class);
+        }
         assertThatThrownBy(() -> UnitErrorCode.requireAllowed(UnitErrorCode.CAP_VALUE_FIELD, null))
                 .isInstanceOf(IllegalStateException.class);
 
         for (UnitErrorCode code : UnitErrorCode.allowedForCapability(UnitErrorCode.CAP_COMPOSITE_FIELD)) {
             assertThat(UnitErrorCode.requireAllowed(UnitErrorCode.CAP_COMPOSITE_FIELD, code)).isEqualTo(code);
         }
-        assertThatThrownBy(() -> UnitErrorCode.requireAllowed(
-                UnitErrorCode.CAP_COMPOSITE_FIELD,
-                UnitErrorCode.CHECK_NOT_DECLARED
-        )).isInstanceOf(IllegalStateException.class);
+        for (UnitErrorCode forbidden : List.of(
+                UnitErrorCode.CHECK_NOT_DECLARED,
+                UnitErrorCode.PROBLEM_ID_INVALID,
+                UnitErrorCode.INSTANCE_ALREADY_VOIDED,
+                UnitErrorCode.PROBLEM_NOT_FOUND
+        )) {
+            assertThatThrownBy(() -> UnitErrorCode.requireAllowed(UnitErrorCode.CAP_COMPOSITE_FIELD, forbidden))
+                    .isInstanceOf(IllegalStateException.class);
+        }
         assertThatThrownBy(() -> UnitErrorCode.requireAllowed(UnitErrorCode.CAP_COMPOSITE_FIELD, null))
                 .isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> UnitErrorCode.allowedForCapability("unit.unknown"))

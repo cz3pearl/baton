@@ -215,19 +215,27 @@ class UnitListAndRefFieldRuntimeTest {
     void layer0To3BoundaryCounterexamplesProgrammaticDefaultsAndErrorCodeWhitelist() throws Exception {
         CapabilityRegistry registry = DefaultCapabilities.registry();
 
-        // 2.1 UnitErrorCode 21 项错误码白名单守卫（unit.list_field 21 项 / unit.ref_field 21 项，均不含 CHECK_NOT_DECLARED）
+        // 2.1 UnitErrorCode 21 项错误码白名单守卫（unit.list_field 21 项 / unit.ref_field 21 项，均不含 CHECK_NOT_DECLARED 与 5.6 专属错误码）
+        Set<UnitErrorCode> forbiddenForListAndRef = EnumSet.of(
+                UnitErrorCode.CHECK_NOT_DECLARED,
+                UnitErrorCode.PROBLEM_ID_INVALID,
+                UnitErrorCode.INSTANCE_ALREADY_VOIDED,
+                UnitErrorCode.PROBLEM_NOT_FOUND
+        );
         Set<UnitErrorCode> expected21Codes = EnumSet.allOf(UnitErrorCode.class);
-        expected21Codes.remove(UnitErrorCode.CHECK_NOT_DECLARED);
+        expected21Codes.removeAll(forbiddenForListAndRef);
         for (String cap : List.of(UnitErrorCode.CAP_LIST_FIELD, UnitErrorCode.CAP_REF_FIELD)) {
             assertThat(UnitErrorCode.allowedForCapability(cap))
                     .hasSize(21)
-                    .doesNotContain(UnitErrorCode.CHECK_NOT_DECLARED)
+                    .doesNotContainAnyElementsOf(forbiddenForListAndRef)
                     .containsExactlyInAnyOrderElementsOf(expected21Codes);
             for (UnitErrorCode code : expected21Codes) {
                 assertThat(UnitErrorCode.requireAllowed(cap, code)).isEqualTo(code);
             }
-            assertThatThrownBy(() -> UnitErrorCode.requireAllowed(cap, UnitErrorCode.CHECK_NOT_DECLARED))
-                    .isInstanceOf(IllegalStateException.class);
+            for (UnitErrorCode forbidden : forbiddenForListAndRef) {
+                assertThatThrownBy(() -> UnitErrorCode.requireAllowed(cap, forbidden))
+                        .isInstanceOf(IllegalStateException.class);
+            }
             assertThatThrownBy(() -> UnitErrorCode.requireAllowed(cap, null))
                     .isInstanceOf(IllegalStateException.class);
         }

@@ -14,6 +14,7 @@ import me.mzj.baton.lang.unit.CompositeFieldResult;
 import me.mzj.baton.lang.unit.DeferredCheckEntry;
 import me.mzj.baton.lang.unit.ListFieldResult;
 import me.mzj.baton.lang.unit.RefFieldResult;
+import me.mzj.baton.lang.unit.RegenerateResult;
 import me.mzj.baton.lang.unit.TypeCheckResult;
 import me.mzj.baton.lang.unit.ValueFieldResult;
 
@@ -211,6 +212,53 @@ public final class UnitStateExporter {
             crArr.add(toCheckItemResultJson(item));
         }
         out.set("check_results", crArr);
+
+        ArrayNode probArr = NF.arrayNode(result.problems().size());
+        for (ProblemSnapshot prob : result.problems()) {
+            probArr.add(ProbStateExporter.toProblemJson(prob));
+        }
+        out.set("problems", probArr);
+        return out;
+    }
+
+    public static ObjectNode toRegeneratedFieldEntryJson(RegenerateResult.RegeneratedFieldEntry entry) {
+        Objects.requireNonNull(entry, "entry");
+        ObjectNode out = NF.objectNode();
+        out.put("instance_id", entry.instanceId());
+        out.put("field", entry.field());
+        out.put("position", entry.position());
+        out.put("reason", entry.reason());
+        out.put("after_status", entry.afterStatus());
+        return out;
+    }
+
+    public static ObjectNode toRegenerateResultJson(RegenerateResult result) {
+        Objects.requireNonNull(result, "result");
+        ObjectNode out = NF.objectNode();
+        out.put("regenerated", result.regenerated());
+        if (result.regenerated()) {
+            out.put("new_target_instance_id", result.newTargetInstanceId());
+        }
+
+        ArrayNode voidedArr = NF.arrayNode(result.voidedIds().size());
+        for (String vid : result.voidedIds()) {
+            voidedArr.add(vid);
+        }
+        out.set("voided_ids", voidedArr);
+
+        ArrayNode regenFieldsArr = NF.arrayNode(result.regeneratedFields().size());
+        for (RegenerateResult.RegeneratedFieldEntry rf : result.regeneratedFields()) {
+            regenFieldsArr.add(toRegeneratedFieldEntryJson(rf));
+        }
+        out.set("regenerated_fields", regenFieldsArr);
+
+        out.put("cache_hit_count", result.cacheHitCount());
+
+        ArrayNode instArr = NF.arrayNode(result.instances().size());
+        for (InstanceSnapshot inst : result.instances()) {
+            instArr.add(InstStateExporter.toInstanceJson(inst));
+        }
+        out.set("instances", instArr);
 
         ArrayNode probArr = NF.arrayNode(result.problems().size());
         for (ProblemSnapshot prob : result.problems()) {

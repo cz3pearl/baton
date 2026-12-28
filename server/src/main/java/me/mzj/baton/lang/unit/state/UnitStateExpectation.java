@@ -96,6 +96,38 @@ public final class UnitStateExpectation implements PostStateVerifier {
             "problems"
     );
 
+    private static final List<String> REGENERATE_TRUE_OK_KEYS = List.of(
+            "regenerated",
+            "new_target_instance_id",
+            "voided_ids",
+            "regenerated_fields",
+            "cache_hit_count",
+            "instances",
+            "problems"
+    );
+
+    private static final List<String> REGENERATE_FALSE_OK_KEYS = List.of(
+            "regenerated",
+            "voided_ids",
+            "regenerated_fields",
+            "cache_hit_count",
+            "instances",
+            "problems"
+    );
+
+    private static final List<String> REGENERATED_FIELD_KEYS = List.of(
+            "instance_id",
+            "field",
+            "position",
+            "reason",
+            "after_status"
+    );
+
+    private static final Set<String> REGENERATED_FIELD_REASONS = Set.of(
+            "起点换绑",
+            "依赖传播"
+    );
+
     private static final List<String> CHECK_RESULT_ORDER = List.of(
             "check_index",
             "at",
@@ -224,7 +256,8 @@ public final class UnitStateExpectation implements PostStateVerifier {
                 && !UnitErrorCode.CAP_COMPOSITE_FIELD.equals(capability)
                 && !UnitErrorCode.CAP_LIST_FIELD.equals(capability)
                 && !UnitErrorCode.CAP_REF_FIELD.equals(capability)
-                && !UnitErrorCode.CAP_TYPE_CHECK.equals(capability)) {
+                && !UnitErrorCode.CAP_TYPE_CHECK.equals(capability)
+                && !UnitErrorCode.CAP_REGENERATE.equals(capability)) {
             return Optional.of(new Mismatch("后状态核对尚未支持: " + capability, before, after));
         }
 
@@ -346,11 +379,12 @@ public final class UnitStateExpectation implements PostStateVerifier {
         if (g1g2Err.isPresent()) {
             return g1g2Err;
         }
+        boolean isRegenerateCap = UnitErrorCode.CAP_REGENERATE.equals(capability);
         Optional<Mismatch> compErr = RunStateExpectation.verifyInstanceCompletionAndAncestors(
                 before,
                 after,
                 true,
-                false,
+                isRegenerateCap,
                 regenAncestorIds,
                 capability
         );
@@ -364,6 +398,24 @@ public final class UnitStateExpectation implements PostStateVerifier {
 
         // ==================== 不变量 9：输出与库表同源一致及递归固定键序 ====================
         JsonNode ok = response.get("ok");
+        if (isRegenerateCap) {
+            Map<String, JsonNode> afterInstByIdForRegen = new LinkedHashMap<>();
+            for (JsonNode x : after.get("instances")) {
+                String xId = RunStateExpectation.textOrNull(x, "instance_id");
+                if (xId != null) {
+                    afterInstByIdForRegen.put(xId, x);
+                }
+            }
+            return verifyRegenerateOkResponse(
+                    input,
+                    ok,
+                    before,
+                    after,
+                    afterInstByIdForRegen,
+                    activeComps
+            );
+        }
+
         List<String> okKeys = RunStateExpectation.actualFieldNames(ok);
         if (UnitErrorCode.CAP_VALUE_FIELD.equals(capability)
                 || UnitErrorCode.CAP_REF_FIELD.equals(capability)) {
@@ -538,6 +590,296 @@ public final class UnitStateExpectation implements PostStateVerifier {
         if (!RunStateExpectation.equalsValueAndKeyOrder(expectedNewProbs, ok.get("problems"))) {
             return Optional.of(new Mismatch(
                     "不变量 9 违反：" + capability + " 的 ok.problems 与本次新增问题切片或键序不一致",
+                    before,
+                    after
+            ));
+        }
+
+        return Optional.empty();
+    }
+
+    private static Optional<Mismatch> verifyRegenerateOkResponse(
+            JsonNode input,
+            JsonNode ok,
+            JsonNode before,
+            JsonNode after,
+            Map<String, JsonNode> afterInstById,
+            List<JsonNode> activeComps
+    ) {
+        JsonNode regenNode = ok.get("regenerated");
+        if (regenNode == null || !regenNode.isBoolean()) {
+            return Optional.of(new Mismatch("不变量 9 违反：unit.regenerate 的 ok.regenerated 必须是布尔值", before, after));
+        }
+        boolean regenerated = regenNode.booleanValue();
+        List<String> expectedOkKeys = regenerated ? REGENERATE_TRUE_OK_KEYS : REGENERATE_FALSE_OK_KEYS;
+        List<String> okKeys = RunStateExpectation.actualFieldNames(ok);
+        if (!expectedOkKeys.equals(okKeys)) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：unit.regenerate (regenerated=" + regenerated + ") 的 ok 顶层固定键序须为 "
+                            + expectedOkKeys + "，实际为 " + okKeys,
+                    before,
+                    after
+            ));
+        }
+
+        String inputTargetId = (input != null && input.isObject())
+                ? RunStateExpectation.textOrNull(input, "target_instance_id")
+                : null;
+        JsonNode afterOldTarget = inputTargetId != null ? afterInstById.get(inputTargetId) : null;
+        if (afterOldTarget == null) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：after.instances 中未找到 input.target_instance_id=" + inputTargetId,
+                    before,
+                    after
+            ));
+        }
+        String targetEid = RunStateExpectation.textOrNull(afterOldTarget, "execution_id");
+
+        Map<String, JsonNode> beforeInstById = new LinkedHashMap<>();
+        for (JsonNode bi : before.get("instances")) {
+            String bid = RunStateExpectation.textOrNull(bi, "instance_id");
+            if (bid != null) {
+                beforeInstById.put(bid, bi);
+            }
+        }
+
+        List<String> newlyVoidedCompIds = new ArrayList<>();
+        for (JsonNode ai : after.get("instances")) {
+            String aid = RunStateExpectation.textOrNull(ai, "instance_id");
+            if (aid != null && ai.path("voided").asBoolean()) {
+                JsonNode bi = beforeInstById.get(aid);
+                if (bi == null || !bi.path("voided").asBoolean()) {
+                    newlyVoidedCompIds.add(aid);
+                }
+            }
+        }
+
+        JsonNode voidedIdsNode = ok.get("voided_ids");
+        if (voidedIdsNode == null || !voidedIdsNode.isArray()) {
+            return Optional.of(new Mismatch("不变量 9 违反：ok.voided_ids 必须是数组", before, after));
+        }
+        Set<String> afterAllocatedSet = new HashSet<>();
+        for (JsonNode alloc : after.get("allocated_ids")) {
+            if (alloc != null && alloc.isTextual()) {
+                afterAllocatedSet.add(alloc.textValue());
+            }
+        }
+        Set<String> okVoidedSet = new LinkedHashSet<>();
+        List<String> okVoidedCompOrder = new ArrayList<>();
+        for (int i = 0; i < voidedIdsNode.size(); i++) {
+            JsonNode vidNode = voidedIdsNode.get(i);
+            if (vidNode == null || !vidNode.isTextual() || !LexChars.isInstanceId(vidNode.textValue())) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：ok.voided_ids[" + i + "] 必须是合法实例标识",
+                        before,
+                        after
+                ));
+            }
+            String vid = vidNode.textValue();
+            if (!okVoidedSet.add(vid)) {
+                return Optional.of(new Mismatch("不变量 9 违反：ok.voided_ids 存在重复标识: " + vid, before, after));
+            }
+            if (!afterAllocatedSet.contains(vid)) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：ok.voided_ids 包含未在 after.allocated_ids 登记的标识: " + vid,
+                        before,
+                        after
+                ));
+            }
+            JsonNode afterComp = afterInstById.get(vid);
+            if (afterComp != null) {
+                if (!afterComp.path("voided").asBoolean()) {
+                    return Optional.of(new Mismatch(
+                            "不变量 9 违反：ok.voided_ids 包含未作废的活跃复合实例: " + vid,
+                            before,
+                            after
+                    ));
+                }
+                okVoidedCompOrder.add(vid);
+            }
+        }
+
+        if (regenerated) {
+            String newTargetId = RunStateExpectation.textOrNull(ok, "new_target_instance_id");
+            if (newTargetId == null || !LexChars.isInstanceId(newTargetId) || beforeInstById.containsKey(newTargetId)) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：ok.new_target_instance_id 必须是本次新分配的合法实例标识: " + newTargetId,
+                        before,
+                        after
+                ));
+            }
+            JsonNode afterNewTarget = afterInstById.get(newTargetId);
+            if (afterNewTarget == null
+                    || !Objects.equals(targetEid, RunStateExpectation.textOrNull(afterNewTarget, "execution_id"))
+                    || afterNewTarget.path("voided").asBoolean()
+                    || !"处理中".equals(RunStateExpectation.textOrNull(afterNewTarget, "status"))) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：ok.new_target_instance_id 在 after.instances 中不存在或未处于同执行未作废处理中状态: "
+                                + newTargetId,
+                        before,
+                        after
+                ));
+            }
+            if (!afterOldTarget.path("voided").asBoolean()
+                    || !Objects.equals(newTargetId, RunStateExpectation.textOrNull(afterOldTarget, "voided_by"))) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：旧目标实例 " + inputTargetId + " 未被作废或其 voided_by 未指向 " + newTargetId,
+                        before,
+                        after
+                ));
+            }
+            for (String nvId : newlyVoidedCompIds) {
+                JsonNode nvInst = afterInstById.get(nvId);
+                String actualVby = RunStateExpectation.textOrNull(nvInst, "voided_by");
+                if (!Objects.equals(newTargetId, actualVby)) {
+                    return Optional.of(new Mismatch(
+                            "不变量 9 违反：本次新置作废复合实例 " + nvId + " 的 voided_by (" + actualVby
+                                    + ") 未统一指向 new_target_instance_id (" + newTargetId + ")",
+                            before,
+                            after
+                    ));
+                }
+            }
+            if (okVoidedSet.isEmpty() || !okVoidedCompOrder.equals(newlyVoidedCompIds)) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：ok.voided_ids 中的复合实例序列 (" + okVoidedCompOrder
+                                + ") 与本次新增作废复合实例序列 (" + newlyVoidedCompIds + ") 不一致",
+                        before,
+                        after
+                ));
+            }
+        } else {
+            if (!voidedIdsNode.isEmpty() || !newlyVoidedCompIds.isEmpty() || afterOldTarget.path("voided").asBoolean()) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：regenerated=false 时不得作废旧目标实例或产生新增作废实例，且 voided_ids 须为空数组",
+                        before,
+                        after
+                ));
+            }
+        }
+
+        JsonNode rfArr = ok.get("regenerated_fields");
+        if (rfArr == null || !rfArr.isArray()) {
+            return Optional.of(new Mismatch("不变量 9 违反：ok.regenerated_fields 必须是数组", before, after));
+        }
+        if (!regenerated && !rfArr.isEmpty()) {
+            return Optional.of(new Mismatch("不变量 9 违反：regenerated=false 时 regenerated_fields 须为空数组", before, after));
+        }
+        Set<String> activeCompIds = new HashSet<>();
+        for (JsonNode ac : activeComps) {
+            String acid = RunStateExpectation.textOrNull(ac, "instance_id");
+            if (acid != null) {
+                activeCompIds.add(acid);
+            }
+        }
+        for (int i = 0; i < rfArr.size(); i++) {
+            JsonNode rf = rfArr.get(i);
+            String label = "ok.regenerated_fields[" + i + "]";
+            if (rf == null || !rf.isObject() || !REGENERATED_FIELD_KEYS.equals(RunStateExpectation.actualFieldNames(rf))) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：" + label + " 固定键序须为 " + REGENERATED_FIELD_KEYS,
+                        before,
+                        after
+                ));
+            }
+            String rfInstId = RunStateExpectation.textOrNull(rf, "instance_id");
+            String rfField = RunStateExpectation.textOrNull(rf, "field");
+            String rfPos = RunStateExpectation.textOrNull(rf, "position");
+            String rfReason = RunStateExpectation.textOrNull(rf, "reason");
+            String rfStatus = RunStateExpectation.textOrNull(rf, "after_status");
+            if (rfInstId == null || rfField == null || rfPos == null || rfReason == null || rfStatus == null) {
+                return Optional.of(new Mismatch("不变量 9 违反：" + label + " 各属性均须为字符串", before, after));
+            }
+            if (!REGENERATED_FIELD_REASONS.contains(rfReason)) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：" + label + ".reason 不合法: " + rfReason,
+                        before,
+                        after
+                ));
+            }
+            JsonNode hostInst = afterInstById.get(rfInstId);
+            if (hostInst == null
+                    || !activeCompIds.contains(rfInstId)
+                    || !Objects.equals(targetEid, RunStateExpectation.textOrNull(hostInst, "execution_id"))) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：" + label + " 指向不存在、非同执行或已作废的实例: " + rfInstId,
+                        before,
+                        after
+                ));
+            }
+            String expectedPos = RunStateExpectation.textOrNull(hostInst, "position") + "/" + rfField;
+            if (!Objects.equals(expectedPos, rfPos)) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：" + label + ".position (" + rfPos + ") 与宿主字段位置 (" + expectedPos + ") 不一致",
+                        before,
+                        after
+                ));
+            }
+            JsonNode matchedField = null;
+            for (JsonNode fNode : hostInst.path("fields")) {
+                if (Objects.equals(rfField, RunStateExpectation.textOrNull(fNode, "field"))) {
+                    matchedField = fNode;
+                    break;
+                }
+            }
+            if (matchedField == null
+                    || !Objects.equals(rfStatus, RunStateExpectation.textOrNull(matchedField, "status"))) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：" + label + ".after_status (" + rfStatus + ") 与 after.instances 字段终态不一致",
+                        before,
+                        after
+                ));
+            }
+        }
+
+        JsonNode chcNode = ok.get("cache_hit_count");
+        if (chcNode == null
+                || chcNode.isBoolean()
+                || !chcNode.isIntegralNumber()
+                || !chcNode.canConvertToInt()
+                || chcNode.intValue() < 0) {
+            return Optional.of(new Mismatch("不变量 9 违反：ok.cache_hit_count 必须是非负整数", before, after));
+        }
+        int expectedHits = 0;
+        JsonNode afterLogs = after.get("ai_call_logs");
+        for (int i = before.get("ai_call_logs").size(); i < afterLogs.size(); i++) {
+            JsonNode lg = afterLogs.get(i);
+            if (lg.path("cache_hit").asBoolean() && "SUCCESS".equals(RunStateExpectation.textOrNull(lg, "status"))) {
+                expectedHits++;
+            }
+        }
+        if (chcNode.intValue() != expectedHits) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：unit.regenerate 的 cache_hit_count (" + chcNode.intValue()
+                            + ") 与新增成功缓存命中日志数 (" + expectedHits + ") 不一致",
+                    before,
+                    after
+            ));
+        }
+
+        ArrayNode expectedExecInstances = NF.arrayNode();
+        for (JsonNode ai : after.get("instances")) {
+            if (Objects.equals(targetEid, RunStateExpectation.textOrNull(ai, "execution_id"))) {
+                expectedExecInstances.add(ai);
+            }
+        }
+        if (!RunStateExpectation.equalsValueAndKeyOrder(expectedExecInstances, ok.get("instances"))) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：unit.regenerate 的 ok.instances 与 after.instances 同执行过滤列表取值或键序不一致",
+                    before,
+                    after
+            ));
+        }
+
+        ArrayNode expectedExecProblems = NF.arrayNode();
+        for (JsonNode ap : after.get("problems")) {
+            if (Objects.equals(targetEid, RunStateExpectation.textOrNull(ap, "execution_id"))) {
+                expectedExecProblems.add(ap);
+            }
+        }
+        if (!RunStateExpectation.equalsValueAndKeyOrder(expectedExecProblems, ok.get("problems"))) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：unit.regenerate 的 ok.problems 与 after.problems 同执行过滤列表取值或键序不一致",
                     before,
                     after
             ));

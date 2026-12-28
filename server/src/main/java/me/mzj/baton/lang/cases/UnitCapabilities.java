@@ -17,6 +17,7 @@ import me.mzj.baton.lang.library.state.StateRejectedException;
 import me.mzj.baton.lang.unit.CompositeFieldResult;
 import me.mzj.baton.lang.unit.ListFieldResult;
 import me.mzj.baton.lang.unit.RefFieldResult;
+import me.mzj.baton.lang.unit.RegenerateResult;
 import me.mzj.baton.lang.unit.TypeCheckResult;
 import me.mzj.baton.lang.unit.UnitErrorCode;
 import me.mzj.baton.lang.unit.UnitException;
@@ -32,12 +33,13 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * 验证台第 7 层（{@code 7 运行单元}，{@link CapabilityLayer#RUNTIME_UNIT}）能力 JSON 适配（步骤 5.2–5.5）：
+ * 验证台第 7 层（{@code 7 运行单元}，{@link CapabilityLayer#RUNTIME_UNIT}）能力 JSON 适配（步骤 5.2–5.6）：
  * <ul>
  *   <li>{@code unit.value_field}（关联用例组 {@code TC-RUN-VAL}）；</li>
  *   <li>{@code unit.composite_field}（关联用例组 {@code TC-RUN-COMP}）；</li>
  *   <li>{@code unit.list_field} 与 {@code unit.ref_field}（关联用例组 {@code TC-RUN-LIST}）；</li>
- *   <li>{@code unit.type_check}（关联用例组 {@code TC-RUN-CHK}）。</li>
+ *   <li>{@code unit.type_check}（关联用例组 {@code TC-RUN-CHK}）；</li>
+ *   <li>{@code unit.regenerate}（关联用例组 {@code TC-RUN-REGEN}）。</li>
  * </ul>
  */
 public final class UnitCapabilities {
@@ -47,6 +49,7 @@ public final class UnitCapabilities {
     public static final String LIST_FIELD = UnitErrorCode.CAP_LIST_FIELD;
     public static final String REF_FIELD = UnitErrorCode.CAP_REF_FIELD;
     public static final String TYPE_CHECK = UnitErrorCode.CAP_TYPE_CHECK;
+    public static final String REGENERATE = UnitErrorCode.CAP_REGENERATE;
 
     /** 附件名：{@code {"before": 状态快照, "after": 状态快照}}。 */
     public static final String STATE_ATTACHMENT = UnitStateExpectation.STATE_ATTACHMENT;
@@ -55,6 +58,7 @@ public final class UnitCapabilities {
     public static final String RUN_COMP_GROUP = "TC-RUN-COMP";
     public static final String RUN_LIST_GROUP = "TC-RUN-LIST";
     public static final String RUN_CHK_GROUP = "TC-RUN-CHK";
+    public static final String RUN_REGEN_GROUP = "TC-RUN-REGEN";
 
     private static final JsonNodeFactory NF = JsonNodeFactory.instance;
 
@@ -143,6 +147,21 @@ public final class UnitCapabilities {
                 null,
                 UnitStateExpectation.forCapability(TYPE_CHECK)
         ));
+
+        CapabilityHandler regenerateHandler = (input, ctx) -> runStateful(REGENERATE, input, ctx, provider);
+        builder.register(new RegisteredCapability(
+                CapabilityLayer.RUNTIME_UNIT,
+                REGENERATE,
+                "重新生成与依赖传播",
+                InputFormat.JSON,
+                "见 docs/tests/README.md 三、9（{\"regenerated\": …, \"new_target_instance_id\"?: …, \"voided_ids\": […], \"regenerated_fields\": […], \"cache_hit_count\": …, \"instances\": […], \"problems\": […]}，或 FORMAT_* / INSTANCE_ID_INVALID / PROBLEM_ID_INVALID / PARAM_BINDING_INVALID / FAKE_AI_SCRIPT_INVALID / INSTANCE_NOT_FOUND / INSTANCE_ALREADY_VOIDED / PROBLEM_NOT_FOUND / INSTANCE_MATERIAL_EMPTY / MODEL_INSTANCE_NOT_FOUND / MODEL_INSTANCE_DISABLED / FAKE_AI_NO_MATCH / AI_INVOCATION_FAILED / AI_OUTPUT_INVALID / STORAGE_CONFLICT）",
+                List.of(RUN_REGEN_GROUP),
+                regenerateHandler,
+                null,
+                null,
+                null,
+                UnitStateExpectation.forCapability(REGENERATE)
+        ));
     }
 
     private static JsonNode runStateful(
@@ -214,6 +233,10 @@ public final class UnitCapabilities {
             if (TYPE_CHECK.equals(capability)) {
                 TypeCheckResult result = service.typeCheckFromJson(body, hasState);
                 return ok(UnitStateExporter.toTypeCheckResultJson(result));
+            }
+            if (REGENERATE.equals(capability)) {
+                RegenerateResult result = service.regenerateFromJson(body, hasState);
+                return ok(UnitStateExporter.toRegenerateResultJson(result));
             }
             throw new IllegalStateException("未知的第 7 层运行单元能力: " + capability);
         } catch (UnitException ex) {

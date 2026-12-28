@@ -241,7 +241,10 @@ class UnitTypeCheckRuntimeTest {
                         UnitErrorCode.FIELD_NOT_DECLARED,
                         UnitErrorCode.FIELD_KIND_MISMATCH,
                         UnitErrorCode.FIELD_NOT_PENDING,
-                        UnitErrorCode.DEPENDENCY_NOT_READY
+                        UnitErrorCode.DEPENDENCY_NOT_READY,
+                        UnitErrorCode.PROBLEM_ID_INVALID,
+                        UnitErrorCode.INSTANCE_ALREADY_VOIDED,
+                        UnitErrorCode.PROBLEM_NOT_FOUND
                 );
         for (UnitErrorCode code : allowed) {
             assertThat(UnitErrorCode.requireAllowed(UnitErrorCode.CAP_TYPE_CHECK, code)).isEqualTo(code);
@@ -251,7 +254,10 @@ class UnitTypeCheckRuntimeTest {
                 UnitErrorCode.FIELD_NOT_DECLARED,
                 UnitErrorCode.FIELD_KIND_MISMATCH,
                 UnitErrorCode.FIELD_NOT_PENDING,
-                UnitErrorCode.DEPENDENCY_NOT_READY
+                UnitErrorCode.DEPENDENCY_NOT_READY,
+                UnitErrorCode.PROBLEM_ID_INVALID,
+                UnitErrorCode.INSTANCE_ALREADY_VOIDED,
+                UnitErrorCode.PROBLEM_NOT_FOUND
         )) {
             assertThatThrownBy(() -> UnitErrorCode.requireAllowed(UnitErrorCode.CAP_TYPE_CHECK, forbidden))
                     .isInstanceOf(IllegalStateException.class);

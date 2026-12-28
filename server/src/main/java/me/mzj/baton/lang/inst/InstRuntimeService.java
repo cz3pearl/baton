@@ -39,6 +39,7 @@ import java.sql.Statement;
 import java.sql.Types;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
@@ -999,6 +1000,512 @@ public final class InstRuntimeService {
             InstanceSnapshot rootVoided = buildCompositeSnapshot(updatedCtx, updatedCtx.instancesById.get(target.rowId));
             return new VoidSubtreeResult(voidedIds, rootVoided);
         });
+    }
+
+    // =========================================================================
+    // 6b. 步骤 5.6 重新生成单连接底层辅助（仅作用于已持有 run_execution FOR UPDATE 锁的同一 Connection）
+    // =========================================================================
+
+    /**
+     * 重新生成新建起点复合实例的主键与分配标识。
+     */
+    public record RegeneratedStartInstance(long rowId, String ident) {
+        public RegeneratedStartInstance {
+            Objects.requireNonNull(ident, "ident");
+        }
+    }
+
+    /**
+     * 将同一执行下未作废且处于 {@code COMPLETED} 的复合实例回退为 {@code PROCESSING}（同步置 {@code completed_at = NULL}
+     * 以满足 {@code chk_run_instance_status}）。若目标实例已处于 {@code PROCESSING} 则幂等返回。
+     */
+    public void reopenCompletedInstanceToProcessingOnConnection(
+            Connection conn,
+            long lockedExecutionRowId,
+            String instanceIdent
+    ) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        requireInstanceIdLexical(instanceIdent);
+        ResolvedCompositeOnConnection resolved = resolveCompositeTargetOnConnection(
+                conn,
+                lockedExecutionRowId,
+                instanceIdent
+        );
+        InstanceRow inst = loadSingleInstanceForUpdate(conn, resolved.instanceRowId());
+        if (inst == null || inst.nodeKind != InstanceNodeKind.COMPOSITE) {
+            throw new InstException(InstErrorCode.INSTANCE_NOT_FOUND, "未找到目标复合实例: " + instanceIdent);
+        }
+        if (inst.voided) {
+            throw new InstException(InstErrorCode.INSTANCE_ALREADY_VOIDED, "已作废实例不能回退为处理中: " + instanceIdent);
+        }
+        if (inst.status == InstanceStatus.COMPLETED) {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE run_instance SET status = ?, completed_at = NULL WHERE id = ?")) {
+                ps.setString(1, InstanceStatus.PROCESSING.code());
+                ps.setLong(2, inst.rowId);
+                executeUpdateTranslatingStorageConflict(ps);
+            }
+        }
+    }
+
+    /**
+     * 收集指定节点（复合实例或列表叶子项）及其全部后代，仅对当前 {@code voided == false} 的行置为作废并置
+     * {@code active_marker = NULL}（保留此前历史已作废后代的原 {@code void_reason} / {@code voided_by_instance_id}
+     * 一字不改，遵守 {@code R2}），按 {@code run_instance.id ASC} 返回本次新置作废的数据库行主键列表。
+     */
+    public List<Long> voidActiveSubtreeRowsOnConnection(
+            Connection conn,
+            long lockedExecutionRowId,
+            String rootIdent,
+            String voidReason,
+            Long voidedByInstanceRowId
+    ) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        requireInstanceIdLexical(rootIdent);
+        if (!isPlainTextValid(voidReason, false)) {
+            throw new InstException(InstErrorCode.FORMAT_VALUE_INVALID, "作废原因必须为合法普通文本");
+        }
+        if (voidReason.length() > MAX_VOID_REASON_LENGTH) {
+            throw new InstException(InstErrorCode.STORAGE_CONFLICT, "作废原因超过 255 列宽上限");
+        }
+
+        List<InstanceRow> execInstances = loadInstancesOfExecution(conn, lockedExecutionRowId);
+        InstanceRow target = null;
+        for (InstanceRow row : execInstances) {
+            if (rootIdent.equals(row.ident)) {
+                target = row;
+                break;
+            }
+        }
+        if (target == null) {
+            throw new InstException(InstErrorCode.INSTANCE_NOT_FOUND, "未找到待作废实例节点: " + rootIdent);
+        }
+
+        Set<Long> subtreeRowIds = computeSubtreeRowIds(execInstances, target.rowId);
+        return voidUnvoidedRowsInOrder(conn, execInstances, subtreeRowIds, voidReason, voidedByInstanceRowId);
+    }
+
+    /**
+     * 为旧起点复合实例（支持根实例、单值复合子实例与复合列表项子实例）在同一执行下分配新全局实例标识，
+     * 插入同父槽位、同 {@code type_version_id} 的 {@code PROCESSING} 复合实例行 {@code C'}，原样深拷贝旧实例的全部
+     * {@code run_instance_material} 行（含 {@code source_kind}）并初始化全部声明字段为 {@code PENDING}。
+     */
+    public RegeneratedStartInstance createRegeneratedStartInstanceOnConnection(
+            Connection conn,
+            long lockedExecutionRowId,
+            String oldTargetIdent
+    ) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        requireInstanceIdLexical(oldTargetIdent);
+        ResolvedCompositeOnConnection resolved = resolveCompositeTargetOnConnection(
+                conn,
+                lockedExecutionRowId,
+                oldTargetIdent
+        );
+        InstanceRow oldInst = loadSingleInstanceForUpdate(conn, resolved.instanceRowId());
+        if (oldInst == null || oldInst.nodeKind != InstanceNodeKind.COMPOSITE || oldInst.typeVersionId == null) {
+            throw new InstException(InstErrorCode.INSTANCE_NOT_FOUND, "未找到旧起点复合实例: " + oldTargetIdent);
+        }
+
+        JdbcTypeCatalog catalog = JdbcTypeCatalog.onConnection(conn).withoutDrafts();
+        CompositeTypeInfo typeInfo = loadCompositeTypeInfo(conn, catalog, oldInst.typeVersionId);
+
+        String newIdent = allocateOneInstanceIdent(conn);
+        long newRowId = insertCompositeInstanceRow(
+                conn,
+                newIdent,
+                lockedExecutionRowId,
+                oldInst.parentRowId,
+                oldInst.parentFieldIdent,
+                oldInst.itemSeq,
+                oldInst.typeVersionId
+        );
+
+        record RawMaterialCopyRow(int seq, long docRowId, Integer startPos, Integer endPos, String sourceKind) {
+        }
+        List<RawMaterialCopyRow> oldMaterials = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT seq, material_doc_id, start_pos, end_pos, source_kind "
+                        + "FROM run_instance_material WHERE instance_id = ? ORDER BY seq ASC")) {
+            ps.setLong(1, oldInst.rowId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    int seq = rs.getInt(1);
+                    long docRowId = rs.getLong(2);
+                    int sPos = rs.getInt(3);
+                    Integer startPos = rs.wasNull() ? null : sPos;
+                    int ePos = rs.getInt(4);
+                    Integer endPos = rs.wasNull() ? null : ePos;
+                    String srcKind = rs.getString(5);
+                    oldMaterials.add(new RawMaterialCopyRow(seq, docRowId, startPos, endPos, srcKind));
+                }
+            }
+        }
+        if (!oldMaterials.isEmpty()) {
+            String insertMatSql = """
+                    INSERT INTO run_instance_material (
+                        instance_id, seq, material_doc_id, start_pos, end_pos, source_kind
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """;
+            try (PreparedStatement ps = conn.prepareStatement(insertMatSql)) {
+                for (RawMaterialCopyRow mat : oldMaterials) {
+                    ps.setLong(1, newRowId);
+                    ps.setInt(2, mat.seq());
+                    ps.setLong(3, mat.docRowId());
+                    if (mat.startPos() != null) {
+                        ps.setInt(4, mat.startPos());
+                        ps.setInt(5, mat.endPos());
+                    } else {
+                        ps.setNull(4, Types.INTEGER);
+                        ps.setNull(5, Types.INTEGER);
+                    }
+                    ps.setString(6, mat.sourceKind());
+                    executeUpdateTranslatingStorageConflict(ps);
+                }
+            }
+        }
+
+        insertInitialFieldStates(conn, newRowId, typeInfo.typeDef());
+        return new RegeneratedStartInstance(newRowId, newIdent);
+    }
+
+    /**
+     * 在处于 {@code PROCESSING} 的紧邻父实例 {@code P1} 上原地换绑单值复合字段或复合列表指定 {@code item_seq} 槽位至新子实例
+     *（保留原 {@code source_kind} 与 {@code run_value_source} 出处不变，恢复该槽位为 {@code CONFIRMED} 并清空受阻/暂缺列，
+     * 对列表字段按全量项 {@link FieldStatus#aggregationRank()} 重新聚合写回 {@code run_field_state}）。
+     */
+    public void rebindParentFieldToRegeneratedChildOnConnection(
+            Connection conn,
+            long lockedExecutionRowId,
+            String parentIdent,
+            String parentFieldIdent,
+            Integer itemSeq,
+            long newChildRowId
+    ) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        requireInstanceIdLexical(parentIdent);
+        Objects.requireNonNull(parentFieldIdent, "parentFieldIdent");
+        ResolvedCompositeOnConnection resolved = resolveCompositeTargetOnConnection(
+                conn,
+                lockedExecutionRowId,
+                parentIdent
+        );
+        InstanceRow parentRow = loadSingleInstanceForUpdate(conn, resolved.instanceRowId());
+        if (parentRow == null || parentRow.voided || parentRow.status != InstanceStatus.PROCESSING) {
+            throw new InstException(
+                    InstErrorCode.INSTANCE_IMMUTABLE,
+                    "父实例未处于未作废处理中状态: " + parentIdent
+            );
+        }
+
+        long fieldStateRowId;
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT id FROM run_field_state WHERE instance_id = ? AND field_ident = ? FOR UPDATE")) {
+            ps.setLong(1, parentRow.rowId);
+            ps.setString(2, parentFieldIdent);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    throw new InstException(
+                            InstErrorCode.FIELD_NOT_DECLARED,
+                            "父实例未声明字段: " + parentFieldIdent
+                    );
+                }
+                fieldStateRowId = rs.getLong(1);
+            }
+        }
+
+        if (itemSeq == null) {
+            long fvRowId;
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT id FROM run_field_value WHERE field_state_id = ? FOR UPDATE")) {
+                ps.setLong(1, fieldStateRowId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        throw new IllegalStateException(
+                                "父实例单值复合字段缺少已落表 run_field_value: " + parentIdent + "." + parentFieldIdent
+                        );
+                    }
+                    fvRowId = rs.getLong(1);
+                }
+            }
+            try (PreparedStatement ps = conn.prepareStatement("""
+                    UPDATE run_field_value
+                    SET child_instance_id = ?,
+                        item_status = ?,
+                        blocked_by_problem_id = NULL,
+                        missing_provided_by = NULL,
+                        missing_provide_when = NULL
+                    WHERE id = ?
+                    """)) {
+                ps.setLong(1, newChildRowId);
+                ps.setString(2, FieldStatus.CONFIRMED.code());
+                ps.setLong(3, fvRowId);
+                executeUpdateTranslatingStorageConflict(ps);
+            }
+            updateFieldStateRow(conn, fieldStateRowId, FieldStatus.CONFIRMED, null, null);
+            return;
+        }
+
+        long slotFvRowId;
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT id FROM run_field_value WHERE field_state_id = ? AND item_seq = ? FOR UPDATE")) {
+            ps.setLong(1, fieldStateRowId);
+            ps.setInt(2, itemSeq);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    throw new IllegalStateException(
+                            "父实例复合列表字段缺少对应 item_seq=" + itemSeq + " 的 run_field_value: "
+                                    + parentIdent + "." + parentFieldIdent
+                    );
+                }
+                slotFvRowId = rs.getLong(1);
+            }
+        }
+        try (PreparedStatement ps = conn.prepareStatement("""
+                UPDATE run_field_value
+                SET list_item_instance_id = ?,
+                    child_instance_id = ?,
+                    item_status = ?,
+                    blocked_by_problem_id = NULL,
+                    missing_provided_by = NULL,
+                    missing_provide_when = NULL
+                WHERE id = ?
+                """)) {
+            ps.setLong(1, newChildRowId);
+            ps.setLong(2, newChildRowId);
+            ps.setString(3, FieldStatus.CONFIRMED.code());
+            ps.setLong(4, slotFvRowId);
+            executeUpdateTranslatingStorageConflict(ps);
+        }
+
+        FieldStatus bestStatus = FieldStatus.CONFIRMED;
+        int bestRank = -1;
+        Long bestBlockedProblemRowId = null;
+        String bestProvidedBy = null;
+        String bestProvideWhen = null;
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT item_status, blocked_by_problem_id, missing_provided_by, missing_provide_when
+                FROM run_field_value
+                WHERE field_state_id = ?
+                ORDER BY item_seq ASC
+                """)) {
+            ps.setLong(1, fieldStateRowId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    FieldStatus itemSt = FieldStatus.fromCode(rs.getString(1));
+                    long rawProbId = rs.getLong(2);
+                    Long itemBlockedProbId = rs.wasNull() ? null : rawProbId;
+                    String itemProvidedBy = rs.getString(3);
+                    String itemProvideWhen = rs.getString(4);
+                    int rank = itemSt.aggregationRank();
+                    if (rank > bestRank) {
+                        bestRank = rank;
+                        bestStatus = itemSt;
+                        bestBlockedProblemRowId = itemSt == FieldStatus.BLOCKED ? itemBlockedProbId : null;
+                        bestProvidedBy = itemSt == FieldStatus.MISSING_TEMP ? itemProvidedBy : null;
+                        bestProvideWhen = itemSt == FieldStatus.MISSING_TEMP ? itemProvideWhen : null;
+                    }
+                }
+            }
+        }
+
+        try (PreparedStatement ps = conn.prepareStatement("""
+                UPDATE run_field_state
+                SET status = ?,
+                    blocked_by_problem_id = ?,
+                    missing_provided_by = ?,
+                    missing_provide_when = ?,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """)) {
+            ps.setString(1, bestStatus.code());
+            if (bestBlockedProblemRowId != null) {
+                ps.setLong(2, bestBlockedProblemRowId);
+            } else {
+                ps.setNull(2, Types.BIGINT);
+            }
+            if (bestProvidedBy != null) {
+                ps.setString(3, bestProvidedBy);
+                ps.setString(4, bestProvideWhen);
+            } else {
+                ps.setNull(3, Types.VARCHAR);
+                ps.setNull(4, Types.VARCHAR);
+            }
+            ps.setLong(5, fieldStateRowId);
+            executeUpdateTranslatingStorageConflict(ps);
+        }
+    }
+
+    /**
+     * 将宿主实例受依赖传播波及字段下已落地的旧复合子实例子树及旧 {@code LIST_ITEM_LEAF} 节点中原本未作废的行置为作废，
+     * 清空该字段的 {@code run_value_source} 与 {@code run_field_value} 行并将 {@code run_field_state} 重置为 {@code PENDING}，
+     * 返回本次新置作废的 {@code run_instance.id} 列表。
+     */
+    public List<Long> voidAndResetFieldForPropagationOnConnection(
+            Connection conn,
+            long lockedExecutionRowId,
+            String hostInstanceIdent,
+            String fieldIdent,
+            String voidReason,
+            Long voidedByInstanceRowId
+    ) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        requireInstanceIdLexical(hostInstanceIdent);
+        Objects.requireNonNull(fieldIdent, "fieldIdent");
+        if (!isPlainTextValid(voidReason, false)) {
+            throw new InstException(InstErrorCode.FORMAT_VALUE_INVALID, "作废原因必须为合法普通文本");
+        }
+        if (voidReason.length() > MAX_VOID_REASON_LENGTH) {
+            throw new InstException(InstErrorCode.STORAGE_CONFLICT, "作废原因超过 255 列宽上限");
+        }
+
+        ResolvedCompositeOnConnection resolved = resolveCompositeTargetOnConnection(
+                conn,
+                lockedExecutionRowId,
+                hostInstanceIdent
+        );
+        JdbcTypeCatalog catalog = JdbcTypeCatalog.onConnection(conn).withoutDrafts();
+        ExecutionRuntimeContext ctx = loadExecutionRuntimeContext(conn, catalog, resolved.exec());
+        InstanceRow hostRow = ctx.instancesById.get(resolved.instanceRowId());
+        if (hostRow == null || hostRow.voided || hostRow.status != InstanceStatus.PROCESSING) {
+            throw new InstException(
+                    InstErrorCode.INSTANCE_IMMUTABLE,
+                    "宿主实例未处于未作废处理中状态: " + hostInstanceIdent
+            );
+        }
+        FieldStateRow curField = hostRow.fieldsByIdent.get(fieldIdent);
+        if (curField == null) {
+            throw new InstException(InstErrorCode.FIELD_NOT_DECLARED, "未声明字段: " + fieldIdent);
+        }
+
+        Set<Long> unionSubtreeRowIds = new HashSet<>();
+        if (curField.quantity != Quantity.LIST) {
+            for (FieldValueRow fv : curField.values) {
+                if ((fv.valueKind == ValueKind.COMPOSITE || fv.valueKind == ValueKind.DEF_DATA)
+                        && fv.childRowId != null) {
+                    unionSubtreeRowIds.addAll(computeSubtreeRowIds(ctx.orderedInstances, fv.childRowId));
+                }
+            }
+        } else {
+            for (FieldValueRow fv : curField.values) {
+                if ((fv.valueKind == ValueKind.COMPOSITE || fv.valueKind == ValueKind.DEF_DATA)
+                        && fv.childRowId != null) {
+                    unionSubtreeRowIds.addAll(computeSubtreeRowIds(ctx.orderedInstances, fv.childRowId));
+                } else if (fv.listItemRowId != null) {
+                    unionSubtreeRowIds.addAll(computeSubtreeRowIds(ctx.orderedInstances, fv.listItemRowId));
+                }
+            }
+        }
+
+        List<Long> newlyVoided = unionSubtreeRowIds.isEmpty()
+                ? List.of()
+                : voidUnvoidedRowsInOrder(
+                        conn,
+                        ctx.orderedInstances,
+                        unionSubtreeRowIds,
+                        voidReason,
+                        voidedByInstanceRowId
+                );
+
+        lockRowByPkForUpdate(conn, "run_field_state", curField.rowId);
+        if (!curField.values.isEmpty()) {
+            deleteFieldValuesAndSources(conn, curField);
+        }
+        updateFieldStateRow(conn, curField.rowId, FieldStatus.PENDING, null, null);
+        return newlyVoided;
+    }
+
+    /**
+     * 对本次新置作废的全部节点幂等回填 {@code voided_by_instance_id = newTargetRowId}，
+     * 并按 {@code run_instance.id ASC} 顺序查询返回对应的实例标识列表 {@code voided_ids}。
+     */
+    public List<String> backfillVoidedByAndListIdentsOrderedOnConnection(
+            Connection conn,
+            long lockedExecutionRowId,
+            Collection<Long> newlyVoidedRowIds,
+            long newTargetRowId
+    ) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        if (newlyVoidedRowIds == null || newlyVoidedRowIds.isEmpty()) {
+            return List.of();
+        }
+        Set<Long> uniqueIds = new LinkedHashSet<>(newlyVoidedRowIds);
+        try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE run_instance SET voided_by_instance_id = ? WHERE id = ? AND execution_id = ? AND voided = 1")) {
+            for (Long rowId : uniqueIds) {
+                ps.setLong(1, newTargetRowId);
+                ps.setLong(2, rowId);
+                ps.setLong(3, lockedExecutionRowId);
+                executeUpdateTranslatingStorageConflict(ps);
+            }
+        }
+
+        List<String> orderedIdents = new ArrayList<>(uniqueIds.size());
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT id, ident FROM run_instance WHERE execution_id = ? ORDER BY id ASC")) {
+            ps.setLong(1, lockedExecutionRowId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    long rowId = rs.getLong(1);
+                    if (uniqueIds.contains(rowId)) {
+                        orderedIdents.add(rs.getString(2));
+                    }
+                }
+            }
+        }
+        return List.copyOf(orderedIdents);
+    }
+
+    private static List<Long> voidUnvoidedRowsInOrder(
+            Connection conn,
+            List<InstanceRow> orderedExecInstances,
+            Set<Long> targetRowIds,
+            String voidReason,
+            Long voidedByInstanceRowId
+    ) throws SQLException {
+        List<Long> newlyVoidedRowIds = new ArrayList<>();
+        String updateSql = """
+                UPDATE run_instance
+                SET voided = 1,
+                    active_marker = NULL,
+                    void_reason = ?,
+                    voided_by_instance_id = ?,
+                    voided_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND voided = 0
+                """;
+        try (PreparedStatement ps = conn.prepareStatement(updateSql)) {
+            for (InstanceRow row : orderedExecInstances) {
+                if (targetRowIds.contains(row.rowId) && !row.voided) {
+                    lockRowByPkForUpdate(conn, "run_instance", row.rowId);
+                    ps.setString(1, voidReason);
+                    if (voidedByInstanceRowId != null) {
+                        ps.setLong(2, voidedByInstanceRowId);
+                    } else {
+                        ps.setNull(2, Types.BIGINT);
+                    }
+                    ps.setLong(3, row.rowId);
+                    int updated = executeUpdateTranslatingStorageConflictReturningCount(ps);
+                    if (updated > 0) {
+                        newlyVoidedRowIds.add(row.rowId);
+                    }
+                }
+            }
+        }
+        return List.copyOf(newlyVoidedRowIds);
+    }
+
+    private static int executeUpdateTranslatingStorageConflictReturningCount(PreparedStatement ps) throws SQLException {
+        try {
+            return ps.executeUpdate();
+        } catch (SQLException ex) {
+            if (DbConstraintClassifier.isValueTooLong(ex)
+                    || DbConstraintClassifier.extractConstraintName(ex)
+                            .filter("uk_run_instance_active_list_item"::equals)
+                            .isPresent()) {
+                throw new InstException(InstErrorCode.STORAGE_CONFLICT, "数据库写入违反列宽或唯一槽位约束", ex);
+            }
+            throw ex;
+        }
     }
 
     // =========================================================================

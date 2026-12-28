@@ -468,6 +468,35 @@ public class AiRuntimeTest {
                 .doesNotContain(PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)
                 .contains(CanonicalJsonPrinter.printCompactJsonNode(canonTypeCheckNlIn));
 
+        // 校验步骤 5.6 新增的 verify_reconstruction/v1.txt 类路径模板加载、头标、唯一占位符与渲染
+        String verifyReconTemplateV1 = PromptTemplateLoader.loadTemplate(AiCallKind.VERIFY_RECONSTRUCTION, "v1");
+        assertThat(verifyReconTemplateV1).startsWith("[baton-prompt/v1] 还原检查");
+        assertThat(countOccurrences(verifyReconTemplateV1, PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)).isEqualTo(1);
+        assertThat(verifyReconTemplateV1)
+                .contains("\"covered\"")
+                .contains("\"omitted\"")
+                .contains("\"unassigned\"");
+        JsonNode canonVerifyReconIn =
+                VerifyReconstructionCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                        {
+                          "rendered_sentence": "部门\\"研发部\\"配置人数2人。",
+                          "materials": ["研发部配置人数2人，限额10人。"],
+                          "fields": [
+                            { "identifier": "dept", "name": "部门", "description": "所属部门" },
+                            { "identifier": "cap", "name": "限额" }
+                          ]
+                        }
+                        """));
+        String renderedVerifyReconPrompt = PromptTemplateLoader.renderPrompt(
+                AiCallKind.VERIFY_RECONSTRUCTION,
+                "v1",
+                canonVerifyReconIn
+        );
+        assertThat(renderedVerifyReconPrompt)
+                .startsWith("[baton-prompt/v1] 还原检查")
+                .doesNotContain(PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)
+                .contains(CanonicalJsonPrinter.printCompactJsonNode(canonVerifyReconIn));
+
         assertThatThrownBy(() -> PromptTemplateLoader.loadTemplate(AiCallKind.EXTRACT, "v999"))
                 .isInstanceOf(AiException.class)
                 .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
@@ -513,12 +542,13 @@ public class AiRuntimeTest {
                         AiCallKind.INFER,
                         AiCallKind.FIELD_CHECK_NL,
                         AiCallKind.TYPE_CHECK_NL,
-                        AiCallKind.VERIFY_LIST_COMPLETENESS
+                        AiCallKind.VERIFY_LIST_COMPLETENESS,
+                        AiCallKind.VERIFY_RECONSTRUCTION
                 );
         assertThatThrownBy(() -> customRegistry.register(stubInferContract))
                 .isInstanceOf(IllegalStateException.class);
 
-        // 确认全局默认注册表按枚举顺序精确注册 7 种调用契约，且尚未注册 INFER
+        // 确认全局默认注册表按枚举顺序精确注册 8 种调用契约，且尚未注册 INFER
         assertThat(AiCallContractRegistry.withDefaultContracts().isFrozen()).isTrue();
         assertThat(AiCallContractRegistry.withDefaultContracts().registeredKinds())
                 .containsExactly(
@@ -528,7 +558,8 @@ public class AiRuntimeTest {
                         AiCallKind.LIST_ITEMS,
                         AiCallKind.FIELD_CHECK_NL,
                         AiCallKind.TYPE_CHECK_NL,
-                        AiCallKind.VERIFY_LIST_COMPLETENESS
+                        AiCallKind.VERIFY_LIST_COMPLETENESS,
+                        AiCallKind.VERIFY_RECONSTRUCTION
                 );
         assertThat(AiCallContractRegistry.withDefaultContracts().isRegistered(AiCallKind.INFER)).isFalse();
 
@@ -1514,6 +1545,7 @@ public class AiRuntimeTest {
                 "me/mzj/baton/lang/ai/FieldCheckNlCallContract.class",
                 "me/mzj/baton/lang/ai/TypeCheckNlCallContract.class",
                 "me/mzj/baton/lang/ai/VerifyListCompletenessCallContract.class",
+                "me/mzj/baton/lang/ai/VerifyReconstructionCallContract.class",
                 "me/mzj/baton/lang/ai/FakeAiScriptValidator.class",
                 "me/mzj/baton/lang/ai/FakeAiScriptEngine.class",
                 "me/mzj/baton/lang/ai/PromptTemplateLoader.class",
@@ -1532,6 +1564,7 @@ public class AiRuntimeTest {
                 "me/mzj/baton/lang/unit/RefFieldResult.class",
                 "me/mzj/baton/lang/unit/ListFieldResult.class",
                 "me/mzj/baton/lang/unit/TypeCheckResult.class",
+                "me/mzj/baton/lang/unit/RegenerateResult.class",
                 "me/mzj/baton/lang/unit/UnitValueCodec.class",
                 "me/mzj/baton/lang/unit/UnitRuntimeService.class",
                 "me/mzj/baton/lang/unit/state/UnitStateSeeder.class",
@@ -4597,6 +4630,309 @@ public class AiRuntimeTest {
                         "involved_fields": ["low"],
                         "evidence_quotes": [],
                         "reason": "空引文数组"
+                      }
+                    }
+                  ]
+                }
+                """
+        )) {
+            try (H2SandboxDatabase sandbox = H2SandboxDatabase.open(true)) {
+                DataSource ds = sandbox.dataSource();
+                JsonNode parsedState = MAPPER.readTree(badCacheState);
+                assertThatThrownBy(() -> AiStateSeeder.seed(ds, parsedState, true, AiCapabilities.CALL))
+                        .isInstanceOf(StateRejectedException.class);
+                assertThat(AiStateExporter.read(ds)).isEqualTo(AiStateExporter.emptyState());
+            }
+        }
+    }
+
+    // =========================================================================
+    // 12. 步骤 5.6 新增："还原检查" 契约校验、跨输入字段成员核对与第 6 层闭环单测
+    // =========================================================================
+
+    @Test
+    void verifyReconstructionCallContractValidatesInputsOutputsCrossChecksFieldIdentifiersAndPreservesFingerprint()
+            throws Exception {
+        assertThat(VerifyReconstructionCallContract.INSTANCE.kind())
+                .isEqualTo(AiCallKind.VERIFY_RECONSTRUCTION);
+        assertThat(VerifyReconstructionCallContract.INSTANCE.defaultPromptVersion()).isEqualTo("v1");
+
+        // 12.1 输入正例：rendered_sentence 允许英文双引号，fields 允许空数组 []，非空时重排为 ["identifier", "name", "description"?]
+        ObjectNode canonZeroFields =
+                VerifyReconstructionCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                        {
+                          "fields": [],
+                          "materials": ["固定口号：\\"天枢启航\\"。"],
+                          "rendered_sentence": "固定口号：\\"天枢启航\\"。"
+                        }
+                        """));
+        assertThat(actualFieldNames(canonZeroFields))
+                .containsExactly("rendered_sentence", "materials", "fields");
+        assertThat(canonZeroFields.get("fields")).isEmpty();
+
+        ObjectNode canonTwoFields =
+                VerifyReconstructionCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                        {
+                          "fields": [
+                            { "description": "所属部门名称", "name": "部门", "identifier": "dept" },
+                            { "name": "限额", "identifier": "cap" }
+                          ],
+                          "materials": ["研发部（代号\\"天枢\\"）配置人数2人，限额10人，另有大楼物业备注inst/s1[r01]/dept。"],
+                          "rendered_sentence": "部门\\"研发部\\"配置人数2人。"
+                        }
+                        """));
+        assertThat(actualFieldNames(canonTwoFields))
+                .containsExactly("rendered_sentence", "materials", "fields");
+        assertThat(actualFieldNames(canonTwoFields.path("fields").get(0)))
+                .containsExactly("identifier", "name", "description");
+        assertThat(actualFieldNames(canonTwoFields.path("fields").get(1)))
+                .containsExactly("identifier", "name");
+
+        // 去标识指纹深拷贝原样保留（即使素材或句子中含 inst/s1[r01]/dept 亦不做剥离）
+        ObjectNode strippedTwoFields =
+                VerifyReconstructionCallContract.INSTANCE.stripInstanceIdsForFingerprint(canonTwoFields);
+        assertThat(strippedTwoFields).isNotSameAs(canonTwoFields).isEqualTo(canonTwoFields);
+        assertThat(CanonicalJsonPrinter.printJsonNode(strippedTwoFields))
+                .isEqualTo(CanonicalJsonPrinter.printJsonNode(canonTwoFields));
+
+        // 12.2 输出正例：顶层固定 ["covered", "omitted", "unassigned"]，三者均允许 []，子对象规范键序重排
+        ObjectNode outAllEmpty = VerifyReconstructionCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"unassigned\":[],\"omitted\":[],\"covered\":[]}",
+                canonZeroFields
+        );
+        assertThat(actualFieldNames(outAllEmpty)).containsExactly("covered", "omitted", "unassigned");
+
+        ObjectNode outRich = VerifyReconstructionCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                """
+                {
+                  "unassigned": [
+                    { "reason": "大楼物业备注不属于任何已声明字段", "quote": "另有大楼物业备注" }
+                  ],
+                  "omitted": [
+                    { "reason": "限额10人未体现在生成句子中", "quote": "限额10人", "field": "cap" }
+                  ],
+                  "covered": [
+                    { "quote": "研发部", "field": "dept" },
+                    { "field": "dept" }
+                  ]
+                }
+                """,
+                canonTwoFields
+        );
+        assertThat(actualFieldNames(outRich)).containsExactly("covered", "omitted", "unassigned");
+        assertThat(actualFieldNames(outRich.path("covered").get(0))).containsExactly("field", "quote");
+        assertThat(actualFieldNames(outRich.path("covered").get(1))).containsExactly("field");
+        assertThat(actualFieldNames(outRich.path("omitted").get(0))).containsExactly("field", "quote", "reason");
+        assertThat(actualFieldNames(outRich.path("unassigned").get(0))).containsExactly("quote", "reason");
+
+        // 单参无 canonicalInput 时仅校验字段标识符词法，双参传入时拦截越出 fields[*].identifier 的字段
+        assertThat(VerifyReconstructionCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"covered\":[{\"field\":\"other_fid\"}],\"omitted\":[],\"unassigned\":[]}"
+        ).path("covered")).hasSize(1);
+
+        // 12.3 输入反例矩阵（均抛 AiErrorCode.FORMAT_VALUE_INVALID）
+        assertThatThrownBy(() -> VerifyReconstructionCallContract.INSTANCE.validateAndCanonicalizeInput(null))
+                .isInstanceOf(AiException.class)
+                .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
+        for (String badIn : List.of(
+                "[]",
+                "{}",
+                // 缺必填键
+                "{\"materials\":[\"正文\"],\"fields\":[]}",
+                "{\"rendered_sentence\":\"句子。\",\"fields\":[]}",
+                "{\"rendered_sentence\":\"句子。\",\"materials\":[\"正文\"]}",
+                // 多余未知键
+                "{\"rendered_sentence\":\"句子。\",\"materials\":[\"正文\"],\"fields\":[],\"extra\":1}",
+                // rendered_sentence 纯空白或含换行控制字符
+                "{\"rendered_sentence\":\"   \",\"materials\":[\"正文\"],\"fields\":[]}",
+                "{\"rendered_sentence\":\"第一行\\n第二行\",\"materials\":[\"正文\"],\"fields\":[]}",
+                // materials 为空数组或含纯空白元素
+                "{\"rendered_sentence\":\"句子。\",\"materials\":[],\"fields\":[]}",
+                "{\"rendered_sentence\":\"句子。\",\"materials\":[\"   \"],\"fields\":[]}",
+                // fields 含非法 identifier、重复 identifier 或含英文双引号的 name / description
+                "{\"rendered_sentence\":\"句子。\",\"materials\":[\"正文\"],\"fields\":[{\"identifier\":\"BadId\",\"name\":\"字段\"}]}",
+                "{\"rendered_sentence\":\"句子。\",\"materials\":[\"正文\"],\"fields\":[{\"identifier\":\"dept\",\"name\":\"部门一\"},{\"identifier\":\"dept\",\"name\":\"部门二\"}]}",
+                "{\"rendered_sentence\":\"句子。\",\"materials\":[\"正文\"],\"fields\":[{\"identifier\":\"dept\",\"name\":\"含\\\"双引号\\\"\"}]}",
+                "{\"rendered_sentence\":\"句子。\",\"materials\":[\"正文\"],\"fields\":[{\"identifier\":\"dept\",\"name\":\"部门\",\"description\":\"含\\\"双引号\\\"\"}]}"
+        )) {
+            JsonNode parsedBad = MAPPER.readTree(badIn);
+            assertThatThrownBy(() -> VerifyReconstructionCallContract.INSTANCE.validateAndCanonicalizeInput(parsedBad))
+                    .as("非法还原检查输入必须抛 FORMAT_VALUE_INVALID: " + badIn)
+                    .isInstanceOf(AiException.class)
+                    .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
+        }
+
+        // 12.4 输出反例矩阵（均抛 AiErrorCode.AI_OUTPUT_INVALID）
+        for (String badOut : List.of(
+                "{bad-json",
+                "[]",
+                "{}",
+                // 缺必填键或含多余键
+                "{\"covered\":[],\"omitted\":[]}",
+                "{\"covered\":[],\"omitted\":[],\"unassigned\":[],\"extra\":1}",
+                // covered[*].field 或 omitted[*].field 不属于输入 fields[*].identifier
+                "{\"covered\":[{\"field\":\"ghost\"}],\"omitted\":[],\"unassigned\":[]}",
+                "{\"covered\":[],\"omitted\":[{\"field\":\"ghost\",\"quote\":\"片段\",\"reason\":\"遗漏\"}],\"unassigned\":[]}",
+                // quote 为空字符串或含 NUL
+                "{\"covered\":[{\"field\":\"dept\",\"quote\":\"\"}],\"omitted\":[],\"unassigned\":[]}",
+                "{\"covered\":[],\"omitted\":[{\"field\":\"cap\",\"quote\":\"甲\\u0000乙\",\"reason\":\"遗漏\"}],\"unassigned\":[]}",
+                // reason 含英文双引号或空白
+                "{\"covered\":[],\"omitted\":[{\"field\":\"cap\",\"quote\":\"限额\",\"reason\":\"含\\\"引号\\\"\"}],\"unassigned\":[]}",
+                "{\"covered\":[],\"omitted\":[],\"unassigned\":[{\"quote\":\"备注\",\"reason\":\"含\\\"引号\\\"\"}]}"
+        )) {
+            assertThatThrownBy(() -> VerifyReconstructionCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                    badOut,
+                    canonTwoFields
+            ))
+                    .as("非法还原检查输出必须抛 AI_OUTPUT_INVALID: " + badOut)
+                    .isInstanceOf(AiException.class)
+                    .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.AI_OUTPUT_INVALID));
+        }
+        // 当输入 fields 为 [] 时，covered 非空必因跨输入成员校验失败报 AI_OUTPUT_INVALID
+        assertThatThrownBy(() -> VerifyReconstructionCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"covered\":[{\"field\":\"dept\"}],\"omitted\":[],\"unassigned\":[]}",
+                canonZeroFields
+        ))
+                .isInstanceOf(AiException.class)
+                .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.AI_OUTPUT_INVALID));
+    }
+
+    @Test
+    void verifyReconstructionContractExecutesClosedLoopThroughLayer6CapabilitiesAndAiStateSeederExpectation()
+            throws Exception {
+        CaseRunner runner = CaseRunner.createDefault();
+
+        // 1. ai.call_sequence：首次未命中写缓存 -> 第二次跨实例同输入命中缓存
+        JsonNode seqInput = MAPPER.readTree("""
+                {
+                  "state": {
+                    "finalized": [%s],
+                    "allocated_ids": ["r01", "r02"],
+                    "executions": [
+                      { "execution_id": "r01", "stage": "s1", "entry_type": "def/ai_demo/entry@1", "status": "执行中" }
+                    ]
+                  },
+                  "fake_ai": {
+                    "format": "baton-fake-ai/1",
+                    "steps": [
+                      {
+                        "call_kind": "还原检查",
+                        "times": 1,
+                        "reply_json": {
+                          "covered": [{ "field": "title", "quote": "架构评审" }],
+                          "omitted": [],
+                          "unassigned": []
+                        }
+                      }
+                    ]
+                  },
+                  "calls": [
+                    {
+                      "call_kind": "还原检查",
+                      "execution_id": "r01",
+                      "instance_position": "inst/s1[r01]",
+                      "input": {
+                        "rendered_sentence": "标题架构评审。",
+                        "materials": ["标题：架构评审。"],
+                        "fields": [{ "identifier": "title", "name": "标题" }]
+                      }
+                    },
+                    {
+                      "call_kind": "还原检查",
+                      "execution_id": "r01",
+                      "instance_position": "inst/s1[r02]",
+                      "input": {
+                        "rendered_sentence": "标题架构评审。",
+                        "materials": ["标题：架构评审。"],
+                        "fields": [{ "identifier": "title", "name": "标题" }]
+                      }
+                    }
+                  ]
+                }
+                """.formatted(DEMO_ENTRY_V1));
+        CallContext seqCtx = DefaultCapabilities.registry().newCallContext();
+        JsonNode seqActual = seqCtx.call(AiCapabilities.CALL_SEQUENCE, seqInput);
+        assertThat(seqActual.has("ok")).isTrue();
+        JsonNode seqResults = seqActual.path("ok").path("results");
+        assertThat(seqResults).hasSize(2);
+        assertThat(seqResults.get(0).path("cache_hit").asBoolean()).isFalse();
+        assertThat(seqResults.get(1).path("cache_hit").asBoolean()).isTrue();
+        assertThat(seqResults.get(1).path("fingerprint").asText())
+                .isEqualTo(seqResults.get(0).path("fingerprint").asText());
+        assertThat(AiStateExpectation.forCapability(AiCapabilities.CALL_SEQUENCE)
+                .verify(seqInput, seqActual, seqCtx.attachments()))
+                .isEmpty();
+
+        // 2. ai.call 拦截 omitted[*].field 跨输入越出 fields[*].identifier -> AI_OUTPUT_INVALID
+        CaseGroupFile.CaseItem badOutCase = new CaseGroupFile.CaseItem(
+                "SYNTH-VERIFY-RECON-BAD-OUT",
+                AiCapabilities.CALL,
+                List.of("SYNTH/verify_recon_bad_out"),
+                "还原检查输出 omitted 字段不在输入 fields 中时报 AI_OUTPUT_INVALID",
+                MAPPER.readTree("""
+                        {
+                          "call_kind": "还原检查",
+                          "input": {
+                            "rendered_sentence": "标题架构评审。",
+                            "materials": ["标题：架构评审，备注：加急。"],
+                            "fields": [{ "identifier": "title", "name": "标题" }]
+                          },
+                          "fake_ai": {
+                            "format": "baton-fake-ai/1",
+                            "steps": [
+                              {
+                                "call_kind": "还原检查",
+                                "reply_json": {
+                                  "covered": [{ "field": "title" }],
+                                  "omitted": [{ "field": "undeclared", "quote": "加急", "reason": "遗漏未声明字段" }],
+                                  "unassigned": []
+                                }
+                              }
+                            ]
+                          }
+                        }
+                        """),
+                MAPPER.readTree("{\"error\": \"AI_OUTPUT_INVALID\"}")
+        );
+        CaseRunner.CaseRunResult badRes = runner.runCase(badOutCase);
+        assertThat(badRes.passed())
+                .as("还原检查跨输入越界反例必须通过含 AiStateExpectation 在内的 CaseRunner 校验: " + badRes.failureReason())
+                .isTrue();
+
+        // 3. AiStateSeeder 预置非法 "还原检查" ai_cache（重复 identifier 或跨输入越界 omitted.field）抛 StateRejectedException 并回滚
+        for (String badCacheState : List.of(
+                """
+                {
+                  "ai_cache": [
+                    {
+                      "call_kind": "还原检查",
+                      "input": {
+                        "rendered_sentence": "句子。",
+                        "materials": ["素材。"],
+                        "fields": [
+                          { "identifier": "dept", "name": "部门一" },
+                          { "identifier": "dept", "name": "部门二" }
+                        ]
+                      },
+                      "output": { "covered": [], "omitted": [], "unassigned": [] }
+                    }
+                  ]
+                }
+                """,
+                """
+                {
+                  "ai_cache": [
+                    {
+                      "call_kind": "还原检查",
+                      "input": {
+                        "rendered_sentence": "句子。",
+                        "materials": ["素材。"],
+                        "fields": [{ "identifier": "dept", "name": "部门" }]
+                      },
+                      "output": {
+                        "covered": [],
+                        "omitted": [{ "field": "cap", "quote": "素材", "reason": "越出输入字段集合" }],
+                        "unassigned": []
                       }
                     }
                   ]
