@@ -8,7 +8,8 @@ import java.util.Set;
 /**
  * 阶段 5 第 7 层（{@code unit.*} 运行单元）错误码定义及能力级白名单守卫
  *（步骤 5.2 实现 {@code unit.value_field}，步骤 5.3 实现 {@code unit.composite_field}，
- * 步骤 5.4 实现 {@code unit.list_field} 与 {@code unit.ref_field}）。
+ * 步骤 5.4 实现 {@code unit.list_field} 与 {@code unit.ref_field}，
+ * 步骤 5.5 实现 {@code unit.type_check}）。
  */
 public enum UnitErrorCode {
     FORMAT_STRUCTURE_INVALID,
@@ -25,6 +26,7 @@ public enum UnitErrorCode {
     FIELD_KIND_MISMATCH,
     FIELD_NOT_PENDING,
     DEPENDENCY_NOT_READY,
+    CHECK_NOT_DECLARED,
     INSTANCE_MATERIAL_EMPTY,
     MODEL_INSTANCE_NOT_FOUND,
     MODEL_INSTANCE_DISABLED,
@@ -37,6 +39,7 @@ public enum UnitErrorCode {
     public static final String CAP_COMPOSITE_FIELD = "unit.composite_field";
     public static final String CAP_LIST_FIELD = "unit.list_field";
     public static final String CAP_REF_FIELD = "unit.ref_field";
+    public static final String CAP_TYPE_CHECK = "unit.type_check";
 
     /**
      * 调用期 AI 三类已留痕失败错误码（外层单连接事务须提交已写入的失败 {@code ai_call_log} 及前序轮次留痕）。
@@ -152,6 +155,28 @@ public enum UnitErrorCode {
             )
     );
 
+    private static final Set<UnitErrorCode> TYPE_CHECK_ALLOWED = Collections.unmodifiableSet(
+            EnumSet.of(
+                    FORMAT_STRUCTURE_INVALID,
+                    FORMAT_KEY_UNKNOWN,
+                    FORMAT_KEY_MISSING,
+                    FORMAT_VALUE_INVALID,
+                    INSTANCE_ID_INVALID,
+                    PARAM_BINDING_INVALID,
+                    FAKE_AI_SCRIPT_INVALID,
+                    INSTANCE_NOT_FOUND,
+                    INSTANCE_IMMUTABLE,
+                    CHECK_NOT_DECLARED,
+                    INSTANCE_MATERIAL_EMPTY,
+                    MODEL_INSTANCE_NOT_FOUND,
+                    MODEL_INSTANCE_DISABLED,
+                    FAKE_AI_NO_MATCH,
+                    AI_INVOCATION_FAILED,
+                    AI_OUTPUT_INVALID,
+                    STORAGE_CONFLICT
+            )
+    );
+
     public boolean isInvocationAiError() {
         return INVOCATION_AI_ERRORS.contains(this);
     }
@@ -169,6 +194,9 @@ public enum UnitErrorCode {
         }
         if (CAP_REF_FIELD.equals(capability)) {
             return REF_FIELD_ALLOWED;
+        }
+        if (CAP_TYPE_CHECK.equals(capability)) {
+            return TYPE_CHECK_ALLOWED;
         }
         throw new IllegalArgumentException("未知的第 7 层运行单元能力: " + capability);
     }

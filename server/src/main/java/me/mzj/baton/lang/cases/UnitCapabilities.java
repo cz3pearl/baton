@@ -17,6 +17,7 @@ import me.mzj.baton.lang.library.state.StateRejectedException;
 import me.mzj.baton.lang.unit.CompositeFieldResult;
 import me.mzj.baton.lang.unit.ListFieldResult;
 import me.mzj.baton.lang.unit.RefFieldResult;
+import me.mzj.baton.lang.unit.TypeCheckResult;
 import me.mzj.baton.lang.unit.UnitErrorCode;
 import me.mzj.baton.lang.unit.UnitException;
 import me.mzj.baton.lang.unit.UnitRuntimeService;
@@ -31,11 +32,12 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * 验证台第 7 层（{@code 7 运行单元}，{@link CapabilityLayer#RUNTIME_UNIT}）能力 JSON 适配（步骤 5.2–5.4）：
+ * 验证台第 7 层（{@code 7 运行单元}，{@link CapabilityLayer#RUNTIME_UNIT}）能力 JSON 适配（步骤 5.2–5.5）：
  * <ul>
  *   <li>{@code unit.value_field}（关联用例组 {@code TC-RUN-VAL}）；</li>
  *   <li>{@code unit.composite_field}（关联用例组 {@code TC-RUN-COMP}）；</li>
- *   <li>{@code unit.list_field} 与 {@code unit.ref_field}（关联用例组 {@code TC-RUN-LIST}）。</li>
+ *   <li>{@code unit.list_field} 与 {@code unit.ref_field}（关联用例组 {@code TC-RUN-LIST}）；</li>
+ *   <li>{@code unit.type_check}（关联用例组 {@code TC-RUN-CHK}）。</li>
  * </ul>
  */
 public final class UnitCapabilities {
@@ -44,6 +46,7 @@ public final class UnitCapabilities {
     public static final String COMPOSITE_FIELD = UnitErrorCode.CAP_COMPOSITE_FIELD;
     public static final String LIST_FIELD = UnitErrorCode.CAP_LIST_FIELD;
     public static final String REF_FIELD = UnitErrorCode.CAP_REF_FIELD;
+    public static final String TYPE_CHECK = UnitErrorCode.CAP_TYPE_CHECK;
 
     /** 附件名：{@code {"before": 状态快照, "after": 状态快照}}。 */
     public static final String STATE_ATTACHMENT = UnitStateExpectation.STATE_ATTACHMENT;
@@ -51,6 +54,7 @@ public final class UnitCapabilities {
     public static final String RUN_VAL_GROUP = "TC-RUN-VAL";
     public static final String RUN_COMP_GROUP = "TC-RUN-COMP";
     public static final String RUN_LIST_GROUP = "TC-RUN-LIST";
+    public static final String RUN_CHK_GROUP = "TC-RUN-CHK";
 
     private static final JsonNodeFactory NF = JsonNodeFactory.instance;
 
@@ -124,6 +128,21 @@ public final class UnitCapabilities {
                 null,
                 UnitStateExpectation.forCapability(REF_FIELD)
         ));
+
+        CapabilityHandler typeCheckHandler = (input, ctx) -> runStateful(TYPE_CHECK, input, ctx, provider);
+        builder.register(new RegisteredCapability(
+                CapabilityLayer.RUNTIME_UNIT,
+                TYPE_CHECK,
+                "复合实例类型校验判定时机、无消费者单值字段局部重抽复核与问题交出运行单元",
+                InputFormat.JSON,
+                "见 docs/tests/README.md 三、9（{\"instance\": …, \"check_results\": […], \"problems\": […]}，或 FORMAT_* / INSTANCE_ID_INVALID / PARAM_BINDING_INVALID / FAKE_AI_SCRIPT_INVALID / INSTANCE_NOT_FOUND / INSTANCE_IMMUTABLE / CHECK_NOT_DECLARED / INSTANCE_MATERIAL_EMPTY / MODEL_INSTANCE_NOT_FOUND / MODEL_INSTANCE_DISABLED / FAKE_AI_NO_MATCH / AI_INVOCATION_FAILED / AI_OUTPUT_INVALID / STORAGE_CONFLICT）",
+                List.of(RUN_CHK_GROUP),
+                typeCheckHandler,
+                null,
+                null,
+                null,
+                UnitStateExpectation.forCapability(TYPE_CHECK)
+        ));
     }
 
     private static JsonNode runStateful(
@@ -191,6 +210,10 @@ public final class UnitCapabilities {
             if (REF_FIELD.equals(capability)) {
                 RefFieldResult result = service.refFieldFromJson(body, hasState);
                 return ok(UnitStateExporter.toRefFieldResultJson(result));
+            }
+            if (TYPE_CHECK.equals(capability)) {
+                TypeCheckResult result = service.typeCheckFromJson(body, hasState);
+                return ok(UnitStateExporter.toTypeCheckResultJson(result));
             }
             throw new IllegalStateException("未知的第 7 层运行单元能力: " + capability);
         } catch (UnitException ex) {

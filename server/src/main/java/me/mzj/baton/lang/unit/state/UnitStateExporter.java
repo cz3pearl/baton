@@ -14,6 +14,7 @@ import me.mzj.baton.lang.unit.CompositeFieldResult;
 import me.mzj.baton.lang.unit.DeferredCheckEntry;
 import me.mzj.baton.lang.unit.ListFieldResult;
 import me.mzj.baton.lang.unit.RefFieldResult;
+import me.mzj.baton.lang.unit.TypeCheckResult;
 import me.mzj.baton.lang.unit.ValueFieldResult;
 
 import javax.sql.DataSource;
@@ -167,6 +168,49 @@ public final class UnitStateExporter {
             defArr.add(toDeferredCheckJson(entry));
         }
         out.set("deferred_checks", defArr);
+
+        ArrayNode probArr = NF.arrayNode(result.problems().size());
+        for (ProblemSnapshot prob : result.problems()) {
+            probArr.add(ProbStateExporter.toProblemJson(prob));
+        }
+        out.set("problems", probArr);
+        return out;
+    }
+
+    public static ObjectNode toCheckItemResultJson(TypeCheckResult.CheckItemResult item) {
+        Objects.requireNonNull(item, "item");
+        ObjectNode out = NF.objectNode();
+        out.put("check_index", item.checkIndex());
+        out.put("at", item.at());
+        out.put("form", item.form());
+        out.put("status", item.status());
+        if (item.evalResult() != null) {
+            out.put("eval_result", item.evalResult());
+        }
+        if (item.problemId() != null) {
+            out.put("problem_id", item.problemId());
+        }
+        if (item.retriedFields() != null) {
+            ArrayNode retriedArr = NF.arrayNode(item.retriedFields().size());
+            for (String f : item.retriedFields()) {
+                retriedArr.add(f);
+            }
+            out.set("retried_fields", retriedArr);
+            out.put("retry_resolved", item.retryResolved());
+        }
+        return out;
+    }
+
+    public static ObjectNode toTypeCheckResultJson(TypeCheckResult result) {
+        Objects.requireNonNull(result, "result");
+        ObjectNode out = NF.objectNode();
+        out.set("instance", InstStateExporter.toInstanceJson(result.instance()));
+
+        ArrayNode crArr = NF.arrayNode(result.checkResults().size());
+        for (TypeCheckResult.CheckItemResult item : result.checkResults()) {
+            crArr.add(toCheckItemResultJson(item));
+        }
+        out.set("check_results", crArr);
 
         ArrayNode probArr = NF.arrayNode(result.problems().size());
         for (ProblemSnapshot prob : result.problems()) {

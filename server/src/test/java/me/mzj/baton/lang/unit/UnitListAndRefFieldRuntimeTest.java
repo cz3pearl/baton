@@ -29,9 +29,11 @@ import org.junit.jupiter.api.Test;
 import javax.sql.DataSource;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -213,14 +215,19 @@ class UnitListAndRefFieldRuntimeTest {
     void layer0To3BoundaryCounterexamplesProgrammaticDefaultsAndErrorCodeWhitelist() throws Exception {
         CapabilityRegistry registry = DefaultCapabilities.registry();
 
-        // 2.1 UnitErrorCode 21 项错误码白名单守卫（unit.list_field 21 项 / unit.ref_field 21 项）
+        // 2.1 UnitErrorCode 21 项错误码白名单守卫（unit.list_field 21 项 / unit.ref_field 21 项，均不含 CHECK_NOT_DECLARED）
+        Set<UnitErrorCode> expected21Codes = EnumSet.allOf(UnitErrorCode.class);
+        expected21Codes.remove(UnitErrorCode.CHECK_NOT_DECLARED);
         for (String cap : List.of(UnitErrorCode.CAP_LIST_FIELD, UnitErrorCode.CAP_REF_FIELD)) {
             assertThat(UnitErrorCode.allowedForCapability(cap))
                     .hasSize(21)
-                    .containsExactlyInAnyOrder(UnitErrorCode.values());
-            for (UnitErrorCode code : UnitErrorCode.values()) {
+                    .doesNotContain(UnitErrorCode.CHECK_NOT_DECLARED)
+                    .containsExactlyInAnyOrderElementsOf(expected21Codes);
+            for (UnitErrorCode code : expected21Codes) {
                 assertThat(UnitErrorCode.requireAllowed(cap, code)).isEqualTo(code);
             }
+            assertThatThrownBy(() -> UnitErrorCode.requireAllowed(cap, UnitErrorCode.CHECK_NOT_DECLARED))
+                    .isInstanceOf(IllegalStateException.class);
             assertThatThrownBy(() -> UnitErrorCode.requireAllowed(cap, null))
                     .isInstanceOf(IllegalStateException.class);
         }

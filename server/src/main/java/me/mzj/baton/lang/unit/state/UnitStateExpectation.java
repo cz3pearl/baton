@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import me.mzj.baton.lang.capability.PostStateVerifier;
 import me.mzj.baton.lang.cases.JsonResultComparator;
 import me.mzj.baton.lang.inst.InstRuntimeService;
+import me.mzj.baton.lang.lex.LexChars;
 import me.mzj.baton.lang.run.state.RunStateExpectation;
 import me.mzj.baton.lang.run.state.RunStateExpectation.Mismatch;
 import me.mzj.baton.lang.unit.UnitErrorCode;
@@ -87,6 +88,48 @@ public final class UnitStateExpectation implements PostStateVerifier {
             "child_instances",
             "deferred_checks",
             "problems"
+    );
+
+    private static final List<String> TYPE_CHECK_OK_KEYS = List.of(
+            "instance",
+            "check_results",
+            "problems"
+    );
+
+    private static final List<String> CHECK_RESULT_ORDER = List.of(
+            "check_index",
+            "at",
+            "form",
+            "status",
+            "eval_result",
+            "problem_id",
+            "retried_fields",
+            "retry_resolved"
+    );
+
+    private static final Set<String> CHECK_RESULT_REQUIRED = Set.of(
+            "check_index",
+            "at",
+            "form",
+            "status"
+    );
+
+    private static final Set<String> CHECK_FORMS = Set.of(
+            "表达式",
+            "自然语言"
+    );
+
+    private static final Set<String> TYPE_CHECK_STATUSES = Set.of(
+            "暂缓",
+            "通过",
+            "重试后通过",
+            "未通过（待引导）"
+    );
+
+    private static final Set<String> FAILED_EXPR_EVAL_RESULTS = Set.of(
+            "不成立",
+            "因空不成立",
+            "不清楚"
     );
 
     private static final List<String> CHILD_ARG_KEYS = List.of(
@@ -180,7 +223,8 @@ public final class UnitStateExpectation implements PostStateVerifier {
         if (!UnitErrorCode.CAP_VALUE_FIELD.equals(capability)
                 && !UnitErrorCode.CAP_COMPOSITE_FIELD.equals(capability)
                 && !UnitErrorCode.CAP_LIST_FIELD.equals(capability)
-                && !UnitErrorCode.CAP_REF_FIELD.equals(capability)) {
+                && !UnitErrorCode.CAP_REF_FIELD.equals(capability)
+                && !UnitErrorCode.CAP_TYPE_CHECK.equals(capability)) {
             return Optional.of(new Mismatch("后状态核对尚未支持: " + capability, before, after));
         }
 
@@ -342,6 +386,15 @@ public final class UnitStateExpectation implements PostStateVerifier {
                         after
                 ));
             }
+        } else if (UnitErrorCode.CAP_TYPE_CHECK.equals(capability)) {
+            if (!TYPE_CHECK_OK_KEYS.equals(okKeys)) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：" + capability + " 的 ok 顶层固定键序须为 "
+                                + TYPE_CHECK_OK_KEYS + "，实际为 " + okKeys,
+                        before,
+                        after
+                ));
+            }
         } else {
             if (!LIST_FIELD_NO_CHILDREN_OK_KEYS.equals(okKeys)
                     && !LIST_FIELD_WITH_CHILDREN_OK_KEYS.equals(okKeys)) {
@@ -424,29 +477,41 @@ public final class UnitStateExpectation implements PostStateVerifier {
             if (listSpecificErr.isPresent()) {
                 return listSpecificErr;
             }
+        } else if (UnitErrorCode.CAP_TYPE_CHECK.equals(capability)) {
+            Optional<Mismatch> tcSpecificErr = verifyTypeCheckSpecificInvariant9(
+                    input,
+                    ok,
+                    before,
+                    after
+            );
+            if (tcSpecificErr.isPresent()) {
+                return tcSpecificErr;
+            }
         }
 
-        JsonNode defChecks = ok.get("deferred_checks");
-        if (defChecks == null || !defChecks.isArray()) {
-            return Optional.of(new Mismatch("不变量 9 违反：ok.deferred_checks 必须是数组", before, after));
-        }
-        for (int i = 0; i < defChecks.size(); i++) {
-            JsonNode dc = defChecks.get(i);
-            String label = "ok.deferred_checks[" + i + "]";
-            if (dc == null || !dc.isObject() || !DEFERRED_CHECK_KEYS.equals(RunStateExpectation.actualFieldNames(dc))) {
-                return Optional.of(new Mismatch(
-                        "不变量 9 违反：" + label + " 固定键序须为 " + DEFERRED_CHECK_KEYS,
-                        before,
-                        after
-                ));
+        if (!UnitErrorCode.CAP_TYPE_CHECK.equals(capability)) {
+            JsonNode defChecks = ok.get("deferred_checks");
+            if (defChecks == null || !defChecks.isArray()) {
+                return Optional.of(new Mismatch("不变量 9 违反：ok.deferred_checks 必须是数组", before, after));
             }
-            for (String k : DEFERRED_CHECK_KEYS) {
-                if (RunStateExpectation.textOrNull(dc, k) == null) {
+            for (int i = 0; i < defChecks.size(); i++) {
+                JsonNode dc = defChecks.get(i);
+                String label = "ok.deferred_checks[" + i + "]";
+                if (dc == null || !dc.isObject() || !DEFERRED_CHECK_KEYS.equals(RunStateExpectation.actualFieldNames(dc))) {
                     return Optional.of(new Mismatch(
-                            "不变量 9 违反：" + label + "." + k + " 必须是字符串",
+                            "不变量 9 违反：" + label + " 固定键序须为 " + DEFERRED_CHECK_KEYS,
                             before,
                             after
                     ));
+                }
+                for (String k : DEFERRED_CHECK_KEYS) {
+                    if (RunStateExpectation.textOrNull(dc, k) == null) {
+                        return Optional.of(new Mismatch(
+                                "不变量 9 违反：" + label + "." + k + " 必须是字符串",
+                                before,
+                                after
+                        ));
+                    }
                 }
             }
         }
@@ -896,6 +961,260 @@ public final class UnitStateExpectation implements PostStateVerifier {
             }
         }
 
+        return Optional.empty();
+    }
+
+    private static Optional<Mismatch> verifyTypeCheckSpecificInvariant9(
+            JsonNode input,
+            JsonNode ok,
+            JsonNode before,
+            JsonNode after
+    ) {
+        if (after.get("instances").size() != before.get("instances").size()
+                || after.get("allocated_ids").size() != before.get("allocated_ids").size()) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：unit.type_check 类型校验单元严禁创建新实例且严禁消耗 allocated_ids",
+                    before,
+                    after
+            ));
+        }
+
+        Set<String> okProblemIds = new HashSet<>();
+        JsonNode okProbs = ok.get("problems");
+        if (okProbs != null && okProbs.isArray()) {
+            for (JsonNode p : okProbs) {
+                String pid = RunStateExpectation.textOrNull(p, "problem_id");
+                if (pid != null) {
+                    okProblemIds.add(pid);
+                }
+            }
+        }
+
+        JsonNode checkResults = ok.get("check_results");
+        if (checkResults == null || !checkResults.isArray()) {
+            return Optional.of(new Mismatch("不变量 9 违反：ok.check_results 必须是数组", before, after));
+        }
+
+        Integer inputCheckIndex = null;
+        if (input != null && input.isObject() && input.has("check_index")) {
+            JsonNode ciNode = input.get("check_index");
+            if (ciNode != null && ciNode.isIntegralNumber() && ciNode.canConvertToInt() && ciNode.intValue() >= 1) {
+                inputCheckIndex = ciNode.intValue();
+            }
+        }
+        if (inputCheckIndex != null && checkResults.size() != 1) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：传入 check_index (" + inputCheckIndex
+                            + ") 时 ok.check_results 长度须为 1，实际为 " + checkResults.size(),
+                    before,
+                    after
+            ));
+        }
+
+        for (int i = 0; i < checkResults.size(); i++) {
+            JsonNode cr = checkResults.get(i);
+            String label = "ok.check_results[" + i + "]";
+            if (cr == null || !cr.isObject()) {
+                return Optional.of(new Mismatch("不变量 9 违反：" + label + " 必须是对象", before, after));
+            }
+            Optional<String> orderErr = verifyOrderedKeys(cr, CHECK_RESULT_ORDER, CHECK_RESULT_REQUIRED, label);
+            if (orderErr.isPresent()) {
+                return Optional.of(new Mismatch("不变量 9 违反：" + orderErr.get(), before, after));
+            }
+
+            JsonNode ciField = cr.get("check_index");
+            int expectedCi = (inputCheckIndex != null) ? inputCheckIndex : (i + 1);
+            if (ciField == null
+                    || !ciField.isIntegralNumber()
+                    || !ciField.canConvertToInt()
+                    || ciField.intValue() != expectedCi) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：" + label + ".check_index 期望为 " + expectedCi + "，实际为 " + ciField,
+                        before,
+                        after
+                ));
+            }
+
+            String at = RunStateExpectation.textOrNull(cr, "at");
+            if (at == null || at.isEmpty() || !at.endsWith("#类型校验" + expectedCi)) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：" + label + ".at 必须以 #类型校验" + expectedCi + " 结尾，实际为 " + at,
+                        before,
+                        after
+                ));
+            }
+
+            String form = RunStateExpectation.textOrNull(cr, "form");
+            if (form == null || !CHECK_FORMS.contains(form)) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：" + label + ".form 必须属于 " + CHECK_FORMS + "，实际为 " + form,
+                        before,
+                        after
+                ));
+            }
+
+            String status = RunStateExpectation.textOrNull(cr, "status");
+            if (status == null || !TYPE_CHECK_STATUSES.contains(status)) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：" + label + ".status 必须属于 " + TYPE_CHECK_STATUSES + "，实际为 " + status,
+                        before,
+                        after
+                ));
+            }
+
+            if ("暂缓".equals(status)) {
+                if (cr.has("eval_result")
+                        || cr.has("problem_id")
+                        || cr.has("retried_fields")
+                        || cr.has("retry_resolved")) {
+                    return Optional.of(new Mismatch(
+                            "不变量 9 违反：" + label + " status=暂缓 时禁止携带 eval_result / problem_id / retried_fields / retry_resolved",
+                            before,
+                            after
+                    ));
+                }
+            } else if ("通过".equals(status)) {
+                if (cr.has("problem_id") || cr.has("retried_fields") || cr.has("retry_resolved")) {
+                    return Optional.of(new Mismatch(
+                            "不变量 9 违反：" + label + " status=通过 时禁止携带 problem_id / retried_fields / retry_resolved",
+                            before,
+                            after
+                    ));
+                }
+                if ("表达式".equals(form)) {
+                    if (!"成立".equals(RunStateExpectation.textOrNull(cr, "eval_result"))) {
+                        return Optional.of(new Mismatch(
+                                "不变量 9 违反：" + label + " 表达式 status=通过 时 eval_result 必须为 \"成立\"",
+                                before,
+                                after
+                        ));
+                    }
+                } else if (cr.has("eval_result")) {
+                    return Optional.of(new Mismatch(
+                            "不变量 9 违反：" + label + " 自然语言类型校验禁止携带 eval_result",
+                            before,
+                            after
+                    ));
+                }
+            } else if ("重试后通过".equals(status)) {
+                String pid = RunStateExpectation.textOrNull(cr, "problem_id");
+                if (pid == null || pid.isEmpty() || !okProblemIds.contains(pid)) {
+                    return Optional.of(new Mismatch(
+                            "不变量 9 违反：" + label + " status=重试后通过 时 problem_id 必须存在于 ok.problems 中: " + pid,
+                            before,
+                            after
+                    ));
+                }
+                if ("表达式".equals(form)) {
+                    if (!"成立".equals(RunStateExpectation.textOrNull(cr, "eval_result"))) {
+                        return Optional.of(new Mismatch(
+                                "不变量 9 违反：" + label + " 表达式 status=重试后通过 时 eval_result 必须为 \"成立\"",
+                                before,
+                                after
+                        ));
+                    }
+                } else if (cr.has("eval_result")) {
+                    return Optional.of(new Mismatch(
+                            "不变量 9 违反：" + label + " 自然语言类型校验禁止携带 eval_result",
+                            before,
+                            after
+                    ));
+                }
+                Optional<Mismatch> rfErr = validateRetriedFieldsArray(cr.get("retried_fields"), label, before, after);
+                if (rfErr.isPresent()) {
+                    return rfErr;
+                }
+                JsonNode rrNode = cr.get("retry_resolved");
+                if (rrNode == null || !rrNode.isBoolean() || !rrNode.booleanValue()) {
+                    return Optional.of(new Mismatch(
+                            "不变量 9 违反：" + label + " status=重试后通过 时 retry_resolved 必须为 true",
+                            before,
+                            after
+                    ));
+                }
+            } else {
+                // "未通过（待引导）"
+                String pid = RunStateExpectation.textOrNull(cr, "problem_id");
+                if (pid == null || pid.isEmpty() || !okProblemIds.contains(pid)) {
+                    return Optional.of(new Mismatch(
+                            "不变量 9 违反：" + label + " status=未通过（待引导） 时 problem_id 必须存在于 ok.problems 中: " + pid,
+                            before,
+                            after
+                    ));
+                }
+                if ("表达式".equals(form)) {
+                    String er = RunStateExpectation.textOrNull(cr, "eval_result");
+                    if (er == null || !FAILED_EXPR_EVAL_RESULTS.contains(er)) {
+                        return Optional.of(new Mismatch(
+                                "不变量 9 违反：" + label + " 表达式 status=未通过（待引导） 时 eval_result 必须属于 "
+                                        + FAILED_EXPR_EVAL_RESULTS + "，实际为 " + er,
+                                before,
+                                after
+                        ));
+                    }
+                } else if (cr.has("eval_result")) {
+                    return Optional.of(new Mismatch(
+                            "不变量 9 违反：" + label + " 自然语言类型校验禁止携带 eval_result",
+                            before,
+                            after
+                    ));
+                }
+                boolean hasRf = cr.has("retried_fields");
+                boolean hasRr = cr.has("retry_resolved");
+                if (hasRf != hasRr) {
+                    return Optional.of(new Mismatch(
+                            "不变量 9 违反：" + label + " 的 retried_fields 与 retry_resolved 必须同现或同省",
+                            before,
+                            after
+                    ));
+                }
+                if (hasRf) {
+                    Optional<Mismatch> rfErr = validateRetriedFieldsArray(cr.get("retried_fields"), label, before, after);
+                    if (rfErr.isPresent()) {
+                        return rfErr;
+                    }
+                    JsonNode rrNode = cr.get("retry_resolved");
+                    if (rrNode == null || !rrNode.isBoolean() || rrNode.booleanValue()) {
+                        return Optional.of(new Mismatch(
+                                "不变量 9 违反：" + label + " status=未通过（待引导） 带重抽记录时 retry_resolved 必须为 false",
+                                before,
+                                after
+                        ));
+                    }
+                }
+            }
+        }
+
+        return Optional.empty();
+    }
+
+    private static Optional<Mismatch> validateRetriedFieldsArray(
+            JsonNode rfNode,
+            String label,
+            JsonNode before,
+            JsonNode after
+    ) {
+        if (rfNode == null || !rfNode.isArray() || rfNode.isEmpty()) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：" + label + ".retried_fields 必须是非空标识符数组",
+                    before,
+                    after
+            ));
+        }
+        Set<String> seen = new HashSet<>();
+        for (int j = 0; j < rfNode.size(); j++) {
+            JsonNode el = rfNode.get(j);
+            if (el == null
+                    || !el.isTextual()
+                    || !LexChars.isIdentifier(el.textValue())
+                    || !seen.add(el.textValue())) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：" + label + ".retried_fields 含非法或重复字段标识符: " + el,
+                        before,
+                        after
+                ));
+            }
+        }
         return Optional.empty();
     }
 

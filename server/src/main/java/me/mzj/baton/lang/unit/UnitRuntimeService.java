@@ -114,8 +114,8 @@ import java.util.TreeSet;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * 步骤 5.2–5.4 第 7 层运行单元核心服务（{@code unit.value_field}、{@code unit.composite_field}、
- * {@code unit.list_field} 与 {@code unit.ref_field}）：
+ * 步骤 5.2–5.5 第 7 层运行单元核心服务（{@code unit.value_field}、{@code unit.composite_field}、
+ * {@code unit.list_field}、{@code unit.ref_field} 与 {@code unit.type_check}）：
  * <ul>
  *   <li>严格按第 0–3 层优先级核对入参、实例状态、R6 内置定义部件拦截、依据参数绑定、字段种类与待处理状态、
  *       入边依赖解锁（{@code unit.composite_field}、{@code unit.list_field}、{@code unit.ref_field}）、实例素材非空与模型启用状态；</li>
@@ -191,6 +191,19 @@ public final class UnitRuntimeService {
             "instance_id",
             "field",
             "params",
+            "model_instance",
+            "prompt_version",
+            "fake_ai"
+    );
+
+    private static final List<String> TYPE_CHECK_REQUIRED_KEYS = List.of(
+            "instance_id",
+            "fake_ai"
+    );
+    private static final Set<String> TYPE_CHECK_ALLOWED_KEYS = Set.of(
+            "instance_id",
+            "params",
+            "check_index",
             "model_instance",
             "prompt_version",
             "fake_ai"
@@ -553,6 +566,101 @@ public final class UnitRuntimeService {
             );
         } catch (UnitException ex) {
             UnitErrorCode.requireAllowed(UnitErrorCode.CAP_REF_FIELD, ex.errorCode());
+            throw ex;
+        }
+    }
+
+    /**
+     * 验证台 {@code unit.type_check} JSON 入口（假 AI 脚本驱动，输入为剥离顶层 {@code state} 后的请求体对象）。
+     */
+    public TypeCheckResult typeCheckFromJson(JsonNode rawBody, boolean hasState) {
+        try {
+            if (rawBody == null || !rawBody.isObject()) {
+                throw UnitException.precheck(
+                        UnitErrorCode.FORMAT_STRUCTURE_INVALID,
+                        "unit.type_check 顶层输入必须是 JSON 对象"
+                );
+            }
+            ObjectNode body = (ObjectNode) rawBody;
+            checkBodyLayer1(body, TYPE_CHECK_REQUIRED_KEYS, TYPE_CHECK_ALLOWED_KEYS, hasState);
+
+            // 第 2 层：① instance_id -> ② params -> ③ check_index -> ④ model_instance / prompt_version -> ⑤ fake_ai
+            String instanceId = requireInstanceIdLex(body.get("instance_id"));
+            ObjectNode paramsObj = validateOptionalParamsLayer2(body);
+
+            Integer checkIndex = null;
+            if (body.has("check_index")) {
+                JsonNode ciNode = body.get("check_index");
+                if (ciNode == null
+                        || !ciNode.isIntegralNumber()
+                        || !ciNode.canConvertToInt()
+                        || ciNode.intValue() < 1) {
+                    throw UnitException.precheck(
+                            UnitErrorCode.FORMAT_VALUE_INVALID,
+                            "check_index 必须是 >= 1 的 32 位正整数"
+                    );
+                }
+                checkIndex = ciNode.intValue();
+            }
+
+            String modelInstance = validateModelInstanceLayer2(body.get("model_instance"));
+            String promptVersion = validatePromptVersionLayer2(body.get("prompt_version"));
+            FakeAiScript script = validateFakeAiLayer2(body.get("fake_ai"));
+
+            return executeTypeCheckSingleTx(
+                    instanceId,
+                    paramsObj,
+                    checkIndex,
+                    modelInstance,
+                    promptVersion,
+                    new FakeAiScriptEngine(script)
+            );
+        } catch (UnitException ex) {
+            UnitErrorCode.requireAllowed(UnitErrorCode.CAP_TYPE_CHECK, ex.errorCode());
+            throw ex;
+        }
+    }
+
+    /**
+     * 编程式 {@code unit.type_check} 入口（支持注入任意 {@link AiInvocationBackend}；{@code checkIndex} 为 {@code null}
+     * 时按 {@code 1..k} 全部判定，非 {@code null} 时须 {@code >= 1}）。
+     */
+    public TypeCheckResult typeCheck(
+            String instanceId,
+            Map<String, JsonNode> rawParams,
+            Integer checkIndex,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) {
+        Objects.requireNonNull(backend, "backend");
+        try {
+            if (instanceId == null || !LexChars.isInstanceId(instanceId)) {
+                throw UnitException.precheck(
+                        UnitErrorCode.INSTANCE_ID_INVALID,
+                        "instance_id 词法不合法: " + instanceId
+                );
+            }
+            ObjectNode paramsObj = validateProgrammaticParamsLayer2(rawParams);
+            if (checkIndex != null && checkIndex < 1) {
+                throw UnitException.precheck(
+                        UnitErrorCode.FORMAT_VALUE_INVALID,
+                        "check_index 必须 >= 1: " + checkIndex
+                );
+            }
+            String effectiveMi = validateProgrammaticModelInstance(modelInstance);
+            String effectivePv = validateProgrammaticPromptVersion(promptVersion);
+
+            return executeTypeCheckSingleTx(
+                    instanceId,
+                    paramsObj,
+                    checkIndex,
+                    effectiveMi,
+                    effectivePv,
+                    backend
+            );
+        } catch (UnitException ex) {
+            UnitErrorCode.requireAllowed(UnitErrorCode.CAP_TYPE_CHECK, ex.errorCode());
             throw ex;
         }
     }
@@ -1470,6 +1578,264 @@ public final class UnitRuntimeService {
         return new RefFieldResult(finalInst, deferredChecks, newProblems);
     }
 
+    private TypeCheckResult executeTypeCheckSingleTx(
+            String instanceId,
+            ObjectNode rawParamsObj,
+            Integer checkIndex,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) {
+        return runInSingleUnitTransaction(
+                UnitErrorCode.CAP_TYPE_CHECK,
+                instanceId,
+                (conn, lockedExecRowId, lockedMeta) -> executeTypeCheckOnLockedConnection(
+                        conn,
+                        lockedExecRowId,
+                        lockedMeta,
+                        instanceId,
+                        rawParamsObj,
+                        checkIndex,
+                        modelInstance,
+                        promptVersion,
+                        backend
+                )
+        );
+    }
+
+    private TypeCheckResult executeTypeCheckOnLockedConnection(
+            Connection conn,
+            long lockedExecRowId,
+            ExecutionMetadataRow lockedMeta,
+            String instanceId,
+            ObjectNode rawParamsObj,
+            Integer checkIndex,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) throws SQLException {
+        // 第 3 层 ①–④：INSTANCE_NOT_FOUND -> INSTANCE_IMMUTABLE -> R6 FORMAT_VALUE_INVALID -> PARAM_BINDING_INVALID
+        LockedHostContext host = prepareLockedHostAndBindParamsLayer3(
+                conn,
+                lockedExecRowId,
+                lockedMeta,
+                instanceId,
+                rawParamsObj
+        );
+        ExecutionScheduleContext ctx = host.ctx();
+        InstanceSnapshot inst = host.inst();
+        CompositeTypeDef typeDef = host.typeDef();
+        TypePlanEntry typePlan = host.typePlan();
+        Map<String, BoundParam> boundParams = host.boundParams();
+
+        List<CheckDef> tcDefs = typeDef.typeChecks();
+        List<CheckPlanEntry> tcPlans = typePlan.typeChecks();
+        if (tcDefs.size() != tcPlans.size()) {
+            throw new StateRejectedException(
+                    "执行计划类型校验条数 (" + tcPlans.size() + ") 与类型定义 (" + tcDefs.size() + ") 不一致: "
+                            + inst.type()
+            );
+        }
+
+        // 第 3 层 ⑤：check_index 超出当前类型声明的 type_checks 条数（含类型无 type_checks 时传 >= 1）
+        if (checkIndex != null && checkIndex > tcDefs.size()) {
+            throw UnitException.precheck(
+                    UnitErrorCode.CHECK_NOT_DECLARED,
+                    "类型 " + inst.type() + " 未声明第 " + checkIndex + " 条类型校验（共 " + tcDefs.size() + " 条）"
+            );
+        }
+
+        // 第 3 层 ⑥：目标实例已绑定素材非空
+        if (inst.materials().isEmpty()) {
+            throw UnitException.precheck(
+                    UnitErrorCode.INSTANCE_MATERIAL_EMPTY,
+                    "目标实例尚未绑定任何素材片段: " + instanceId
+            );
+        }
+
+        // 第 3 层 ⑦：核对模型实例存在且已启用
+        ResolvedModelProvider resolvedProvider = resolveEnabledModelOrThrowLayer3(conn, modelInstance);
+
+        int prevProblemCount = ctx.queryProblems().size();
+        String instPos = inst.position();
+
+        List<Integer> indicesToRun;
+        if (checkIndex != null) {
+            indicesToRun = List.of(checkIndex);
+        } else {
+            List<Integer> range = new ArrayList<>(tcDefs.size());
+            for (int i = 1; i <= tcDefs.size(); i++) {
+                range.add(i);
+            }
+            indicesToRun = range;
+        }
+
+        List<TypeCheckResult.CheckItemResult> checkResults = new ArrayList<>(indicesToRun.size());
+
+        for (int idx1 : indicesToRun) {
+            inst = Objects.requireNonNull(ctx.findComposite(instanceId));
+            CheckDef tcDef = tcDefs.get(idx1 - 1);
+            CheckPlanEntry tcPlan = tcPlans.get(idx1 - 1);
+            String cForm = tcPlan.form();
+
+            if (!isTypeCheckReady(ctx, inst, typePlan, boundParams, tcDef, tcPlan)) {
+                checkResults.add(new TypeCheckResult.CheckItemResult(
+                        idx1,
+                        tcPlan.at(),
+                        cForm,
+                        "暂缓",
+                        null,
+                        null,
+                        null,
+                        null
+                ));
+                continue;
+            }
+
+            SingleTypeCheckEvalOutcome tcRes = evaluateSingleReadyTypeCheck(
+                    ctx,
+                    inst,
+                    typeDef,
+                    typePlan,
+                    boundParams,
+                    tcDef,
+                    tcPlan,
+                    modelInstance,
+                    promptVersion,
+                    resolvedProvider,
+                    backend
+            );
+            if (tcRes.passed()) {
+                checkResults.add(new TypeCheckResult.CheckItemResult(
+                        idx1,
+                        tcPlan.at(),
+                        cForm,
+                        "通过",
+                        tcRes.evalResult(),
+                        null,
+                        null,
+                        null
+                ));
+                continue;
+            }
+
+            // 不通过：在实例位置记录实例级问题 p1，按四分支处置
+            ProblemSnapshot p1 = ctx.recordProblemOnConnection(new RecordProblemInput(
+                    ctx.executionId(),
+                    tcRes.problemKind().label(),
+                    instPos,
+                    null,
+                    tcRes.foundAt(),
+                    tcRes.judgment(),
+                    null
+            ));
+            String p1Id = p1.problemId();
+
+            // 分支 ①：相对时间先后无法确定得 "不清楚" -> 不自动重抽，直接交用户确认
+            if (tcRes.problemKind() == ProblemKind.UNCLEAR) {
+                List<String> targets = tcRes.invFields().isEmpty() ? typePlan.fieldOrder() : tcRes.invFields();
+                List<String> invPos = toFieldInstancePositions(instPos, targets);
+                handProblemDirectlyToUser(
+                        ctx,
+                        p1Id,
+                        "相对时间先后无法确定，不自动重试，直接请用户确认",
+                        invPos
+                );
+                checkResults.add(new TypeCheckResult.CheckItemResult(
+                        idx1,
+                        tcPlan.at(),
+                        cForm,
+                        "未通过（待引导）",
+                        tcRes.evalResult(),
+                        p1Id,
+                        null,
+                        null
+                ));
+                continue;
+            }
+
+            // 分支 ②：纯参数矛盾（invFields 为空）-> 按 S4 顺序将本实例全部声明字段置待引导直交用户
+            List<String> invFields = tcRes.invFields();
+            if (invFields.isEmpty()) {
+                List<String> allPos = toFieldInstancePositions(instPos, typePlan.fieldOrder());
+                handProblemDirectlyToUser(
+                        ctx,
+                        p1Id,
+                        "纯参数类型校验不成立，重生成本实例无法改变传入参数，直接转交用户引导",
+                        allPos
+                );
+                checkResults.add(new TypeCheckResult.CheckItemResult(
+                        idx1,
+                        tcPlan.at(),
+                        cForm,
+                        "未通过（待引导）",
+                        tcRes.evalResult(),
+                        p1Id,
+                        null,
+                        null
+                ));
+                continue;
+            }
+
+            // 分支 ③：无已处理下游消费者的单值内置值/单值引用字段 -> 按 S4 局部重抽 1 次并复核
+            if (canLocallyReextractUnusedFields(inst, typePlan, invFields)) {
+                LocalReextractOutcome reextractOutcome = executeLocalReextractForContradiction(
+                        ctx,
+                        instanceId,
+                        typeDef,
+                        typePlan,
+                        boundParams,
+                        p1,
+                        invFields,
+                        idx1,
+                        modelInstance,
+                        promptVersion,
+                        resolvedProvider,
+                        backend
+                );
+                boolean resolved = reextractOutcome.resolved();
+                String finalEvalRes = tcRes.evalResult() == null
+                        ? null
+                        : (resolved && "表达式".equals(cForm) ? "成立" : tcRes.evalResult());
+                checkResults.add(new TypeCheckResult.CheckItemResult(
+                        idx1,
+                        tcPlan.at(),
+                        cForm,
+                        resolved ? "重试后通过" : "未通过（待引导）",
+                        finalEvalRes,
+                        p1Id,
+                        reextractOutcome.retriedFields(),
+                        resolved
+                ));
+                continue;
+            }
+
+            // 分支 ④：5.5 单元其余情况（涉及已被下游使用的字段，或涉及列表/复合字段）-> 暂时交给用户
+            List<String> invPos = toFieldInstancePositions(instPos, invFields);
+            handProblemDirectlyToUser(
+                    ctx,
+                    p1Id,
+                    "涉及字段已被使用或非单值字段，当前单元转交用户处理",
+                    invPos
+            );
+            checkResults.add(new TypeCheckResult.CheckItemResult(
+                    idx1,
+                    tcPlan.at(),
+                    cForm,
+                    "未通过（待引导）",
+                    tcRes.evalResult(),
+                    p1Id,
+                    null,
+                    null
+            ));
+        }
+
+        InstanceSnapshot finalInst = Objects.requireNonNull(ctx.findComposite(instanceId));
+        List<ProblemSnapshot> allProblems = ctx.queryProblems();
+        List<ProblemSnapshot> newProblems = List.copyOf(allProblems.subList(prevProblemCount, allProblems.size()));
+        return new TypeCheckResult(finalInst, checkResults, newProblems);
+    }
+
     private static PlanSnapshotIndex loadOrDerivePlanOnConnection(
             Connection conn,
             ExecutionRecord execRecord
@@ -1603,6 +1969,42 @@ public final class UnitRuntimeService {
     private record VerifyCompletenessAiOutcome(
             JsonNode output,
             List<String> evidencePositions
+    ) {
+    }
+
+    private record SingleTypeCheckEvalOutcome(
+            boolean passed,
+            ProblemKind problemKind,
+            List<String> invFields,
+            FoundAtInput foundAt,
+            JudgmentInput judgment,
+            String evalResult
+    ) {
+        static SingleTypeCheckEvalOutcome passed(String evalResult) {
+            return new SingleTypeCheckEvalOutcome(true, null, List.of(), null, null, evalResult);
+        }
+
+        static SingleTypeCheckEvalOutcome failed(
+                ProblemKind problemKind,
+                List<String> invFields,
+                FoundAtInput foundAt,
+                JudgmentInput judgment,
+                String evalResult
+        ) {
+            return new SingleTypeCheckEvalOutcome(
+                    false,
+                    Objects.requireNonNull(problemKind, "problemKind"),
+                    List.copyOf(Objects.requireNonNull(invFields, "invFields")),
+                    Objects.requireNonNull(foundAt, "foundAt"),
+                    Objects.requireNonNull(judgment, "judgment"),
+                    evalResult
+            );
+        }
+    }
+
+    private record LocalReextractOutcome(
+            boolean resolved,
+            List<String> retriedFields
     ) {
     }
 
@@ -3917,6 +4319,22 @@ public final class UnitRuntimeService {
         handProblemDirectlyToUser(ctx, prob.problemId(), stepMsg, List.of(fieldPos));
     }
 
+    private static boolean canLocallyReextractUnusedFields(
+            InstanceSnapshot inst,
+            TypePlanEntry typePlan,
+            List<String> invFields
+    ) {
+        if (invFields == null || invFields.isEmpty()) {
+            return false;
+        }
+        for (String fid : invFields) {
+            if (!canLocallyReextractUnusedSingleField(inst, typePlan, fid)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static boolean canLocallyReextractUnusedSingleField(
             InstanceSnapshot inst,
             TypePlanEntry typePlan,
@@ -3937,6 +4355,378 @@ public final class UnitRuntimeService {
             }
         }
         return true;
+    }
+
+    // =========================================================================
+    // 4c. 类型校验（5.5）判定时机、求值/AI 判断、无消费者单值字段局部重抽与复核核心逻辑
+    // =========================================================================
+
+    private static boolean isTypeCheckReady(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot inst,
+            TypePlanEntry typePlan,
+            Map<String, BoundParam> boundParams,
+            CheckDef tcDef,
+            CheckPlanEntry tcPlan
+    ) {
+        if ("表达式".equals(tcPlan.form())) {
+            ExprReferencedHeads refs = UnitValueCodec.extractExprReferencedHeads(tcDef.content());
+            for (String ufid : tcPlan.usedFields()) {
+                if (!DependencyPredicates.isFieldValueReady(ctx, inst, ufid)) {
+                    return false;
+                }
+            }
+            for (String pid : refs.paramHeads()) {
+                BoundParam bp = boundParams.get(pid);
+                if (bp == null || !DependencyPredicates.isParamValueReady(ctx, bp)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // 自然语言类型校验：本实例存在任一 "待处理" 字段时一律暂缓（规范 五、7）
+        for (FieldStateSnapshot fSnap : inst.fields()) {
+            if (fSnap.status() == FieldStatus.PENDING) {
+                return false;
+            }
+        }
+        List<BracePath> bracePaths = UnitValueCodec.extractNlBracePaths(tcDef.content());
+        if (bracePaths.isEmpty()) {
+            for (String fid : typePlan.fieldOrder()) {
+                if (!DependencyPredicates.isFieldValueReady(ctx, inst, fid)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        for (BracePath bpPath : bracePaths) {
+            String head = bpPath.segments().get(0);
+            if (head.startsWith("$")) {
+                BoundParam bp = boundParams.get(head.substring(1));
+                if (bp == null || !DependencyPredicates.isParamValueReady(ctx, bp)) {
+                    return false;
+                }
+            } else if (!DependencyPredicates.isFieldValueReady(ctx, inst, head)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private SingleTypeCheckEvalOutcome evaluateSingleReadyTypeCheck(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot inst,
+            CompositeTypeDef typeDef,
+            TypePlanEntry typePlan,
+            Map<String, BoundParam> boundParams,
+            CheckDef tcDef,
+            CheckPlanEntry tcPlan,
+            String modelInstance,
+            String promptVersion,
+            ResolvedModelProvider provider,
+            AiInvocationBackend backend
+    ) throws SQLException {
+        String at = tcPlan.at();
+        if ("表达式".equals(tcPlan.form())) {
+            EvalResult evalRes = UnitValueCodec.evaluateExpressionOnDemand(
+                    ctx,
+                    inst,
+                    typeDef,
+                    boundParams,
+                    tcDef.content(),
+                    null,
+                    null,
+                    null
+            );
+            if (evalRes == EvalResult.TRUE) {
+                return SingleTypeCheckEvalOutcome.passed(evalRes.label());
+            }
+            ProblemKind pKind = (evalRes == EvalResult.UNCLEAR)
+                    ? ProblemKind.UNCLEAR
+                    : ProblemKind.CONTRADICTION;
+            return SingleTypeCheckEvalOutcome.failed(
+                    pKind,
+                    tcPlan.usedFields(),
+                    FoundAtInput.ofCheck(at, null),
+                    JudgmentInput.ofSystemExpr(tcDef.content(), evalRes.label()),
+                    evalRes.label()
+            );
+        }
+
+        ArrayNode nlBindings = buildNlTypeCheckBindings(ctx, inst, typeDef, typePlan, boundParams, tcDef);
+        ObjectNode nlInput = NF.objectNode();
+        nlInput.put("sentence", typeDef.sentence());
+        nlInput.put("check_text", tcDef.content());
+        nlInput.set("bindings", nlBindings);
+
+        List<String> materialPositions = new ArrayList<>(inst.materials().size());
+        for (InstanceMaterialEntry m : inst.materials()) {
+            materialPositions.add(m.position());
+        }
+
+        NlCheckAiOutcome nlAi = invokeTypeCheckNlAi(
+                ctx,
+                inst,
+                nlInput,
+                materialPositions,
+                modelInstance,
+                promptVersion,
+                provider,
+                backend
+        );
+        JsonNode nlOut = nlAi.output();
+        if ("是".equals(nlOut.get("conclusion").textValue())) {
+            return SingleTypeCheckEvalOutcome.passed(null);
+        }
+
+        // 按 S4 字段顺序去重保序排列 involved_fields
+        Set<String> rawInv = new HashSet<>();
+        for (JsonNode fNode : nlOut.get("involved_fields")) {
+            rawInv.add(fNode.textValue());
+        }
+        List<String> invS4 = new ArrayList<>(rawInv.size());
+        for (String fid : typePlan.fieldOrder()) {
+            if (rawInv.contains(fid)) {
+                invS4.add(fid);
+            }
+        }
+        List<String> evList = nlAi.evidencePositions().isEmpty()
+                ? null
+                : nlAi.evidencePositions();
+        return SingleTypeCheckEvalOutcome.failed(
+                ProblemKind.CONTRADICTION,
+                invS4,
+                FoundAtInput.ofCheck(at, null),
+                JudgmentInput.ofJudgment("否", evList, nlOut.get("reason").textValue()),
+                null
+        );
+    }
+
+    private static ArrayNode buildNlTypeCheckBindings(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot inst,
+            CompositeTypeDef typeDef,
+            TypePlanEntry typePlan,
+            Map<String, BoundParam> boundParams,
+            CheckDef tcDef
+    ) {
+        List<BracePath> bracePaths = UnitValueCodec.extractNlBracePaths(tcDef.content());
+        if (!bracePaths.isEmpty()) {
+            return buildNlBindingsArray(ctx, inst, typeDef, boundParams, bracePaths, null);
+        }
+        Map<String, FieldDef> fDefMap = indexDeclaredFields(typeDef);
+        ArrayNode nlBindings = NF.arrayNode(typePlan.fieldOrder().size());
+        for (String fid : typePlan.fieldOrder()) {
+            FieldDef fDef = Objects.requireNonNull(fDefMap.get(fid));
+            ObjectNode bObj = NF.objectNode();
+            bObj.put("ref", fid);
+            bObj.put("name", fDef.name());
+            bObj.set("value", UnitValueCodec.encodeInstanceFieldForAi(ctx, inst, fid));
+            nlBindings.add(bObj);
+        }
+        return nlBindings;
+    }
+
+    private LocalReextractOutcome executeLocalReextractForContradiction(
+            ExecutionScheduleContext ctx,
+            String instanceId,
+            CompositeTypeDef typeDef,
+            TypePlanEntry typePlan,
+            Map<String, BoundParam> boundParams,
+            ProblemSnapshot p1Snap,
+            List<String> invFields,
+            int upToTcIdx1Based,
+            String modelInstance,
+            String promptVersion,
+            ResolvedModelProvider provider,
+            AiInvocationBackend backend
+    ) throws SQLException {
+        InstanceSnapshot curInst = Objects.requireNonNull(ctx.findComposite(instanceId));
+        String instPos = curInst.position();
+        String p1Id = p1Snap.problemId();
+        Map<String, FieldDef> fDefMap = indexDeclaredFields(typeDef);
+
+        Set<String> rawInvSet = new HashSet<>(invFields);
+        List<String> invS4 = new ArrayList<>(rawInvSet.size());
+        for (String fid : typePlan.fieldOrder()) {
+            if (rawInvSet.contains(fid)) {
+                invS4.add(fid);
+            }
+        }
+
+        List<String> retried = new ArrayList<>(invS4.size());
+        String lastAction = "重新抽取";
+
+        // 阶段 3A：按 S4 顺序逐字段按需重置为待处理并执行单次无套娃重抽/重选
+        for (String fid : invS4) {
+            FieldDef fDef = Objects.requireNonNull(fDefMap.get(fid));
+            FieldPlanEntry fPlan = Objects.requireNonNull(typePlan.field(fid));
+            lastAction = "选择".equals(fPlan.fillMode()) ? "重新选择" : "重新抽取";
+            retried.add(fid);
+
+            // 仅将当前即将重抽的 fid 单独重置为待处理（严禁循环前批量重置后续字段，确保前序失败提前退出时不污染未重抽后序字段）
+            InstanceSnapshot resetInst = ctx.putFieldOnConnection(new PutFieldInput(
+                    instanceId,
+                    fid,
+                    FieldStatus.PENDING,
+                    null,
+                    null,
+                    false,
+                    null,
+                    false,
+                    null
+            ));
+            runSingleValueOrRefCore(
+                    ctx,
+                    resetInst,
+                    typeDef,
+                    typePlan,
+                    boundParams,
+                    fDef,
+                    fPlan,
+                    modelInstance,
+                    promptVersion,
+                    provider,
+                    backend,
+                    p1Snap,
+                    false,
+                    p1Snap
+            );
+            curInst = Objects.requireNonNull(ctx.findComposite(instanceId));
+            FieldStateSnapshot afterFieldState = UnitValueCodec.findFieldState(curInst, fid);
+            if (afterFieldState == null || afterFieldState.status() != FieldStatus.CONFIRMED) {
+                return new LocalReextractOutcome(false, List.copyOf(retried));
+            }
+        }
+
+        // 阶段 3B：按 S4 顺序复核其他已确认字段（及被重抽字段间前指后）上引用了对应被重抽字段的 field_checks
+        Set<String> invSet = Set.copyOf(invS4);
+        for (String otherFid : typePlan.fieldOrder()) {
+            curInst = Objects.requireNonNull(ctx.findComposite(instanceId));
+            FieldStateSnapshot otherState = UnitValueCodec.findFieldState(curInst, otherFid);
+            if (otherState == null || otherState.status() != FieldStatus.CONFIRMED) {
+                continue;
+            }
+            Set<String> refTargets;
+            if (invSet.contains(otherFid)) {
+                int idxInInv = invS4.indexOf(otherFid);
+                if (idxInInv + 1 >= invS4.size()) {
+                    continue;
+                }
+                refTargets = Set.copyOf(invS4.subList(idxInInv + 1, invS4.size()));
+            } else {
+                refTargets = invSet;
+            }
+
+            FieldDef otherFDef = Objects.requireNonNull(fDefMap.get(otherFid));
+            List<CheckDef> otherCDefs = otherFDef.fieldChecks();
+            List<CheckPlanEntry> otherCPlans = typePlan.fieldChecks(otherFid);
+            Set<String> targetAts = new HashSet<>();
+            for (int i = 0; i < otherCDefs.size(); i++) {
+                if (fieldCheckReferencesAny(otherCDefs.get(i), otherCPlans.get(i), refTargets)) {
+                    targetAts.add(otherCPlans.get(i).at());
+                }
+            }
+            if (targetAts.isEmpty()) {
+                continue;
+            }
+
+            FieldChecksOutcome fcOutcome = evaluatePostLandedFieldChecks(
+                    ctx,
+                    curInst,
+                    typeDef,
+                    typePlan,
+                    boundParams,
+                    otherFDef,
+                    Set.of(),
+                    targetAts,
+                    modelInstance,
+                    promptVersion,
+                    provider,
+                    backend
+            );
+            if (!fcOutcome.passed()) {
+                CheckFailureInfo fcFail = fcOutcome.failureInfo();
+                String otherPos = instPos + "/" + otherFid;
+                ProblemSnapshot p2 = ctx.recordProblemOnConnection(new RecordProblemInput(
+                        ctx.executionId(),
+                        ProblemKind.UNCLEAR.label(),
+                        otherPos,
+                        null,
+                        fcFail.foundAt(),
+                        fcFail.judgment(),
+                        p1Id
+                ));
+                finalizeRetryFailureChain(ctx, p1Id, lastAction, p2, List.of(otherPos));
+                return new LocalReextractOutcome(false, List.copyOf(retried));
+            }
+        }
+
+        // 阶段 3C：按 1..upToTcIdx1Based 顺序复核前置及当前 type_checks
+        List<CheckDef> tcDefs = typeDef.typeChecks();
+        List<CheckPlanEntry> tcPlans = typePlan.typeChecks();
+        for (int idx0 = 0; idx0 < upToTcIdx1Based; idx0++) {
+            CheckDef tcd = tcDefs.get(idx0);
+            CheckPlanEntry tcp = tcPlans.get(idx0);
+            if (idx0 < upToTcIdx1Based - 1 && !typeCheckReferencesAny(tcd, tcp, invSet)) {
+                continue;
+            }
+            curInst = Objects.requireNonNull(ctx.findComposite(instanceId));
+            if (!isTypeCheckReady(ctx, curInst, typePlan, boundParams, tcd, tcp)) {
+                continue;
+            }
+            SingleTypeCheckEvalOutcome tcCheckRes = evaluateSingleReadyTypeCheck(
+                    ctx,
+                    curInst,
+                    typeDef,
+                    typePlan,
+                    boundParams,
+                    tcd,
+                    tcp,
+                    modelInstance,
+                    promptVersion,
+                    provider,
+                    backend
+            );
+            if (!tcCheckRes.passed()) {
+                ProblemSnapshot p2 = ctx.recordProblemOnConnection(new RecordProblemInput(
+                        ctx.executionId(),
+                        tcCheckRes.problemKind().label(),
+                        instPos,
+                        null,
+                        tcCheckRes.foundAt(),
+                        tcCheckRes.judgment(),
+                        p1Id
+                ));
+                List<String> inv2 = tcCheckRes.invFields().isEmpty()
+                        ? typePlan.fieldOrder()
+                        : tcCheckRes.invFields();
+                List<String> inv2Positions = toFieldInstancePositions(instPos, inv2);
+                finalizeRetryFailureChain(ctx, p1Id, lastAction, p2, inv2Positions);
+                return new LocalReextractOutcome(false, List.copyOf(retried));
+            }
+        }
+
+        // 阶段 3D：全部复核通过 -> p1 追加 (lastAction, "自动重试通过") 并完结为 "已解决（自动）"
+        ctx.appendProblemStepOnConnection(p1Id, lastAction, "自动重试通过");
+        ctx.resolveProblemOnConnection(new ResolveProblemInput(
+                ctx.executionId(),
+                p1Id,
+                "自动解决",
+                null,
+                null,
+                null
+        ));
+        return new LocalReextractOutcome(true, List.copyOf(retried));
+    }
+
+    private static List<String> toFieldInstancePositions(String instPos, List<String> fieldIdents) {
+        List<String> out = new ArrayList<>(fieldIdents.size());
+        for (String fid : fieldIdents) {
+            out.add(instPos + "/" + fid);
+        }
+        return out;
     }
 
     private static List<RefCandidate> getRefTargetCandidates(
@@ -4031,6 +4821,32 @@ public final class UnitRuntimeService {
             return false;
         }
         List<BracePath> bracePaths = UnitValueCodec.extractNlBracePaths(cDef.content());
+        for (BracePath bp : bracePaths) {
+            String head = bp.segments().get(0);
+            if (!head.startsWith("$") && targetFieldIdents.contains(head)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean typeCheckReferencesAny(
+            CheckDef tcDef,
+            CheckPlanEntry tcPlan,
+            Set<String> targetFieldIdents
+    ) {
+        if ("表达式".equals(tcPlan.form())) {
+            for (String ufid : tcPlan.usedFields()) {
+                if (targetFieldIdents.contains(ufid)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        List<BracePath> bracePaths = UnitValueCodec.extractNlBracePaths(tcDef.content());
+        if (bracePaths.isEmpty()) {
+            return !targetFieldIdents.isEmpty();
+        }
         for (BracePath bp : bracePaths) {
             String head = bp.segments().get(0);
             if (!head.startsWith("$") && targetFieldIdents.contains(head)) {
@@ -4222,6 +5038,45 @@ public final class UnitRuntimeService {
         return new NlCheckAiOutcome(callResult.output(), List.copyOf(evidencePositions));
     }
 
+    private NlCheckAiOutcome invokeTypeCheckNlAi(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot inst,
+            ObjectNode rawInput,
+            List<String> scopePositions,
+            String modelInstance,
+            String promptVersion,
+            ResolvedModelProvider provider,
+            AiInvocationBackend backend
+    ) throws SQLException {
+        String logInstancePosition = requireValidLogInstanceLevelPosition(inst);
+        List<String> evidencePositions = new ArrayList<>();
+        AiOutputPostValidator postValidator = canonOut -> {
+            evidencePositions.clear();
+            JsonNode evArr = canonOut.get("evidence_quotes");
+            if (evArr != null && evArr.isArray()) {
+                for (JsonNode qtNode : evArr) {
+                    evidencePositions.add(locateUniqueQuoteOrThrowAiInvalid(
+                            ctx,
+                            scopePositions,
+                            qtNode.textValue()
+                    ));
+                }
+            }
+        };
+        AiCallResult callResult = invokeAiOnConnection(
+                ctx,
+                AiCallKind.TYPE_CHECK_NL.label(),
+                logInstancePosition,
+                rawInput,
+                modelInstance,
+                promptVersion,
+                provider,
+                backend,
+                postValidator
+        );
+        return new NlCheckAiOutcome(callResult.output(), List.copyOf(evidencePositions));
+    }
+
     private ListItemsAiOutcome invokeListItemsAi(
             ExecutionScheduleContext ctx,
             InstanceSnapshot inst,
@@ -4396,6 +5251,17 @@ public final class UnitRuntimeService {
 
     private static String requireValidLogInstancePosition(InstanceSnapshot inst, String fieldIdent) {
         String logInstancePosition = inst.position() + "/" + fieldIdent;
+        if (logInstancePosition.length() > AiRuntimeService.MAX_INSTANCE_POSITION_LENGTH) {
+            throw UnitException.precheck(
+                    UnitErrorCode.STORAGE_CONFLICT,
+                    "ai_call_log.instance_position 超过 512 字符列宽上限: length=" + logInstancePosition.length()
+            );
+        }
+        return logInstancePosition;
+    }
+
+    private static String requireValidLogInstanceLevelPosition(InstanceSnapshot inst) {
+        String logInstancePosition = inst.position();
         if (logInstancePosition.length() > AiRuntimeService.MAX_INSTANCE_POSITION_LENGTH) {
             throw UnitException.precheck(
                     UnitErrorCode.STORAGE_CONFLICT,

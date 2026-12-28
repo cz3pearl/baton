@@ -933,7 +933,7 @@ class UnitValueFieldRuntimeTest {
     void unitErrorCodeWhitelistContainsExact20CodesAndRejectsUnlistedOrNull() {
         assertThat(UnitErrorCode.allowedForCapability(UnitErrorCode.CAP_VALUE_FIELD))
                 .hasSize(20)
-                .doesNotContain(UnitErrorCode.DEPENDENCY_NOT_READY)
+                .doesNotContain(UnitErrorCode.DEPENDENCY_NOT_READY, UnitErrorCode.CHECK_NOT_DECLARED)
                 .containsExactlyInAnyOrder(
                         UnitErrorCode.FORMAT_STRUCTURE_INVALID,
                         UnitErrorCode.FORMAT_KEY_UNKNOWN,
@@ -958,6 +958,7 @@ class UnitValueFieldRuntimeTest {
                 );
         assertThat(UnitErrorCode.allowedForCapability(UnitErrorCode.CAP_COMPOSITE_FIELD))
                 .hasSize(21)
+                .doesNotContain(UnitErrorCode.CHECK_NOT_DECLARED)
                 .contains(UnitErrorCode.DEPENDENCY_NOT_READY)
                 .containsAll(UnitErrorCode.allowedForCapability(UnitErrorCode.CAP_VALUE_FIELD));
         assertThat(UnitErrorCode.INVOCATION_AI_ERRORS)
@@ -974,12 +975,20 @@ class UnitValueFieldRuntimeTest {
                 UnitErrorCode.CAP_VALUE_FIELD,
                 UnitErrorCode.DEPENDENCY_NOT_READY
         )).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> UnitErrorCode.requireAllowed(
+                UnitErrorCode.CAP_VALUE_FIELD,
+                UnitErrorCode.CHECK_NOT_DECLARED
+        )).isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> UnitErrorCode.requireAllowed(UnitErrorCode.CAP_VALUE_FIELD, null))
                 .isInstanceOf(IllegalStateException.class);
 
-        for (UnitErrorCode code : UnitErrorCode.values()) {
+        for (UnitErrorCode code : UnitErrorCode.allowedForCapability(UnitErrorCode.CAP_COMPOSITE_FIELD)) {
             assertThat(UnitErrorCode.requireAllowed(UnitErrorCode.CAP_COMPOSITE_FIELD, code)).isEqualTo(code);
         }
+        assertThatThrownBy(() -> UnitErrorCode.requireAllowed(
+                UnitErrorCode.CAP_COMPOSITE_FIELD,
+                UnitErrorCode.CHECK_NOT_DECLARED
+        )).isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> UnitErrorCode.requireAllowed(UnitErrorCode.CAP_COMPOSITE_FIELD, null))
                 .isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> UnitErrorCode.allowedForCapability("unit.unknown"))
