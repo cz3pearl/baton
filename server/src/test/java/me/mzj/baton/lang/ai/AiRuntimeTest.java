@@ -30,6 +30,11 @@ import me.mzj.baton.lang.inst.InstRuntimeService;
 import me.mzj.baton.lang.library.state.StateRejectedException;
 import me.mzj.baton.lang.model.BuiltinTypes;
 import me.mzj.baton.lang.model.CanonicalJsonPrinter;
+import me.mzj.baton.lang.src.MaterialReadResult;
+import me.mzj.baton.lang.src.QuoteLocationResult;
+import me.mzj.baton.lang.src.SrcErrorCode;
+import me.mzj.baton.lang.src.SrcException;
+import me.mzj.baton.lang.src.SrcRuntimeService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -319,6 +324,49 @@ public class AiRuntimeTest {
                 .doesNotContain(PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)
                 .contains(CanonicalJsonPrinter.printCompactJsonNode(canonExtractIn));
 
+        // 校验步骤 5.2 新增的 select/v1.txt 与 field_check_nl/v1.txt 类路径模板加载、唯一占位符与渲染
+        String selectTemplateV1 = PromptTemplateLoader.loadTemplate(AiCallKind.SELECT, "v1");
+        assertThat(countOccurrences(selectTemplateV1, PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)).isEqualTo(1);
+        assertThat(selectTemplateV1)
+                .contains("选择")
+                .contains("\"selected\"")
+                .contains("\"没有\"");
+        JsonNode canonSelectIn = SelectCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "materials": ["评审等级：甲"],
+                  "field": { "name": "等级", "description": "评审等级" },
+                  "options": ["甲", "乙", "丙"]
+                }
+                """));
+        String renderedSelectPrompt = PromptTemplateLoader.renderPrompt(AiCallKind.SELECT, "v1", canonSelectIn);
+        assertThat(renderedSelectPrompt)
+                .doesNotContain(PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)
+                .contains(CanonicalJsonPrinter.printCompactJsonNode(canonSelectIn));
+
+        String fieldCheckNlTemplateV1 = PromptTemplateLoader.loadTemplate(AiCallKind.FIELD_CHECK_NL, "v1");
+        assertThat(countOccurrences(fieldCheckNlTemplateV1, PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)).isEqualTo(1);
+        assertThat(fieldCheckNlTemplateV1)
+                .contains("字段校验（自然语言）")
+                .contains("\"conclusion\"")
+                .contains("\"evidence_quotes\"")
+                .contains("\"reason\"");
+        JsonNode canonNlIn = FieldCheckNlCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "field": { "name": "备注", "description": "核对备注" },
+                  "scope": "本身",
+                  "check_text": "{remark} 与 {$goal} 口径一致",
+                  "current": { "value": "口径完全吻合", "quote": "口径完全吻合" },
+                  "bindings": [
+                    { "ref": "remark", "name": "备注", "value": "口径完全吻合" },
+                    { "ref": "$goal", "name": "目标", "value": "口径一致" }
+                  ]
+                }
+                """));
+        String renderedNlPrompt = PromptTemplateLoader.renderPrompt(AiCallKind.FIELD_CHECK_NL, "v1", canonNlIn);
+        assertThat(renderedNlPrompt)
+                .doesNotContain(PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)
+                .contains(CanonicalJsonPrinter.printCompactJsonNode(canonNlIn));
+
         assertThatThrownBy(() -> PromptTemplateLoader.loadTemplate(AiCallKind.EXTRACT, "v999"))
                 .isInstanceOf(AiException.class)
                 .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
@@ -332,15 +380,15 @@ public class AiRuntimeTest {
         // 3.2 AiModelRoutingConfig 三级路由优先级：显式传参 > 按 AiCallKind 覆盖 > 默认实例
         AiModelRoutingConfig routing = AiModelRoutingConfig.of(
                 "inst-global-default",
-                Map.of(AiCallKind.SELECT, "inst-select-route")
+                Map.of(AiCallKind.INFER, "inst-infer-route")
         );
         assertThat(routing.defaultModelInstance()).isEqualTo("inst-global-default");
-        assertThat(routing.resolveModelInstance(AiCallKind.SELECT, "inst-explicit"))
+        assertThat(routing.resolveModelInstance(AiCallKind.INFER, "inst-explicit"))
                 .isEqualTo("inst-explicit");
         assertThat(routing.resolveModelInstance(AiCallKind.EXTRACT, "inst-explicit"))
                 .isEqualTo("inst-explicit");
-        assertThat(routing.resolveModelInstance(AiCallKind.SELECT, null))
-                .isEqualTo("inst-select-route");
+        assertThat(routing.resolveModelInstance(AiCallKind.INFER, null))
+                .isEqualTo("inst-infer-route");
         assertThat(routing.resolveModelInstance(AiCallKind.EXTRACT, null))
                 .isEqualTo("inst-global-default");
 
@@ -349,22 +397,31 @@ public class AiRuntimeTest {
         assertThatThrownBy(() -> AiModelRoutingConfig.of("ok-default", Map.of(AiCallKind.EXTRACT, "")))
                 .isInstanceOf(IllegalArgumentException.class);
 
-        // 3.3 向独立 AiCallContractRegistry 动态注册第二个测试契约（"选择" 桩契约）并注入自定义 AiInvocationBackend
-        AiCallContract stubSelectContract = new StubSelectContract();
+        // 3.3 向独立 AiCallContractRegistry 动态注册尚未默认注册的测试契约（"推断" 桩契约）并注入自定义 AiInvocationBackend
+        AiCallContract stubInferContract = new StubInferContract();
         AiCallContractRegistry customRegistry = AiCallContractRegistry.createMutableWithDefaults()
-                .register(stubSelectContract)
+                .register(stubInferContract)
                 .freeze();
         assertThat(customRegistry.isFrozen()).isTrue();
         assertThat(customRegistry.registeredKinds())
-                .containsExactly(AiCallKind.EXTRACT, AiCallKind.SELECT);
-        assertThatThrownBy(() -> customRegistry.register(stubSelectContract))
+                .containsExactly(
+                        AiCallKind.EXTRACT,
+                        AiCallKind.SELECT,
+                        AiCallKind.INFER,
+                        AiCallKind.FIELD_CHECK_NL
+                );
+        assertThatThrownBy(() -> customRegistry.register(stubInferContract))
                 .isInstanceOf(IllegalStateException.class);
 
-        // 确认全局默认注册表仍严格只注册 "抽取"
+        // 确认全局默认注册表按枚举顺序精确注册 EXTRACT、SELECT、FIELD_CHECK_NL，且尚未注册 INFER
         assertThat(AiCallContractRegistry.withDefaultContracts().isFrozen()).isTrue();
         assertThat(AiCallContractRegistry.withDefaultContracts().registeredKinds())
-                .containsExactly(AiCallKind.EXTRACT);
-        assertThat(AiCallContractRegistry.withDefaultContracts().isRegistered(AiCallKind.SELECT)).isFalse();
+                .containsExactly(
+                        AiCallKind.EXTRACT,
+                        AiCallKind.SELECT,
+                        AiCallKind.FIELD_CHECK_NL
+                );
+        assertThat(AiCallContractRegistry.withDefaultContracts().isRegistered(AiCallKind.INFER)).isFalse();
 
         try (H2SandboxDatabase sandbox = H2SandboxDatabase.open(true)) {
             DataSource ds = sandbox.dataSource();
@@ -385,7 +442,7 @@ public class AiRuntimeTest {
                                   "model_id": "gpt-4o-mini"
                                 },
                                 {
-                                  "instance_key": "inst-select-route",
+                                  "instance_key": "inst-infer-route",
                                   "provider_key": "prov-ext",
                                   "provider_type": "openai",
                                   "model_id": "gpt-4.1"
@@ -403,12 +460,12 @@ public class AiRuntimeTest {
 
             // (a) 新契约输入不合规 -> 抛 FORMAT_VALUE_INVALID，零缓存、零日志
             AiCallSpec badInputSpec = new AiCallSpec(
-                    "选择", null, null, "r01", "inst/s1[r01]/title",
-                    MAPPER.readTree("{\"options\": []}")
+                    "推断", null, null, "r01", "inst/s1[r01]/title",
+                    MAPPER.readTree("{\"clues\": []}")
             );
             assertThatThrownBy(() -> customService.call(badInputSpec, ctx -> {
                 backendInvocations.incrementAndGet();
-                return new BackendReply.ReplyText("{\"chosen\":\"A\"}");
+                return new BackendReply.ReplyText("{\"inferred\":\"A\"}");
             }))
                     .isInstanceOf(AiException.class)
                     .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
@@ -416,36 +473,36 @@ public class AiRuntimeTest {
             assertThat(AiStateExporter.read(ds).path("ai_cache")).isEmpty();
             assertThat(AiStateExporter.read(ds).path("ai_call_logs")).isEmpty();
 
-            // (b) 分支 ①：首次合法调用 -> 按路由表自动选中 inst-select-route，调用自定义后端、写缓存 + cache_hit=false SUCCESS 日志
+            // (b) 分支 ①：首次合法调用 -> 按路由表自动选中 inst-infer-route，调用自定义后端、写缓存 + cache_hit=false SUCCESS 日志
             AiCallSpec firstValidSpec = new AiCallSpec(
-                    "选择",
+                    "推断",
                     null,
                     null,
                     "r01",
                     "inst/s1[r01]/title",
-                    MAPPER.readTree("{\"options\": [\"甲\", \"乙\"], \"target_pos\": \"inst/s1[r01]/title\"}")
+                    MAPPER.readTree("{\"clues\": [\"甲\", \"乙\"], \"target_pos\": \"inst/s1[r01]/title\"}")
             );
             AiCallResult firstRes = customService.call(firstValidSpec, ctx -> {
                 backendInvocations.incrementAndGet();
-                assertThat(ctx.callKind()).isEqualTo(AiCallKind.SELECT);
-                assertThat(ctx.modelInstance()).isEqualTo("inst-select-route");
+                assertThat(ctx.callKind()).isEqualTo(AiCallKind.INFER);
+                assertThat(ctx.modelInstance()).isEqualTo("inst-infer-route");
                 assertThat(ctx.modelId()).isEqualTo("gpt-4.1");
-                return new BackendReply.ReplyText("{\"chosen\": \"甲\"}");
+                return new BackendReply.ReplyText("{\"inferred\": \"甲\"}");
             });
             assertThat(backendInvocations.get()).isEqualTo(1);
             assertThat(firstRes.cacheHit()).isFalse();
-            assertThat(firstRes.modelInstance()).isEqualTo("inst-select-route");
-            assertThat(firstRes.promptVersion()).isEqualTo("v1-sel");
-            assertThat(firstRes.output()).isEqualTo(MAPPER.readTree("{\"chosen\":\"甲\"}"));
+            assertThat(firstRes.modelInstance()).isEqualTo("inst-infer-route");
+            assertThat(firstRes.promptVersion()).isEqualTo("v1-inf");
+            assertThat(firstRes.output()).isEqualTo(MAPPER.readTree("{\"inferred\":\"甲\"}"));
 
             // (c) 分支 ②：仅位置中的实例标识由 [r01] 换成 [r88] -> 去标识指纹相同，直接命中缓存跳过自定义后端！
             AiCallSpec secondHitSpec = new AiCallSpec(
-                    "选择",
+                    "推断",
                     null,
                     null,
                     "r01",
                     "inst/s1[r01]/title",
-                    MAPPER.readTree("{\"options\": [\"甲\", \"乙\"], \"target_pos\": \"inst/s1[r88]/title\"}")
+                    MAPPER.readTree("{\"clues\": [\"甲\", \"乙\"], \"target_pos\": \"inst/s1[r88]/title\"}")
             );
             AiCallResult secondRes = customService.call(secondHitSpec, ctx -> {
                 backendInvocations.incrementAndGet();
@@ -454,20 +511,20 @@ public class AiRuntimeTest {
             assertThat(backendInvocations.get()).isEqualTo(1);
             assertThat(secondRes.cacheHit()).isTrue();
             assertThat(secondRes.fingerprint()).isEqualTo(firstRes.fingerprint());
-            assertThat(secondRes.output()).isEqualTo(MAPPER.readTree("{\"chosen\":\"甲\"}"));
+            assertThat(secondRes.output()).isEqualTo(MAPPER.readTree("{\"inferred\":\"甲\"}"));
 
             // (d) 分支 ③：新输入，自定义后端返回带多余键的输出 -> AI_OUTPUT_INVALID，不写缓存，写 FAILED 日志且记录原始 reply
             AiCallSpec invalidOutSpec = new AiCallSpec(
-                    "选择",
+                    "推断",
                     null,
                     null,
                     "r01",
                     "inst/s1[r01]/title",
-                    MAPPER.readTree("{\"options\": [\"丙\", \"丁\"], \"target_pos\": \"inst/s1[r01]/title\"}")
+                    MAPPER.readTree("{\"clues\": [\"丙\", \"丁\"], \"target_pos\": \"inst/s1[r01]/title\"}")
             );
             assertThatThrownBy(() -> customService.call(invalidOutSpec, ctx -> {
                 backendInvocations.incrementAndGet();
-                return new BackendReply.ReplyText("{\"chosen\":\"丙\",\"extra\":true}");
+                return new BackendReply.ReplyText("{\"inferred\":\"丙\",\"extra\":true}");
             }))
                     .isInstanceOf(AiException.class)
                     .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.AI_OUTPUT_INVALID));
@@ -498,7 +555,7 @@ public class AiRuntimeTest {
             assertThat(logs.get(1).path("status").asText()).isEqualTo("SUCCESS");
             assertThat(logs.get(1).path("cache_hit").asBoolean()).isTrue();
             assertThat(logs.get(2).path("status").asText()).isEqualTo("FAILED");
-            assertThat(logs.get(2).path("reply").asText()).isEqualTo("{\"chosen\":\"丙\",\"extra\":true}");
+            assertThat(logs.get(2).path("reply").asText()).isEqualTo("{\"inferred\":\"丙\",\"extra\":true}");
             assertThat(logs.get(2).path("error_message").asText()).isEqualTo("AI_OUTPUT_INVALID");
             assertThat(logs.get(3).path("status").asText()).isEqualTo("FAILED");
             assertThat(logs.get(3).has("reply")).isFalse();
@@ -659,7 +716,7 @@ public class AiRuntimeTest {
 
         // ---- ai_cache (6 组) ----
         cases.add(mutatedState("20-cache-unimplemented-call-kind", validBaseJson,
-                s -> ((ObjectNode) s.path("ai_cache").get(0)).put("call_kind", "选择")));
+                s -> ((ObjectNode) s.path("ai_cache").get(0)).put("call_kind", "推断")));
         cases.add(mutatedState("21-cache-invalid-extract-input", validBaseJson,
                 s -> ((ObjectNode) s.path("ai_cache").get(0).path("input")).putArray("materials")));
         cases.add(mutatedState("22-cache-output-unknown-key", validBaseJson,
@@ -1339,8 +1396,11 @@ public class AiRuntimeTest {
 
         for (String expectedClassRel : List.of(
                 "me/mzj/baton/lang/ai/AiRuntimeService.class",
+                "me/mzj/baton/lang/ai/AiOutputPostValidator.class",
                 "me/mzj/baton/lang/ai/AiCallContractRegistry.class",
                 "me/mzj/baton/lang/ai/ExtractCallContract.class",
+                "me/mzj/baton/lang/ai/SelectCallContract.class",
+                "me/mzj/baton/lang/ai/FieldCheckNlCallContract.class",
                 "me/mzj/baton/lang/ai/FakeAiScriptValidator.class",
                 "me/mzj/baton/lang/ai/FakeAiScriptEngine.class",
                 "me/mzj/baton/lang/ai/PromptTemplateLoader.class",
@@ -1358,19 +1418,1014 @@ public class AiRuntimeTest {
     }
 
     // =========================================================================
+    // 8. 步骤 5.2-1 新增："选择" 与 "字段校验（自然语言）" 契约、第 6 层闭环与单连接调用/引文定位单测
+    // =========================================================================
+
+    @Test
+    void selectCallContractValidatesInputsCrossChecksSelectedAgainstOptionsAndStripsOnlyPreviousProblemIds()
+            throws Exception {
+        // 8.1 形态 A（纯字符串数组）与多行含换行/制表符/双引号素材、打乱输入键序规范重排
+        ObjectNode canonFormA = SelectCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "options": ["甲", "乙", "丙"],
+                  "previous_problem": {
+                    "reason": "上次选择内容不合校验",
+                    "found_at": "dyn/s1[r01]/ext#grade/字段校验1",
+                    "position": "inst/s1[r01]/grade",
+                    "kind": "不清楚"
+                  },
+                  "field": {
+                    "description": "评审等级说明",
+                    "name": "评审等级"
+                  },
+                  "materials": ["第一行素材：\\n\\t评审结论为\\"甲级\\"，确认无误🚀"]
+                }
+                """));
+        assertThat(actualFieldNames(canonFormA))
+                .containsExactly("materials", "field", "options", "previous_problem");
+        assertThat(actualFieldNames(canonFormA.get("field")))
+                .containsExactly("name", "description");
+        assertThat(actualFieldNames(canonFormA.get("previous_problem")))
+                .containsExactly("kind", "position", "found_at", "reason");
+
+        // 8.2 形态 B（引用字段 {key, label} 对象数组，label 允许双引号与句末标点，且去标识指纹原样保留 label）
+        ObjectNode canonFormB = SelectCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "materials": ["负责人定为林晓峰。"],
+                  "field": { "name": "负责人", "description": "项目主负责人" },
+                  "options": [
+                    { "label": "inst/s1[r01]/members[r02]", "key": "1" },
+                    { "label": "姓名：\\"林晓峰\\"，角色：架构师。", "key": "2" }
+                  ],
+                  "previous_problem": {
+                    "kind": "来源不成立",
+                    "position": "inst/s1[r01]/leader",
+                    "found_at": "推断核验",
+                    "reason": "推断依据不足"
+                  }
+                }
+                """));
+        assertThat(actualFieldNames(canonFormB.path("options").get(0)))
+                .containsExactly("key", "label");
+
+        ObjectNode strippedFormB = SelectCallContract.INSTANCE.stripInstanceIdsForFingerprint(canonFormB);
+        assertThat(strippedFormB.path("previous_problem").path("position").asText())
+                .isEqualTo("inst/s1[*]/leader");
+        // options[*].label 严禁剥离实例标识，必须逐字原样保留
+        assertThat(strippedFormB.path("options").get(0).path("label").asText())
+                .isEqualTo("inst/s1[r01]/members[r02]");
+        assertThat(strippedFormB.path("options").get(1).path("label").asText())
+                .isEqualTo("姓名：\"林晓峰\"，角色：架构师。");
+
+        ObjectNode strippedFormA = SelectCallContract.INSTANCE.stripInstanceIdsForFingerprint(canonFormA);
+        assertThat(strippedFormA.path("previous_problem").path("position").asText())
+                .isEqualTo("inst/s1[*]/grade");
+        assertThat(strippedFormA.path("previous_problem").path("found_at").asText())
+                .isEqualTo("dyn/s1[*]/ext#grade/字段校验1");
+
+        // 8.3 输入反例核对（均抛 FORMAT_VALUE_INVALID）
+        for (String badIn : List.of(
+                // 缺必填 description
+                """
+                {"materials":["正文"],"field":{"name":"等级"},"options":["甲","乙"]}
+                """,
+                // field.description 含英文双引号
+                """
+                {"materials":["正文"],"field":{"name":"等级","description":"含\\"双引号\\"说明"},"options":["甲"]}
+                """,
+                // field.name 含英文双引号
+                """
+                {"materials":["正文"],"field":{"name":"含\\"引号\\"","description":"说明"},"options":["甲"]}
+                """,
+                // materials 纯空白
+                """
+                {"materials":["   \\n\\t  "],"field":{"name":"等级","description":"说明"},"options":["甲"]}
+                """,
+                // options 空数组
+                """
+                {"materials":["正文"],"field":{"name":"等级","description":"说明"},"options":[]}
+                """,
+                // options 字符串与对象混排
+                """
+                {"materials":["正文"],"field":{"name":"等级","description":"说明"},"options":["甲",{"key":"2","label":"乙"}]}
+                """,
+                // options 形态 A 重复元素
+                """
+                {"materials":["正文"],"field":{"name":"等级","description":"说明"},"options":["甲","甲"]}
+                """,
+                // options 形态 B 重复 key
+                """
+                {"materials":["正文"],"field":{"name":"负责人","description":"说明"},"options":[{"key":"1","label":"甲"},{"key":"1","label":"乙"}]}
+                """,
+                // options 形态 B 缺 label
+                """
+                {"materials":["正文"],"field":{"name":"负责人","description":"说明"},"options":[{"key":"1"}]}
+                """,
+                // previous_problem 非法 kind
+                """
+                {"materials":["正文"],"field":{"name":"等级","description":"说明"},"options":["甲"],
+                 "previous_problem":{"kind":"未知问题","position":"inst/s1[r01]/f","found_at":"核验","reason":"原因"}}
+                """
+        )) {
+            JsonNode parsedBad = MAPPER.readTree(badIn);
+            assertThatThrownBy(() -> SelectCallContract.INSTANCE.validateAndCanonicalizeInput(parsedBad))
+                    .as("非法选择输入必须抛 FORMAT_VALUE_INVALID: " + badIn)
+                    .isInstanceOf(AiException.class)
+                    .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
+        }
+
+        // 8.4 跨输入输出校验：found=true (selected 归属核验) 与 found=false
+        ObjectNode outA = SelectCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"quote\":\"\\\"甲级\\\"\",\"selected\":\"甲\",\"found\":true}",
+                canonFormA
+        );
+        assertThat(actualFieldNames(outA)).containsExactly("found", "selected", "quote");
+        assertThat(outA.path("selected").asText()).isEqualTo("甲");
+
+        ObjectNode outB = SelectCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"found\":true,\"selected\":\"2\",\"quote\":\"林晓峰\"}",
+                canonFormB
+        );
+        assertThat(actualFieldNames(outB)).containsExactly("found", "selected", "quote");
+        assertThat(outB.path("selected").asText()).isEqualTo("2");
+
+        ObjectNode outNotFound = SelectCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"result\":\"没有\",\"found\":false}",
+                canonFormA
+        );
+        assertThat(actualFieldNames(outNotFound)).containsExactly("found", "result");
+        assertThat(outNotFound.path("result").asText()).isEqualTo("没有");
+
+        // selected 越出形态 A 选项、形态 B 误返回 label 而非 key、空 quote、含 NUL 的 quote、result!="没有" 均报 AI_OUTPUT_INVALID
+        assertThatThrownBy(() -> SelectCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"found\":true,\"selected\":\"丁\",\"quote\":\"甲\"}", canonFormA))
+                .isInstanceOf(AiException.class)
+                .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.AI_OUTPUT_INVALID));
+        assertThatThrownBy(() -> SelectCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"found\":true,\"selected\":\"姓名：\\\"林晓峰\\\"，角色：架构师。\",\"quote\":\"林晓峰\"}", canonFormB))
+                .isInstanceOf(AiException.class)
+                .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.AI_OUTPUT_INVALID));
+        assertThatThrownBy(() -> SelectCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"found\":true,\"selected\":\"甲\",\"quote\":\"\"}", canonFormA))
+                .isInstanceOf(AiException.class)
+                .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.AI_OUTPUT_INVALID));
+        assertThatThrownBy(() -> SelectCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"found\":true,\"selected\":\"甲\",\"quote\":\"甲\\u0000级\"}", canonFormA))
+                .isInstanceOf(AiException.class)
+                .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.AI_OUTPUT_INVALID));
+        assertThatThrownBy(() -> SelectCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"found\":false,\"result\":\"不清楚\"}", canonFormA))
+                .isInstanceOf(AiException.class)
+                .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.AI_OUTPUT_INVALID));
+    }
+
+    @Test
+    void fieldCheckNlCallContractValidatesAllThreeScopesBindingsRefFixedThreeKeyOutputAndFourTargetIdStripping()
+            throws Exception {
+        // 8.5 scope = "本身"（含可选 field.description、current.value、多段与 $参数 bindings、空数组绑定值）
+        ObjectNode canonSelf = FieldCheckNlCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "bindings": [
+                    { "value": "inst/s1[r01]/leader", "name": "负责人", "ref": "team.leader_1" },
+                    { "value": ["inst/s1[r01]/tags[r02]", "核心项"], "name": "标签组", "ref": "$allowed_tags" },
+                    { "value": [], "name": "空列表参数", "ref": "$empty_items" }
+                  ],
+                  "current": { "quote": "口径与\\"预算\\"一致", "value": "inst/s1[r01]/remark" },
+                  "check_text": "{team.leader_1} 与 {$allowed_tags} 符合\\"甲类\\"口径",
+                  "scope": "本身",
+                  "field": { "description": "备注说明", "name": "备注" }
+                }
+                """));
+        assertThat(actualFieldNames(canonSelf))
+                .containsExactly("field", "scope", "check_text", "current", "bindings");
+        assertThat(actualFieldNames(canonSelf.get("field")))
+                .containsExactly("name", "description");
+        assertThat(actualFieldNames(canonSelf.get("current")))
+                .containsExactly("value", "quote");
+        assertThat(actualFieldNames(canonSelf.path("bindings").get(0)))
+                .containsExactly("ref", "name", "value");
+
+        // 8.6 scope = "每项"（复合字段进入子实例前可省略 field.description 与 current.value，bindings 可为 []）
+        ObjectNode canonEach = FieldCheckNlCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "field": { "name": "子任务" },
+                  "scope": "每项",
+                  "check_text": "子任务描述清晰完整",
+                  "current": { "quote": "第一阶段完成接口联调\\n第二阶段压测" },
+                  "bindings": []
+                }
+                """));
+        assertThat(actualFieldNames(canonEach.get("field"))).containsExactly("name");
+        assertThat(actualFieldNames(canonEach.get("current"))).containsExactly("quote");
+
+        // 8.7 scope = "整体"（支持 items: []，也支持全组统一带 value 的多项）
+        ObjectNode canonWholeEmpty = FieldCheckNlCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "field": { "name": "成员列表" },
+                  "scope": "整体",
+                  "check_text": "允许无成员",
+                  "current": { "items": [] },
+                  "bindings": []
+                }
+                """));
+        assertThat(canonWholeEmpty.path("current").path("items")).isEmpty();
+
+        ObjectNode canonWholeWithValues = FieldCheckNlCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "field": { "name": "成员列表" },
+                  "scope": "整体",
+                  "check_text": "{members} 覆盖全部角色",
+                  "current": {
+                    "items": [
+                      { "quote": "成员甲", "value": "inst/s1[r01]/members[r02]" },
+                      { "quote": "成员乙", "value": "普通成员乙" }
+                    ]
+                  },
+                  "bindings": [
+                    { "ref": "members", "name": "成员列表", "value": ["inst/s1[r01]/members[r02]", "普通成员乙"] }
+                  ]
+                }
+                """));
+        assertThat(actualFieldNames(canonWholeWithValues.path("current").path("items").get(0)))
+                .containsExactly("value", "quote");
+
+        // 8.8 去实例标识指纹变换：同时覆盖 current.value、current.items[*].value、bindings[*].ref、bindings[*].value
+        ObjectNode strippedSelf = FieldCheckNlCallContract.INSTANCE.stripInstanceIdsForFingerprint(canonSelf);
+        assertThat(strippedSelf.path("current").path("value").asText()).isEqualTo("inst/s1[*]/remark");
+        assertThat(strippedSelf.path("current").path("quote").asText()).isEqualTo("口径与\"预算\"一致");
+        assertThat(strippedSelf.path("bindings").get(0).path("ref").asText()).isEqualTo("team.leader_1");
+        assertThat(strippedSelf.path("bindings").get(0).path("value").asText()).isEqualTo("inst/s1[*]/leader");
+        assertThat(strippedSelf.path("bindings").get(1).path("value").get(0).asText())
+                .isEqualTo("inst/s1[*]/tags[*]");
+        assertThat(strippedSelf.path("bindings").get(1).path("value").get(1).asText())
+                .isEqualTo("核心项");
+
+        ObjectNode strippedWhole = FieldCheckNlCallContract.INSTANCE.stripInstanceIdsForFingerprint(canonWholeWithValues);
+        assertThat(strippedWhole.path("current").path("items").get(0).path("value").asText())
+                .isEqualTo("inst/s1[*]/members[*]");
+        assertThat(strippedWhole.path("current").path("items").get(1).path("value").asText())
+                .isEqualTo("普通成员乙");
+        assertThat(strippedWhole.path("bindings").get(0).path("value").get(0).asText())
+                .isEqualTo("inst/s1[*]/members[*]");
+
+        // 显式构造合成对象验证 bindings[*].ref 若含实例位置字符串同样走 stripIdsIfPositionString
+        ObjectNode syntheticRefPos = canonEach.deepCopy();
+        ((ArrayNode) syntheticRefPos.get("bindings")).addObject()
+                .put("ref", "inst/s1[r01]/sub")
+                .put("name", "子项")
+                .put("value", "值");
+        ObjectNode strippedSynthetic = FieldCheckNlCallContract.INSTANCE.stripInstanceIdsForFingerprint(syntheticRefPos);
+        assertThat(strippedSynthetic.path("bindings").get(0).path("ref").asText()).isEqualTo("inst/s1[*]/sub");
+
+        // 8.9 输入反例核对（ref 正则、重复 ref、field 双引号、scope 与 current 错配、items 有无 value 混装）
+        assertThat(FieldCheckNlCallContract.isValidBindingRef("remark")).isTrue();
+        assertThat(FieldCheckNlCallContract.isValidBindingRef("$param_1")).isTrue();
+        assertThat(FieldCheckNlCallContract.isValidBindingRef("$ctx.sub_a.item_2")).isTrue();
+        for (String badRef : List.of("", "$", "$$a", "1field", "Upper", "a..b", "a.$b", "a.1b", "abc\n")) {
+            assertThat(FieldCheckNlCallContract.isValidBindingRef(badRef))
+                    .as("非法 ref 必须被拒绝: " + badRef)
+                    .isFalse();
+        }
+        for (String badNlIn : List.of(
+                // field.description 含双引号
+                """
+                {"field":{"name":"备注","description":"含\\"双引号\\""},"scope":"本身","check_text":"要求",
+                 "current":{"quote":"引文"},"bindings":[]}
+                """,
+                // scope="本身" 但 current 传 items
+                """
+                {"field":{"name":"备注"},"scope":"本身","check_text":"要求",
+                 "current":{"items":[]},"bindings":[]}
+                """,
+                // scope="整体" 但 current 传单值 quote
+                """
+                {"field":{"name":"列表"},"scope":"整体","check_text":"要求",
+                 "current":{"quote":"引文"},"bindings":[]}
+                """,
+                // scope="整体" 的 items 内有无 value 不统一
+                """
+                {"field":{"name":"列表"},"scope":"整体","check_text":"要求",
+                 "current":{"items":[{"value":"甲","quote":"甲"},{"quote":"乙"}]},"bindings":[]}
+                """,
+                // bindings[*].ref 非法大写或重复
+                """
+                {"field":{"name":"备注"},"scope":"本身","check_text":"要求","current":{"quote":"引文"},
+                 "bindings":[{"ref":"BadRef","name":"名称","value":"值"}]}
+                """,
+                """
+                {"field":{"name":"备注"},"scope":"本身","check_text":"要求","current":{"quote":"引文"},
+                 "bindings":[{"ref":"$p","name":"参数一","value":"甲"},{"ref":"$p","name":"参数二","value":"乙"}]}
+                """
+        )) {
+            JsonNode parsedBad = MAPPER.readTree(badNlIn);
+            assertThatThrownBy(() -> FieldCheckNlCallContract.INSTANCE.validateAndCanonicalizeInput(parsedBad))
+                    .as("非法自然语言字段校验输入必须抛 FORMAT_VALUE_INVALID: " + badNlIn)
+                    .isInstanceOf(AiException.class)
+                    .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
+        }
+
+        // 8.10 固定三键输出校验：无论 conclusion 为 "是" 还是 "否"，均精确为 ["conclusion", "evidence_quotes", "reason"]，允许空数组 []，reason 禁含双引号
+        ObjectNode outYes = FieldCheckNlCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"reason\":\"各项口径完全一致\",\"evidence_quotes\":[],\"conclusion\":\"是\"}",
+                canonSelf
+        );
+        assertThat(actualFieldNames(outYes)).containsExactly("conclusion", "evidence_quotes", "reason");
+        assertThat(outYes.path("conclusion").asText()).isEqualTo("是");
+        assertThat(outYes.path("evidence_quotes")).isEmpty();
+
+        ObjectNode outNo = FieldCheckNlCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"conclusion\":\"否\",\"evidence_quotes\":[\"口径不符片段\"],\"reason\":\"备注与目标金额不一致\"}",
+                canonSelf
+        );
+        assertThat(actualFieldNames(outNo)).containsExactly("conclusion", "evidence_quotes", "reason");
+        assertThat(outNo.path("conclusion").asText()).isEqualTo("否");
+        assertThat(outNo.path("evidence_quotes")).hasSize(1);
+
+        for (String badNlOut : List.of(
+                // 缺少必填键 evidence_quotes
+                "{\"conclusion\":\"是\",\"reason\":\"一致\"}",
+                // 缺少必填键 reason
+                "{\"conclusion\":\"否\",\"evidence_quotes\":[\"片段\"]}",
+                // conclusion 非 "是"/"否"
+                "{\"conclusion\":\"不清楚\",\"evidence_quotes\":[],\"reason\":\"原因\"}",
+                // evidence_quotes 含空串
+                "{\"conclusion\":\"否\",\"evidence_quotes\":[\"\"],\"reason\":\"原因\"}",
+                // reason 含英文双引号
+                "{\"conclusion\":\"否\",\"evidence_quotes\":[],\"reason\":\"含\\\"英文双引号\\\"的理由\"}",
+                // 含多余键
+                "{\"conclusion\":\"是\",\"evidence_quotes\":[],\"reason\":\"一致\",\"extra\":1}"
+        )) {
+            assertThatThrownBy(() -> FieldCheckNlCallContract.INSTANCE.validateAndCanonicalizeOutput(badNlOut, canonSelf))
+                    .as("非法自然语言字段校验输出必须抛 AI_OUTPUT_INVALID: " + badNlOut)
+                    .isInstanceOf(AiException.class)
+                    .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.AI_OUTPUT_INVALID));
+        }
+    }
+
+    @Test
+    void selectAndFieldCheckNlContractsExecuteClosedLoopThroughLayer6CapabilitiesAndAiStateExpectation()
+            throws Exception {
+        CaseRunner runner = CaseRunner.createDefault();
+
+        // 1. ai.call_sequence 串联 "选择"（首次未命中写缓存 -> 跨实例重试剥离 previous_problem 命中缓存）与 "字段校验（自然语言）"（"否" 带引文 + "是" 空引文 -> 跨实例剥离 bindings 命中缓存）
+        JsonNode seqInput = MAPPER.readTree("""
+                {
+                  "state": {
+                    "finalized": [%s],
+                    "allocated_ids": ["r01", "r02"],
+                    "executions": [
+                      { "execution_id": "r01", "stage": "s1", "entry_type": "def/ai_demo/entry@1", "status": "执行中" },
+                      { "execution_id": "r02", "stage": "s1", "entry_type": "def/ai_demo/entry@1", "status": "执行中" }
+                    ]
+                  },
+                  "fake_ai": {
+                    "format": "baton-fake-ai/1",
+                    "steps": [
+                      {
+                        "call_kind": "选择",
+                        "match": { "field_name": "等级", "is_retry": true },
+                        "times": 1,
+                        "reply_json": { "found": true, "selected": "甲", "quote": "甲级" }
+                      },
+                      {
+                        "call_kind": "字段校验（自然语言）",
+                        "times": 1,
+                        "reply_json": { "conclusion": "是", "evidence_quotes": [], "reason": "备注与上下文目标完全一致" }
+                      }
+                    ]
+                  },
+                  "calls": [
+                    {
+                      "call_kind": "选择",
+                      "execution_id": "r01",
+                      "instance_position": "inst/s1[r01]/title",
+                      "input": {
+                        "materials": ["复核结论：评定为甲级。"],
+                        "field": { "name": "等级", "description": "项目评定等级" },
+                        "options": ["甲", "乙", "丙"],
+                        "previous_problem": {
+                          "kind": "不清楚",
+                          "position": "inst/s1[r01]/title",
+                          "found_at": "类型检查",
+                          "reason": "上次结果不合法"
+                        }
+                      }
+                    },
+                    {
+                      "call_kind": "选择",
+                      "execution_id": "r02",
+                      "instance_position": "inst/s1[r02]/title",
+                      "input": {
+                        "materials": ["复核结论：评定为甲级。"],
+                        "field": { "name": "等级", "description": "项目评定等级" },
+                        "options": ["甲", "乙", "丙"],
+                        "previous_problem": {
+                          "kind": "不清楚",
+                          "position": "inst/s1[r02]/title",
+                          "found_at": "类型检查",
+                          "reason": "上次结果不合法"
+                        }
+                      }
+                    },
+                    {
+                      "call_kind": "字段校验（自然语言）",
+                      "execution_id": "r01",
+                      "instance_position": "inst/s1[r01]/title",
+                      "input": {
+                        "field": { "name": "标题", "description": "文档标题" },
+                        "scope": "本身",
+                        "check_text": "{title} 与 {$ctx} 口径一致",
+                        "current": { "value": "架构评审报告", "quote": "架构评审报告" },
+                        "bindings": [
+                          { "ref": "title", "name": "标题", "value": "架构评审报告" },
+                          { "ref": "$ctx", "name": "上下文", "value": "inst/s1[r01]/ctx" }
+                        ]
+                      }
+                    },
+                    {
+                      "call_kind": "字段校验（自然语言）",
+                      "execution_id": "r02",
+                      "instance_position": "inst/s1[r02]/title",
+                      "input": {
+                        "field": { "name": "标题", "description": "文档标题" },
+                        "scope": "本身",
+                        "check_text": "{title} 与 {$ctx} 口径一致",
+                        "current": { "value": "架构评审报告", "quote": "架构评审报告" },
+                        "bindings": [
+                          { "ref": "title", "name": "标题", "value": "架构评审报告" },
+                          { "ref": "$ctx", "name": "上下文", "value": "inst/s1[r02]/ctx" }
+                        ]
+                      }
+                    }
+                  ]
+                }
+                """.formatted(DEMO_ENTRY_V1));
+
+        CallContext seqCtx = DefaultCapabilities.registry().newCallContext();
+        JsonNode seqActual = seqCtx.call(AiCapabilities.CALL_SEQUENCE, seqInput);
+        assertThat(seqActual.has("ok")).isTrue();
+        JsonNode seqResults = seqActual.path("ok").path("results");
+        assertThat(seqResults).hasSize(4);
+        assertThat(seqResults.get(0).path("cache_hit").asBoolean()).isFalse();
+        assertThat(seqResults.get(1).path("cache_hit").asBoolean()).isTrue();
+        assertThat(seqResults.get(1).path("fingerprint").asText())
+                .isEqualTo(seqResults.get(0).path("fingerprint").asText());
+        assertThat(seqResults.get(2).path("cache_hit").asBoolean()).isFalse();
+        assertThat(seqResults.get(3).path("cache_hit").asBoolean()).isTrue();
+        assertThat(seqResults.get(3).path("fingerprint").asText())
+                .isEqualTo(seqResults.get(2).path("fingerprint").asText());
+        assertThat(AiStateExpectation.forCapability(AiCapabilities.CALL_SEQUENCE)
+                .verify(seqInput, seqActual, seqCtx.attachments()))
+                .isEmpty();
+
+        // 2. ai.call 跨输入校验拦截："选择" 返回不在 options 中的 selected -> 报 AI_OUTPUT_INVALID、记 FAILED 日志、零缓存污染，且过 AiStateExpectation
+        CaseGroupFile.CaseItem outOfRangeSelectCase = new CaseGroupFile.CaseItem(
+                "SYNTH-SELECT-OUT-OF-OPTIONS",
+                AiCapabilities.CALL,
+                List.of("SYNTH/select_out_of_options"),
+                "选择输出 selected 不属于 options 时报 AI_OUTPUT_INVALID",
+                MAPPER.readTree("""
+                        {
+                          "call_kind": "选择",
+                          "input": {
+                            "materials": ["等级为特级"],
+                            "field": { "name": "等级", "description": "等级说明" },
+                            "options": ["甲", "乙", "丙"]
+                          },
+                          "fake_ai": {
+                            "format": "baton-fake-ai/1",
+                            "steps": [
+                              {
+                                "call_kind": "选择",
+                                "reply_json": { "found": true, "selected": "特级", "quote": "特级" }
+                              }
+                            ]
+                          }
+                        }
+                        """),
+                MAPPER.readTree("{\"error\": \"AI_OUTPUT_INVALID\"}")
+        );
+        CaseRunner.CaseRunResult outOfRangeRes = runner.runCase(outOfRangeSelectCase);
+        assertThat(outOfRangeRes.passed())
+                .as("选择越界反例必须通过含 AiStateExpectation 在内的 CaseRunner 校验: " + outOfRangeRes.failureReason())
+                .isTrue();
+
+        // 3. AiStateSeeder 跨输入校验：预置 state.ai_cache 中 "选择" 的 selected 越界，或 "字段校验（自然语言）" 的 scope 与 current 错配，均抛 StateRejectedException 并整单回滚
+        for (String badCacheState : List.of(
+                """
+                {
+                  "ai_cache": [
+                    {
+                      "call_kind": "选择",
+                      "input": {
+                        "materials": ["正文"],
+                        "field": { "name": "等级", "description": "说明" },
+                        "options": [{"key": "1", "label": "甲"}]
+                      },
+                      "output": { "found": true, "selected": "2", "quote": "正文" }
+                    }
+                  ]
+                }
+                """,
+                """
+                {
+                  "ai_cache": [
+                    {
+                      "call_kind": "字段校验（自然语言）",
+                      "input": {
+                        "field": { "name": "备注" },
+                        "scope": "本身",
+                        "check_text": "校验原文",
+                        "current": { "items": [] },
+                        "bindings": []
+                      },
+                      "output": { "conclusion": "是", "evidence_quotes": [], "reason": "通过" }
+                    }
+                  ]
+                }
+                """
+        )) {
+            try (H2SandboxDatabase sandbox = H2SandboxDatabase.open(true)) {
+                DataSource ds = sandbox.dataSource();
+                JsonNode parsedState = MAPPER.readTree(badCacheState);
+                assertThatThrownBy(() -> AiStateSeeder.seed(ds, parsedState, true, AiCapabilities.CALL))
+                        .isInstanceOf(StateRejectedException.class);
+                assertThat(AiStateExporter.read(ds)).isEqualTo(AiStateExporter.emptyState());
+            }
+        }
+    }
+
+    @Test
+    void singleConnectionCallAndQuoteLocationEnforceDualPathPostValidationSavepointAndRollbackOnH2()
+            throws Exception {
+        try (H2SandboxDatabase sandbox = H2SandboxDatabase.open(true)) {
+            String summary = verifySingleConnectionCallAndQuoteLocation(sandbox.dataSource(), "H2");
+            assertThat(summary).contains("单连接 AI 调用、双路径引文定位、Savepoint 并发保护与回滚核对全部通过");
+        }
+    }
+
+    /**
+     * 双端（H2 与 MySQL InnoDB）共享的单连接事务级调用与引文定位验证：
+     * 覆盖 {@link AiStateSeeder#seedAiLedgersOnConnection}、{@link AiStateExporter#appendAiSlices}、
+     * {@link AiRuntimeService#checkModelEnabledOnConnection}、{@link SrcRuntimeService#readDocOnConnection}、
+     * {@link SrcRuntimeService#locateQuoteOnConnection} 以及 {@link AiRuntimeService#callOnConnection}
+     * 在 {@code run_execution FOR UPDATE} 排他行锁下的 {@code cache_hit == false / true} 双路径引文核验、
+     * 外层回滚原子性与 8 线程跨执行同指纹并发 {@link java.sql.Savepoint} 唯一键回退。
+     */
+    public static String verifySingleConnectionCallAndQuoteLocation(DataSource dataSource, String engineLabel)
+            throws Exception {
+        resetCleanAiTablesWithBuiltins(dataSource);
+        AiStateSeeder.seed(
+                dataSource,
+                MAPPER.readTree("""
+                        {
+                          "finalized": [%s],
+                          "allocated_ids": ["r01", "r02"],
+                          "executions": [
+                            { "execution_id": "r01", "stage": "s1", "entry_type": "def/ai_demo/entry@1", "status": "执行中" },
+                            { "execution_id": "r02", "stage": "s1", "entry_type": "def/ai_demo/entry@1", "status": "执行中" }
+                          ],
+                          "model_instances": [
+                            {
+                              "instance_key": "m-enabled",
+                              "provider_key": "p-on",
+                              "provider_type": "openai",
+                              "provider_enabled": true,
+                              "model_id": "gpt-4o",
+                              "enabled": true
+                            },
+                            {
+                              "instance_key": "m-disabled",
+                              "provider_key": "p-on",
+                              "provider_type": "openai",
+                              "provider_enabled": true,
+                              "model_id": "gpt-4o-mini",
+                              "enabled": false
+                            },
+                            {
+                              "instance_key": "m-prov-off",
+                              "provider_key": "p-off",
+                              "provider_type": "anthropic",
+                              "provider_enabled": false,
+                              "model_id": "claude-3-7-sonnet",
+                              "enabled": true
+                            }
+                          ]
+                        }
+                        """.formatted(DEMO_ENTRY_V1)),
+                true,
+                AiCapabilities.CALL
+        );
+
+        SrcRuntimeService srcService = new SrcRuntimeService(dataSource);
+        AiRuntimeService aiService = new AiRuntimeService(dataSource);
+
+        long r01RowId;
+        long r02RowId;
+        try (Connection conn = dataSource.getConnection()) {
+            r01RowId = queryExecutionRowId(conn, "r01");
+            r02RowId = queryExecutionRowId(conn, "r02");
+
+            // 1. checkModelEnabledOnConnection 全部四分支核对
+            AiRuntimeService.ResolvedModelProvider fakeProv =
+                    AiRuntimeService.checkModelEnabledOnConnection(conn, "fake-default");
+            assertThat(fakeProv.providerType()).isEqualTo("fake-ai");
+            AiRuntimeService.ResolvedModelProvider okProv =
+                    AiRuntimeService.checkModelEnabledOnConnection(conn, "m-enabled");
+            assertThat(okProv.providerType()).isEqualTo("openai");
+            assertThat(okProv.modelId()).isEqualTo("gpt-4o");
+            assertThatThrownBy(() -> AiRuntimeService.checkModelEnabledOnConnection(conn, "m-not-exist"))
+                    .isInstanceOf(AiException.class)
+                    .satisfies(ex -> assertThat(((AiException) ex).code())
+                            .isEqualTo(AiErrorCode.MODEL_INSTANCE_NOT_FOUND));
+            assertThatThrownBy(() -> AiRuntimeService.checkModelEnabledOnConnection(conn, "m-disabled"))
+                    .isInstanceOf(AiException.class)
+                    .satisfies(ex -> assertThat(((AiException) ex).code())
+                            .isEqualTo(AiErrorCode.MODEL_INSTANCE_DISABLED));
+            assertThatThrownBy(() -> AiRuntimeService.checkModelEnabledOnConnection(conn, "m-prov-off"))
+                    .isInstanceOf(AiException.class)
+                    .satisfies(ex -> assertThat(((AiException) ex).code())
+                            .isEqualTo(AiErrorCode.MODEL_INSTANCE_DISABLED));
+        }
+
+        // 2. 同连接锁住 run_execution(r01) FOR UPDATE，登记素材并验证 readDocOnConnection / locateQuoteOnConnection
+        //    以及 cache_hit=false 下引文找不到 (QUOTE_NOT_FOUND -> AI_OUTPUT_INVALID) 不写缓存只写 FAILED 日志
+        try (Connection conn = dataSource.getConnection()) {
+            boolean origAuto = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                lockExecutionRowForUpdate(conn, r01RowId);
+                srcService.registerDocOnConnection(
+                        conn, r01RowId, "r01", "原始数据", "评审结论🚀：等级定为甲级，备注口径完全吻合。", null
+                );
+                MaterialReadResult slice = srcService.readDocOnConnection(conn, r01RowId, "r01", "src/d1/5~6");
+                assertThat(slice.text()).isEqualTo("🚀：");
+                QuoteLocationResult loc = srcService.locateQuoteOnConnection(
+                        conn, r01RowId, "r01", List.of("src/d1"), "甲级"
+                );
+                assertThat(loc.position()).isEqualTo("src/d1/11~12");
+
+                AiRuntimeService.ResolvedModelProvider prov =
+                        AiRuntimeService.checkModelEnabledOnConnection(conn, "m-enabled");
+                AiCallSpec selectSpec = new AiCallSpec(
+                        "选择",
+                        "m-enabled",
+                        "v1",
+                        "r01",
+                        "inst/s1[r01]/title",
+                        MAPPER.readTree("""
+                                {
+                                  "materials": ["评审结论🚀：等级定为甲级，备注口径完全吻合。"],
+                                  "field": { "name": "等级", "description": "等级说明" },
+                                  "options": ["甲", "乙", "丙"]
+                                }
+                                """)
+                );
+
+                // (a) cache_hit == false 且 quote 在素材中找不到 -> AI_OUTPUT_INVALID，ai_cache=0，ai_call_log 写 1 条 FAILED
+                assertThatThrownBy(() -> aiService.callOnConnection(
+                        conn,
+                        r01RowId,
+                        "s1",
+                        selectSpec,
+                        prov,
+                        ctx -> new BackendReply.ReplyText("{\"found\":true,\"selected\":\"甲\",\"quote\":\"幻觉引文\"}"),
+                        canonOut -> locateQuoteAsPostValidator(
+                                srcService, conn, r01RowId, "r01", List.of("src/d1"),
+                                canonOut.get("quote").textValue()
+                        )
+                ))
+                        .isInstanceOf(AiException.class)
+                        .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.AI_OUTPUT_INVALID));
+
+                ObjectNode snapAfterMissFail = NF.objectNode();
+                AiStateExporter.appendAiSlices(conn, snapAfterMissFail);
+                assertThat(snapAfterMissFail.path("ai_cache")).isEmpty();
+                assertThat(snapAfterMissFail.path("ai_call_logs")).hasSize(1);
+                assertThat(snapAfterMissFail.path("ai_call_logs").get(0).path("status").asText()).isEqualTo("FAILED");
+                assertThat(snapAfterMissFail.path("ai_call_logs").get(0).path("cache_hit").asBoolean()).isFalse();
+                assertThat(snapAfterMissFail.path("ai_call_logs").get(0).path("reply").asText())
+                        .contains("幻觉引文");
+
+                // (b) cache_hit == false 且契约与引文唯一定位均通过 -> 写入 ai_cache + SUCCESS 日志
+                List<String> locatedHolder = new ArrayList<>();
+                AiCallResult okMiss = aiService.callOnConnection(
+                        conn,
+                        r01RowId,
+                        "s1",
+                        selectSpec,
+                        prov,
+                        ctx -> new BackendReply.ReplyText("{\"found\":true,\"selected\":\"甲\",\"quote\":\"甲级\"}"),
+                        canonOut -> locatedHolder.add(locateQuoteAsPostValidator(
+                                srcService, conn, r01RowId, "r01", List.of("src/d1"),
+                                canonOut.get("quote").textValue()
+                        ))
+                );
+                assertThat(okMiss.cacheHit()).isFalse();
+                assertThat(locatedHolder).containsExactly("src/d1/11~12");
+
+                // (c) 同连接第二次调用命中缓存（cache_hit == true）且当前 scope 引文唯一 -> 不调后端，写 cache_hit=true SUCCESS 日志
+                locatedHolder.clear();
+                AiCallResult okHit = aiService.callOnConnection(
+                        conn,
+                        r01RowId,
+                        "s1",
+                        selectSpec,
+                        prov,
+                        ctx -> {
+                            throw new AssertionError("命中缓存时不应调用后端");
+                        },
+                        canonOut -> locatedHolder.add(locateQuoteAsPostValidator(
+                                srcService, conn, r01RowId, "r01", List.of("src/d1"),
+                                canonOut.get("quote").textValue()
+                        ))
+                );
+                assertThat(okHit.cacheHit()).isTrue();
+                assertThat(locatedHolder).containsExactly("src/d1/11~12");
+
+                conn.commit();
+            } catch (Throwable t) {
+                conn.rollback();
+                throw t;
+            } finally {
+                conn.setAutoCommit(origAuto);
+            }
+        }
+
+        // 3. 路径 B 负向核对：执行 r02 绑定两份均含 "甲级" 的素材文档，命中上述已入库的 ai_cache（cache_hit == true），
+        //    但当前实例 scope=["src/d1", "src/d2"] 下 locateQuote 报 QUOTE_AMBIGUOUS ->
+        //    保留原 ai_cache 不变，写 1 条 cache_hit=true, FAILED, reply=cachedJson, error_message=AI_OUTPUT_INVALID 日志
+        try (Connection conn = dataSource.getConnection()) {
+            boolean origAuto = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                lockExecutionRowForUpdate(conn, r02RowId);
+                srcService.registerDocOnConnection(conn, r02RowId, "r02", "原始数据", "第一份：甲级", null);
+                srcService.registerDocOnConnection(conn, r02RowId, "r02", "用户补充", "第二份：甲级", null);
+
+                AiRuntimeService.ResolvedModelProvider prov =
+                        AiRuntimeService.checkModelEnabledOnConnection(conn, "m-enabled");
+                AiCallSpec r02SelectSpec = new AiCallSpec(
+                        "选择",
+                        "m-enabled",
+                        "v1",
+                        "r02",
+                        "inst/s1[r02]/title",
+                        MAPPER.readTree("""
+                                {
+                                  "materials": ["评审结论🚀：等级定为甲级，备注口径完全吻合。"],
+                                  "field": { "name": "等级", "description": "等级说明" },
+                                  "options": ["甲", "乙", "丙"]
+                                }
+                                """)
+                );
+
+                assertThatThrownBy(() -> aiService.callOnConnection(
+                        conn,
+                        r02RowId,
+                        "s1",
+                        r02SelectSpec,
+                        prov,
+                        ctx -> {
+                            throw new AssertionError("命中缓存时不应调用后端");
+                        },
+                        canonOut -> locateQuoteAsPostValidator(
+                                srcService, conn, r02RowId, "r02", List.of("src/d1", "src/d2"),
+                                canonOut.get("quote").textValue()
+                        )
+                ))
+                        .isInstanceOf(AiException.class)
+                        .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.AI_OUTPUT_INVALID));
+
+                conn.commit();
+            } catch (Throwable t) {
+                conn.rollback();
+                throw t;
+            } finally {
+                conn.setAutoCommit(origAuto);
+            }
+        }
+
+        ObjectNode afterCacheHitAmbiguous = AiStateExporter.read(dataSource);
+        assertThat(afterCacheHitAmbiguous.path("ai_cache")).hasSize(1);
+        JsonNode logsAfterR02 = afterCacheHitAmbiguous.path("ai_call_logs");
+        assertThat(logsAfterR02).hasSize(4);
+        JsonNode lastLog = logsAfterR02.get(3);
+        assertThat(lastLog.path("execution_id").asText()).isEqualTo("r02");
+        assertThat(lastLog.path("cache_hit").asBoolean()).isTrue();
+        assertThat(lastLog.path("status").asText()).isEqualTo("FAILED");
+        assertThat(lastLog.path("reply").asText())
+                .isEqualTo("{\"found\":true,\"selected\":\"甲\",\"quote\":\"甲级\"}");
+        assertThat(lastLog.path("error_message").asText()).isEqualTo("AI_OUTPUT_INVALID");
+
+        // 4. 单连接原子回滚验证：callOnConnection 成功写入 ai_cache 与 ai_call_log 后外层模拟 STORAGE_CONFLICT 执行 rollback，after == before
+        String beforeRollbackText = CanonicalJsonPrinter.printJsonNode(afterCacheHitAmbiguous);
+        try (Connection conn = dataSource.getConnection()) {
+            boolean origAuto = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                lockExecutionRowForUpdate(conn, r01RowId);
+                AiRuntimeService.ResolvedModelProvider prov =
+                        AiRuntimeService.checkModelEnabledOnConnection(conn, "m-enabled");
+                AiCallSpec nlSpec = new AiCallSpec(
+                        "字段校验（自然语言）",
+                        "m-enabled",
+                        "v1",
+                        "r01",
+                        "inst/s1[r01]/title",
+                        MAPPER.readTree("""
+                                {
+                                  "field": { "name": "备注", "description": "备注说明" },
+                                  "scope": "本身",
+                                  "check_text": "备注口径吻合",
+                                  "current": { "value": "口径完全吻合", "quote": "口径完全吻合" },
+                                  "bindings": []
+                                }
+                                """)
+                );
+                AiCallResult uncommittedRes = aiService.callOnConnection(
+                        conn,
+                        r01RowId,
+                        "s1",
+                        nlSpec,
+                        prov,
+                        ctx -> new BackendReply.ReplyText(
+                                "{\"conclusion\":\"是\",\"evidence_quotes\":[\"口径完全吻合\"],\"reason\":\"原文明确写出吻合\"}"
+                        ),
+                        canonOut -> {
+                            for (JsonNode q : canonOut.get("evidence_quotes")) {
+                                locateQuoteAsPostValidator(
+                                        srcService, conn, r01RowId, "r01", List.of("src/d1"), q.textValue()
+                                );
+                            }
+                        }
+                );
+                assertThat(uncommittedRes.cacheHit()).isFalse();
+                // 模拟后续字段落表超长触发整事务回滚
+                conn.rollback();
+            } finally {
+                conn.setAutoCommit(origAuto);
+            }
+        }
+        assertThat(CanonicalJsonPrinter.printJsonNode(AiStateExporter.read(dataSource)))
+                .as(engineLabel + ": 单连接外层 rollback 必须将当次写入的 ai_cache 与 ai_call_log 完整回滚至 after == before")
+                .isEqualTo(beforeRollbackText);
+
+        // 5. 8 线程跨执行同去标识指纹并发执行 run_execution FOR UPDATE + callOnConnection（同时验证 seedAiLedgersOnConnection 同连接装入、零外键死锁与 Savepoint 唯一键回退）
+        resetCleanAiTablesWithBuiltins(dataSource);
+        final int concThreads = 8;
+        ArrayNode allocArr = NF.arrayNode();
+        ArrayNode execArr = NF.arrayNode();
+        for (int i = 0; i < concThreads; i++) {
+            String eid = "r" + (11 + i);
+            allocArr.add(eid);
+            execArr.addObject()
+                    .put("execution_id", eid)
+                    .put("stage", "s1")
+                    .put("entry_type", "def/ai_demo/entry@1")
+                    .put("status", "执行中");
+        }
+        ObjectNode baseLinkState = NF.objectNode();
+        baseLinkState.putArray("finalized").add(MAPPER.readTree(DEMO_ENTRY_V1));
+        baseLinkState.set("allocated_ids", allocArr);
+        baseLinkState.set("executions", execArr);
+
+        ObjectNode aiLedgerState = NF.objectNode();
+        aiLedgerState.putArray("model_instances").addObject()
+                .put("instance_key", "m-conc")
+                .put("model_id", "gpt-4o");
+
+        try (Connection conn = dataSource.getConnection()) {
+            boolean origAuto = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                ObjectNode seededRoot = me.mzj.baton.lang.link.state.LinkStateSeeder.seedBaseInTransaction(
+                        new JdbcTypeCatalog(dataSource),
+                        conn,
+                        baseLinkState,
+                        true,
+                        AiCapabilities.CALL
+                );
+                AiStateSeeder.seedAiLedgersOnConnection(
+                        conn,
+                        aiLedgerState,
+                        AiCallContractRegistry.withDefaultContracts(),
+                        seededRoot
+                );
+                conn.commit();
+                assertThat(seededRoot.path("model_instances")).hasSize(1);
+            } catch (Throwable t) {
+                conn.rollback();
+                throw t;
+            } finally {
+                conn.setAutoCommit(origAuto);
+            }
+        }
+
+        long[] execRowIds = new long[concThreads];
+        try (Connection conn = dataSource.getConnection()) {
+            for (int i = 0; i < concThreads; i++) {
+                String eid = "r" + (11 + i);
+                execRowIds[i] = queryExecutionRowId(conn, eid);
+                srcService.registerDoc(eid, "原始数据", "统一评审结论：甲级", null);
+            }
+        }
+
+        CyclicBarrier barrier = new CyclicBarrier(concThreads);
+        ExecutorService pool = Executors.newFixedThreadPool(concThreads);
+        try {
+            List<Future<AiCallResult>> futures = new ArrayList<>(concThreads);
+            for (int i = 0; i < concThreads; i++) {
+                final int idx = i;
+                futures.add(pool.submit(() -> {
+                    String eid = "r" + (11 + idx);
+                    long rowId = execRowIds[idx];
+                    try (Connection conn = dataSource.getConnection()) {
+                        boolean origAuto = conn.getAutoCommit();
+                        conn.setAutoCommit(false);
+                        try {
+                            lockExecutionRowForUpdate(conn, rowId);
+                            AiRuntimeService.ResolvedModelProvider prov =
+                                    AiRuntimeService.checkModelEnabledOnConnection(conn, "m-conc");
+                            AiCallSpec spec = new AiCallSpec(
+                                    "选择",
+                                    "m-conc",
+                                    "v1",
+                                    eid,
+                                    "inst/s1[" + eid + "]/title",
+                                    MAPPER.readTree("""
+                                            {
+                                              "materials": ["统一评审结论：甲级"],
+                                              "field": { "name": "等级", "description": "等级说明" },
+                                              "options": ["甲", "乙", "丙"],
+                                              "previous_problem": {
+                                                "kind": "不清楚",
+                                                "position": "inst/s1[%s]/title",
+                                                "found_at": "类型检查",
+                                                "reason": "重试核对"
+                                              }
+                                            }
+                                            """.formatted(eid))
+                            );
+                            barrier.await(15, TimeUnit.SECONDS);
+                            AiCallResult res = aiService.callOnConnection(
+                                    conn,
+                                    rowId,
+                                    "s1",
+                                    spec,
+                                    prov,
+                                    ctx -> new BackendReply.ReplyText(
+                                            "{\"found\":true,\"selected\":\"甲\",\"quote\":\"甲级\"}"
+                                    ),
+                                    canonOut -> locateQuoteAsPostValidator(
+                                            srcService, conn, rowId, eid, List.of("src/d1"),
+                                            canonOut.get("quote").textValue()
+                                    )
+                            );
+                            conn.commit();
+                            return res;
+                        } catch (Throwable t) {
+                            conn.rollback();
+                            throw t;
+                        } finally {
+                            conn.setAutoCommit(origAuto);
+                        }
+                    }
+                }));
+            }
+
+            Set<String> fps = new HashSet<>();
+            for (Future<AiCallResult> f : futures) {
+                AiCallResult r = f.get(30, TimeUnit.SECONDS);
+                assertThat(r.output().path("selected").asText()).isEqualTo("甲");
+                fps.add(r.fingerprint());
+            }
+            assertThat(fps).hasSize(1);
+            ObjectNode exportedAfterConc = AiStateExporter.read(dataSource);
+            assertThat(exportedAfterConc.path("ai_cache")).hasSize(1);
+            assertThat(exportedAfterConc.path("ai_call_logs")).hasSize(concThreads);
+        } finally {
+            shutdownAndAwait(pool);
+            resetCleanAiTablesWithBuiltins(dataSource);
+        }
+
+        return engineLabel + " 单连接 AI 调用、双路径引文定位、Savepoint 并发保护与回滚核对全部通过";
+    }
+
+    // =========================================================================
     // 内部测试桩与辅助方法（非 Test 结尾类名，不被 Surefire 误当顶层测试类执行）
     // =========================================================================
 
-    private static final class StubSelectContract implements AiCallContract {
+    private static final class StubInferContract implements AiCallContract {
 
         @Override
         public AiCallKind kind() {
-            return AiCallKind.SELECT;
+            return AiCallKind.INFER;
         }
 
         @Override
         public String defaultPromptVersion() {
-            return "v1-sel";
+            return "v1-inf";
         }
 
         @Override
@@ -1378,25 +2433,25 @@ public class AiRuntimeTest {
             if (rawInput == null
                     || !rawInput.isObject()
                     || rawInput.size() != 2
-                    || !rawInput.has("options")
+                    || !rawInput.has("clues")
                     || !rawInput.has("target_pos")) {
-                throw new AiException(AiErrorCode.FORMAT_VALUE_INVALID, "选择桩契约输入须含 options 与 target_pos");
+                throw new AiException(AiErrorCode.FORMAT_VALUE_INVALID, "推断桩契约输入须含 clues 与 target_pos");
             }
-            JsonNode opts = rawInput.get("options");
+            JsonNode clues = rawInput.get("clues");
             JsonNode pos = rawInput.get("target_pos");
-            if (!opts.isArray() || opts.isEmpty() || !pos.isTextual()
+            if (!clues.isArray() || clues.isEmpty() || !pos.isTextual()
                     || !InstRuntimeService.isPlainTextValid(pos.textValue(), true)) {
-                throw new AiException(AiErrorCode.FORMAT_VALUE_INVALID, "选择桩契约 options 或 target_pos 不合法");
+                throw new AiException(AiErrorCode.FORMAT_VALUE_INVALID, "推断桩契约 clues 或 target_pos 不合法");
             }
-            ArrayNode canonOpts = NF.arrayNode(opts.size());
-            for (JsonNode item : opts) {
+            ArrayNode canonClues = NF.arrayNode(clues.size());
+            for (JsonNode item : clues) {
                 if (!item.isTextual() || !InstRuntimeService.isPlainTextValid(item.textValue(), false)) {
-                    throw new AiException(AiErrorCode.FORMAT_VALUE_INVALID, "选择桩契约选项必须是普通文本");
+                    throw new AiException(AiErrorCode.FORMAT_VALUE_INVALID, "推断桩契约线索必须是普通文本");
                 }
-                canonOpts.add(item.textValue());
+                canonClues.add(item.textValue());
             }
             ObjectNode out = NF.objectNode();
-            out.set("options", canonOpts);
+            out.set("clues", canonClues);
             out.put("target_pos", pos.textValue());
             return out;
         }
@@ -1404,15 +2459,15 @@ public class AiRuntimeTest {
         @Override
         public JsonNode validateAndCanonicalizeOutput(String rawReplyText) {
             JsonNode parsed = StrictJsonParser.parse(rawReplyText, AiErrorCode.AI_OUTPUT_INVALID);
-            if (!parsed.isObject() || parsed.size() != 1 || !parsed.has("chosen")) {
-                throw new AiException(AiErrorCode.AI_OUTPUT_INVALID, "选择桩契约输出键集合须精确为 {chosen}");
+            if (!parsed.isObject() || parsed.size() != 1 || !parsed.has("inferred")) {
+                throw new AiException(AiErrorCode.AI_OUTPUT_INVALID, "推断桩契约输出键集合须精确为 {inferred}");
             }
-            JsonNode chosen = parsed.get("chosen");
-            if (!chosen.isTextual() || !InstRuntimeService.isPlainTextValid(chosen.textValue(), false)) {
-                throw new AiException(AiErrorCode.AI_OUTPUT_INVALID, "选择桩契约 chosen 值不合法");
+            JsonNode inferred = parsed.get("inferred");
+            if (!inferred.isTextual() || !InstRuntimeService.isPlainTextValid(inferred.textValue(), false)) {
+                throw new AiException(AiErrorCode.AI_OUTPUT_INVALID, "推断桩契约 inferred 值不合法");
             }
             ObjectNode out = NF.objectNode();
-            out.put("chosen", chosen.textValue());
+            out.put("inferred", inferred.textValue());
             return out;
         }
 
@@ -1421,6 +2476,61 @@ public class AiRuntimeTest {
             ObjectNode copy = ((ObjectNode) canonicalInput).deepCopy();
             copy.put("target_pos", AiCacheFingerprints.stripIdsIfPositionString(copy.get("target_pos").asText()));
             return copy;
+        }
+    }
+
+    private static List<String> actualFieldNames(JsonNode node) {
+        List<String> names = new ArrayList<>();
+        node.fieldNames().forEachRemaining(names::add);
+        return names;
+    }
+
+    private static int countOccurrences(String text, String sub) {
+        int count = 0;
+        int idx = 0;
+        while ((idx = text.indexOf(sub, idx)) >= 0) {
+            count++;
+            idx += sub.length();
+        }
+        return count;
+    }
+
+    private static long queryExecutionRowId(Connection conn, String ident) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT id FROM run_execution WHERE ident = ?")) {
+            ps.setString(1, ident);
+            try (ResultSet rs = ps.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+                return rs.getLong(1);
+            }
+        }
+    }
+
+    private static void lockExecutionRowForUpdate(Connection conn, long rowId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT id FROM run_execution WHERE id = ? FOR UPDATE")) {
+            ps.setLong(1, rowId);
+            try (ResultSet rs = ps.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+            }
+        }
+    }
+
+    private static String locateQuoteAsPostValidator(
+            SrcRuntimeService srcService,
+            Connection conn,
+            long executionRowId,
+            String executionId,
+            List<String> scope,
+            String quote
+    ) {
+        try {
+            return srcService.locateQuoteOnConnection(conn, executionRowId, executionId, scope, quote).position();
+        } catch (SrcException ex) {
+            if (ex.code() == SrcErrorCode.QUOTE_NOT_FOUND || ex.code() == SrcErrorCode.QUOTE_AMBIGUOUS) {
+                throw new AiException(AiErrorCode.AI_OUTPUT_INVALID, "引文唯一定位失败: " + ex.getMessage(), ex);
+            }
+            throw ex;
+        } catch (SQLException sqlEx) {
+            throw new IllegalStateException("测试定位引文 SQL 失败", sqlEx);
         }
     }
 

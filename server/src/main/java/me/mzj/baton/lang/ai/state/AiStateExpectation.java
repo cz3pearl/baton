@@ -479,7 +479,7 @@ public final class AiStateExpectation implements PostStateVerifier {
             String rawReply = ((BackendReply.ReplyText) simReply).rawText();
             JsonNode canonOut;
             try {
-                canonOut = contract.validateAndCanonicalizeOutput(rawReply);
+                canonOut = contract.validateAndCanonicalizeOutput(rawReply, realIn);
             } catch (AiException ex) {
                 expectedLogs.add(AiStateExporter.buildExportedLogJson(
                         mi, ptype, mid, ck, pv, fp, false, eid, ipos,

@@ -142,4 +142,14 @@ class MySqlAiExecutionTest {
         assertThat(summary).contains("并发缓存竞争与混合成功失败留痕核对全部通过");
         System.out.println("[MySqlAiExecutionTest] " + summary);
     }
+
+    @Test
+    void singleConnectionCallDualPathQuoteLocationSavepointAndRollbackPassOnRealMySqlInnoDb() throws Exception {
+        String summary = AiRuntimeTest.verifySingleConnectionCallAndQuoteLocation(
+                mysqlDataSource,
+                "MySQL(" + targetDbName + ")"
+        );
+        assertThat(summary).contains("单连接 AI 调用、双路径引文定位、Savepoint 并发保护与回滚核对全部通过");
+        System.out.println("[MySqlAiExecutionTest] " + summary);
+    }
 }

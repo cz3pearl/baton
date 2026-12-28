@@ -396,7 +396,7 @@ public final class ExtractCallContract implements AiCallContract {
         return out;
     }
 
-    private static ObjectNode validateAndCanonicalizePreviousProblem(JsonNode pp) {
+    static ObjectNode validateAndCanonicalizePreviousProblem(JsonNode pp) {
         if (pp == null || !pp.isObject() || !hasExactKeys(pp, PREVIOUS_PROBLEM_EXACT_KEYS)) {
             throw invalidInput("previous_problem 必须是键集合精确为 {kind, position, found_at, reason} 的对象");
         }

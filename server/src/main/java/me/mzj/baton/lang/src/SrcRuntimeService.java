@@ -253,65 +253,95 @@ public final class SrcRuntimeService {
             if (executionRowId == null) {
                 throw new SrcException(SrcErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + executionId);
             }
+            return executeReadDocOnConnection(conn, executionRowId, mp);
+        });
+    }
 
-            try (PreparedStatement ps = conn.prepareStatement(SELECT_SINGLE_DOC_SQL)) {
-                ps.setLong(1, executionRowId);
-                ps.setInt(2, mp.doc());
-                try (ResultSet rs = ps.executeQuery()) {
-                    if (!rs.next()) {
+    /**
+     * 在既有事务连接上读取整份素材文档或 1-based Unicode 码点闭区间切片（与 {@link #readDoc(String, String)} 共用底层逻辑）。
+     */
+    public MaterialReadResult readDocOnConnection(
+            Connection conn,
+            long executionRowId,
+            String executionId,
+            String position
+    ) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        validateExecutionIdLexical(executionId);
+        MaterialPosition mp = parseMaterialPosition(position);
+
+        if (executionId.length() > RunIdentAllocator.MAX_IDENT_LENGTH) {
+            throw new SrcException(SrcErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + executionId);
+        }
+        String actualIdent = findExecutionIdentById(conn, executionRowId);
+        if (actualIdent == null || !actualIdent.equals(executionId)) {
+            throw new SrcException(SrcErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + executionId);
+        }
+        return executeReadDocOnConnection(conn, executionRowId, mp);
+    }
+
+    private static MaterialReadResult executeReadDocOnConnection(
+            Connection conn,
+            long executionRowId,
+            MaterialPosition mp
+    ) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(SELECT_SINGLE_DOC_SQL)) {
+            ps.setLong(1, executionRowId);
+            ps.setInt(2, mp.doc());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    throw new SrcException(
+                            SrcErrorCode.MATERIAL_DOC_NOT_FOUND,
+                            "本执行中未找到素材文档: src/d" + mp.doc()
+                    );
+                }
+                int docNo = rs.getInt("doc_no");
+                MaterialSourceKind sourceKind = MaterialSourceKind.fromCode(rs.getString("source_kind"));
+                String content = rs.getString("content");
+                int charCount = rs.getInt("char_count");
+                String replacesDoc = formatOptionalDocNo(rs, "replaces_doc_no");
+                String replacedBy = formatOptionalDocNo(rs, "replaced_by_no");
+                String docLabel = "src/d" + docNo;
+
+                if (mp.hasRange()) {
+                    int start = mp.start();
+                    int end = mp.end();
+                    if (end > charCount) {
                         throw new SrcException(
-                                SrcErrorCode.MATERIAL_DOC_NOT_FOUND,
-                                "本执行中未找到素材文档: src/d" + mp.doc()
+                                SrcErrorCode.MATERIAL_RANGE_OUT_OF_BOUNDS,
+                                "素材读取范围越界: " + mp.format() + " (charCount=" + charCount + ")"
                         );
                     }
-                    int docNo = rs.getInt("doc_no");
-                    MaterialSourceKind sourceKind = MaterialSourceKind.fromCode(rs.getString("source_kind"));
-                    String content = rs.getString("content");
-                    int charCount = rs.getInt("char_count");
-                    String replacesDoc = formatOptionalDocNo(rs, "replaces_doc_no");
-                    String replacedBy = formatOptionalDocNo(rs, "replaced_by_no");
-                    String docLabel = "src/d" + docNo;
-
-                    if (mp.hasRange()) {
-                        int start = mp.start();
-                        int end = mp.end();
-                        if (end > charCount) {
-                            throw new SrcException(
-                                    SrcErrorCode.MATERIAL_RANGE_OUT_OF_BOUNDS,
-                                    "素材读取范围越界: " + mp.format() + " (charCount=" + charCount + ")"
-                            );
-                        }
-                        String sliceText = sliceByCodePoints(content, start, end);
-                        int sliceLen = end - start + 1;
-                        return new MaterialReadResult(
-                                docLabel,
-                                mp.format(),
-                                sourceKind,
-                                charCount,
-                                start,
-                                end,
-                                sliceLen,
-                                replacesDoc,
-                                replacedBy,
-                                sliceText
-                        );
-                    }
-
+                    String sliceText = sliceByCodePoints(content, start, end);
+                    int sliceLen = end - start + 1;
                     return new MaterialReadResult(
                             docLabel,
                             mp.format(),
                             sourceKind,
                             charCount,
-                            null,
-                            null,
-                            null,
+                            start,
+                            end,
+                            sliceLen,
                             replacesDoc,
                             replacedBy,
-                            content
+                            sliceText
                     );
                 }
+
+                return new MaterialReadResult(
+                        docLabel,
+                        mp.format(),
+                        sourceKind,
+                        charCount,
+                        null,
+                        null,
+                        null,
+                        replacesDoc,
+                        replacedBy,
+                        content
+                );
             }
-        });
+        }
     }
 
     public List<MaterialDocSummary> listDocs(String executionId) {
@@ -374,6 +404,68 @@ public final class SrcRuntimeService {
     }
 
     public QuoteLocationResult locateQuote(String executionId, List<String> scope, String quote) {
+        ValidatedLocateQuoteInput parsed = validateLocateQuoteLayer2(executionId, scope, quote);
+
+        // 第 3 层：① 执行存在 -> ② 全量 scope 文档存在性与码点范围上界 -> ③ 步长 1 独立片段码点扫描并按绝对位置三元组去重
+        if (executionId.length() > RunIdentAllocator.MAX_IDENT_LENGTH) {
+            throw new SrcException(SrcErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + executionId);
+        }
+
+        return JdbcTransactions.read(dataSource, conn -> {
+            Long executionRowId = findExecutionRowId(conn, executionId);
+            if (executionRowId == null) {
+                throw new SrcException(SrcErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + executionId);
+            }
+            return executeLocateQuoteOnConnection(
+                    conn,
+                    executionRowId,
+                    parsed.parsedScope(),
+                    quote,
+                    parsed.quoteCodePoints()
+            );
+        });
+    }
+
+    /**
+     * 在既有事务连接上对给定素材范围执行原文引文唯一机械定位（与 {@link #locateQuote(String, List, String)} 共用底层逻辑）。
+     */
+    public QuoteLocationResult locateQuoteOnConnection(
+            Connection conn,
+            long executionRowId,
+            String executionId,
+            List<String> scope,
+            String quote
+    ) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        ValidatedLocateQuoteInput parsed = validateLocateQuoteLayer2(executionId, scope, quote);
+
+        if (executionId.length() > RunIdentAllocator.MAX_IDENT_LENGTH) {
+            throw new SrcException(SrcErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + executionId);
+        }
+        String actualIdent = findExecutionIdentById(conn, executionRowId);
+        if (actualIdent == null || !actualIdent.equals(executionId)) {
+            throw new SrcException(SrcErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + executionId);
+        }
+        return executeLocateQuoteOnConnection(
+                conn,
+                executionRowId,
+                parsed.parsedScope(),
+                quote,
+                parsed.quoteCodePoints()
+        );
+    }
+
+    private record ValidatedLocateQuoteInput(
+            List<MaterialPosition> parsedScope,
+            int[] quoteCodePoints
+    ) {
+    }
+
+    private static ValidatedLocateQuoteInput validateLocateQuoteLayer2(
+            String executionId,
+            List<String> scope,
+            String quote
+    ) {
         // 第 2 层：① execution_id -> ② scope -> ③ quote
         validateExecutionIdLexical(executionId);
         if (scope == null || scope.isEmpty()) {
@@ -392,73 +484,69 @@ public final class SrcRuntimeService {
                     "原文引文 quote 必须为长度 >= 1 且不含 NUL 字符的字符串"
             );
         }
-        int[] quoteCodePoints = quote.codePoints().toArray();
+        return new ValidatedLocateQuoteInput(parsedScope, quote.codePoints().toArray());
+    }
 
-        // 第 3 层：① 执行存在 -> ② 全量 scope 文档存在性与码点范围上界 -> ③ 步长 1 独立片段码点扫描并按绝对位置三元组去重
-        if (executionId.length() > RunIdentAllocator.MAX_IDENT_LENGTH) {
-            throw new SrcException(SrcErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + executionId);
-        }
-
-        return JdbcTransactions.read(dataSource, conn -> {
-            Long executionRowId = findExecutionRowId(conn, executionId);
-            if (executionRowId == null) {
-                throw new SrcException(SrcErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + executionId);
+    private static QuoteLocationResult executeLocateQuoteOnConnection(
+            Connection conn,
+            long executionRowId,
+            List<MaterialPosition> parsedScope,
+            String quote,
+            int[] quoteCodePoints
+    ) throws SQLException {
+        Map<Integer, LoadedMaterialDoc> docCache = new HashMap<>();
+        List<ResolvedSegment> resolvedSegments = new ArrayList<>(parsedScope.size());
+        for (MaterialPosition mp : parsedScope) {
+            LoadedMaterialDoc loadedDoc = docCache.get(mp.doc());
+            if (loadedDoc == null) {
+                loadedDoc = loadMaterialDocForLocate(conn, executionRowId, mp.doc());
+                docCache.put(mp.doc(), loadedDoc);
             }
-
-            Map<Integer, LoadedMaterialDoc> docCache = new HashMap<>();
-            List<ResolvedSegment> resolvedSegments = new ArrayList<>(parsedScope.size());
-            for (MaterialPosition mp : parsedScope) {
-                LoadedMaterialDoc loadedDoc = docCache.get(mp.doc());
-                if (loadedDoc == null) {
-                    loadedDoc = loadMaterialDocForLocate(conn, executionRowId, mp.doc());
-                    docCache.put(mp.doc(), loadedDoc);
-                }
-                if (mp.hasRange() && mp.end() > loadedDoc.charCount()) {
-                    throw new SrcException(
-                            SrcErrorCode.MATERIAL_RANGE_OUT_OF_BOUNDS,
-                            "素材定位范围越界: " + mp.format() + " (charCount=" + loadedDoc.charCount() + ")"
-                    );
-                }
-                int segStart = mp.hasRange() ? mp.start() : 1;
-                int segEnd = mp.hasRange() ? mp.end() : loadedDoc.charCount();
-                resolvedSegments.add(new ResolvedSegment(loadedDoc, segStart, segEnd));
-            }
-
-            Set<AbsoluteHit> hits = new LinkedHashSet<>();
-            int qLen = quoteCodePoints.length;
-            for (ResolvedSegment seg : resolvedSegments) {
-                int segLen = (seg.segEnd() - seg.segStart()) + 1;
-                if (qLen > segLen) {
-                    continue;
-                }
-                int[] docCodePoints = seg.doc().codePoints();
-                int baseIndex = seg.segStart() - 1;
-                int maxRelOffset = segLen - qLen;
-                for (int relOffset = 0; relOffset <= maxRelOffset; relOffset++) {
-                    int from = baseIndex + relOffset;
-                    if (Arrays.equals(docCodePoints, from, from + qLen, quoteCodePoints, 0, qLen)) {
-                        int absStart = seg.segStart() + relOffset;
-                        int absEnd = absStart + qLen - 1;
-                        hits.add(new AbsoluteHit(seg.doc().docNo(), absStart, absEnd));
-                    }
-                }
-            }
-
-            if (hits.isEmpty()) {
-                throw new SrcException(SrcErrorCode.QUOTE_NOT_FOUND, "在给定素材范围内未找到原文引文");
-            }
-            if (hits.size() >= 2) {
+            if (mp.hasRange() && mp.end() > loadedDoc.charCount()) {
                 throw new SrcException(
-                        SrcErrorCode.QUOTE_AMBIGUOUS,
-                        "原文引文在给定素材范围内命中多处 (" + hits.size() + " 处)，位置不唯一"
+                        SrcErrorCode.MATERIAL_RANGE_OUT_OF_BOUNDS,
+                        "素材定位范围越界: " + mp.format() + " (charCount=" + loadedDoc.charCount() + ")"
                 );
             }
+            int segStart = mp.hasRange() ? mp.start() : 1;
+            int segEnd = mp.hasRange() ? mp.end() : loadedDoc.charCount();
+            resolvedSegments.add(new ResolvedSegment(loadedDoc, segStart, segEnd));
+        }
 
-            AbsoluteHit uniqueHit = hits.iterator().next();
-            String docLabel = "src/d" + uniqueHit.docNo();
-            String posLabel = docLabel + "/" + uniqueHit.absStart() + "~" + uniqueHit.absEnd();
-            return new QuoteLocationResult(posLabel, docLabel, uniqueHit.absStart(), uniqueHit.absEnd(), quote);
-        });
+        Set<AbsoluteHit> hits = new LinkedHashSet<>();
+        int qLen = quoteCodePoints.length;
+        for (ResolvedSegment seg : resolvedSegments) {
+            int segLen = (seg.segEnd() - seg.segStart()) + 1;
+            if (qLen > segLen) {
+                continue;
+            }
+            int[] docCodePoints = seg.doc().codePoints();
+            int baseIndex = seg.segStart() - 1;
+            int maxRelOffset = segLen - qLen;
+            for (int relOffset = 0; relOffset <= maxRelOffset; relOffset++) {
+                int from = baseIndex + relOffset;
+                if (Arrays.equals(docCodePoints, from, from + qLen, quoteCodePoints, 0, qLen)) {
+                    int absStart = seg.segStart() + relOffset;
+                    int absEnd = absStart + qLen - 1;
+                    hits.add(new AbsoluteHit(seg.doc().docNo(), absStart, absEnd));
+                }
+            }
+        }
+
+        if (hits.isEmpty()) {
+            throw new SrcException(SrcErrorCode.QUOTE_NOT_FOUND, "在给定素材范围内未找到原文引文");
+        }
+        if (hits.size() >= 2) {
+            throw new SrcException(
+                    SrcErrorCode.QUOTE_AMBIGUOUS,
+                    "原文引文在给定素材范围内命中多处 (" + hits.size() + " 处)，位置不唯一"
+            );
+        }
+
+        AbsoluteHit uniqueHit = hits.iterator().next();
+        String docLabel = "src/d" + uniqueHit.docNo();
+        String posLabel = docLabel + "/" + uniqueHit.absStart() + "~" + uniqueHit.absEnd();
+        return new QuoteLocationResult(posLabel, docLabel, uniqueHit.absStart(), uniqueHit.absEnd(), quote);
     }
 
     public static int parseWholeDocNo(String text) {

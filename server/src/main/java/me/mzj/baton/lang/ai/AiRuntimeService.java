@@ -237,6 +237,283 @@ public final class AiRuntimeService {
         return List.copyOf(results);
     }
 
+    /**
+     * 已通过存在性与启用状态核对的模型实例及其通道协议信息。
+     */
+    public record ResolvedModelProvider(
+            String instanceKey,
+            String providerType,
+            String modelId
+    ) {
+        public ResolvedModelProvider {
+            Objects.requireNonNull(instanceKey, "instanceKey");
+            Objects.requireNonNull(providerType, "providerType");
+            Objects.requireNonNull(modelId, "modelId");
+        }
+    }
+
+    /**
+     * 在既有数据库连接上核对目标模型实例是否存在且自身与所属通道均已启用（{@code "fake-default"} 直接通过并返回假 AI 元信息）。
+     */
+    public static ResolvedModelProvider checkModelEnabledOnConnection(
+            Connection conn,
+            String modelInstance
+    ) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        if (modelInstance == null || !AiModelRoutingConfig.isValidKeyIdent64(modelInstance)) {
+            throw new AiException(AiErrorCode.FORMAT_VALUE_INVALID, "model_instance 格式不合法: " + modelInstance);
+        }
+        if (AiModelRoutingConfig.FAKE_DEFAULT_INSTANCE.equals(modelInstance)) {
+            return new ResolvedModelProvider(
+                    AiModelRoutingConfig.FAKE_DEFAULT_INSTANCE,
+                    AiModelRoutingConfig.FAKE_PROVIDER_TYPE,
+                    AiModelRoutingConfig.FAKE_MODEL_ID
+            );
+        }
+
+        try (PreparedStatement ps = conn.prepareStatement(SELECT_MODEL_INSTANCE_SQL)) {
+            ps.setString(1, modelInstance);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    throw new AiException(AiErrorCode.MODEL_INSTANCE_NOT_FOUND, "未找到模型实例: " + modelInstance);
+                }
+                String providerType = rs.getString("provider_type");
+                boolean providerEnabled = rs.getInt("provider_enabled") != 0;
+                String modelId = rs.getString("model_id");
+                boolean instanceEnabled = rs.getInt("instance_enabled") != 0;
+                if (!instanceEnabled || !providerEnabled) {
+                    throw new AiException(
+                            AiErrorCode.MODEL_INSTANCE_DISABLED,
+                            "模型实例或关联通道已停用: " + modelInstance
+                    );
+                }
+                return new ResolvedModelProvider(modelInstance, providerType, modelId);
+            }
+        }
+    }
+
+    /**
+     * 在外层已按主键排他锁定所属 {@code run_execution} 的同一写事务连接上执行单笔 AI 调用：
+     * <ul>
+     *   <li>全程复用外层 {@code conn}（不另开新连接，避免 {@code fk_ai_call_log_execution} 外键自死锁，并支持外层后续异常整单回滚）；</li>
+     *   <li>{@code cache_hit == false} 时在写入 {@code ai_cache} 之前依次执行双参输出契约校验与 {@code postValidator}，
+     *       任一失败均不写 {@code ai_cache}、在同一 {@code conn} 上写 {@code cache_hit = 0, FAILED, reply = rawReply, error_message = 'AI_OUTPUT_INVALID'} 日志并抛 {@link AiErrorCode#AI_OUTPUT_INVALID}，
+     *       全部通过后以 JDBC {@link Savepoint} 唯一键安全写入 {@code ai_cache} 并追加 {@code SUCCESS} 日志；</li>
+     *   <li>{@code cache_hit == true} 时在当前范围执行 {@code postValidator} 复核，复核失败不改动既有 {@code ai_cache}、
+     *       写 {@code cache_hit = 1, FAILED, reply = cachedResponseJson, error_message = 'AI_OUTPUT_INVALID'} 日志并抛 {@link AiErrorCode#AI_OUTPUT_INVALID}，
+     *       复核通过写 {@code cache_hit = 1, SUCCESS} 日志并返回。</li>
+     * </ul>
+     */
+    public AiCallResult callOnConnection(
+            Connection conn,
+            long lockedExecutionRowId,
+            String executionStage,
+            AiCallSpec spec,
+            ResolvedModelProvider provider,
+            AiInvocationBackend backend,
+            AiOutputPostValidator postValidator
+    ) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        Objects.requireNonNull(executionStage, "executionStage");
+        Objects.requireNonNull(spec, "spec");
+        Objects.requireNonNull(backend, "backend");
+
+        ValidatedCall call = validateSpecLayer2(spec);
+        if (call.executionId() == null) {
+            throw new AiException(AiErrorCode.EXECUTION_ID_INVALID, "连接级调用必须提供合法 execution_id");
+        }
+        if (call.parsedInstancePosition() != null
+                && !call.parsedInstancePosition().stage().equals(executionStage)) {
+            throw new AiException(
+                    AiErrorCode.FORMAT_VALUE_INVALID,
+                    "instance_position 环节 (" + call.parsedInstancePosition().stage()
+                            + ") 与执行环节 (" + executionStage + ") 不一致"
+            );
+        }
+
+        ResolvedModelProvider effectiveProvider =
+                (provider != null && provider.instanceKey().equals(call.modelInstance()))
+                        ? provider
+                        : checkModelEnabledOnConnection(conn, call.modelInstance());
+
+        AiCallContract contract = call.contract();
+        AiCallKind kind = contract.kind();
+        String callKindLabel = kind.label();
+        String mi = call.modelInstance();
+        String pv = call.promptVersion();
+
+        String realCompactJson = CanonicalJsonPrinter.printCompactJsonNode(call.realCanonInput());
+        JsonNode strippedInput = contract.stripInstanceIdsForFingerprint(call.realCanonInput());
+        String fp = AiCacheFingerprints.computeFingerprint(kind, pv, mi, strippedInput);
+        String promptText = PromptTemplateLoader.formatDeterministicTracePrompt(kind, pv, realCompactJson);
+
+        // 路径 B：命中 ai_cache，不调用后端；在当前实例素材范围执行 postValidator 复核
+        String cachedResponseJson = findCachedResponseJson(conn, fp);
+        if (cachedResponseJson != null) {
+            JsonNode cachedOutput = StrictJsonParser.parse(cachedResponseJson, AiErrorCode.AI_OUTPUT_INVALID);
+            if (postValidator != null) {
+                try {
+                    postValidator.validate(cachedOutput);
+                } catch (AiException ex) {
+                    insertCallLogRow(
+                            conn,
+                            mi,
+                            effectiveProvider.providerType(),
+                            effectiveProvider.modelId(),
+                            callKindLabel,
+                            pv,
+                            fp,
+                            true,
+                            lockedExecutionRowId,
+                            call.instancePosition(),
+                            "FAILED",
+                            promptText,
+                            cachedResponseJson,
+                            AiErrorCode.AI_OUTPUT_INVALID.name()
+                    );
+                    throw ex.code() == AiErrorCode.AI_OUTPUT_INVALID
+                            ? ex
+                            : new AiException(AiErrorCode.AI_OUTPUT_INVALID, ex.getMessage(), ex);
+                }
+            }
+            insertCallLogRow(
+                    conn,
+                    mi,
+                    effectiveProvider.providerType(),
+                    effectiveProvider.modelId(),
+                    callKindLabel,
+                    pv,
+                    fp,
+                    true,
+                    lockedExecutionRowId,
+                    call.instancePosition(),
+                    "SUCCESS",
+                    promptText,
+                    cachedResponseJson,
+                    null
+            );
+            return new AiCallResult(callKindLabel, mi, pv, fp, true, cachedOutput);
+        }
+
+        // 路径 A：未命中缓存，调用后端
+        AiInvocationContext ctx = new AiInvocationContext(
+                kind,
+                mi,
+                effectiveProvider.providerType(),
+                effectiveProvider.modelId(),
+                pv,
+                call.executionId(),
+                call.instancePosition(),
+                call.realCanonInput(),
+                realCompactJson,
+                fp,
+                promptText
+        );
+        BackendReply reply = Objects.requireNonNull(backend.invoke(ctx), "backend.invoke 返回了 null");
+
+        if (reply instanceof BackendReply.NoMatch) {
+            insertCallLogRow(
+                    conn,
+                    mi,
+                    effectiveProvider.providerType(),
+                    effectiveProvider.modelId(),
+                    callKindLabel,
+                    pv,
+                    fp,
+                    false,
+                    lockedExecutionRowId,
+                    call.instancePosition(),
+                    "FAILED",
+                    promptText,
+                    null,
+                    AiErrorCode.FAKE_AI_NO_MATCH.name()
+            );
+            throw new AiException(AiErrorCode.FAKE_AI_NO_MATCH, "假 AI 脚本无匹配步骤: " + callKindLabel);
+        }
+
+        if (reply instanceof BackendReply.InvocationFailure failure) {
+            insertCallLogRow(
+                    conn,
+                    mi,
+                    effectiveProvider.providerType(),
+                    effectiveProvider.modelId(),
+                    callKindLabel,
+                    pv,
+                    fp,
+                    false,
+                    lockedExecutionRowId,
+                    call.instancePosition(),
+                    "FAILED",
+                    promptText,
+                    null,
+                    failure.errorMessage()
+            );
+            throw new AiException(AiErrorCode.AI_INVOCATION_FAILED, failure.errorMessage());
+        }
+
+        String rawReplyText = ((BackendReply.ReplyText) reply).rawText();
+        final JsonNode canonOutput;
+        try {
+            canonOutput = contract.validateAndCanonicalizeOutput(rawReplyText, call.realCanonInput());
+            if (postValidator != null) {
+                postValidator.validate(canonOutput);
+            }
+        } catch (AiException ex) {
+            insertCallLogRow(
+                    conn,
+                    mi,
+                    effectiveProvider.providerType(),
+                    effectiveProvider.modelId(),
+                    callKindLabel,
+                    pv,
+                    fp,
+                    false,
+                    lockedExecutionRowId,
+                    call.instancePosition(),
+                    "FAILED",
+                    promptText,
+                    rawReplyText,
+                    AiErrorCode.AI_OUTPUT_INVALID.name()
+            );
+            throw ex.code() == AiErrorCode.AI_OUTPUT_INVALID
+                    ? ex
+                    : new AiException(AiErrorCode.AI_OUTPUT_INVALID, ex.getMessage(), ex);
+        }
+
+        String strippedInputJson = CanonicalJsonPrinter.printCompactJsonNode(strippedInput);
+        String respJson = CanonicalJsonPrinter.printCompactJsonNode(canonOutput);
+
+        Savepoint savepoint = conn.setSavepoint("sp_ai_cache_insert");
+        try {
+            insertCacheRow(conn, fp, callKindLabel, pv, mi, strippedInputJson, respJson);
+        } catch (SQLException sqlEx) {
+            if (Optional.of("uk_ai_cache_fingerprint")
+                    .equals(DbConstraintClassifier.extractConstraintName(sqlEx))) {
+                conn.rollback(savepoint);
+            } else {
+                throw sqlEx;
+            }
+        }
+        insertCallLogRow(
+                conn,
+                mi,
+                effectiveProvider.providerType(),
+                effectiveProvider.modelId(),
+                callKindLabel,
+                pv,
+                fp,
+                false,
+                lockedExecutionRowId,
+                call.instancePosition(),
+                "SUCCESS",
+                promptText,
+                respJson,
+                null
+        );
+
+        return new AiCallResult(callKindLabel, mi, pv, fp, false, canonOutput);
+    }
+
     public static void checkBodyLayer1(
             ObjectNode body,
             List<String> required,
@@ -439,31 +716,8 @@ public final class AiRuntimeService {
             }
         }
 
-        String mi = call.modelInstance();
-        if (AiModelRoutingConfig.FAKE_DEFAULT_INSTANCE.equals(mi)) {
-            return new PrecheckedTarget(
-                    executionRowId,
-                    AiModelRoutingConfig.FAKE_PROVIDER_TYPE,
-                    AiModelRoutingConfig.FAKE_MODEL_ID
-            );
-        }
-
-        try (PreparedStatement ps = conn.prepareStatement(SELECT_MODEL_INSTANCE_SQL)) {
-            ps.setString(1, mi);
-            try (ResultSet rs = ps.executeQuery()) {
-                if (!rs.next()) {
-                    throw new AiException(AiErrorCode.MODEL_INSTANCE_NOT_FOUND, "未找到模型实例: " + mi);
-                }
-                String providerType = rs.getString("provider_type");
-                boolean providerEnabled = rs.getInt("provider_enabled") != 0;
-                String modelId = rs.getString("model_id");
-                boolean instanceEnabled = rs.getInt("instance_enabled") != 0;
-                if (!instanceEnabled || !providerEnabled) {
-                    throw new AiException(AiErrorCode.MODEL_INSTANCE_DISABLED, "模型实例或关联通道已停用: " + mi);
-                }
-                return new PrecheckedTarget(executionRowId, providerType, modelId);
-            }
-        }
+        ResolvedModelProvider resolved = checkModelEnabledOnConnection(conn, call.modelInstance());
+        return new PrecheckedTarget(executionRowId, resolved.providerType(), resolved.modelId());
     }
 
     private AiCallResult executeSingleInvocation(
@@ -576,7 +830,7 @@ public final class AiRuntimeService {
         String rawReplyText = ((BackendReply.ReplyText) reply).rawText();
         final JsonNode canonOutput;
         try {
-            canonOutput = contract.validateAndCanonicalizeOutput(rawReplyText);
+            canonOutput = contract.validateAndCanonicalizeOutput(rawReplyText, call.realCanonInput());
         } catch (AiException ex) {
             // 分支 ③：输出格式不合格 -> 不写 ai_cache，独立写事务记 FAILED 日志（reply 存原始回复）
             JdbcTransactions.write(dataSource, conn -> {

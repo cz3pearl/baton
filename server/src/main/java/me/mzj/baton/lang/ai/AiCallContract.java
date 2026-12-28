@@ -28,6 +28,14 @@ public interface AiCallContract {
     JsonNode validateAndCanonicalizeOutput(String rawReplyText);
 
     /**
+     * 严格解析并白名单校验模型原始回复文本（支持依赖规范化输入的跨输入输出契约校验），按规范固定键序重排返回；
+     * 不合格抛出 {@link AiErrorCode#AI_OUTPUT_INVALID}。
+     */
+    default JsonNode validateAndCanonicalizeOutput(String rawReplyText, JsonNode canonicalInput) {
+        return validateAndCanonicalizeOutput(rawReplyText);
+    }
+
+    /**
      * 复制规范化固定输入，并剥离其中位置路径内的实例标识（将 {@code [<id>]} 抹为 {@code [*]}）以用于缓存指纹计算。
      */
     JsonNode stripInstanceIdsForFingerprint(JsonNode canonicalInput);

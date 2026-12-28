@@ -239,6 +239,64 @@ public final class AiStateSeeder {
         }
     }
 
+    /**
+     * 在既有写事务连接上将 {@code state} 中的 {@code model_instances}、{@code ai_cache}、{@code ai_call_logs}
+     * 三类 AI 账本切片装入数据库，并将规范化导出节点挂载至 {@code targetRoot}（供第 B/C 级运行态同连接复用）。
+     */
+    public static ObjectNode seedAiLedgersOnConnection(
+            Connection conn,
+            JsonNode state,
+            AiCallContractRegistry registry,
+            ObjectNode targetRoot
+    ) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        Objects.requireNonNull(state, "state");
+        Objects.requireNonNull(registry, "registry");
+        Objects.requireNonNull(targetRoot, "targetRoot");
+        if (state.isNull() || !state.isObject()) {
+            throw reject("state 给出时必须是 JSON 对象，不能为 null 或其他类型");
+        }
+        for (String arrKey : List.of("model_instances", "ai_cache", "ai_call_logs")) {
+            if (state.has(arrKey)) {
+                JsonNode node = state.get(arrKey);
+                if (node == null || node.isNull() || !node.isArray()) {
+                    throw reject("state." + arrKey + " 必须是数组");
+                }
+            }
+        }
+
+        try {
+            Map<String, SeededExecutionInfo> execByIdent = new LinkedHashMap<>();
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT id, ident, stage_ident FROM run_execution ORDER BY id ASC");
+                 ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    long rowId = rs.getLong(1);
+                    String ident = rs.getString(2);
+                    String stage = rs.getString(3);
+                    execByIdent.put(ident, new SeededExecutionInfo(rowId, ident, stage));
+                }
+            }
+
+            ArrayNode expectedModelInstances = seedModelInstances(conn, state.get("model_instances"));
+            ArrayNode expectedAiCache = seedAiCache(conn, state.get("ai_cache"), registry);
+            ArrayNode expectedAiCallLogs = seedAiCallLogs(conn, state.get("ai_call_logs"), execByIdent);
+
+            targetRoot.set("model_instances", expectedModelInstances);
+            targetRoot.set("ai_cache", expectedAiCache);
+            targetRoot.set("ai_call_logs", expectedAiCallLogs);
+            return targetRoot;
+        } catch (DbStorageException ex) {
+            throw new StateRejectedException("state 无法存入数据库（" + ex.code() + "）: " + ex.getMessage(), ex);
+        } catch (SQLException ex) {
+            if (DbConstraintClassifier.isValueTooLong(ex)
+                    || DbConstraintClassifier.extractConstraintName(ex).isPresent()) {
+                throw new StateRejectedException("state 违反数据库约束: " + ex.getMessage(), ex);
+            }
+            throw ex;
+        }
+    }
+
     private static void validateTopLevelState(JsonNode state) {
         if (state == null || state.isNull() || !state.isObject()) {
             throw reject("state 给出时必须是 JSON 对象，不能为 null 或其他类型");
@@ -287,26 +345,7 @@ public final class AiStateSeeder {
                 capability
         );
 
-        Map<String, SeededExecutionInfo> execByIdent = new LinkedHashMap<>();
-        try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT id, ident, stage_ident FROM run_execution ORDER BY id ASC");
-             ResultSet rs = ps.executeQuery()) {
-            while (rs.next()) {
-                long rowId = rs.getLong(1);
-                String ident = rs.getString(2);
-                String stage = rs.getString(3);
-                execByIdent.put(ident, new SeededExecutionInfo(rowId, ident, stage));
-            }
-        }
-
-        ArrayNode expectedModelInstances = seedModelInstances(conn, state.get("model_instances"));
-        ArrayNode expectedAiCache = seedAiCache(conn, state.get("ai_cache"), contractRegistry);
-        ArrayNode expectedAiCallLogs = seedAiCallLogs(conn, state.get("ai_call_logs"), execByIdent);
-
-        expectedRoot.set("model_instances", expectedModelInstances);
-        expectedRoot.set("ai_cache", expectedAiCache);
-        expectedRoot.set("ai_call_logs", expectedAiCallLogs);
-        return expectedRoot;
+        return seedAiLedgersOnConnection(conn, state, contractRegistry, expectedRoot);
     }
 
     private static ArrayNode seedModelInstances(Connection conn, JsonNode rawMis) throws SQLException {
@@ -469,7 +508,8 @@ public final class AiStateSeeder {
                 try {
                     StrictJsonParser.ensureStandardJsonValue(rawOut, AiErrorCode.AI_OUTPUT_INVALID);
                     canonOut = contract.validateAndCanonicalizeOutput(
-                            CanonicalJsonPrinter.printCompactJsonNode(rawOut)
+                            CanonicalJsonPrinter.printCompactJsonNode(rawOut),
+                            canonIn
                     );
                 } catch (AiException ex) {
                     throw reject(where + ".output 不符合 " + ck + " 固定输出契约 (" + ex.code() + "): " + ex.getMessage());

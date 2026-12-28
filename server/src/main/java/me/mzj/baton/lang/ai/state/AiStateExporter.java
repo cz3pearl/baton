@@ -91,10 +91,19 @@ public final class AiStateExporter {
     public static ObjectNode export(Connection conn) throws SQLException {
         Objects.requireNonNull(conn, "conn");
         ObjectNode root = LinkStateExporter.export(conn);
-        root.set("model_instances", readModelInstances(conn));
-        root.set("ai_cache", readAiCache(conn));
-        root.set("ai_call_logs", readAiCallLogs(conn));
-        return root;
+        return appendAiSlices(conn, root);
+    }
+
+    /**
+     * 在同一只读事务连接上将 {@code model_instances}、{@code ai_cache}、{@code ai_call_logs} 三切片追加至 {@code targetRoot}。
+     */
+    public static ObjectNode appendAiSlices(Connection conn, ObjectNode targetRoot) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        Objects.requireNonNull(targetRoot, "targetRoot");
+        targetRoot.set("model_instances", readModelInstances(conn));
+        targetRoot.set("ai_cache", readAiCache(conn));
+        targetRoot.set("ai_call_logs", readAiCallLogs(conn));
+        return targetRoot;
     }
 
     public static ObjectNode buildExportedModelInstanceJson(

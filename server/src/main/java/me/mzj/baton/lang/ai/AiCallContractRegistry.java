@@ -6,16 +6,16 @@ import java.util.Objects;
 import java.util.Optional;
 
 /**
- * 按 {@link AiCallKind} 注册和查找具体 AI 调用契约的注册表（计划 4.5）：
+ * 按 {@link AiCallKind} 注册和查找具体 AI 调用契约的注册表（计划 4.5、5.2）：
  * <ul>
- *   <li>{@link #withDefaultContracts()} 返回不可变的默认单例，本步仅预注册唯一示例调用 {@link ExtractCallContract}（{@code "抽取"}）；</li>
- *   <li>{@link #createMutable()} 与 {@link #createMutableWithDefaults()} 创建独立可变注册表，供阶段 5–7 扩展具体调用及单测注入扩展契约。</li>
+ *   <li>{@link #withDefaultContracts()} 返回不可变的默认单例，按枚举顺序预注册 {@link ExtractCallContract}（{@code "抽取"}）、
+ *       {@link SelectCallContract}（{@code "选择"}）与 {@link FieldCheckNlCallContract}（{@code "字段校验（自然语言）"}）；</li>
+ *   <li>{@link #createMutable()} 与 {@link #createMutableWithDefaults()} 创建独立可变注册表，供后续步骤扩展具体调用及单测注入扩展契约。</li>
  * </ul>
  */
 public final class AiCallContractRegistry {
 
-    private static final AiCallContractRegistry DEFAULT_INSTANCE = createMutable()
-            .register(ExtractCallContract.INSTANCE)
+    private static final AiCallContractRegistry DEFAULT_INSTANCE = createMutableWithDefaults()
             .freeze();
 
     private static final AiCallContractRegistry EMPTY_INSTANCE = new AiCallContractRegistry(true);
@@ -40,7 +40,10 @@ public final class AiCallContractRegistry {
     }
 
     public static AiCallContractRegistry createMutableWithDefaults() {
-        return createMutable().register(ExtractCallContract.INSTANCE);
+        return createMutable()
+                .register(ExtractCallContract.INSTANCE)
+                .register(SelectCallContract.INSTANCE)
+                .register(FieldCheckNlCallContract.INSTANCE);
     }
 
     public synchronized AiCallContractRegistry register(AiCallContract contract) {
