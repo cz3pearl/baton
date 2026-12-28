@@ -1,0 +1,78 @@
+{
+  "format": "baton-delivery/1",
+  "step": "5.4",
+  "summary": "交付“列项”与“列全核验”调用契约及提示词模板，以及列表字段运行单元（列项、列全核验、重新列项与一次性落地）和单值引用字段选择运行单元，93条TC-RUN-LIST用例全部通过。",
+  "case_groups": [
+    "TC-RUN-LIST"
+  ],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "capability",
+      "title": "列表字段列项、列全核验、重新列项与一次性落地",
+      "description": "对内置值列表、引用列表与静态复合列表执行四步流程：先调用列项定位各候选出处，再调用列全核验（0项照常核验，同轮重复优先于未列全）并检查项数上下界；值与引用列表逐项按切片抽取或选择并完成类型检查与字段校验，静态复合列表完成进入下层前的自然语言校验；落地前任一步不通过最多自动重新列项1次（连续两次重复交设计置受阻，其余失败交用户置待引导，均保持空列表零标识消耗）；通过后一次性分配标识落地，静态复合列表按enter_children递归推进下层5.2–5.4全部静态字段并判定落地后校验。",
+      "capabilities": [
+        "unit.list_field"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-RUN-LIST-001",
+          "look_for": "返回ok（无child_instances）：r01的值列表字段nicknames变为已确认，items一次性分配两个不同标识r02（src/d1/8~9）与r03（src/d1/17~18），取值均为“阿林”（同文异号E1），deferred_checks与problems均为空数组。"
+        },
+        {
+          "case": "TC-RUN-LIST-005",
+          "look_for": "静态复合列表ext_members确认落地并创建子实例r05（item_seq为1）；r05内静态单值mname=“赵云”、值列表aliases=[“子龙”（r06）]与引用primary_alias->r06均已确认，定义字段skill_def与动态字段skill_val保持待处理，所有实例保持处理中。"
+        },
+        {
+          "case": "TC-RUN-LIST-016",
+          "look_for": "复合列表members列全核验连续两轮检出重复项：p1记录步骤“重新列项”引出p2，p2（cause_problem_id为p1，kind为重复）转交设计并标为已交给设计；members状态置为受阻（blocked_by_problem为p2），items保持空数组且省略child_instances（零子实例标识消耗，G1）。"
+        },
+        {
+          "case": "TC-RUN-LIST-018",
+          "look_for": "首轮列全核验同时返回重复与未列全时严格优先记p1为重复并携带candidate_sources重新列项；第2轮触发explicit_more_quote未列全生成p2（cause_problem_id为p1）转交用户，tags置为待引导且items为空数组。"
+        },
+        {
+          "case": "TC-RUN-LIST-062",
+          "look_for": "值列表项字面量长度超过4000字符存储上限时返回error为STORAGE_CONFLICT，单连接事务整单原子回滚，列表字段保持待处理且零列表项标识残留。"
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "kind": "capability",
+      "title": "单值引用字段按候选序号选择、校验暂缓与自动重新选择",
+      "description": "对必填或可选的单值引用字段读取前序列表字段或按引用列表参数的候选项（链式引用追到底，复合列表项按顶层完整渲染句保留句末标点与待补槽位展示）：目标列表为0项时不调AI（可选置空确认、必填记缺失直交用户）；非空时按序号key调用选择、唯一定位引文并绑定目标列表项标识（E1），选中未完结复合项时相关校验记入deferred_checks，可判定校验失败时最多自动重新选择1次。",
+      "capabilities": [
+        "unit.ref_field"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-RUN-LIST-027",
+          "look_for": "预置去标识ai_cache直接命中（options保留候选复合子实例顶层完整渲染句末尾句号），单值必填引用字段leader变为已确认，result.value_kind为引用、ref_target_id指向r02（ref_position为inst/tm[r01]/members[r02]，出处src/d1/17~21）。"
+        },
+        {
+          "case": "TC-RUN-LIST-030",
+          "look_for": "可选引用star_proj选中尚含待处理子字段phase的复合列表项r02并变为已确认（ref_target_id为r02）；引用{star_proj.phase}的表达式字段校验自动记入deferred_checks（reason为“依赖字段尚未确认完结”），problems为空。"
+        },
+        {
+          "case": "TC-RUN-LIST-031",
+          "look_for": "链式引用chained_ref穿透前序引用列表from_param_refs追到底展示两项同名候选，命中跨实例缓存并按selected:“2”精确绑定第2个引用列表项r11（ref_position为inst/wb[r01]/box[r04]/from_param_refs[r11]）。"
+        },
+        {
+          "case": "TC-RUN-LIST-036",
+          "look_for": "首轮选中禁用项触发表达式字段校验不成立记问题p1（不清楚），自动重新选择1次改选r03通过首条校验并将p1标为已解决（自动），同时将依赖未确认anchor_txt的自然语言校验记入deferred_checks。"
+        },
+        {
+          "case": "TC-RUN-LIST-082",
+          "look_for": "引用选择输出selected序号“9”不在输入options候选key集合中，被SelectCallContract跨输入校验拦截返回error为AI_OUTPUT_INVALID，写入FAILED调用日志且ai_cache零新增。"
+        }
+      ]
+    }
+  ],
+  "not_included": [
+    "自定义值类型限定检查与复合类型级校验运行单元（将在步骤5.5实现）",
+    "实例重新生成、按值渲染、还原检查与第8层完整端到端执行器run.execute/run.resume（将在步骤5.6–5.8实现）",
+    "运行启动、继续与状态查看业务HTTP接口及前端执行查看页面（按DEC-20261227-01在步骤5.9统一提供）",
+    "列表连续两次重复受阻后的设计修订闭环、缺失回查与推断（阶段6.1）、人工引导回填（阶段6.2）及动态类型列表（阶段7.1–7.2）"
+  ]
+}
