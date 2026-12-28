@@ -1048,6 +1048,35 @@ public final class InstRuntimeService {
     }
 
     /**
+     * 在给定连接上解析指定执行内已落地列表项节点（沿引用链追到底层非引用项）的最终元素类型全名
+     *（唯一权威实现：委托 {@link #resolveUltimateListItemElementType}，支持内置值类型、{@code def/core/value_type_def}
+     * 的 {@code {base}}、沿 S16 路径解析的动态值类型 {@code {…}} 以及复合子实例类型）；
+     * 若执行不存在、列表项在本执行中不存在、未落地、不合法或不满足 {@code requireActive}，返回 {@code null}。
+     */
+    public static String resolveUltimateListItemElementTypeOnConnection(
+            Connection conn,
+            long executionRowId,
+            String itemId,
+            boolean requireActive
+    ) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        if (itemId == null || itemId.length() > MAX_IDENT_LENGTH) {
+            return null;
+        }
+        ExecutionHeader exec = findExecutionById(conn, executionRowId);
+        if (exec == null) {
+            return null;
+        }
+        JdbcTypeCatalog catalog = JdbcTypeCatalog.onConnection(conn).withoutDrafts();
+        ExecutionRuntimeContext ctx = loadExecutionRuntimeContext(conn, catalog, exec);
+        InstanceRow targetRow = ctx.findAnyByIdent(itemId);
+        if (targetRow == null) {
+            return null;
+        }
+        return resolveUltimateListItemElementType(ctx, catalog, targetRow, requireActive);
+    }
+
+    /**
      * 按 {@code run_instance.id ASC} 顺序读取指定执行下全部 {@code node_kind = 'COMPOSITE'} 的实例快照。
      */
     public static List<InstanceSnapshot> queryCompositeSnapshotsOfExecutionOrdered(

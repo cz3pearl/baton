@@ -17,6 +17,7 @@ import me.mzj.baton.lang.cases.DefaultCapabilities;
 import me.mzj.baton.lang.cases.H2SandboxDatabase;
 import me.mzj.baton.lang.cases.RunCapabilities;
 import me.mzj.baton.lang.db.JdbcTransactions;
+import me.mzj.baton.lang.inst.FieldStateSnapshot;
 import me.mzj.baton.lang.inst.FieldStatus;
 import me.mzj.baton.lang.inst.InstErrorCode;
 import me.mzj.baton.lang.inst.InstRuntimeService;
@@ -31,10 +32,12 @@ import me.mzj.baton.lang.link.LinkRuntimeService;
 import me.mzj.baton.lang.link.LinkRuntimeService.StoredPlanSnapshotRow;
 import me.mzj.baton.lang.link.PrepareExecutionResult;
 import me.mzj.baton.lang.model.CanonicalJsonPrinter;
+import me.mzj.baton.lang.model.CompositeTypeDef;
 import me.mzj.baton.lang.model.Quantity;
 import me.mzj.baton.lang.prob.ProbErrorCode;
 import me.mzj.baton.lang.prob.ProbRuntimeService;
 import me.mzj.baton.lang.run.BoundParam.ValData;
+import me.mzj.baton.lang.run.DependencyPredicates.ParamBindingException;
 import me.mzj.baton.lang.run.PlanSnapshotIndex.DependencyEdge;
 import me.mzj.baton.lang.run.PlanSnapshotIndex.FieldPlanEntry;
 import me.mzj.baton.lang.run.PlanSnapshotIndex.TypePlanEntry;
@@ -1734,6 +1737,450 @@ class RunRuntimeTest {
                 return null;
             });
         }
+    }
+
+    @Test
+    void ultimateListItemElementTypeAndParamBindingLayer3ReuseInstRuntimeServiceAcrossAllFourKinds()
+            throws Exception {
+        String textRefConsumerV1 = """
+                {
+                  "identifier": "def/dep/text_ref_consumer",
+                  "version": 1,
+                  "upgrade_reason": "自身修改",
+                  "name": "文本按引用消费子项",
+                  "params": [
+                    { "identifier": "pool", "name": "文本候选池", "quantity": "列表", "type": "def/core/text" }
+                  ],
+                  "sentence": "[选定文本：{picked} | 未选定文本]。",
+                  "fields": [
+                    {
+                      "identifier": "picked",
+                      "name": "选定文本",
+                      "quantity": "可选",
+                      "ref_target": "$pool",
+                      "description": "从文本候选池按引用选择"
+                    }
+                  ]
+                }
+                """;
+        String numRefConsumerV1 = """
+                {
+                  "identifier": "def/dep/num_ref_consumer",
+                  "version": 1,
+                  "upgrade_reason": "自身修改",
+                  "name": "数值按引用消费子项",
+                  "params": [
+                    { "identifier": "pool", "name": "数值候选池", "quantity": "列表", "type": "def/core/number" }
+                  ],
+                  "sentence": "[选定数值：{picked} | 未选定数值]。",
+                  "fields": [
+                    {
+                      "identifier": "picked",
+                      "name": "选定数值",
+                      "quantity": "可选",
+                      "ref_target": "$pool",
+                      "description": "从数值候选池按引用选择"
+                    }
+                  ]
+                }
+                """;
+        String listTypeHostV1 = """
+                {
+                  "identifier": "def/dep/list_type_host",
+                  "version": 1,
+                  "upgrade_reason": "自身修改",
+                  "name": "列表元素类型解析测试宿主",
+                  "sentence": "[标签：{tags} | 无标签][，数值：{nums} | ，无数值][，成员：{members} | ，无成员]，定义盒：{holder}[，动态项：{dyn_opts} | ，无动态项][，引用动态项：{ref_dyn_opts} | ，无引用动态项][，成员消费：{c_member} | ，无成员消费][，文本消费：{c_text} | ，无文本消费][，数值消费：{c_num} | ，无数值消费]。",
+                  "fields": [
+                    {
+                      "identifier": "tags",
+                      "name": "标签列表",
+                      "quantity": "列表",
+                      "list_spec": { "min_items": 0 },
+                      "type": "def/core/text",
+                      "description": "内置文本列表"
+                    },
+                    {
+                      "identifier": "nums",
+                      "name": "数值列表",
+                      "quantity": "列表",
+                      "list_spec": { "min_items": 0 },
+                      "type": "def/core/number",
+                      "description": "内置数值列表"
+                    },
+                    {
+                      "identifier": "members",
+                      "name": "成员列表",
+                      "quantity": "列表",
+                      "list_spec": { "min_items": 0 },
+                      "type": "def/dep/member@1",
+                      "description": "复合成员列表"
+                    },
+                    {
+                      "identifier": "holder",
+                      "name": "定义盒",
+                      "quantity": "必填",
+                      "type": "def/dep/dyn_holder@1",
+                      "description": "持有 value_type_def 的复合字段"
+                    },
+                    {
+                      "identifier": "dyn_opts",
+                      "name": "动态值列表",
+                      "quantity": "列表",
+                      "list_spec": { "min_items": 0 },
+                      "type": "{holder.vdef}",
+                      "description": "沿 S16 路径解析元素类型的动态值列表"
+                    },
+                    {
+                      "identifier": "ref_dyn_opts",
+                      "name": "引用动态值列表",
+                      "quantity": "列表",
+                      "list_spec": { "min_items": 0 },
+                      "ref_target": "dyn_opts",
+                      "description": "指向动态值列表项的引用列表"
+                    },
+                    {
+                      "identifier": "c_member",
+                      "name": "成员消费",
+                      "quantity": "可选",
+                      "type": "def/dep/ref_consumer@1",
+                      "arguments": [
+                        { "param": "pool", "value": "{members}" }
+                      ]
+                    },
+                    {
+                      "identifier": "c_text",
+                      "name": "文本消费",
+                      "quantity": "可选",
+                      "type": "def/dep/text_ref_consumer@1",
+                      "arguments": [
+                        { "param": "pool", "value": "{tags}" }
+                      ]
+                    },
+                    {
+                      "identifier": "c_num",
+                      "name": "数值消费",
+                      "quantity": "可选",
+                      "type": "def/dep/num_ref_consumer@1",
+                      "arguments": [
+                        { "param": "pool", "value": "{nums}" }
+                      ]
+                    }
+                  ]
+                }
+                """;
+
+        try (H2SandboxDatabase sandbox = H2SandboxDatabase.open(true)) {
+            DataSource ds = sandbox.dataSource();
+            RunStateSeeder.seed(
+                    ds,
+                    MAPPER.readTree("""
+                            {
+                              "finalized": [%s, %s, %s, %s, %s, %s]
+                            }
+                            """.formatted(
+                            DEP_MEMBER_V1,
+                            DEP_REF_CONSUMER_V1,
+                            textRefConsumerV1,
+                            numRefConsumerV1,
+                            DEP_DYN_HOLDER_V1,
+                            listTypeHostV1
+                    )),
+                    true,
+                    RunCapabilities.START_SKELETON
+            );
+
+            LinkRuntimeService linkService = new LinkRuntimeService(ds);
+            PrepareExecutionResult prep = linkService.prepareExecution("s1", "def/dep/list_type_host@1");
+            PlanSnapshotIndex planIndex = PlanSnapshotIndex.fromPlan(prep.plan());
+            TypePlanEntry textConsumerTp = planIndex.typePlan("def/dep/text_ref_consumer@1");
+            TypePlanEntry numConsumerTp = planIndex.typePlan("def/dep/num_ref_consumer@1");
+            TypePlanEntry memberConsumerTp = planIndex.typePlan("def/dep/ref_consumer@1");
+            assertThat(textConsumerTp).isNotNull();
+            assertThat(numConsumerTp).isNotNull();
+            assertThat(memberConsumerTp).isNotNull();
+
+            SrcRuntimeService srcService = new SrcRuntimeService(ds);
+            InstRuntimeService instService = new InstRuntimeService(ds);
+            ProbRuntimeService probService = new ProbRuntimeService(ds);
+
+            JdbcTransactions.executeAndRollback(ds, conn -> {
+                long execRowId = LinkRuntimeService.findExecutionRowIdByIdent(conn, "r01");
+                LinkRuntimeService.lockExecutionMetadataById(conn, execRowId);
+                srcService.registerDocOnConnection(conn, execRowId, "r01", "原始数据", "列表元素类型统一解析测试素材", null);
+                var runningExec = LinkRuntimeService.markExecutionRunningOnConnection(conn, execRowId, "r01");
+                instService.createRootOnConnection(conn, execRowId, "r01", List.of("src/d1"));
+
+                ExecutionScheduleContext ctx = new ExecutionScheduleContext(
+                        conn, execRowId, runningExec, planIndex, srcService, instService, probService
+                );
+                CompositeTypeDef textConsumerDef = ctx.requireCompositeTypeDef("def/dep/text_ref_consumer@1");
+                CompositeTypeDef numConsumerDef = ctx.requireCompositeTypeDef("def/dep/num_ref_consumer@1");
+                CompositeTypeDef memberConsumerDef = ctx.requireCompositeTypeDef("def/dep/ref_consumer@1");
+
+                // 1. 落地内置值类型列表 tags（def/core/text）
+                InstanceSnapshot afterTags = ctx.putFieldOnConnection(new PutFieldInput(
+                        "r01",
+                        "tags",
+                        FieldStatus.CONFIRMED,
+                        null,
+                        null,
+                        false,
+                        null,
+                        true,
+                        List.of(new ExtractionInput(
+                                ValueKind.LITERAL,
+                                "核心标签",
+                                null,
+                                null,
+                                new SourceInput(ValueSourceKind.ORIGINAL, null, List.of("src/d1")),
+                                FieldStatus.CONFIRMED,
+                                null,
+                                null
+                        ))
+                ));
+                String tagItemId = findFieldStateInSnapshot(afterTags, "tags").items().get(0).itemId();
+
+                // 2. 落地复合列表 members（def/dep/member@1）
+                InstanceSnapshot m1 = ctx.createChildOnConnection(
+                        "r01", "members", 1, "def/dep/member@1", List.of("src/d1")
+                );
+                ctx.putFieldOnConnection(new PutFieldInput(
+                        "r01",
+                        "members",
+                        FieldStatus.CONFIRMED,
+                        null,
+                        null,
+                        false,
+                        null,
+                        true,
+                        List.of(compositeItem(m1.instanceId(), "src/d1"))
+                ));
+
+                // 3. 创建 holder -> value_type_def，将 base 设为 def/core/text 并落地 options（{base} 列表字段）
+                InstanceSnapshot holderInst = ctx.createChildOnConnection(
+                        "r01", "holder", null, "def/dep/dyn_holder@1", List.of("src/d1")
+                );
+                ctx.putFieldOnConnection(new PutFieldInput(
+                        "r01",
+                        "holder",
+                        FieldStatus.CONFIRMED,
+                        null,
+                        null,
+                        true,
+                        compositeItem(holderInst.instanceId(), "src/d1"),
+                        false,
+                        null
+                ));
+                InstanceSnapshot vdefInst = ctx.createChildOnConnection(
+                        holderInst.instanceId(), "vdef", null, "def/core/value_type_def", List.of("src/d1")
+                );
+                ctx.putFieldOnConnection(new PutFieldInput(
+                        holderInst.instanceId(),
+                        "vdef",
+                        FieldStatus.CONFIRMED,
+                        null,
+                        null,
+                        true,
+                        new ExtractionInput(
+                                ValueKind.DEF_DATA,
+                                null,
+                                vdefInst.instanceId(),
+                                null,
+                                new SourceInput(ValueSourceKind.DEFINITION, null, List.of("src/d1")),
+                                FieldStatus.CONFIRMED,
+                                null,
+                                null
+                        ),
+                        false,
+                        null
+                ));
+                confirmLiteralField(ctx, vdefInst.instanceId(), "base", "def/core/text", ValueSourceKind.DEFINITION);
+                InstanceSnapshot vdefAfterOptions = ctx.putFieldOnConnection(new PutFieldInput(
+                        vdefInst.instanceId(),
+                        "options",
+                        FieldStatus.CONFIRMED,
+                        null,
+                        null,
+                        false,
+                        null,
+                        true,
+                        List.of(
+                                new ExtractionInput(
+                                        ValueKind.LITERAL,
+                                        "高",
+                                        null,
+                                        null,
+                                        new SourceInput(ValueSourceKind.DEFINITION, null, List.of("src/d1")),
+                                        FieldStatus.CONFIRMED,
+                                        null,
+                                        null
+                                ),
+                                new ExtractionInput(
+                                        ValueKind.LITERAL,
+                                        "低",
+                                        null,
+                                        null,
+                                        new SourceInput(ValueSourceKind.DEFINITION, null, List.of("src/d1")),
+                                        FieldStatus.CONFIRMED,
+                                        null,
+                                        null
+                                )
+                        )
+                ));
+                String vdefOpt1Id = findFieldStateInSnapshot(vdefAfterOptions, "options").items().get(0).itemId();
+                String vdefOpt2Id = findFieldStateInSnapshot(vdefAfterOptions, "options").items().get(1).itemId();
+
+                // 4. 落地沿 S16 路径 {holder.vdef} 定义的动态值类型列表 dyn_opts 及指向它的引用列表 ref_dyn_opts
+                InstanceSnapshot afterDynOpts = ctx.putFieldOnConnection(new PutFieldInput(
+                        "r01",
+                        "dyn_opts",
+                        FieldStatus.CONFIRMED,
+                        null,
+                        null,
+                        false,
+                        null,
+                        true,
+                        List.of(new ExtractionInput(
+                                ValueKind.LITERAL,
+                                "高",
+                                null,
+                                null,
+                                new SourceInput(ValueSourceKind.ORIGINAL, null, List.of("src/d1")),
+                                FieldStatus.CONFIRMED,
+                                null,
+                                null
+                        ))
+                ));
+                String dynOpt1Id = findFieldStateInSnapshot(afterDynOpts, "dyn_opts").items().get(0).itemId();
+
+                InstanceSnapshot afterRefDynOpts = ctx.putFieldOnConnection(new PutFieldInput(
+                        "r01",
+                        "ref_dyn_opts",
+                        FieldStatus.CONFIRMED,
+                        null,
+                        null,
+                        false,
+                        null,
+                        true,
+                        List.of(new ExtractionInput(
+                                ValueKind.REF,
+                                null,
+                                null,
+                                dynOpt1Id,
+                                new SourceInput(ValueSourceKind.ORIGINAL, null, List.of("src/d1")),
+                                FieldStatus.CONFIRMED,
+                                null,
+                                null
+                        ))
+                ));
+                String refDynOpt1Id = findFieldStateInSnapshot(afterRefDynOpts, "ref_dyn_opts").items().get(0).itemId();
+
+                // (a) 按引用列表参数（类型 def/core/text）绑定到 value_type_def 中 base 为 def/core/text 的 options 列表项，成功
+                assertThat(ctx.resolveUltimateActiveListItemType(vdefOpt1Id)).isEqualTo("def/core/text");
+                assertThat(ctx.resolveUltimateActiveListItemType(vdefOpt2Id)).isEqualTo("def/core/text");
+                Map<String, BoundParam> boundOptionsToText = DependencyPredicates.validateAndBindParamsLayer3(
+                        ctx,
+                        textConsumerDef,
+                        textConsumerTp,
+                        buildRefListParamObject("pool", vdefOpt1Id, vdefOpt2Id)
+                );
+                assertThat(boundOptionsToText).containsKey("pool");
+                assertThat(boundOptionsToText.get("pool").passingMode()).isEqualTo(BoundParam.PASSING_BY_REF);
+                assertThat(boundOptionsToText.get("pool").type()).isEqualTo("def/core/text");
+                assertThat(boundOptionsToText.get("pool").itemIds()).containsExactly(vdefOpt1Id, vdefOpt2Id);
+
+                // (b) 同一 {base} 列表项绑定到类型为 def/core/number 的按引用参数，报参数绑定失败（PARAM_BINDING_INVALID）
+                assertThatThrownBy(() -> DependencyPredicates.validateAndBindParamsLayer3(
+                        ctx,
+                        numConsumerDef,
+                        numConsumerTp,
+                        buildRefListParamObject("pool", vdefOpt1Id)
+                ))
+                        .isInstanceOf(ParamBindingException.class);
+
+                // (c) 内置类型列表项与复合列表项的元素类型按原样返回，且参数绑定正反例一致
+                assertThat(ctx.resolveUltimateActiveListItemType(tagItemId)).isEqualTo("def/core/text");
+                assertThat(ctx.resolveUltimateActiveListItemType(m1.instanceId())).isEqualTo("def/dep/member@1");
+
+                Map<String, BoundParam> boundBuiltinText = DependencyPredicates.validateAndBindParamsLayer3(
+                        ctx,
+                        textConsumerDef,
+                        textConsumerTp,
+                        buildRefListParamObject("pool", tagItemId)
+                );
+                assertThat(boundBuiltinText.get("pool").itemIds()).containsExactly(tagItemId);
+                assertThatThrownBy(() -> DependencyPredicates.validateAndBindParamsLayer3(
+                        ctx,
+                        numConsumerDef,
+                        numConsumerTp,
+                        buildRefListParamObject("pool", tagItemId)
+                ))
+                        .isInstanceOf(ParamBindingException.class);
+
+                Map<String, BoundParam> boundCompositeMember = DependencyPredicates.validateAndBindParamsLayer3(
+                        ctx,
+                        memberConsumerDef,
+                        memberConsumerTp,
+                        buildRefListParamObject("pool", m1.instanceId())
+                );
+                assertThat(boundCompositeMember.get("pool").itemIds()).containsExactly(m1.instanceId());
+                assertThatThrownBy(() -> DependencyPredicates.validateAndBindParamsLayer3(
+                        ctx,
+                        textConsumerDef,
+                        textConsumerTp,
+                        buildRefListParamObject("pool", m1.instanceId())
+                ))
+                        .isInstanceOf(ParamBindingException.class);
+
+                // (d) 动态值类型 {…} 列表项（及链式引用它的列表项）沿 S16 路径解析出 value_type_def 的 base，绑定行为一致
+                assertThat(ctx.resolveUltimateActiveListItemType(dynOpt1Id)).isEqualTo("def/core/text");
+                assertThat(ctx.resolveUltimateActiveListItemType(refDynOpt1Id)).isEqualTo("def/core/text");
+                Map<String, BoundParam> boundDynToText = DependencyPredicates.validateAndBindParamsLayer3(
+                        ctx,
+                        textConsumerDef,
+                        textConsumerTp,
+                        buildRefListParamObject("pool", dynOpt1Id, refDynOpt1Id)
+                );
+                assertThat(boundDynToText.get("pool").itemIds()).containsExactly(dynOpt1Id, refDynOpt1Id);
+                assertThatThrownBy(() -> DependencyPredicates.validateAndBindParamsLayer3(
+                        ctx,
+                        numConsumerDef,
+                        numConsumerTp,
+                        buildRefListParamObject("pool", dynOpt1Id)
+                ))
+                        .isInstanceOf(ParamBindingException.class);
+
+                // 非列表项复合实例、不存在标识与 null 输入均返回 null
+                assertThat(ctx.resolveUltimateActiveListItemType("r01")).isNull();
+                assertThat(ctx.resolveUltimateActiveListItemType("r999")).isNull();
+                assertThat(ctx.resolveUltimateActiveListItemType(null)).isNull();
+                return null;
+            });
+        }
+    }
+
+    private static FieldStateSnapshot findFieldStateInSnapshot(
+            InstanceSnapshot snapshot,
+            String fieldIdent
+    ) {
+        for (FieldStateSnapshot f : snapshot.fields()) {
+            if (f.field().equals(fieldIdent)) {
+                return f;
+            }
+        }
+        throw new IllegalArgumentException("未找到字段快照: " + fieldIdent);
+    }
+
+    private static ObjectNode buildRefListParamObject(String paramIdent, String... itemIds) {
+        ObjectNode root = MAPPER.createObjectNode();
+        ObjectNode pNode = root.putObject(paramIdent);
+        pNode.put("kind", "ref_list");
+        ArrayNode arr = pNode.putArray("item_ids");
+        for (String id : itemIds) {
+            arr.add(id);
+        }
+        return root;
     }
 
     // =========================================================================

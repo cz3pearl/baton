@@ -17,7 +17,6 @@ import me.mzj.baton.lang.link.ExecutionRecord;
 import me.mzj.baton.lang.link.LinkRuntimeService;
 import me.mzj.baton.lang.model.CatalogEntry;
 import me.mzj.baton.lang.model.CompositeTypeDef;
-import me.mzj.baton.lang.model.FieldDef;
 import me.mzj.baton.lang.model.Quantity;
 import me.mzj.baton.lang.prob.ProbRuntimeService;
 import me.mzj.baton.lang.prob.ProblemSnapshot;
@@ -250,27 +249,22 @@ public final class ExecutionScheduleContext {
     }
 
     /**
-     * 解析活跃列表项（沿引用链追到底）的最终元素类型名。
+     * 解析活跃列表项（沿引用链追到底）的最终元素类型名（委托 {@link InstRuntimeService} 唯一权威实现）。
      */
     public String resolveUltimateActiveListItemType(String itemId) {
-        ChasedActiveItem chased = chaseActiveListItem(itemId);
-        if (chased == null) {
+        if (itemId == null) {
             return null;
         }
-        if (chased.isComposite()) {
-            return chased.compositeChild().type();
+        try {
+            return InstRuntimeService.resolveUltimateListItemElementTypeOnConnection(
+                    connection,
+                    executionRowId,
+                    itemId,
+                    true
+            );
+        } catch (SQLException ex) {
+            throw translateSqlException(ex);
         }
-        CompositeTypeDef hostDef = getCompositeTypeDef(chased.ultimateItem().hostComposite().type());
-        if (hostDef == null) {
-            return null;
-        }
-        String hostField = chased.ultimateItem().hostField();
-        for (FieldDef fDef : hostDef.fields()) {
-            if (fDef.identifier().value().equals(hostField)) {
-                return fDef.type() != null ? fDef.type().format() : null;
-            }
-        }
-        return null;
     }
 
     public List<ProblemSnapshot> queryProblems() {
