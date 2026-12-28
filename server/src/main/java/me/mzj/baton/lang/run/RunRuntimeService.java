@@ -123,12 +123,29 @@ public final class RunRuntimeService {
             String executionId,
             StepScript stepScript
     ) {
+        return resumeSkeleton(
+                executionId,
+                stepScript,
+                stepScript != null ? new StepScriptDriver(stepScript) : null
+        );
+    }
+
+    /**
+     * 包级可见重载：在完整保留第 2–3 层核对、主键行锁单写事务与 {@code CAP_RESUME_SKELETON}
+     * 错误码白名单守卫的前提下，使用给定的 {@link FieldAdvanceDriver} 推进已解锁待处理字段。
+     */
+    SkeletonRunResult resumeSkeleton(
+            String executionId,
+            StepScript stepScript,
+            FieldAdvanceDriver driver
+    ) {
         try {
             // 第 2 层：① execution_id -> ② step_script
             requireExecutionIdLexical(executionId);
             if (stepScript == null) {
                 throw new RunException(RunErrorCode.STEP_SCRIPT_INVALID, "stepScript 不能为空");
             }
+            Objects.requireNonNull(driver, "driver");
 
             if (executionId.length() > InstRuntimeService.MAX_IDENT_LENGTH) {
                 throw new RunException(RunErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + executionId);
@@ -193,7 +210,7 @@ public final class RunRuntimeService {
                     ExecutionEngine.runSchedule(
                             ctx,
                             activeRoot.instanceId(),
-                            new StepScriptDriver(stepScript),
+                            driver,
                             ExecutionCompletionPolicy.SKELETON_FIXED
                     );
 

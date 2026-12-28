@@ -86,7 +86,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  *       不变量 2、3、4、5、6、7、8、9（及不变量 1）的单点篡改逐项检出；</li>
  *   <li>反例 4 · 错误码白名单守卫测试：非白名单错误码与内部异常码一律抛 {@link IllegalStateException}，绝不默认透传放行；</li>
  *   <li>反例 5 · {@link DependencyPredicates} 正反例单元测试：按引用 vs 按值（字段与参数）、可选单值复合/引用置空短路、
- *       跨子实例多段路径完结检查、R6 内置 {@code def/core/value_type_def} 的 {@code {base}} 依赖。</li>
+ *       跨子实例多段路径完结检查、R6 内置 {@code def/core/value_type_def} 的 {@code {base}} 依赖；</li>
+ *   <li>骨架完成判定未结问题/接替豁免（{@link ExecutionCompletionPolicy#SKELETON_FIXED}）与宿主实例素材为空
+ *       （{@code STEP_SCRIPT_INVALID} 整单回滚）防线测试。</li>
  * </ol>
  */
 class RunRuntimeTest {
@@ -1161,12 +1163,12 @@ class RunRuntimeTest {
         // 9a. ok.instances 与 after.instances 不一致
         assertTamperDetected(baseResumeComplete, "不变量 9 违反", m ->
                 ((ArrayNode) m.response.path("ok").get("instances")).remove(0));
-        // 9b. 在 ok.advanced_fields 中注入 before 已确认字段的幻影推进记录
-        assertTamperDetected(baseResumeComplete, "不变量 9 违反", m -> {
+        // 9b. 在 ok.advanced_fields 中注入 before 已确认字段的幻影推进记录（position 与 r04 真实位置一致，精准命中 beforeConfirmedFields）
+        assertTamperDetected(baseResumeComplete, "重复推进了 before 中已为 '已确认' 的字段", m -> {
             ObjectNode phantom = MAPPER.createObjectNode();
             phantom.put("instance_id", "r04");
             phantom.put("field", "memo");
-            phantom.put("position", "inst/resume_deep[r01]/opt_box/items[r04]/memo");
+            phantom.put("position", "inst/pb_deep[r01]/opt_box[r02]/items[r04]/memo");
             phantom.put("action", "confirm_literal");
             phantom.put("after_status", "已确认");
             ((ArrayNode) m.response.path("ok").get("advanced_fields")).add(phantom);
@@ -1261,41 +1263,78 @@ class RunRuntimeTest {
                     .hasMessageContaining(probCode.name());
         }
 
-        // 4. 构造自定义 FieldAdvanceDriver 桩注入非白名单 RunErrorCode（如在 resume 路径抛出 ENTRY_PARAMS_UNBOUND），验证白名单守卫拦截
-        try (H2SandboxDatabase sandbox = H2SandboxDatabase.open(true)) {
-            DataSource ds = sandbox.dataSource();
-            seedRollbackTypesAndPreparePlannedExecution(ds);
-            RunRuntimeService runService = new RunRuntimeService(ds);
-            // 先推进第 1 个字段后停在“执行中”
-            runService.startSkeletonWithRawDocs(
-                    "r01",
-                    List.of(RawDocInput.of("白名单桩测试素材")),
-                    StepScriptValidator.validate(MAPPER.readTree("""
+        // 4. 构造自定义 FieldAdvanceDriver 桩注入非白名单 RunErrorCode（在 resume 路径抛出 ENTRY_PARAMS_UNBOUND），
+        //    经 RunRuntimeService.resumeSkeleton 包级重载触发产品代码 catch 中的白名单守卫并整单回滚
+        try (H2SandboxDatabase planSb = H2SandboxDatabase.open(true);
+             H2SandboxDatabase resumeSb = H2SandboxDatabase.open(true)) {
+            seedRollbackTypesAndPreparePlannedExecution(planSb.dataSource());
+            ObjectNode plan = new LinkRuntimeService(planSb.dataSource()).getPlan("r01").plan();
+
+            DataSource rds = resumeSb.dataSource();
+            RunStateSeeder.seed(
+                    rds,
+                    MAPPER.readTree("""
                             {
-                              "format": "baton-step-script/1",
-                              "steps": [
+                              "finalized": [%s, %s],
+                              "allocated_ids": ["r01"],
+                              "executions": [
                                 {
-                                  "match": { "field": "title" },
-                                  "action": "fail_problem",
-                                  "problem_kind": "不清楚",
-                                  "reason": "暂停"
-                                },
-                                { "match": { "field": "child" }, "action": "confirm_composite" },
-                                { "match": { "field": "label" }, "action": "confirm_literal", "value": "一" },
+                                  "execution_id": "r01",
+                                  "stage": "s1",
+                                  "entry_type": "def/runtest/root@1",
+                                  "status": "执行中",
+                                  "plan": %s
+                                }
+                              ],
+                              "material_docs": [
+                                { "execution_id": "r01", "doc": "src/d1", "source": "原始数据", "content": "白名单桩测试素材" }
+                              ],
+                              "instances": [
                                 {
-                                  "match": { "field": "memo" },
-                                  "action": "fail_problem",
-                                  "problem_kind": "不清楚",
-                                  "reason": "子暂停"
-                                },
-                                { "match": { "field": "summary" }, "action": "confirm_literal", "value": "总" }
+                                  "instance_id": "r01",
+                                  "execution_id": "r01",
+                                  "type": "def/runtest/root@1",
+                                  "materials": [{ "position": "src/d1", "source": "上层传下" }],
+                                  "fields": [
+                                    {
+                                      "field": "title",
+                                      "status": "已确认",
+                                      "result": {
+                                        "value_kind": "字面量",
+                                        "value": "已确认根标题",
+                                        "source": { "kind": "原文", "materials": ["src/d1"] },
+                                        "status": "已确认"
+                                      }
+                                    }
+                                  ]
+                                }
                               ]
                             }
-                            """))
+                            """.formatted(
+                            ROLLBACK_LEAF_V1,
+                            ROLLBACK_ROOT_V1,
+                            CanonicalJsonPrinter.printJsonNode(plan)
+                    )),
+                    true,
+                    RunCapabilities.RESUME_SKELETON
             );
+            ObjectNode before = RunStateExporter.read(rds);
+            StepScript emptyScript = StepScriptValidator.validate(
+                    MAPPER.readTree("{\"format\": \"baton-step-script/1\", \"steps\": []}")
+            );
+            RunRuntimeService runService = new RunRuntimeService(rds);
+            FieldAdvanceDriver disallowedDriver = (c, inst, td, fi, fd, tp, fp, bp) -> {
+                throw new RunException(RunErrorCode.ENTRY_PARAMS_UNBOUND, "桩注入非 resume 白名单错误码");
+            };
+
+            assertThatThrownBy(() -> runService.resumeSkeleton("r01", emptyScript, disallowedDriver))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("ENTRY_PARAMS_UNBOUND");
+            assertThat(CanonicalJsonPrinter.printJsonNode(RunStateExporter.read(rds)))
+                    .isEqualTo(CanonicalJsonPrinter.printJsonNode(before));
 
             // 在连接上下文上对已完成实例再次调 completeInstanceOnConnection，触发内部 InstErrorCode.INSTANCE_IMMUTABLE -> IllegalStateException
-            JdbcTransactions.executeAndRollback(ds, conn -> {
+            JdbcTransactions.executeAndRollback(rds, conn -> {
                 Long execRowId = LinkRuntimeService.findExecutionRowIdByIdent(conn, "r01");
                 assertThat(execRowId).isNotNull();
                 StoredPlanSnapshotRow stored = LinkRuntimeService.queryStoredPlanSnapshotByIdent(conn, "r01");
@@ -1304,28 +1343,10 @@ class RunRuntimeTest {
                         execRowId,
                         stored.executionMeta().record(),
                         PlanSnapshotIndex.fromPlan(stored.plan()),
-                        new SrcRuntimeService(ds),
-                        new InstRuntimeService(ds),
-                        new ProbRuntimeService(ds)
+                        new SrcRuntimeService(rds),
+                        new InstRuntimeService(rds),
+                        new ProbRuntimeService(rds)
                 );
-                // 通过自定义 FieldAdvanceDriver 桩驱动 ExecutionEngine.runSchedule 抛出非 resume 白名单错误码，经 requireAllowed 拦截
-                FieldAdvanceDriver disallowedDriver = (c, inst, td, fi, fd, tp, fp, bp) -> {
-                    throw new RunException(RunErrorCode.ENTRY_PARAMS_UNBOUND, "桩注入非 resume 白名单错误码");
-                };
-                // 将 summary 重置为待处理以触发 ExecutionEngine 调用 disallowedDriver
-                ctx.putFieldOnConnection(new PutFieldInput(
-                        "r01", "summary", FieldStatus.PENDING, null, null, false, null, false, null
-                ));
-                assertThatThrownBy(() -> {
-                    try {
-                        ExecutionEngine.runSchedule(ctx, "r01", disallowedDriver, ExecutionCompletionPolicy.SKELETON_FIXED);
-                    } catch (RunException rex) {
-                        RunErrorCode.requireAllowed(RunCapabilities.RESUME_SKELETON, rex.errorCode());
-                    }
-                })
-                        .isInstanceOf(IllegalStateException.class)
-                        .hasMessageContaining("ENTRY_PARAMS_UNBOUND");
-
                 ctx.completeInstanceOnConnection("r01");
                 assertThatThrownBy(() -> ctx.completeInstanceOnConnection("r01"))
                         .isInstanceOf(IllegalStateException.class)
@@ -2181,6 +2202,138 @@ class RunRuntimeTest {
             arr.add(id);
         }
         return root;
+    }
+
+    // =========================================================================
+    // 7. 骨架完成判定未结问题/接替豁免（SKELETON_FIXED）与宿主实例素材为空防线测试
+    // =========================================================================
+
+    @Test
+    void resumeSkeletonKeepsExecutionRunningWhenAllInstancesCompleteButUnresolvedProblemRemains() throws Exception {
+        ObjectNode req = loadTcRunExecCaseInputCopy("TC-RUN-EXEC-019");
+        rewriteTc019P1AsUnresolvedHandedToUser((ObjectNode) req.path("state").path("problems").get(0));
+
+        CapabilityRegistry reg = DefaultCapabilities.registry();
+        CallContext ctx = reg.newCallContext();
+        JsonNode resp = ctx.call(RunCapabilities.RESUME_SKELETON, req);
+
+        assertThat(resp.has("ok")).as("返回必须为 ok: " + resp).isTrue();
+        JsonNode ok = resp.get("ok");
+        JsonNode instances = ok.get("instances");
+        assertThat(instances).hasSize(3);
+        for (JsonNode inst : instances) {
+            assertThat(inst.path("status").asText())
+                    .as("实例 " + inst.path("instance_id").asText() + " 应为已完成")
+                    .isEqualTo("已完成");
+        }
+        JsonNode exec = ok.get("execution");
+        assertThat(exec.path("status").asText()).isEqualTo("执行中");
+        assertThat(exec.has("outcome")).isFalse();
+        assertThat(RunCapabilities.verifyPostState(
+                RunCapabilities.RESUME_SKELETON,
+                req,
+                resp,
+                ctx.attachments()
+        )).isEmpty();
+    }
+
+    @Test
+    void resumeSkeletonCompletesExecutionWhenUnresolvedProblemIsSupersededByResolvedSuccessor() throws Exception {
+        ObjectNode req = loadTcRunExecCaseInputCopy("TC-RUN-EXEC-019");
+        ArrayNode problems = (ArrayNode) req.path("state").get("problems");
+        ObjectNode origP1 = ((ObjectNode) problems.get(0)).deepCopy();
+
+        rewriteTc019P1AsUnresolvedHandedToUser((ObjectNode) problems.get(0));
+
+        ObjectNode p2 = MAPPER.createObjectNode();
+        for (Map.Entry<String, JsonNode> prop : origP1.properties()) {
+            String key = prop.getKey();
+            if ("problem_id".equals(key)) {
+                p2.put("problem_id", "p2");
+            } else if ("steps".equals(key)) {
+                p2.put("cause_problem_id", "p1");
+                p2.set("steps", prop.getValue().deepCopy());
+            } else if ("outcome".equals(key)) {
+                p2.put("outcome", "已解决（用户补充）");
+            } else {
+                p2.set(key, prop.getValue().deepCopy());
+            }
+        }
+        problems.add(p2);
+
+        CapabilityRegistry reg = DefaultCapabilities.registry();
+        CallContext ctx = reg.newCallContext();
+        JsonNode resp = ctx.call(RunCapabilities.RESUME_SKELETON, req);
+
+        assertThat(resp.has("ok")).as("返回必须为 ok: " + resp).isTrue();
+        JsonNode ok = resp.get("ok");
+        JsonNode instances = ok.get("instances");
+        assertThat(instances).hasSize(3);
+        for (JsonNode inst : instances) {
+            assertThat(inst.path("status").asText())
+                    .as("实例 " + inst.path("instance_id").asText() + " 应为已完成")
+                    .isEqualTo("已完成");
+        }
+        JsonNode exec = ok.get("execution");
+        assertThat(exec.path("status").asText()).isEqualTo("已结束");
+        assertThat(exec.path("outcome").asText()).isEqualTo("完成");
+        assertThat(RunCapabilities.verifyPostState(
+                RunCapabilities.RESUME_SKELETON,
+                req,
+                resp,
+                ctx.attachments()
+        )).isEmpty();
+    }
+
+    @Test
+    void resumeSkeletonRejectsEmptyHostInstanceMaterialsWithStepScriptInvalidAndExactRollback() throws Exception {
+        ObjectNode req = loadTcRunExecCaseInputCopy("TC-RUN-EXEC-019");
+        for (JsonNode instNode : req.path("state").path("instances")) {
+            ((ObjectNode) instNode).remove("materials");
+        }
+
+        CapabilityRegistry reg = DefaultCapabilities.registry();
+        CallContext ctx = reg.newCallContext();
+        JsonNode resp = ctx.call(RunCapabilities.RESUME_SKELETON, req);
+
+        assertThat(resp).isEqualTo(MAPPER.readTree("{\"error\":\"STEP_SCRIPT_INVALID\"}"));
+        JsonNode states = ctx.attachments().get(RunCapabilities.STATE_ATTACHMENT);
+        assertThat(states).isNotNull();
+        JsonNode before = states.get("before");
+        JsonNode after = states.get("after");
+        assertThat(after).isEqualTo(before);
+        assertThat(CanonicalJsonPrinter.printJsonNode(after))
+                .isEqualTo(CanonicalJsonPrinter.printJsonNode(before));
+        assertThat(RunCapabilities.verifyPostState(
+                RunCapabilities.RESUME_SKELETON,
+                req,
+                resp,
+                ctx.attachments()
+        )).isEmpty();
+    }
+
+    private static ObjectNode loadTcRunExecCaseInputCopy(String caseId) throws Exception {
+        CaseGroupFile group;
+        try (InputStream in = RunRuntimeTest.class.getResourceAsStream("/lang/TC-RUN-EXEC.json")) {
+            assertThat(in).as("类路径下必须存在 /lang/TC-RUN-EXEC.json").isNotNull();
+            group = CaseFileReader.read(in);
+        }
+        for (CaseGroupFile.CaseItem item : group.cases()) {
+            if (caseId.equals(item.id())) {
+                return ((ObjectNode) item.input()).deepCopy();
+            }
+        }
+        throw new IllegalArgumentException("未在 TC-RUN-EXEC.json 中找到用例: " + caseId);
+    }
+
+    private static void rewriteTc019P1AsUnresolvedHandedToUser(ObjectNode p1) {
+        p1.remove("outcome");
+        ArrayNode steps = MAPPER.createArrayNode();
+        steps.add(MAPPER.createObjectNode()
+                .put("action", "交给用户")
+                .put("result", "转交用户"));
+        p1.set("steps", steps);
+        p1.put("hand_to", "用户");
     }
 
     // =========================================================================
