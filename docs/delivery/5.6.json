@@ -1,0 +1,47 @@
+{
+  "format": "baton-delivery/1",
+  "step": "5.6",
+  "summary": "交付重新生成运行单元（三步无冲突作废重建、上层原地换绑与依赖传播、校验复核命中缓存及“矛盾→本实例重新生成”闭环）并补齐“还原检查”调用契约，49条TC-RUN-REGEN用例全部通过。",
+  "case_groups": [
+    "TC-RUN-REGEN"
+  ],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "capability",
+      "title": "实例作废重建、依赖传播与上层校验重新判定",
+      "description": "在单连接事务内支持“类型校验矛盾”与“显式重建”两类触发：以指定未作废复合实例为起点将旧子树置作废、分配新标识重建并统一回填voided_by，不重建活动上层祖先（已完成祖先切回处理中并原地换绑，保留未受影响的已完成兄弟子树）。沿执行计划依赖边逐层向上预作废并重跑下游字段，复核父字段落地后校验、同级受影响字段校验与上层受影响类型校验（固定输入未变时直接命中ai_cache；上层类型校验矛盾直交用户不扩大重建范围）；接通非局部矛盾触发本实例单次重建与原问题解决记录闭环。",
+      "capabilities": [
+        "unit.regenerate"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-RUN-REGEN-001",
+          "look_for": "省略previous_problem_id按“类型校验矛盾”触发：quota已被下游worker消费，r01及旧子实例r02作废（voided_by均为r03）并重建新根实例r03；无关前序字段dept不带问题投影直接命中ai_cache（cache_hit_count为2），新实例类型校验通过后p1记为“已解决（自动）”。"
+        },
+        {
+          "case": "TC-RUN-REGEN-014",
+          "look_for": "按“显式重建”传入实例级“遗漏”问题p1：从预置“还原检查”成功日志逆序反查遗漏字段cap局部注入问题上下文，未遗漏的dept、quota及worker子实例共5次AI调用全部命中ai_cache，且原问题p1的步骤、转交对象与结局保持一字不改。"
+        },
+        {
+          "case": "TC-RUN-REGEN-018",
+          "look_for": "以已完成复合列表第1项r02为起点显式重建：释放唯一活跃列表槽位并在同item_seq=1创建新项r06，保留已完成兄弟项r03不变，不重跑members定位前自然语言校验，沿依赖传播重跑leader与deputies（旧引用叶子项r04与r02均回填voided_by为r06，落实G2）。"
+        },
+        {
+          "case": "TC-RUN-REGEN-022",
+          "look_for": "子实例main_box重建为r05（新值95）后，上层父实例r01复核引用main_box的表达式类型校验检出95高于ceiling(80)矛盾：记录p1并直接转交用户引导（main_box与ceiling置为“待引导”），不自动扩大作废重建上层实例r01。"
+        },
+        {
+          "case": "TC-RUN-REGEN-042",
+          "look_for": "重建复合列表项r02中途假AI脚本无匹配步骤返回FAKE_AI_NO_MATCH：调用期AI失败提交已落表部分痕迹后，旧列表项r02及下游旧引用项r04均已在发起AI调用前预作废且voided_by统一指向新项r06，库中保持G2零作废引用。"
+        }
+      ]
+    }
+  ],
+  "not_included": [
+    "不跨步回改步骤5.5已封板的unit.type_check单元契约与TC-RUN-CHK行为",
+    "不执行独立按值自然语言渲染单元（步骤5.7 unit.render）",
+    "不在本步执行终态还原检查调用、未归属信息落地及实例置“已完成”，也不提供第8层run.execute/run.resume闭环（步骤5.8）",
+    "不提供执行启动、继续与状态查看业务HTTP接口（/api/executions/*）及前端执行查看页（按DEC-20261227-01在步骤5.9统一落地）"
+  ]
+}
