@@ -444,3 +444,46 @@
   - `docs/design/`（`5.9` 更新的执行接口与执行页面设计文档）
   - `server/src/main/java/me/mzj/baton/**` 及 `server/src/test/java/me/mzj/baton/**`（`5.1`–`5.9`）
   - `web/**`（`5.9`）
+
+---
+
+## DEC-20261228-01：多轮方案返工的四项预防改进及按次批准 5.1 写第 5 版
+
+- **日期**：`2026-12-28`
+- **事项**：
+  - 运行 `20261221-085539` 中，步骤 `5.1` 的方案修订满 3 轮（阻塞项收敛轨迹：`11 → 3 → 2 → 1`）：第 3 版正文技术设计已无缺陷，仅因改动清单引述第 1 版旧参数偏差与 1 处复用说明漏记触发第 4 版；第 4 轮审查确认第一至七章（60 余个既有符号、17 项错误码、五种动作、DFS 调度、10 项强不变量与交付说明草案 9 条试验）全部通过，唯一剩下的 1 条阻塞项落在第八章子目标 4 验证说明——子目标 3 向 `DefaultCapabilities` 注册新能力、子目标 5 才提交 `docs/delivery/5.1.json` 时，真实仓库 `R6` 未闭环不仅令 `RealRepositoryDeliveryTest` 失败，也会令默认 `mvn test` 中的 `ProgressControllerTests` 暂时失败（前 3 轮审查均未指出 `ProgressControllerTests`，第 4 轮才首次提为阻塞），因上限 3 轮已满按类别 3 `PLAN_FIX_ROUNDS_EXCEEDED` 停下。
+  - 结合 `P.1a`–`5.1` 共 13 个步骤的历史审查记录，多轮方案返工集中在四处结构性不对称：① 实施者流式盲写直出 100+ KB 方案，未在 `/tmp` 落盘跑 `grep`、交付说明字数校验与真实 `diff -u`（`P.1a`、`4.0`、`5.1` 共 5 个轮次挂在改动清单遗漏或符号拼写）；② 首轮动笔前未逐函数对齐 `reference_*.py` 参考实现；③ 跨子目标注册能力与最后子目标写交付说明的中间态 `R6` 测试范围未作为框架标准约定写明；④ 复审对改动清单追述更早历史旧文字的轻微措辞出入一律判 `BLOCKING`，且前序轮次未一次性审透子目标验证章节。
+- **用户原话**：
+  > 之前也有过多次设计没有达标的情况，请思考发生这类问题的原因是什么，设计方案在后续避免 然后继续推进【2. 当前步骤与阶段】 (运行目录: /Users/miao/baton-runs/20261221-085539)
+  >   • 当前步骤 : 5.1 — 执行器骨架：按执行计划逐字段推进、状态流转、出问题停下相关字段、从中断处继续与启动继续接口  (需求单: REQ-20261227-002, 模式: run)
+  >   • 运行状态 : HALTED_FOR_USER  |  当前阶段: REVIEW_PLAN (阶段 3（第一阶段）：审查者独立审查设计方案)
+  >   • 轮次计数 : 方案修订 3/2 轮  |  代码修正 0/2 轮  |  基线 main: e21af8867cc7
+  >   • 停机原因 : [类别 3 · PLAN_FIX_ROUNDS_EXCEEDED] 步骤 5.1 方案已修订 3 轮仍未通过审查（上限 3 轮）
+
+  对两项确认问题的选择（问题与所选项原样引用）：
+  - 「Q1 对后续步骤避免多轮方案返工的框架预防方案如何取舍？」→「(Recommended) 采纳全部 4 项预防改进（DRAFT_PLAN /tmp 落盘+4项机械自检、跨子目标 R6 标准验证口径、校准改动清单阻塞边界、首轮全章穷尽审查），同步更新 prompts.py / review-checklist.md / auto-pipeline.md 及单测」
+  - 「Q2 当前步骤 5.1（第 4 版仅剩子目标 4 验证说明 1 处阻塞）按哪种方式继续推进？」→「(Recommended) 保持全局上限 3 轮不变，记录 DEC-20261228-01 按次批准 5.1 多给 1 轮（仅修正第 4 版唯一剩下的子目标 4 验证说明），合入 main 后用 --resume latest --grant-plan-round DEC-20261228-01 自动续跑」
+- **结论**：
+  1. **`DRAFT_PLAN` 强制 `/tmp` 落盘与输出前 4 项只读机械自检**（适用于以后所有步骤）：
+     - 实施者在输出最终方案前，必须先把草稿落盘到仓库外 `/tmp/baton-draft-<run_id>-<step_slug>/plan-draft.md`（不触碰仓库工作树），逐项跑通只读机械自检后再原样输出 `plan-draft.md`：
+       ① **参考实现逐函数对齐**：凡本步已有 `docs/tests/tools/reference_*.py` 与 `docs/tests/README.md` 契约的，动笔前完整通读对应参考实现函数，逐函数核对输入键、第 0–3 层检查顺序、状态流转与错误码白名单，严禁脱离参考实现脑补协议字段或错误码；
+       ② **仓库路径、符号与参数 `grep` 实测**：方案引用的所有既有文件路径、Java 类名/方法名/枚举常量、`server/pom.xml` 系统属性名（如 `baton.mysql.test.url`），均须在当前工作树实测存在；
+       ③ **交付说明草案脚本预检**：若含 `docs/delivery/<步骤>.json` 草案，用 Python 脚本按 `docs/design/build-progress.md`（`baton-delivery/1`）预检必填键、白名单键与各字段字数上限；
+       ④ **第 2 版起真实 `diff -u` 生成改动清单**：以上一版方案为底稿编辑 `plan-draft.md`，亲自运行 `diff -u <上一版> plan-draft.md` 清理无意改动并逐个 diff hunk 核实 `## 本版改动清单` 完整准确，严禁凭记忆流式手写清单。
+  2. **跨子目标 `R6` 中间态标准验证口径**（适用于以后所有新增能力步骤）：
+     - 交付说明排在最后一个子目标；当新能力在前面子目标注册进 `DefaultCapabilities`、而最后一个子目标才提交 `docs/delivery/<步骤>.json` 时，中间子目标因真实仓库 `R6` 尚未闭环会导致默认 `mvn -f server/pom.xml test` 中的 `RealRepositoryDeliveryTest` **与** `ProgressControllerTests` 同时暂时失败；
+     - 方案与实施在中间子目标显式采用 `mvn -f server/pom.xml test -Dtest='!RealRepositoryDeliveryTest,!ProgressControllerTests'` 验证其余测试全绿（或将 `DefaultCapabilities` 注册挂载与交付说明同放最后子目标）、并在最后子目标提交交付说明后跑完整无过滤 `mvn -f server/pom.xml test`，均为标准合规做法。
+  3. **校准复审“本版改动清单”阻塞边界**：
+     - 第 2 轮起用 `diff -u` 对照上一版与本版时：把上一版原本正确的技术内容改错/删掉，或本版相对上一版有实质性正文技术改动未列入 `## 本版改动清单` 的，判 `BLOCKING`；
+     - 若当前版方案正文技术内容完全正确，仅改动清单自身在追述更早历史版次时的旧文字引述或措辞有细微出入，列为 `NON_BLOCKING`，不因此单独判 `REVISE` 空耗修订轮次。
+  4. **首轮审查全章一次性穷尽核查**：
+     - 首轮 `REVIEW_PLAN` 必须从第一章范围复述直至最后一章子目标拆分与每步验证命令一次性审透并报齐全部阻塞项（含子目标中间态测试命令在 `server/pom.xml` 下的真实可运行性），严禁挤牙膏式跨轮次延迟暴露首版即存在的问题。
+  5. **本次按次批准**：
+     - 方案修订全局上限仍保持 `3` 轮不变；按 `DEC-20261221-03` 第 2 条机制，批准运行 `20261221-085539` 的步骤 `5.1` 多给 `1` 轮修订，在第 4 版（`02-plan-r4.md`）底稿上写出第 5 版（`02-plan-r5.md`）；
+     - 第 5 版仅修正 `03-review-plan-r4.md` 唯一剩下的阻塞项：在第八章子目标 4（以及子目标 3 的中间态验证说明，如涉及 `DefaultCapabilities` 注册后运行 `mvn test`）按本决定第 2 条如实写明因 `docs/delivery/5.1.json` 在子目标 5 提交，中间子目标用 `mvn -f server/pom.xml test -Dtest='!RealRepositoryDeliveryTest,!ProgressControllerTests'` 跳过尚未闭环真实仓库 `R6` 的两个进度测试类、子目标 5 写完交付说明后跑完整无过滤 `mvn -f server/pom.xml test`，并基于真实 `diff -u` 更新开头 `## 本版改动清单`；第一至七章与其余已审通过内容一律原样保留；
+     - 本决定合入推送 `main` 后，以独立新会话执行 `python3 scripts/auto-pipeline.py --resume latest --grant-plan-round DEC-20261228-01` 自动续跑。
+- **影响的文件**：
+  - `docs/process/decisions.md`
+  - `scripts/auto-pipeline.py`、`scripts/auto_pipeline/prompts.py`、`scripts/auto_pipeline/tests/test_core_and_guards.py`
+  - `docs/process/review-checklist.md`
+  - `docs/design/auto-pipeline.md`
