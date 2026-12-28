@@ -12,6 +12,7 @@ import me.mzj.baton.lang.lex.InstancePosition;
 import me.mzj.baton.lang.lex.LexException;
 import me.mzj.baton.lang.lex.LiteralKind;
 import me.mzj.baton.lang.lex.Literals;
+import me.mzj.baton.lang.lex.MaterialPosition;
 import me.mzj.baton.lang.prob.ProblemKind;
 import me.mzj.baton.lang.src.SrcException;
 import me.mzj.baton.lang.src.SrcRuntimeService;
@@ -69,6 +70,21 @@ public final class ExtractCallContract implements AiCallContract {
     );
 
     private static final Set<String> PREVIOUS_PROBLEM_EXACT_KEYS = Set.of(
+            "kind",
+            "position",
+            "found_at",
+            "reason"
+    );
+
+    private static final Set<String> PREVIOUS_PROBLEM_WITH_CANDIDATES_ALLOWED_KEYS = Set.of(
+            "kind",
+            "position",
+            "candidate_sources",
+            "found_at",
+            "reason"
+    );
+
+    private static final List<String> PREVIOUS_PROBLEM_REQUIRED_KEYS = List.of(
             "kind",
             "position",
             "found_at",
@@ -397,9 +413,38 @@ public final class ExtractCallContract implements AiCallContract {
     }
 
     static ObjectNode validateAndCanonicalizePreviousProblem(JsonNode pp) {
-        if (pp == null || !pp.isObject() || !hasExactKeys(pp, PREVIOUS_PROBLEM_EXACT_KEYS)) {
-            throw invalidInput("previous_problem 必须是键集合精确为 {kind, position, found_at, reason} 的对象");
+        return validateAndCanonicalizePreviousProblem(pp, false);
+    }
+
+    static ObjectNode validateAndCanonicalizePreviousProblem(JsonNode pp, boolean allowCandidateSources) {
+        if (pp == null || !pp.isObject() || pp.isEmpty()) {
+            throw invalidInput("previous_problem 必须是非空 JSON 对象");
         }
+        for (Map.Entry<String, JsonNode> entry : pp.properties()) {
+            String key = entry.getKey();
+            JsonNode val = entry.getValue();
+            if (val == null
+                    || val.isNull()
+                    || (val.isObject() && val.isEmpty())
+                    || (val.isArray() && val.isEmpty())) {
+                throw invalidInput("previous_problem." + key + " 不能为 null、空对象或空数组");
+            }
+        }
+        Set<String> allowedKeys = allowCandidateSources
+                ? PREVIOUS_PROBLEM_WITH_CANDIDATES_ALLOWED_KEYS
+                : PREVIOUS_PROBLEM_EXACT_KEYS;
+        for (Iterator<String> it = pp.fieldNames(); it.hasNext(); ) {
+            String key = it.next();
+            if (!allowedKeys.contains(key)) {
+                throw invalidInput("previous_problem 含未声明的键: " + key);
+            }
+        }
+        for (String req : PREVIOUS_PROBLEM_REQUIRED_KEYS) {
+            if (!pp.has(req)) {
+                throw invalidInput("previous_problem 缺少必填键: " + req);
+            }
+        }
+
         JsonNode kindNode = pp.get("kind");
         if (kindNode == null || !kindNode.isTextual() || ProblemKind.tryFromLabel(kindNode.textValue()).isEmpty()) {
             throw invalidInput("previous_problem.kind 不属于规范问题表的 14 种问题之一");
@@ -412,6 +457,29 @@ public final class ExtractCallContract implements AiCallContract {
             InstancePosition.parse(posNode.textValue());
         } catch (LexException | IllegalArgumentException ex) {
             throw invalidInput("previous_problem.position 不是合法的实例位置: " + posNode.textValue());
+        }
+
+        ArrayNode canonCandidateSources = null;
+        if (allowCandidateSources && pp.has("candidate_sources")) {
+            JsonNode csNode = pp.get("candidate_sources");
+            if (csNode == null || !csNode.isArray() || csNode.isEmpty()) {
+                throw invalidInput("previous_problem.candidate_sources 必须是非空素材位置字符串数组");
+            }
+            canonCandidateSources = NF.arrayNode(csNode.size());
+            for (int i = 0; i < csNode.size(); i++) {
+                JsonNode mp = csNode.get(i);
+                if (mp == null || !mp.isTextual()) {
+                    throw invalidInput("previous_problem.candidate_sources[" + i + "] 必须是素材位置字符串");
+                }
+                try {
+                    MaterialPosition.parse(mp.textValue());
+                } catch (LexException | IllegalArgumentException ex) {
+                    throw invalidInput(
+                            "previous_problem.candidate_sources[" + i + "] 不是合法的素材位置: " + mp.textValue()
+                    );
+                }
+                canonCandidateSources.add(mp.textValue());
+            }
         }
 
         JsonNode foundAtNode = pp.get("found_at");
@@ -428,6 +496,9 @@ public final class ExtractCallContract implements AiCallContract {
         ObjectNode out = NF.objectNode();
         out.put("kind", kindNode.textValue());
         out.put("position", posNode.textValue());
+        if (canonCandidateSources != null) {
+            out.set("candidate_sources", canonCandidateSources);
+        }
         out.put("found_at", foundAtNode.textValue());
         out.put("reason", reasonNode.textValue());
         return out;

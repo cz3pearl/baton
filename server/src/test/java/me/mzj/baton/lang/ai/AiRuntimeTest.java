@@ -388,6 +388,57 @@ public class AiRuntimeTest {
                 .doesNotContain(PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)
                 .contains(CanonicalJsonPrinter.printCompactJsonNode(canonLocateIn));
 
+        // 校验步骤 5.4 新增的 list_items/v1.txt 与 verify_list_completeness/v1.txt 类路径模板加载、头标、唯一占位符与渲染
+        String listItemsTemplateV1 = PromptTemplateLoader.loadTemplate(AiCallKind.LIST_ITEMS, "v1");
+        assertThat(listItemsTemplateV1).startsWith("[baton-prompt/v1] 列项");
+        assertThat(countOccurrences(listItemsTemplateV1, PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)).isEqualTo(1);
+        assertThat(listItemsTemplateV1)
+                .contains("\"items\"")
+                .contains("\"quote\"");
+        JsonNode canonListItemsIn = ListItemsCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "materials": ["标签：后端、网关。"],
+                  "field": { "name": "模块标签" },
+                  "element_type": { "name": "文本" }
+                }
+                """));
+        String renderedListItemsPrompt =
+                PromptTemplateLoader.renderPrompt(AiCallKind.LIST_ITEMS, "v1", canonListItemsIn);
+        assertThat(renderedListItemsPrompt)
+                .startsWith("[baton-prompt/v1] 列项")
+                .doesNotContain(PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)
+                .contains(CanonicalJsonPrinter.printCompactJsonNode(canonListItemsIn));
+
+        String completenessTemplateV1 =
+                PromptTemplateLoader.loadTemplate(AiCallKind.VERIFY_LIST_COMPLETENESS, "v1");
+        assertThat(completenessTemplateV1).startsWith("[baton-prompt/v1] 列全核验");
+        assertThat(countOccurrences(completenessTemplateV1, PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)).isEqualTo(1);
+        assertThat(completenessTemplateV1)
+                .contains("\"complete\"")
+                .contains("\"has_duplicate\"")
+                .contains("\"duplicate_groups\"")
+                .contains("\"reason\"");
+        JsonNode canonCompletenessIn =
+                VerifyListCompletenessCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                        {
+                          "materials": ["标签：后端、网关。"],
+                          "field": { "name": "模块标签" },
+                          "items": [
+                            { "index": 1, "quote": "后端" },
+                            { "index": 2, "quote": "网关" }
+                          ]
+                        }
+                        """));
+        String renderedCompletenessPrompt = PromptTemplateLoader.renderPrompt(
+                AiCallKind.VERIFY_LIST_COMPLETENESS,
+                "v1",
+                canonCompletenessIn
+        );
+        assertThat(renderedCompletenessPrompt)
+                .startsWith("[baton-prompt/v1] 列全核验")
+                .doesNotContain(PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)
+                .contains(CanonicalJsonPrinter.printCompactJsonNode(canonCompletenessIn));
+
         assertThatThrownBy(() -> PromptTemplateLoader.loadTemplate(AiCallKind.EXTRACT, "v999"))
                 .isInstanceOf(AiException.class)
                 .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
@@ -429,20 +480,24 @@ public class AiRuntimeTest {
                         AiCallKind.EXTRACT,
                         AiCallKind.SELECT,
                         AiCallKind.LOCATE_SOURCE,
+                        AiCallKind.LIST_ITEMS,
                         AiCallKind.INFER,
-                        AiCallKind.FIELD_CHECK_NL
+                        AiCallKind.FIELD_CHECK_NL,
+                        AiCallKind.VERIFY_LIST_COMPLETENESS
                 );
         assertThatThrownBy(() -> customRegistry.register(stubInferContract))
                 .isInstanceOf(IllegalStateException.class);
 
-        // 确认全局默认注册表按枚举顺序精确注册 EXTRACT、SELECT、LOCATE_SOURCE、FIELD_CHECK_NL，且尚未注册 INFER
+        // 确认全局默认注册表按枚举顺序精确注册 6 种调用契约，且尚未注册 INFER
         assertThat(AiCallContractRegistry.withDefaultContracts().isFrozen()).isTrue();
         assertThat(AiCallContractRegistry.withDefaultContracts().registeredKinds())
                 .containsExactly(
                         AiCallKind.EXTRACT,
                         AiCallKind.SELECT,
                         AiCallKind.LOCATE_SOURCE,
-                        AiCallKind.FIELD_CHECK_NL
+                        AiCallKind.LIST_ITEMS,
+                        AiCallKind.FIELD_CHECK_NL,
+                        AiCallKind.VERIFY_LIST_COMPLETENESS
                 );
         assertThat(AiCallContractRegistry.withDefaultContracts().isRegistered(AiCallKind.INFER)).isFalse();
 
@@ -1424,7 +1479,9 @@ public class AiRuntimeTest {
                 "me/mzj/baton/lang/ai/ExtractCallContract.class",
                 "me/mzj/baton/lang/ai/SelectCallContract.class",
                 "me/mzj/baton/lang/ai/LocateSourceCallContract.class",
+                "me/mzj/baton/lang/ai/ListItemsCallContract.class",
                 "me/mzj/baton/lang/ai/FieldCheckNlCallContract.class",
+                "me/mzj/baton/lang/ai/VerifyListCompletenessCallContract.class",
                 "me/mzj/baton/lang/ai/FakeAiScriptValidator.class",
                 "me/mzj/baton/lang/ai/FakeAiScriptEngine.class",
                 "me/mzj/baton/lang/ai/PromptTemplateLoader.class",
@@ -2952,6 +3009,941 @@ public class AiRuntimeTest {
                         "target_type": { "name": "地址", "sentence": "{city}市。" }
                       },
                       "output": { "found": true, "value": "杭州", "quote": "正文" }
+                    }
+                  ]
+                }
+                """
+        )) {
+            try (H2SandboxDatabase sandbox = H2SandboxDatabase.open(true)) {
+                DataSource ds = sandbox.dataSource();
+                JsonNode parsedState = MAPPER.readTree(badCacheState);
+                assertThatThrownBy(() -> AiStateSeeder.seed(ds, parsedState, true, AiCapabilities.CALL))
+                        .isInstanceOf(StateRejectedException.class);
+                assertThat(AiStateExporter.read(ds)).isEqualTo(AiStateExporter.emptyState());
+            }
+        }
+    }
+
+    // =========================================================================
+    // 10. 步骤 5.4-1 新增："列项" 与 "列全核验" 契约、单点正反例与第 6 层闭环单测
+    // =========================================================================
+
+    @Test
+    void listItemsCallContractValidatesInputsCandidateSourcesTemplateSlotsOutputsAndFingerprint()
+            throws Exception {
+        assertThat(ListItemsCallContract.INSTANCE.kind()).isEqualTo(AiCallKind.LIST_ITEMS);
+        assertThat(ListItemsCallContract.INSTANCE.defaultPromptVersion()).isEqualTo("v1");
+
+        // 10.1 正例 A：复合元素（带可选片段与双引号字面量的 sentence）+ 带 candidate_sources 的 previous_problem，打乱全部四层键序重排
+        ObjectNode canonCompR01 = ListItemsCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "previous_problem": {
+                    "reason": "第1项与第3项均指向同一成员林晓峰",
+                    "found_at": "dyn/s1[r01]/ext#members/字段校验1",
+                    "candidate_sources": ["src/d1/4~10", "src/d1/12~13", "src/d1/15~21"],
+                    "position": "inst/s1[r01]/members",
+                    "kind": "重复"
+                  },
+                  "element_type": {
+                    "sentence": "{member_name}[（{role}） | ，角色待定]。",
+                    "description": "团队成员信息",
+                    "name": "成员"
+                  },
+                  "field": {
+                    "description": "项目核心成员",
+                    "name": "成员清单"
+                  },
+                  "materials": ["成员：林晓峰（组长）、陈宇、林晓峰（架构）。"]
+                }
+                """));
+        assertThat(actualFieldNames(canonCompR01))
+                .containsExactly("materials", "field", "element_type", "previous_problem");
+        assertThat(actualFieldNames(canonCompR01.get("field")))
+                .containsExactly("name", "description");
+        assertThat(actualFieldNames(canonCompR01.get("element_type")))
+                .containsExactly("name", "description", "sentence");
+        assertThat(actualFieldNames(canonCompR01.get("previous_problem")))
+                .containsExactly("kind", "position", "candidate_sources", "found_at", "reason");
+
+        // 跨实例 r99 仅 previous_problem.{position, found_at} 实例标识不同：去标识指纹与 r01 及 reference_ai.py 完全一致，且 candidate_sources 原样保留
+        ObjectNode canonCompR99 = ListItemsCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "materials": ["成员：林晓峰（组长）、陈宇、林晓峰（架构）。"],
+                  "field": { "name": "成员清单", "description": "项目核心成员" },
+                  "element_type": {
+                    "name": "成员",
+                    "description": "团队成员信息",
+                    "sentence": "{member_name}[（{role}） | ，角色待定]。"
+                  },
+                  "previous_problem": {
+                    "kind": "重复",
+                    "position": "inst/s1[r99]/members",
+                    "candidate_sources": ["src/d1/4~10", "src/d1/12~13", "src/d1/15~21"],
+                    "found_at": "dyn/s1[r99]/ext#members/字段校验1",
+                    "reason": "第1项与第3项均指向同一成员林晓峰"
+                  }
+                }
+                """));
+        ObjectNode strippedR01 = ListItemsCallContract.INSTANCE.stripInstanceIdsForFingerprint(canonCompR01);
+        ObjectNode strippedR99 = ListItemsCallContract.INSTANCE.stripInstanceIdsForFingerprint(canonCompR99);
+        assertThat(strippedR01.path("previous_problem").path("position").asText())
+                .isEqualTo("inst/s1[*]/members");
+        assertThat(strippedR01.path("previous_problem").path("found_at").asText())
+                .isEqualTo("dyn/s1[*]/ext#members/字段校验1");
+        assertThat(strippedR01.path("previous_problem").path("candidate_sources"))
+                .isEqualTo(MAPPER.readTree("[\"src/d1/4~10\",\"src/d1/12~13\",\"src/d1/15~21\"]"));
+        assertThat(CanonicalJsonPrinter.printJsonNode(strippedR01))
+                .isEqualTo(CanonicalJsonPrinter.printJsonNode(strippedR99));
+        String fpR01 = AiCacheFingerprints.computeFingerprint(
+                AiCallKind.LIST_ITEMS, "v1", "fake-default", strippedR01
+        );
+        String fpR99 = AiCacheFingerprints.computeFingerprint(
+                AiCallKind.LIST_ITEMS, "v1", "fake-default", strippedR99
+        );
+        assertThat(fpR01)
+                .isEqualTo(fpR99)
+                .isEqualTo("654877cce79e6c3b8aaba5760eb62b52407bd8dad5b0b0e36e519cc59fe4e66d");
+
+        // 10.2 正例 B：内置值元素省略 sentence 与 description，以及零槽位含双引号 sentence + 整份素材位置 candidate_sources
+        ObjectNode canonValueBuiltin = ListItemsCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "element_type": { "name": "文本" },
+                  "field": { "name": "外号列表" },
+                  "materials": ["外号：阿林、小林。"]
+                }
+                """));
+        assertThat(actualFieldNames(canonValueBuiltin))
+                .containsExactly("materials", "field", "element_type");
+        assertThat(actualFieldNames(canonValueBuiltin.get("field")))
+                .containsExactly("name");
+        assertThat(actualFieldNames(canonValueBuiltin.get("element_type")))
+                .containsExactly("name");
+
+        ObjectNode canonZeroSlot = ListItemsCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "materials": ["inst/s1[r01]/tags 归档说明🚀"],
+                  "field": { "name": "标签", "description": "inst/s1[r01]/tags" },
+                  "element_type": {
+                    "sentence": "固定归档标识为\\"核心\\"。",
+                    "name": "归档标签",
+                    "description": "inst/s1[r01]/tags"
+                  },
+                  "previous_problem": {
+                    "reason": "inst/s1[r01]/tags 少于最少1项",
+                    "found_at": "列表项数检查",
+                    "position": "inst/s1[r01]/tags",
+                    "kind": "缺失",
+                    "candidate_sources": ["src/d1"]
+                  }
+                }
+                """));
+        assertThat(actualFieldNames(canonZeroSlot.get("element_type")))
+                .containsExactly("name", "description", "sentence");
+        assertThat(actualFieldNames(canonZeroSlot.get("previous_problem")))
+                .containsExactly("kind", "position", "candidate_sources", "found_at", "reason");
+        ObjectNode strippedPreserve =
+                ListItemsCallContract.INSTANCE.stripInstanceIdsForFingerprint(canonZeroSlot);
+        assertThat(strippedPreserve.path("materials").get(0).asText()).isEqualTo("inst/s1[r01]/tags 归档说明🚀");
+        assertThat(strippedPreserve.path("field").path("description").asText()).isEqualTo("inst/s1[r01]/tags");
+        assertThat(strippedPreserve.path("element_type").path("description").asText()).isEqualTo("inst/s1[r01]/tags");
+        assertThat(strippedPreserve.path("previous_problem").path("reason").asText())
+                .isEqualTo("inst/s1[r01]/tags 少于最少1项");
+        assertThat(strippedPreserve.path("previous_problem").path("position").asText())
+                .isEqualTo("inst/s1[*]/tags");
+
+        // 0 项列项失败重试时允许省略 previous_problem.candidate_sources
+        ObjectNode canonRetryNoCand = ListItemsCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "materials": ["外号：阿林。"],
+                  "field": { "name": "外号列表" },
+                  "element_type": { "name": "文本" },
+                  "previous_problem": {
+                    "reason": "未提取出阿林",
+                    "found_at": "列全核验",
+                    "position": "inst/s1[r01]/nicknames",
+                    "kind": "未列全"
+                  }
+                }
+                """));
+        assertThat(actualFieldNames(canonRetryNoCand.get("previous_problem")))
+                .containsExactly("kind", "position", "found_at", "reason");
+
+        // 确认单参 ExtractCallContract.validateAndCanonicalizePreviousProblem（"抽取" / "选择" / "定位出处" 共用）依然拒绝 candidate_sources
+        JsonNode ppWithCandidates = MAPPER.readTree("""
+                {
+                  "kind": "重复",
+                  "position": "inst/s1[r01]/tags",
+                  "candidate_sources": ["src/d1/1~3"],
+                  "found_at": "列全核验",
+                  "reason": "存在重复"
+                }
+                """);
+        assertThatThrownBy(() -> ExtractCallContract.validateAndCanonicalizePreviousProblem(ppWithCandidates))
+                .isInstanceOf(AiException.class)
+                .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
+
+        // 10.3 单点输入反例矩阵（每个反例相对合法基线仅改动一处，均精确抛 AiErrorCode.FORMAT_VALUE_INVALID）
+        assertThatThrownBy(() -> ListItemsCallContract.INSTANCE.validateAndCanonicalizeInput(null))
+                .isInstanceOf(AiException.class)
+                .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
+        for (String badListIn : List.of(
+                // 顶层非对象或空对象
+                "[]",
+                "{}",
+                // 缺少必填键 materials / field / element_type
+                """
+                {"field":{"name":"标签"},"element_type":{"name":"文本"}}
+                """,
+                """
+                {"materials":["标签：甲"],"element_type":{"name":"文本"}}
+                """,
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"}}
+                """,
+                // 含未知顶层键或顶层 null 属性
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"},"element_type":{"name":"文本"},"extra":1}
+                """,
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"},"element_type":{"name":"文本"},"previous_problem":null}
+                """,
+                // materials 为空数组、纯空白、含 NUL、非字符串
+                """
+                {"materials":[],"field":{"name":"标签"},"element_type":{"name":"文本"}}
+                """,
+                """
+                {"materials":["   \\n\\t  "],"field":{"name":"标签"},"element_type":{"name":"文本"}}
+                """,
+                """
+                {"materials":["标签\\u0000甲"],"field":{"name":"标签"},"element_type":{"name":"文本"}}
+                """,
+                """
+                {"materials":[123],"field":{"name":"标签"},"element_type":{"name":"文本"}}
+                """,
+                // field 缺 name、含未知键、name 含英文双引号、description 含英文双引号
+                """
+                {"materials":["标签：甲"],"field":{"description":"仅说明"},"element_type":{"name":"文本"}}
+                """,
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签","extra":1},"element_type":{"name":"文本"}}
+                """,
+                """
+                {"materials":["标签：甲"],"field":{"name":"含\\"双引号\\""},"element_type":{"name":"文本"}}
+                """,
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签","description":"含\\"双引号\\""},"element_type":{"name":"文本"}}
+                """,
+                // element_type 缺 name、含未知键、name 含英文双引号、description 含英文双引号、sentence 为空串
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"},"element_type":{"description":"说明"}}
+                """,
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"},"element_type":{"name":"文本","extra":1}}
+                """,
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"},"element_type":{"name":"含\\"双引号\\""}}
+                """,
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"},"element_type":{"name":"文本","description":"含\\"双引号\\""}}
+                """,
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"},"element_type":{"name":"成员","sentence":"   "}}
+                """,
+                // element_type.sentence 花括号未闭合、首尾空白、含重复槽位（平铺或跨可选片段）
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"},"element_type":{"name":"成员","sentence":"{a成员。"}}
+                """,
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"},"element_type":{"name":"成员","sentence":" {a}成员。"}}
+                """,
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"},"element_type":{"name":"成员","sentence":"{a}与{a}。"}}
+                """,
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"},"element_type":{"name":"成员","sentence":"{a}[（{a}） | 无]。"}}
+                """,
+                // previous_problem.candidate_sources 为空数组 []、非字符串、含实例位置而非素材位置、区间倒置、前导零
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"},"element_type":{"name":"文本"},
+                 "previous_problem":{"kind":"重复","position":"inst/s1[r01]/tags","candidate_sources":[],"found_at":"列全核验","reason":"重复"}}
+                """,
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"},"element_type":{"name":"文本"},
+                 "previous_problem":{"kind":"重复","position":"inst/s1[r01]/tags","candidate_sources":[1],"found_at":"列全核验","reason":"重复"}}
+                """,
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"},"element_type":{"name":"文本"},
+                 "previous_problem":{"kind":"重复","position":"inst/s1[r01]/tags","candidate_sources":["inst/p[r01]/f"],"found_at":"列全核验","reason":"重复"}}
+                """,
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"},"element_type":{"name":"文本"},
+                 "previous_problem":{"kind":"重复","position":"inst/s1[r01]/tags","candidate_sources":["src/d1/9~3"],"found_at":"列全核验","reason":"重复"}}
+                """,
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"},"element_type":{"name":"文本"},
+                 "previous_problem":{"kind":"重复","position":"inst/s1[r01]/tags","candidate_sources":["src/d01/1~3"],"found_at":"列全核验","reason":"重复"}}
+                """
+        )) {
+            JsonNode parsedBad = MAPPER.readTree(badListIn);
+            assertThatThrownBy(() -> ListItemsCallContract.INSTANCE.validateAndCanonicalizeInput(parsedBad))
+                    .as("非法列项输入必须抛 FORMAT_VALUE_INVALID: " + badListIn)
+                    .isInstanceOf(AiException.class)
+                    .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
+        }
+
+        // 10.4 输出正例：支持空数组 {"items": []} 与多条 {"items": [{"quote": ...}]}
+        ObjectNode outEmpty = ListItemsCallContract.INSTANCE.validateAndCanonicalizeOutput("{\"items\": []}");
+        assertThat(actualFieldNames(outEmpty)).containsExactly("items");
+        assertThat(outEmpty.path("items")).isEmpty();
+        assertThat(ListItemsCallContract.INSTANCE.validateAndCanonicalizeOutput("{\"items\": []}", canonCompR01))
+                .isEqualTo(outEmpty);
+
+        ObjectNode outMulti = ListItemsCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"items\":[{\"quote\":\"林晓峰（组长）\"},{\"quote\":\"陈宇\"}]}"
+        );
+        assertThat(actualFieldNames(outMulti)).containsExactly("items");
+        assertThat(outMulti.path("items")).hasSize(2);
+        assertThat(actualFieldNames(outMulti.path("items").get(0))).containsExactly("quote");
+        assertThat(outMulti.path("items").get(0).path("quote").asText()).isEqualTo("林晓峰（组长）");
+        assertThat(outMulti.path("items").get(1).path("quote").asText()).isEqualTo("陈宇");
+
+        // 10.5 单点输出反例矩阵（均抛 AiErrorCode.AI_OUTPUT_INVALID）
+        for (String badListOut : List.of(
+                "",
+                "   ",
+                "{bad-json",
+                "{\"items\":[]} trailing",
+                "{\"items\":[],\"items\":[]}",
+                "{\"items\":[{\"quote\":\"甲\",\"quote\":\"乙\"}]}",
+                "[]",
+                "{}",
+                "{\"quotes\":[]}",
+                "{\"items\":[],\"extra\":1}",
+                "{\"items\":null}",
+                "{\"items\":{}}",
+                "{\"items\":[\"甲\"]}",
+                "{\"items\":[{}]}",
+                "{\"items\":[{\"quote\":\"甲\",\"index\":1}]}",
+                "{\"items\":[{\"quote\":123}]}",
+                "{\"items\":[{\"quote\":\"\"}]}",
+                "{\"items\":[{\"quote\":\"甲\\u0000乙\"}]}"
+        )) {
+            assertThatThrownBy(() -> ListItemsCallContract.INSTANCE.validateAndCanonicalizeOutput(badListOut))
+                    .as("非法列项输出必须抛 AI_OUTPUT_INVALID: " + badListOut)
+                    .isInstanceOf(AiException.class)
+                    .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.AI_OUTPUT_INVALID));
+        }
+    }
+
+    @Test
+    void verifyListCompletenessCallContractValidatesInputsOutputsCrossChecksIndicesAndPreservesFingerprint()
+            throws Exception {
+        assertThat(VerifyListCompletenessCallContract.INSTANCE.kind())
+                .isEqualTo(AiCallKind.VERIFY_LIST_COMPLETENESS);
+        assertThat(VerifyListCompletenessCallContract.INSTANCE.defaultPromptVersion()).isEqualTo("v1");
+
+        // 10.6 输入正例：0 项 items: [] 与 1..3 连续编号输入规范重排，且去标识指纹深拷贝原样保留并与 reference_ai.py 一致
+        ObjectNode canonZeroItems =
+                VerifyListCompletenessCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                        {
+                          "items": [],
+                          "field": { "name": "模块标签" },
+                          "materials": ["暂无任何模块标签。"]
+                        }
+                        """));
+        assertThat(actualFieldNames(canonZeroItems)).containsExactly("materials", "field", "items");
+        assertThat(actualFieldNames(canonZeroItems.get("field"))).containsExactly("name");
+        assertThat(canonZeroItems.get("items")).isEmpty();
+
+        ObjectNode canonThreeItems =
+                VerifyListCompletenessCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                        {
+                          "items": [
+                            { "quote": "后端", "index": 1 },
+                            { "quote": "网关", "index": 2 },
+                            { "quote": "后端", "index": 3 }
+                          ],
+                          "field": {
+                            "description": "关联技术模块",
+                            "name": "模块标签"
+                          },
+                          "materials": ["标签：后端、网关、后端等其他模块。"]
+                        }
+                        """));
+        assertThat(actualFieldNames(canonThreeItems)).containsExactly("materials", "field", "items");
+        assertThat(actualFieldNames(canonThreeItems.get("field"))).containsExactly("name", "description");
+        assertThat(canonThreeItems.get("items")).hasSize(3);
+        for (int i = 0; i < 3; i++) {
+            assertThat(actualFieldNames(canonThreeItems.get("items").get(i)))
+                    .containsExactly("index", "quote");
+            assertThat(canonThreeItems.get("items").get(i).get("index").intValue()).isEqualTo(i + 1);
+        }
+
+        ObjectNode strippedThreeItems =
+                VerifyListCompletenessCallContract.INSTANCE.stripInstanceIdsForFingerprint(canonThreeItems);
+        assertThat(strippedThreeItems).isNotSameAs(canonThreeItems).isEqualTo(canonThreeItems);
+        String fpThree = AiCacheFingerprints.computeFingerprint(
+                AiCallKind.VERIFY_LIST_COMPLETENESS, "v1", "fake-default", strippedThreeItems
+        );
+        assertThat(fpThree).isEqualTo("1a2749e93c9ca15ed1b1d7ab49be6d5960d8159614a1eb63db89671d51adcee1");
+
+        // 即使素材或 quote 中出现形如 inst/s1[r01]/tags 的普通字样，stripInstanceIdsForFingerprint 亦逐字保留不改写
+        ObjectNode canonWithPosLikeText =
+                VerifyListCompletenessCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                        {
+                          "materials": ["位置原文：inst/s1[r01]/tags"],
+                          "field": { "name": "标签", "description": "inst/s1[r01]/tags" },
+                          "items": [{ "index": 1, "quote": "inst/s1[r01]/tags" }]
+                        }
+                        """));
+        assertThat(CanonicalJsonPrinter.printJsonNode(
+                VerifyListCompletenessCallContract.INSTANCE.stripInstanceIdsForFingerprint(canonWithPosLikeText)
+        )).isEqualTo(CanonicalJsonPrinter.printJsonNode(canonWithPosLikeText));
+
+        // 10.7 输出正例：覆盖全部合法分支与固定 6 键顺序 ["complete", "missing_items"?, "explicit_more_quote"?, "has_duplicate", "duplicate_groups"?, "reason"]
+        ObjectNode outAllPass = VerifyListCompletenessCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"reason\":\"已全部列全且无重复\",\"has_duplicate\":false,\"complete\":true}",
+                canonZeroItems
+        );
+        assertThat(actualFieldNames(outAllPass)).containsExactly("complete", "has_duplicate", "reason");
+
+        ObjectNode outMissingOnly = VerifyListCompletenessCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                """
+                {
+                  "reason": "遗漏了前端模块",
+                  "has_duplicate": false,
+                  "missing_items": [{ "quote": "前端", "description": "前端展示模块" }],
+                  "complete": false
+                }
+                """,
+                canonThreeItems
+        );
+        assertThat(actualFieldNames(outMissingOnly))
+                .containsExactly("complete", "missing_items", "has_duplicate", "reason");
+        assertThat(actualFieldNames(outMissingOnly.path("missing_items").get(0)))
+                .containsExactly("description", "quote");
+
+        ObjectNode outExplicitMoreOnly = VerifyListCompletenessCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                """
+                {
+                  "explicit_more_quote": "等其他模块",
+                  "reason": "原文明示还有其他模块",
+                  "complete": false,
+                  "has_duplicate": false
+                }
+                """,
+                canonThreeItems
+        );
+        assertThat(actualFieldNames(outExplicitMoreOnly))
+                .containsExactly("complete", "explicit_more_quote", "has_duplicate", "reason");
+
+        ObjectNode canonFourItems =
+                VerifyListCompletenessCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                        {
+                          "materials": ["甲、乙、甲别名、乙别名等其他项。"],
+                          "field": { "name": "清单" },
+                          "items": [
+                            { "index": 1, "quote": "甲" },
+                            { "index": 2, "quote": "乙" },
+                            { "index": 3, "quote": "甲别名" },
+                            { "index": 4, "quote": "乙别名" }
+                          ]
+                        }
+                        """));
+        ObjectNode outBothIncompleteAndMultiDup =
+                VerifyListCompletenessCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                        """
+                        {
+                          "reason": "既存在两组同指重复又遗漏项且明示等其他项",
+                          "duplicate_groups": [[1, 3], [2, 4]],
+                          "has_duplicate": true,
+                          "explicit_more_quote": "等其他项",
+                          "missing_items": [{ "description": "遗漏的丙项", "quote": "其他项" }],
+                          "complete": false
+                        }
+                        """,
+                        canonFourItems
+                );
+        assertThat(actualFieldNames(outBothIncompleteAndMultiDup))
+                .containsExactly(
+                        "complete",
+                        "missing_items",
+                        "explicit_more_quote",
+                        "has_duplicate",
+                        "duplicate_groups",
+                        "reason"
+                );
+
+        // 单参无 canonicalInput 时不限制 maxIdx 上界，双参传入 3 项输入时 [[1, 4]] 精确被跨输入校验拦截
+        assertThat(VerifyListCompletenessCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"complete\":true,\"has_duplicate\":true,\"duplicate_groups\":[[1,4]],\"reason\":\"同指重复\"}"
+        ).path("duplicate_groups")).hasSize(1);
+
+        // 10.8 单点输入反例矩阵（均抛 AiErrorCode.FORMAT_VALUE_INVALID）
+        assertThatThrownBy(() -> VerifyListCompletenessCallContract.INSTANCE.validateAndCanonicalizeInput(null))
+                .isInstanceOf(AiException.class)
+                .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
+        for (String badCompIn : List.of(
+                "[]",
+                "{}",
+                // 缺必填键 materials / field / items
+                """
+                {"field":{"name":"标签"},"items":[]}
+                """,
+                """
+                {"materials":["标签：甲"],"items":[]}
+                """,
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"}}
+                """,
+                // 含未知键 previous_problem
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"},"items":[],
+                 "previous_problem":{"kind":"重复","position":"inst/s1[r01]/tags","found_at":"列全核验","reason":"重复"}}
+                """,
+                // materials 为空数组或纯空白
+                """
+                {"materials":[],"field":{"name":"标签"},"items":[]}
+                """,
+                """
+                {"materials":["   "],"field":{"name":"标签"},"items":[]}
+                """,
+                // field.name 或 field.description 含英文双引号
+                """
+                {"materials":["标签：甲"],"field":{"name":"含\\"双引号\\""},"items":[]}
+                """,
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签","description":"含\\"双引号\\""},"items":[]}
+                """,
+                // items 非数组，或元素非对象 / 缺键 / 多键
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"},"items":{}}
+                """,
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"},"items":["甲"]}
+                """,
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"},"items":[{"index":1}]}
+                """,
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"},"items":[{"quote":"甲"}]}
+                """,
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"},"items":[{"index":1,"quote":"甲","extra":1}]}
+                """,
+                // items[*].index 从 0 开始、跳号 [1, 3]、重复 [1, 1]、布尔值 true、浮点数 1.0、字符串 "1"、超大整数
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"},"items":[{"index":0,"quote":"甲"}]}
+                """,
+                """
+                {"materials":["标签：甲、乙"],"field":{"name":"标签"},
+                 "items":[{"index":1,"quote":"甲"},{"index":3,"quote":"乙"}]}
+                """,
+                """
+                {"materials":["标签：甲、乙"],"field":{"name":"标签"},
+                 "items":[{"index":1,"quote":"甲"},{"index":1,"quote":"乙"}]}
+                """,
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"},"items":[{"index":true,"quote":"甲"}]}
+                """,
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"},"items":[{"index":1.0,"quote":"甲"}]}
+                """,
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"},"items":[{"index":"1","quote":"甲"}]}
+                """,
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"},"items":[{"index":999999999999,"quote":"甲"}]}
+                """,
+                // items[*].quote 为空串、含 NUL、非字符串
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"},"items":[{"index":1,"quote":""}]}
+                """,
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"},"items":[{"index":1,"quote":"甲\\u0000乙"}]}
+                """,
+                """
+                {"materials":["标签：甲"],"field":{"name":"标签"},"items":[{"index":1,"quote":123}]}
+                """
+        )) {
+            JsonNode parsedBad = MAPPER.readTree(badCompIn);
+            assertThatThrownBy(() -> VerifyListCompletenessCallContract.INSTANCE.validateAndCanonicalizeInput(parsedBad))
+                    .as("非法列全核验输入必须抛 FORMAT_VALUE_INVALID: " + badCompIn)
+                    .isInstanceOf(AiException.class)
+                    .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
+        }
+
+        // 10.9 单点输出与跨输入反例矩阵（均抛 AiErrorCode.AI_OUTPUT_INVALID）
+        for (String badCompOutOnThreeItems : List.of(
+                "",
+                "{bad-json",
+                "{\"complete\":true,\"has_duplicate\":false,\"reason\":\"通过\"} trailing",
+                "{\"complete\":true,\"complete\":true,\"has_duplicate\":false,\"reason\":\"通过\"}",
+                "[]",
+                "{}",
+                // 缺必填键或含未知键
+                "{\"has_duplicate\":false,\"reason\":\"通过\"}",
+                "{\"complete\":true,\"reason\":\"通过\"}",
+                "{\"complete\":true,\"has_duplicate\":false}",
+                "{\"complete\":true,\"has_duplicate\":false,\"reason\":\"通过\",\"extra\":1}",
+                // 类型错误或 reason 含英文双引号 / 纯空白
+                "{\"complete\":\"true\",\"has_duplicate\":false,\"reason\":\"通过\"}",
+                "{\"complete\":true,\"has_duplicate\":0,\"reason\":\"通过\"}",
+                "{\"complete\":true,\"has_duplicate\":false,\"reason\":\"   \"}",
+                "{\"complete\":true,\"has_duplicate\":false,\"reason\":\"含\\\"双引号\\\"理由\"}",
+                // complete: true 却携带 missing_items 或 explicit_more_quote
+                "{\"complete\":true,\"missing_items\":[{\"description\":\"漏项\",\"quote\":\"网关\"}],\"has_duplicate\":false,\"reason\":\"冲突\"}",
+                "{\"complete\":true,\"explicit_more_quote\":\"等其他模块\",\"has_duplicate\":false,\"reason\":\"冲突\"}",
+                // complete: false 同时缺少 missing_items 与 explicit_more_quote，或 missing_items 为空数组 []
+                "{\"complete\":false,\"has_duplicate\":false,\"reason\":\"未列全\"}",
+                "{\"complete\":false,\"missing_items\":[],\"has_duplicate\":false,\"reason\":\"未列全\"}",
+                // missing_items[0] 缺键、多键、description 含双引号、quote 为空串或含 NUL
+                "{\"complete\":false,\"missing_items\":[{\"description\":\"漏项\"}],\"has_duplicate\":false,\"reason\":\"未列全\"}",
+                "{\"complete\":false,\"missing_items\":[{\"description\":\"漏项\",\"quote\":\"网关\",\"extra\":1}],\"has_duplicate\":false,\"reason\":\"未列全\"}",
+                "{\"complete\":false,\"missing_items\":[{\"description\":\"含\\\"双引号\\\"\",\"quote\":\"网关\"}],\"has_duplicate\":false,\"reason\":\"未列全\"}",
+                "{\"complete\":false,\"missing_items\":[{\"description\":\"漏项\",\"quote\":\"\"}],\"has_duplicate\":false,\"reason\":\"未列全\"}",
+                "{\"complete\":false,\"missing_items\":[{\"description\":\"漏项\",\"quote\":\"网\\u0000关\"}],\"has_duplicate\":false,\"reason\":\"未列全\"}",
+                // explicit_more_quote 为空串或含 NUL
+                "{\"complete\":false,\"explicit_more_quote\":\"\",\"has_duplicate\":false,\"reason\":\"未列全\"}",
+                "{\"complete\":false,\"explicit_more_quote\":\"等\\u0000其他\",\"has_duplicate\":false,\"reason\":\"未列全\"}",
+                // has_duplicate: false 却携带 duplicate_groups
+                "{\"complete\":true,\"has_duplicate\":false,\"duplicate_groups\":[[1,3]],\"reason\":\"冲突\"}",
+                // has_duplicate: true 缺 duplicate_groups 或为空数组 []
+                "{\"complete\":true,\"has_duplicate\":true,\"reason\":\"重复\"}",
+                "{\"complete\":true,\"has_duplicate\":true,\"duplicate_groups\":[],\"reason\":\"重复\"}",
+                // duplicate_groups 含单元素组 [1]、空组 []、非数组元素
+                "{\"complete\":true,\"has_duplicate\":true,\"duplicate_groups\":[[1]],\"reason\":\"重复\"}",
+                "{\"complete\":true,\"has_duplicate\":true,\"duplicate_groups\":[[]],\"reason\":\"重复\"}",
+                "{\"complete\":true,\"has_duplicate\":true,\"duplicate_groups\":[1],\"reason\":\"重复\"}",
+                // 组内非严格升序 [2, 1] 或相等 [1, 1]，或含 0 [0, 1]
+                "{\"complete\":true,\"has_duplicate\":true,\"duplicate_groups\":[[2,1]],\"reason\":\"重复\"}",
+                "{\"complete\":true,\"has_duplicate\":true,\"duplicate_groups\":[[1,1]],\"reason\":\"重复\"}",
+                "{\"complete\":true,\"has_duplicate\":true,\"duplicate_groups\":[[0,1]],\"reason\":\"重复\"}",
+                // 跨组重复序号 [[1, 2], [2, 3]]
+                "{\"complete\":true,\"has_duplicate\":true,\"duplicate_groups\":[[1,2],[2,3]],\"reason\":\"重复\"}",
+                // 组内含布尔值 [true, 2]、浮点数 [1.0, 2]、字符串 ["1", 2]、超大整数
+                "{\"complete\":true,\"has_duplicate\":true,\"duplicate_groups\":[[true,2]],\"reason\":\"重复\"}",
+                "{\"complete\":true,\"has_duplicate\":true,\"duplicate_groups\":[[1.0,2]],\"reason\":\"重复\"}",
+                "{\"complete\":true,\"has_duplicate\":true,\"duplicate_groups\":[[\"1\",2]],\"reason\":\"重复\"}",
+                "{\"complete\":true,\"has_duplicate\":true,\"duplicate_groups\":[[1,999999999999]],\"reason\":\"重复\"}",
+                // 跨输入越界 index > items.size() (4 > 3)
+                "{\"complete\":true,\"has_duplicate\":true,\"duplicate_groups\":[[1,4]],\"reason\":\"重复\"}"
+        )) {
+            assertThatThrownBy(() -> VerifyListCompletenessCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                    badCompOutOnThreeItems,
+                    canonThreeItems
+            ))
+                    .as("非法列全核验输出必须抛 AI_OUTPUT_INVALID: " + badCompOutOnThreeItems)
+                    .isInstanceOf(AiException.class)
+                    .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.AI_OUTPUT_INVALID));
+        }
+
+        // 输入 items 为 []（0 项，maxIdx == 0）时返回 has_duplicate: true 必须直接抛 AI_OUTPUT_INVALID
+        assertThatThrownBy(() -> VerifyListCompletenessCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"complete\":true,\"has_duplicate\":true,\"duplicate_groups\":[[1,2]],\"reason\":\"空列表伪造重复\"}",
+                canonZeroItems
+        ))
+                .isInstanceOf(AiException.class)
+                .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.AI_OUTPUT_INVALID));
+    }
+
+    @Test
+    void listItemsAndVerifyListCompletenessContractsExecuteClosedLoopThroughLayer6CapabilitiesAndAiStateExpectation()
+            throws Exception {
+        CaseRunner runner = CaseRunner.createDefault();
+
+        // 1. AiStateSeeder 预置 r99 的带 candidate_sources "列项" 重试缓存，经第 6 层 ai.call_sequence 走通：
+        //    ① r01 首次 "列项" 未命中写缓存 -> ② r01 "列全核验" 未命中写缓存 -> ③ r02 "列全核验" 命中缓存 ->
+        //    ④ r01 重试 "列项" 去标识命中 r99 预置缓存 -> ⑤ r02 0 项 "列项" 与 0 项 "列全核验" 写缓存闭环
+        JsonNode seqInput = MAPPER.readTree("""
+                {
+                  "state": {
+                    "finalized": [%s],
+                    "allocated_ids": ["r01", "r02"],
+                    "executions": [
+                      { "execution_id": "r01", "stage": "s1", "entry_type": "def/ai_demo/entry@1", "status": "执行中" },
+                      { "execution_id": "r02", "stage": "s1", "entry_type": "def/ai_demo/entry@1", "status": "执行中" }
+                    ],
+                    "ai_cache": [
+                      {
+                        "call_kind": "列项",
+                        "input": {
+                          "materials": ["标签：后端、网关、后端。"],
+                          "field": { "name": "模块标签", "description": "关联技术模块" },
+                          "element_type": { "name": "文本" },
+                          "previous_problem": {
+                            "kind": "重复",
+                            "position": "inst/s1[r99]/title",
+                            "candidate_sources": ["src/d1/4~5", "src/d1/7~8", "src/d1/10~11"],
+                            "found_at": "列全核验",
+                            "reason": "第1项与第3项重复"
+                          }
+                        },
+                        "output": {
+                          "items": [
+                            { "quote": "后端" },
+                            { "quote": "网关" }
+                          ]
+                        }
+                      }
+                    ]
+                  },
+                  "fake_ai": {
+                    "format": "baton-fake-ai/1",
+                    "steps": [
+                      {
+                        "call_kind": "列项",
+                        "match": { "field_name": "模块标签", "is_retry": false },
+                        "times": 1,
+                        "reply_json": {
+                          "items": [
+                            { "quote": "后端" },
+                            { "quote": "网关" },
+                            { "quote": "后端" }
+                          ]
+                        }
+                      },
+                      {
+                        "call_kind": "列全核验",
+                        "match": { "field_name": "模块标签" },
+                        "times": 1,
+                        "reply_json": {
+                          "complete": true,
+                          "has_duplicate": true,
+                          "duplicate_groups": [[1, 3]],
+                          "reason": "第1项与第3项重复"
+                        }
+                      },
+                      {
+                        "call_kind": "列项",
+                        "match": { "field_name": "空标签", "is_retry": false },
+                        "times": 1,
+                        "reply_json": { "items": [] }
+                      },
+                      {
+                        "call_kind": "列全核验",
+                        "match": { "field_name": "空标签" },
+                        "times": 1,
+                        "reply_json": {
+                          "complete": true,
+                          "has_duplicate": false,
+                          "reason": "原文确实未列出任何标签"
+                        }
+                      }
+                    ]
+                  },
+                  "calls": [
+                    {
+                      "call_kind": "列项",
+                      "execution_id": "r01",
+                      "instance_position": "inst/s1[r01]/title",
+                      "input": {
+                        "materials": ["标签：后端、网关、后端。"],
+                        "field": { "name": "模块标签", "description": "关联技术模块" },
+                        "element_type": { "name": "文本" }
+                      }
+                    },
+                    {
+                      "call_kind": "列全核验",
+                      "execution_id": "r01",
+                      "instance_position": "inst/s1[r01]/title",
+                      "input": {
+                        "materials": ["标签：后端、网关、后端。"],
+                        "field": { "name": "模块标签", "description": "关联技术模块" },
+                        "items": [
+                          { "index": 1, "quote": "后端" },
+                          { "index": 2, "quote": "网关" },
+                          { "index": 3, "quote": "后端" }
+                        ]
+                      }
+                    },
+                    {
+                      "call_kind": "列全核验",
+                      "execution_id": "r02",
+                      "instance_position": "inst/s1[r02]/title",
+                      "input": {
+                        "materials": ["标签：后端、网关、后端。"],
+                        "field": { "name": "模块标签", "description": "关联技术模块" },
+                        "items": [
+                          { "index": 1, "quote": "后端" },
+                          { "index": 2, "quote": "网关" },
+                          { "index": 3, "quote": "后端" }
+                        ]
+                      }
+                    },
+                    {
+                      "call_kind": "列项",
+                      "execution_id": "r01",
+                      "instance_position": "inst/s1[r01]/title",
+                      "input": {
+                        "materials": ["标签：后端、网关、后端。"],
+                        "field": { "name": "模块标签", "description": "关联技术模块" },
+                        "element_type": { "name": "文本" },
+                        "previous_problem": {
+                          "kind": "重复",
+                          "position": "inst/s1[r01]/title",
+                          "candidate_sources": ["src/d1/4~5", "src/d1/7~8", "src/d1/10~11"],
+                          "found_at": "列全核验",
+                          "reason": "第1项与第3项重复"
+                        }
+                      }
+                    },
+                    {
+                      "call_kind": "列项",
+                      "execution_id": "r02",
+                      "instance_position": "inst/s1[r02]/title",
+                      "input": {
+                        "materials": ["全文无标签。"],
+                        "field": { "name": "空标签" },
+                        "element_type": { "name": "文本" }
+                      }
+                    },
+                    {
+                      "call_kind": "列全核验",
+                      "execution_id": "r02",
+                      "instance_position": "inst/s1[r02]/title",
+                      "input": {
+                        "materials": ["全文无标签。"],
+                        "field": { "name": "空标签" },
+                        "items": []
+                      }
+                    }
+                  ]
+                }
+                """.formatted(DEMO_ENTRY_V1));
+
+        CallContext seqCtx = DefaultCapabilities.registry().newCallContext();
+        JsonNode seqActual = seqCtx.call(AiCapabilities.CALL_SEQUENCE, seqInput);
+        assertThat(seqActual.has("ok")).isTrue();
+        JsonNode seqResults = seqActual.path("ok").path("results");
+        assertThat(seqResults).hasSize(6);
+        assertThat(seqResults.get(0).path("cache_hit").asBoolean()).isFalse();
+        assertThat(seqResults.get(0).path("output").path("items")).hasSize(3);
+        assertThat(seqResults.get(1).path("cache_hit").asBoolean()).isFalse();
+        assertThat(seqResults.get(1).path("output").path("has_duplicate").asBoolean()).isTrue();
+        assertThat(seqResults.get(2).path("cache_hit").asBoolean()).isTrue();
+        assertThat(seqResults.get(2).path("fingerprint").asText())
+                .isEqualTo(seqResults.get(1).path("fingerprint").asText());
+        assertThat(seqResults.get(3).path("cache_hit").asBoolean()).isTrue();
+        assertThat(seqResults.get(3).path("output").path("items")).hasSize(2);
+        assertThat(seqResults.get(4).path("cache_hit").asBoolean()).isFalse();
+        assertThat(seqResults.get(4).path("output").path("items")).isEmpty();
+        assertThat(seqResults.get(5).path("cache_hit").asBoolean()).isFalse();
+        assertThat(seqResults.get(5).path("output").path("complete").asBoolean()).isTrue();
+        assertThat(AiStateExpectation.forCapability(AiCapabilities.CALL_SEQUENCE)
+                .verify(seqInput, seqActual, seqCtx.attachments()))
+                .isEmpty();
+
+        // 2. 第 6 层 ai.call 跨输入校验拦截："列全核验" duplicate_groups 序号越界（或 0 项输入返回 has_duplicate: true）
+        //    -> 报 AI_OUTPUT_INVALID、记 FAILED 日志、ai_cache 零新增，且通过 CaseRunner (含 AiStateExpectation)
+        for (String outOfBoundsBody : List.of(
+                """
+                {
+                  "call_kind": "列全核验",
+                  "input": {
+                    "materials": ["标签：后端、网关。"],
+                    "field": { "name": "标签" },
+                    "items": [
+                      { "index": 1, "quote": "后端" },
+                      { "index": 2, "quote": "网关" }
+                    ]
+                  },
+                  "fake_ai": {
+                    "format": "baton-fake-ai/1",
+                    "steps": [
+                      {
+                        "call_kind": "列全核验",
+                        "reply_json": {
+                          "complete": true,
+                          "has_duplicate": true,
+                          "duplicate_groups": [[1, 3]],
+                          "reason": "越界序号3"
+                        }
+                      }
+                    ]
+                  }
+                }
+                """,
+                """
+                {
+                  "call_kind": "列全核验",
+                  "input": {
+                    "materials": ["无标签。"],
+                    "field": { "name": "标签" },
+                    "items": []
+                  },
+                  "fake_ai": {
+                    "format": "baton-fake-ai/1",
+                    "steps": [
+                      {
+                        "call_kind": "列全核验",
+                        "reply_json": {
+                          "complete": true,
+                          "has_duplicate": true,
+                          "duplicate_groups": [[1, 2]],
+                          "reason": "0项却返回重复"
+                        }
+                      }
+                    ]
+                  }
+                }
+                """
+        )) {
+            CaseGroupFile.CaseItem badCompCase = new CaseGroupFile.CaseItem(
+                    "SYNTH-COMPLETENESS-DUP-OOB",
+                    AiCapabilities.CALL,
+                    List.of("SYNTH/completeness_dup_oob"),
+                    "列全核验输出 duplicate_groups 跨输入越界时报 AI_OUTPUT_INVALID",
+                    MAPPER.readTree(outOfBoundsBody),
+                    MAPPER.readTree("{\"error\": \"AI_OUTPUT_INVALID\"}")
+            );
+            CaseRunner.CaseRunResult badCompRes = runner.runCase(badCompCase);
+            assertThat(badCompRes.passed())
+                    .as("列全核验跨输入越界反例必须通过含 AiStateExpectation 在内的 CaseRunner 校验: "
+                            + badCompRes.failureReason())
+                    .isTrue();
+        }
+
+        // 3. AiStateSeeder 预置非法 "列项" / "列全核验" ai_cache 均抛 StateRejectedException 并整单回滚
+        for (String badCacheState : List.of(
+                """
+                {
+                  "ai_cache": [
+                    {
+                      "call_kind": "列项",
+                      "input": {
+                        "materials": ["正文"],
+                        "field": { "name": "标签" },
+                        "element_type": { "name": "文本" },
+                        "previous_problem": {
+                          "kind": "重复",
+                          "position": "inst/s1[r01]/tags",
+                          "candidate_sources": [],
+                          "found_at": "列全核验",
+                          "reason": "空候选出处"
+                        }
+                      },
+                      "output": { "items": [] }
+                    }
+                  ]
+                }
+                """,
+                """
+                {
+                  "ai_cache": [
+                    {
+                      "call_kind": "列全核验",
+                      "input": {
+                        "materials": ["正文"],
+                        "field": { "name": "标签" },
+                        "items": [{ "index": 1, "quote": "正文" }]
+                      },
+                      "output": {
+                        "complete": true,
+                        "has_duplicate": true,
+                        "duplicate_groups": [[1, 2]],
+                        "reason": "跨输入序号越界"
+                      }
                     }
                   ]
                 }
