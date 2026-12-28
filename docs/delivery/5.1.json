@@ -1,0 +1,87 @@
+{
+  "format": "baton-delivery/1",
+  "step": "5.1",
+  "summary": "实现纯内核层执行器骨架与确定性步骤脚本调度：按执行计划逐字段深度优先推进与依赖解锁，出问题时只停下相关字段，支持从中断处继续并在验证台第 8 层提供启动、继续与状态查询能力",
+  "case_groups": [
+    "TC-RUN-EXEC"
+  ],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "capability",
+      "title": "启动骨架执行并按计划推进字段",
+      "description": "在“已就绪”且无未绑定入口参数的执行上，按当前最大文档号之后连续登记新原始素材文档或核对既有素材位置，将执行流转为“执行中”并创建根实例，按执行计划的 S4 字段顺序与三类依赖解锁规则深度优先执行步骤脚本，直至到达不动点并按骨架固定规则收口为“已结束 / 完成”或保持“执行中”；推进中途遇到脚本格式非法、无匹配步骤或存储冲突时整单原子回滚。",
+      "capabilities": [
+        "run.start_skeleton"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-RUN-EXEC-001",
+          "look_for": "传入纯字符串 raw_docs 登记为 src/d1（来源默认“原始数据”），按 S4 顺序推进 person@1 全部 7 个字段确认（advanced_fields 共 7 条），根实例 r01 置为“已完成”，execution 流转为 status: \"已结束\"、outcome: \"完成\""
+        },
+        {
+          "case": "TC-RUN-EXEC-010",
+          "look_for": "team#members 触发“重复”问题 p1 并交给设计后停在“受阻”，依赖它的引用字段 leader 与 deputies 保持“待处理”，互不依赖的兄弟字段 tags 继续确认为“研发”，根实例 r01 保持“处理中”，execution.status 保持“执行中”"
+        },
+        {
+          "case": "TC-RUN-EXEC-038",
+          "look_for": "推进中途遇到无匹配脚本步骤时返回错误码 STEP_SCRIPT_NO_MATCH，后状态与调用前完全一致（新登记素材文档、根实例与已分配标识均无残留）"
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "kind": "capability",
+      "title": "从中断处继续推进骨架执行",
+      "description": "在“执行中”且存在存活根实例的执行上，从当前存活根实例起按 S4 顺序扫描，跳过已确认字段与已完成子实例、深入仍处于“处理中”的下层实例与定义数据实例，对依赖已解锁的“待处理”字段继续执行步骤脚本，并在整棵活跃实例树全部完成且无未结问题时将执行收口为“已结束 / 完成”。",
+      "capabilities": [
+        "run.resume_skeleton"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-RUN-EXEC-020",
+          "look_for": "深入未完成的单值复合 opt_box[r02] 与列表子实例 items[r03] 确认 memo、跳过已完成兄弟 items[r04]，进而解锁根实例 r01 的按值依赖字段推进完成，全部 7 个实例均为“已完成”，execution 流转为“已结束” / “完成”"
+        },
+        {
+          "case": "TC-RUN-EXEC-022",
+          "look_for": "剩余“待处理”字段 hop1、hop2 仍被前序“待引导”字段 seed 锁定时传入空 steps: []，零步到达不动点返回 advanced_fields 为空数组 []，根实例 r01 保持“处理中”、execution.status 保持“执行中”"
+        },
+        {
+          "case": "TC-RUN-EXEC-048",
+          "look_for": "执行处于“执行中”但无存活根实例（前置 instances 为空数组 []）时被拒绝，返回错误码 ROOT_INSTANCE_NOT_FOUND 且整库状态保持不变"
+        }
+      ]
+    },
+    {
+      "id": "F3",
+      "kind": "capability",
+      "title": "读取单次执行的全量运行态快照",
+      "description": "在跨语句一致的只读事务快照中读取指定执行的元数据摘要（不含执行计划大字段）、当前存活根实例标识（存在未作废根实例时输出顶层 root_instance_id，无存活根实例时省略）、归属该执行的全部复合实例快照（含已作废实例）与全部问题记录，严格隔离其他执行的数据且零状态副作用。",
+      "capabilities": [
+        "run.get_state"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-RUN-EXEC-008",
+          "look_for": "原根实例 r01 作废并重建新存活根 r03 后，ok.execution.root_instance_id 保持初始 \"r01\"，顶层 ok.root_instance_id 返回当前存活根 \"r03\"，instances 仅返回本执行的 r01（已作废）与 r03（处理中）共 2 条，严格过滤他执行数据"
+        },
+        {
+          "case": "TC-RUN-EXEC-007",
+          "look_for": "查询原根实例已作废且无新存活根的“已结束 / 已作废”执行时，顶层 ok 省略 root_instance_id 键，instances 按 execution_id 过滤返回已作废的 r01"
+        },
+        {
+          "case": "TC-RUN-EXEC-055",
+          "look_for": "查询库中不存在的执行标识时返回错误码 EXECUTION_NOT_FOUND，数据库状态不变"
+        }
+      ]
+    }
+  ],
+  "not_included": [
+    "不提供启动、继续执行与查询运行详情的业务 HTTP 接口（/api/executions/*）及执行查看页面（按 DEC-20261227-01 在步骤 5.9 一次性落地）",
+    "不实现真实或假 AI 调用驱动的字段抽取、选择、复合定位与列表处理单元（步骤 5.2–5.4），不访问 ai_cache 与 ai_call_log 表",
+    "不实现类型校验与字段校验求值、重新生成、按值渲染、还原检查及 run_unassigned 未归属汇总表（步骤 5.5–5.8）",
+    "不注册正式全闭环执行能力 run.execute 与 run.resume（步骤 5.8）",
+    "不实现阶段 6 含“仅有受阻判未完成”与暂缺人工确认的完整结束判定（步骤 6.4）",
+    "不新建任何数据库表，不新增 Flyway 迁移脚本"
+  ]
+}
