@@ -367,6 +367,27 @@ public class AiRuntimeTest {
                 .doesNotContain(PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)
                 .contains(CanonicalJsonPrinter.printCompactJsonNode(canonNlIn));
 
+        // 校验步骤 5.3 新增的 locate_source/v1.txt 类路径模板加载、头标、唯一占位符与渲染
+        String locateTemplateV1 = PromptTemplateLoader.loadTemplate(AiCallKind.LOCATE_SOURCE, "v1");
+        assertThat(locateTemplateV1).startsWith("[baton-prompt/v1] 定位出处");
+        assertThat(countOccurrences(locateTemplateV1, PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)).isEqualTo(1);
+        assertThat(locateTemplateV1)
+                .contains("\"found\"")
+                .contains("\"quote\"")
+                .contains("\"没有\"");
+        JsonNode canonLocateIn = LocateSourceCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "materials": ["总部位于杭州文三路。"],
+                  "field": { "name": "总部地址" },
+                  "target_type": { "name": "地址", "sentence": "{city}市{street}。" }
+                }
+                """));
+        String renderedLocatePrompt = PromptTemplateLoader.renderPrompt(AiCallKind.LOCATE_SOURCE, "v1", canonLocateIn);
+        assertThat(renderedLocatePrompt)
+                .startsWith("[baton-prompt/v1] 定位出处")
+                .doesNotContain(PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)
+                .contains(CanonicalJsonPrinter.printCompactJsonNode(canonLocateIn));
+
         assertThatThrownBy(() -> PromptTemplateLoader.loadTemplate(AiCallKind.EXTRACT, "v999"))
                 .isInstanceOf(AiException.class)
                 .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
@@ -407,18 +428,20 @@ public class AiRuntimeTest {
                 .containsExactly(
                         AiCallKind.EXTRACT,
                         AiCallKind.SELECT,
+                        AiCallKind.LOCATE_SOURCE,
                         AiCallKind.INFER,
                         AiCallKind.FIELD_CHECK_NL
                 );
         assertThatThrownBy(() -> customRegistry.register(stubInferContract))
                 .isInstanceOf(IllegalStateException.class);
 
-        // 确认全局默认注册表按枚举顺序精确注册 EXTRACT、SELECT、FIELD_CHECK_NL，且尚未注册 INFER
+        // 确认全局默认注册表按枚举顺序精确注册 EXTRACT、SELECT、LOCATE_SOURCE、FIELD_CHECK_NL，且尚未注册 INFER
         assertThat(AiCallContractRegistry.withDefaultContracts().isFrozen()).isTrue();
         assertThat(AiCallContractRegistry.withDefaultContracts().registeredKinds())
                 .containsExactly(
                         AiCallKind.EXTRACT,
                         AiCallKind.SELECT,
+                        AiCallKind.LOCATE_SOURCE,
                         AiCallKind.FIELD_CHECK_NL
                 );
         assertThat(AiCallContractRegistry.withDefaultContracts().isRegistered(AiCallKind.INFER)).isFalse();
@@ -1400,6 +1423,7 @@ public class AiRuntimeTest {
                 "me/mzj/baton/lang/ai/AiCallContractRegistry.class",
                 "me/mzj/baton/lang/ai/ExtractCallContract.class",
                 "me/mzj/baton/lang/ai/SelectCallContract.class",
+                "me/mzj/baton/lang/ai/LocateSourceCallContract.class",
                 "me/mzj/baton/lang/ai/FieldCheckNlCallContract.class",
                 "me/mzj/baton/lang/ai/FakeAiScriptValidator.class",
                 "me/mzj/baton/lang/ai/FakeAiScriptEngine.class",
@@ -2421,6 +2445,525 @@ public class AiRuntimeTest {
         }
 
         return engineLabel + " 单连接 AI 调用、双路径引文定位、Savepoint 并发保护与回滚核对全部通过";
+    }
+
+    // =========================================================================
+    // 9. 步骤 5.3-1 新增："定位出处" 契约、提示词模板渲染与第 6 层闭环单测
+    // =========================================================================
+
+    @Test
+    void locateSourceCallContractValidatesInputsTemplateSlotsOutputsAndCrossInstanceFingerprint()
+            throws Exception {
+        assertThat(LocateSourceCallContract.INSTANCE.kind()).isEqualTo(AiCallKind.LOCATE_SOURCE);
+        assertThat(LocateSourceCallContract.INSTANCE.defaultPromptVersion()).isEqualTo("v1");
+
+        // 9.1 正例 A：携带 field.description、target_type.description、含可选片段的 sentence 与 previous_problem，打乱全部四层键序重排
+        ObjectNode canonFullR01 = LocateSourceCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "previous_problem": {
+                    "reason": "前轮引文属于草稿",
+                    "found_at": "dyn/s1[r01]/ext#hq_addr/字段校验1",
+                    "position": "inst/s1[r01]/hq_addr",
+                    "kind": "不清楚"
+                  },
+                  "target_type": {
+                    "sentence": "{city}市{street}[，备注：{note} | ，无备注]。",
+                    "description": "办公地址详情",
+                    "name": "办公地址"
+                  },
+                  "field": {
+                    "description": "总部办公地址",
+                    "name": "总部地址"
+                  },
+                  "materials": ["草稿：北京。正式总部：杭州文三路。"]
+                }
+                """));
+        assertThat(actualFieldNames(canonFullR01))
+                .containsExactly("materials", "field", "target_type", "previous_problem");
+        assertThat(actualFieldNames(canonFullR01.get("field")))
+                .containsExactly("name", "description");
+        assertThat(actualFieldNames(canonFullR01.get("target_type")))
+                .containsExactly("name", "description", "sentence");
+        assertThat(actualFieldNames(canonFullR01.get("previous_problem")))
+                .containsExactly("kind", "position", "found_at", "reason");
+
+        // 跨实例 r02 仅 previous_problem.{position, found_at} 实例标识不同：去标识指纹必须与 r01 及 reference_ai.py 逐位相等
+        ObjectNode canonFullR02 = LocateSourceCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "materials": ["草稿：北京。正式总部：杭州文三路。"],
+                  "field": { "name": "总部地址", "description": "总部办公地址" },
+                  "target_type": {
+                    "name": "办公地址",
+                    "description": "办公地址详情",
+                    "sentence": "{city}市{street}[，备注：{note} | ，无备注]。"
+                  },
+                  "previous_problem": {
+                    "kind": "不清楚",
+                    "position": "inst/s1[r02]/hq_addr",
+                    "found_at": "dyn/s1[r02]/ext#hq_addr/字段校验1",
+                    "reason": "前轮引文属于草稿"
+                  }
+                }
+                """));
+        ObjectNode strippedR01 = LocateSourceCallContract.INSTANCE.stripInstanceIdsForFingerprint(canonFullR01);
+        ObjectNode strippedR02 = LocateSourceCallContract.INSTANCE.stripInstanceIdsForFingerprint(canonFullR02);
+        assertThat(strippedR01.path("previous_problem").path("position").asText())
+                .isEqualTo("inst/s1[*]/hq_addr");
+        assertThat(strippedR01.path("previous_problem").path("found_at").asText())
+                .isEqualTo("dyn/s1[*]/ext#hq_addr/字段校验1");
+        assertThat(CanonicalJsonPrinter.printJsonNode(strippedR01))
+                .isEqualTo(CanonicalJsonPrinter.printJsonNode(strippedR02));
+        String fpR01 = AiCacheFingerprints.computeFingerprint(
+                AiCallKind.LOCATE_SOURCE, "v1", "fake-default", strippedR01
+        );
+        String fpR02 = AiCacheFingerprints.computeFingerprint(
+                AiCallKind.LOCATE_SOURCE, "v1", "fake-default", strippedR02
+        );
+        assertThat(fpR01)
+                .isEqualTo(fpR02)
+                .isEqualTo("4f2f4d3b7f87995610930308c45b27e771d5cad495594f8045301fead880bf2e");
+
+        // 9.2 正例 B：按规范 S5 同时省略 field.description 与 target_type.description，且 target_type.sentence 为含双引号的零槽位固定句
+        ObjectNode canonMinimalZeroSlot = LocateSourceCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "target_type": {
+                    "sentence": "固定归档标识为\\"甲级\\"。",
+                    "name": "归档标识"
+                  },
+                  "materials": ["第一段\\n\\tinst/s1[r01]/hq_addr 归档🚀", "第二段补充正文"],
+                  "field": { "name": "归档槽位" }
+                }
+                """));
+        assertThat(actualFieldNames(canonMinimalZeroSlot))
+                .containsExactly("materials", "field", "target_type");
+        assertThat(actualFieldNames(canonMinimalZeroSlot.get("field")))
+                .containsExactly("name");
+        assertThat(actualFieldNames(canonMinimalZeroSlot.get("target_type")))
+                .containsExactly("name", "sentence");
+
+        // 单独省略其中一个 description 均合法，且 materials / description / reason 中的位置字样在去标识时原样保留
+        ObjectNode canonOmitTargetDesc = LocateSourceCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "materials": ["杭州文三路"],
+                  "field": { "name": "地址", "description": "inst/s1[r01]/hq_addr" },
+                  "target_type": { "name": "地址类型", "sentence": "{city}市。" }
+                }
+                """));
+        assertThat(actualFieldNames(canonOmitTargetDesc.get("field"))).containsExactly("name", "description");
+        assertThat(actualFieldNames(canonOmitTargetDesc.get("target_type"))).containsExactly("name", "sentence");
+        assertThat(LocateSourceCallContract.INSTANCE.stripInstanceIdsForFingerprint(canonOmitTargetDesc)
+                .path("field").path("description").asText())
+                .isEqualTo("inst/s1[r01]/hq_addr");
+
+        ObjectNode canonPreserveText = LocateSourceCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "materials": ["inst/s1[r01]/hq_addr"],
+                  "field": { "name": "地址" },
+                  "target_type": {
+                    "name": "地址类型",
+                    "description": "inst/s1[r01]/hq_addr",
+                    "sentence": "{city}市。"
+                  },
+                  "previous_problem": {
+                    "kind": "不清楚",
+                    "position": "inst/s1[r01]/hq_addr",
+                    "found_at": "def/comp/host@1#hq_addr/字段校验1",
+                    "reason": "inst/s1[r01]/hq_addr"
+                  }
+                }
+                """));
+        ObjectNode strippedPreserve = LocateSourceCallContract.INSTANCE.stripInstanceIdsForFingerprint(canonPreserveText);
+        assertThat(strippedPreserve.path("materials").get(0).asText()).isEqualTo("inst/s1[r01]/hq_addr");
+        assertThat(strippedPreserve.path("target_type").path("description").asText()).isEqualTo("inst/s1[r01]/hq_addr");
+        assertThat(strippedPreserve.path("target_type").path("sentence").asText()).isEqualTo("{city}市。");
+        assertThat(strippedPreserve.path("previous_problem").path("found_at").asText())
+                .isEqualTo("def/comp/host@1#hq_addr/字段校验1");
+        assertThat(strippedPreserve.path("previous_problem").path("reason").asText()).isEqualTo("inst/s1[r01]/hq_addr");
+        assertThat(strippedPreserve.path("previous_problem").path("position").asText()).isEqualTo("inst/s1[*]/hq_addr");
+
+        // 9.3 输入单点反例矩阵（均抛 AiErrorCode.FORMAT_VALUE_INVALID）
+        assertThatThrownBy(() -> LocateSourceCallContract.INSTANCE.validateAndCanonicalizeInput(null))
+                .isInstanceOf(AiException.class)
+                .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
+        for (String badLocateIn : List.of(
+                // 顶层非对象或空对象
+                "[]",
+                "{}",
+                // 缺少必填键 materials / field / target_type
+                """
+                {"field":{"name":"地址"},"target_type":{"name":"地址","sentence":"{city}市。"}}
+                """,
+                """
+                {"materials":["杭州"],"target_type":{"name":"地址","sentence":"{city}市。"}}
+                """,
+                """
+                {"materials":["杭州"],"field":{"name":"地址"}}
+                """,
+                // 顶层含未知键或 null 属性
+                """
+                {"materials":["杭州"],"field":{"name":"地址"},"target_type":{"name":"地址","sentence":"{city}市。"},"extra":1}
+                """,
+                """
+                {"materials":["杭州"],"field":{"name":"地址"},"target_type":{"name":"地址","sentence":"{city}市。"},"previous_problem":null}
+                """,
+                // materials 空数组、纯空白、含 NUL 字符、非字符串
+                """
+                {"materials":[],"field":{"name":"地址"},"target_type":{"name":"地址","sentence":"{city}市。"}}
+                """,
+                """
+                {"materials":["   \\n\\t  "],"field":{"name":"地址"},"target_type":{"name":"地址","sentence":"{city}市。"}}
+                """,
+                """
+                {"materials":["含NUL\\u0000正文"],"field":{"name":"地址"},"target_type":{"name":"地址","sentence":"{city}市。"}}
+                """,
+                """
+                {"materials":[123],"field":{"name":"地址"},"target_type":{"name":"地址","sentence":"{city}市。"}}
+                """,
+                // field 缺 name、含未知键、description 为 null、name 或 description 含英文双引号
+                """
+                {"materials":["杭州"],"field":{"description":"仅说明"},"target_type":{"name":"地址","sentence":"{city}市。"}}
+                """,
+                """
+                {"materials":["杭州"],"field":{"name":"地址","type":"def/comp/a@1"},"target_type":{"name":"地址","sentence":"{city}市。"}}
+                """,
+                """
+                {"materials":["杭州"],"field":{"name":"地址","description":null},"target_type":{"name":"地址","sentence":"{city}市。"}}
+                """,
+                """
+                {"materials":["杭州"],"field":{"name":"含\\"双引号\\""},"target_type":{"name":"地址","sentence":"{city}市。"}}
+                """,
+                """
+                {"materials":["杭州"],"field":{"name":"地址","description":"含\\"双引号\\""},"target_type":{"name":"地址","sentence":"{city}市。"}}
+                """,
+                // target_type 缺 name、缺 sentence、含未知键、name 或 description 含英文双引号
+                """
+                {"materials":["杭州"],"field":{"name":"地址"},"target_type":{"sentence":"{city}市。"}}
+                """,
+                """
+                {"materials":["杭州"],"field":{"name":"地址"},"target_type":{"name":"地址"}}
+                """,
+                """
+                {"materials":["杭州"],"field":{"name":"地址"},"target_type":{"name":"地址","sentence":"{city}市。","extra":true}}
+                """,
+                """
+                {"materials":["杭州"],"field":{"name":"地址"},"target_type":{"name":"含\\"双引号\\"","sentence":"{city}市。"}}
+                """,
+                """
+                {"materials":["杭州"],"field":{"name":"地址"},"target_type":{"name":"地址","description":"含\\"双引号\\"","sentence":"{city}市。"}}
+                """,
+                // target_type.sentence 首尾空白、括号未闭合、非法可选片段、嵌套可选片段、非法槽位标识符、重复槽位
+                """
+                {"materials":["杭州"],"field":{"name":"地址"},"target_type":{"name":"地址","sentence":" {city}市。"}}
+                """,
+                """
+                {"materials":["杭州"],"field":{"name":"地址"},"target_type":{"name":"地址","sentence":"{city市。"}}
+                """,
+                """
+                {"materials":["杭州"],"field":{"name":"地址"},"target_type":{"name":"地址","sentence":"[，备注：{note} | 无备注"}}
+                """,
+                """
+                {"materials":["杭州"],"field":{"name":"地址"},"target_type":{"name":"地址","sentence":"[，备注：{note}]"}}
+                """,
+                """
+                {"materials":["杭州"],"field":{"name":"地址"},"target_type":{"name":"地址","sentence":"[[{a} | 空] | 无]"}}
+                """,
+                """
+                {"materials":["杭州"],"field":{"name":"地址"},"target_type":{"name":"地址","sentence":"[纯文字无槽位 | 无]"}}
+                """,
+                """
+                {"materials":["杭州"],"field":{"name":"地址"},"target_type":{"name":"地址","sentence":"{BadSlot}市。"}}
+                """,
+                """
+                {"materials":["杭州"],"field":{"name":"地址"},"target_type":{"name":"地址","sentence":"{city}与{city}。"}}
+                """,
+                """
+                {"materials":["杭州"],"field":{"name":"地址"},"target_type":{"name":"地址","sentence":"{city}与[子段{city} | 无子段]"}}
+                """,
+                """
+                {"materials":["杭州"],"field":{"name":"地址"},"target_type":{"name":"地址","sentence":"[子段{a}与{a} | 无子段]"}}
+                """,
+                // previous_problem 缺键、含列项专属 candidate_sources、非法 kind、非法 position、空白 reason
+                """
+                {"materials":["杭州"],"field":{"name":"地址"},"target_type":{"name":"地址","sentence":"{city}市。"},
+                 "previous_problem":{"kind":"不清楚","position":"inst/s1[r01]/f","found_at":"核验"}}
+                """,
+                """
+                {"materials":["杭州"],"field":{"name":"地址"},"target_type":{"name":"地址","sentence":"{city}市。"},
+                 "previous_problem":{"kind":"不清楚","position":"inst/s1[r01]/f","candidate_sources":["src/d1"],"found_at":"核验","reason":"原因"}}
+                """,
+                """
+                {"materials":["杭州"],"field":{"name":"地址"},"target_type":{"name":"地址","sentence":"{city}市。"},
+                 "previous_problem":{"kind":"未知问题","position":"inst/s1[r01]/f","found_at":"核验","reason":"原因"}}
+                """,
+                """
+                {"materials":["杭州"],"field":{"name":"地址"},"target_type":{"name":"地址","sentence":"{city}市。"},
+                 "previous_problem":{"kind":"不清楚","position":"bad-pos","found_at":"核验","reason":"原因"}}
+                """,
+                """
+                {"materials":["杭州"],"field":{"name":"地址"},"target_type":{"name":"地址","sentence":"{city}市。"},
+                 "previous_problem":{"kind":"不清楚","position":"inst/s1[r01]/f","found_at":"核验","reason":"   "}}
+                """
+        )) {
+            JsonNode parsedBad = MAPPER.readTree(badLocateIn);
+            assertThatThrownBy(() -> LocateSourceCallContract.INSTANCE.validateAndCanonicalizeInput(parsedBad))
+                    .as("非法定位出处输入必须抛 FORMAT_VALUE_INVALID: " + badLocateIn)
+                    .isInstanceOf(AiException.class)
+                    .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
+        }
+
+        // 9.4 输出正例与规范键序重排（单参与双参一致）
+        ObjectNode outFound = LocateSourceCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"quote\":\"正式总部：杭州文三路。\",\"found\":true}"
+        );
+        assertThat(actualFieldNames(outFound)).containsExactly("found", "quote");
+        assertThat(outFound.path("found").asBoolean()).isTrue();
+        assertThat(outFound.path("quote").asText()).isEqualTo("正式总部：杭州文三路。");
+        assertThat(LocateSourceCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"quote\":\"正式总部：杭州文三路。\",\"found\":true}", canonFullR01
+        )).isEqualTo(outFound);
+
+        ObjectNode outNotFound = LocateSourceCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"result\":\"没有\",\"found\":false}"
+        );
+        assertThat(actualFieldNames(outNotFound)).containsExactly("found", "result");
+        assertThat(outNotFound.path("found").asBoolean()).isFalse();
+        assertThat(outNotFound.path("result").asText()).isEqualTo("没有");
+        assertThat(LocateSourceCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"result\":\"没有\",\"found\":false}", canonFullR01
+        )).isEqualTo(outNotFound);
+
+        // 9.5 输出反例矩阵（均抛 AiErrorCode.AI_OUTPUT_INVALID）
+        for (String badLocateOut : List.of(
+                "",
+                "   ",
+                "{bad-json",
+                "{\"found\":true,\"quote\":\"杭州\"} trailing",
+                "[]",
+                "{}",
+                "{\"quote\":\"杭州\"}",
+                "{\"found\":\"true\",\"quote\":\"杭州\"}",
+                // 重复键 JSON
+                "{\"found\":true,\"quote\":\"甲\",\"quote\":\"乙\"}",
+                "{\"found\":false,\"result\":\"没有\",\"result\":\"没有\"}",
+                // found=true 缺 quote、空 quote、含 NUL、混带多余键
+                "{\"found\":true}",
+                "{\"found\":true,\"quote\":\"\"}",
+                "{\"found\":true,\"quote\":\"杭\\u0000州\"}",
+                "{\"found\":true,\"quote\":123}",
+                "{\"found\":true,\"quote\":\"杭州\",\"result\":\"没有\"}",
+                "{\"found\":true,\"quote\":\"杭州\",\"value\":\"杭州\"}",
+                // found=false 缺 result、result != "没有"、混带多余键
+                "{\"found\":false}",
+                "{\"found\":false,\"result\":\"不清楚\"}",
+                "{\"found\":false,\"result\":\"未找到\"}",
+                "{\"found\":false,\"result\":\"没有\",\"quote\":\"杭州\"}"
+        )) {
+            assertThatThrownBy(() -> LocateSourceCallContract.INSTANCE.validateAndCanonicalizeOutput(badLocateOut))
+                    .as("非法定位出处输出必须抛 AI_OUTPUT_INVALID: " + badLocateOut)
+                    .isInstanceOf(AiException.class)
+                    .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.AI_OUTPUT_INVALID));
+        }
+    }
+
+    @Test
+    void locateSourceContractAndTemplateExecuteClosedLoopThroughLayer6CapabilitiesAndAiStateExpectation()
+            throws Exception {
+        CaseRunner runner = CaseRunner.createDefault();
+
+        // 1. AiStateSeeder 预置 r99 的 "定位出处" 重试缓存（省略 field.description 与 target_type.description），
+        //    再经第 6 层 ai.call_sequence 走通：r01 首次未命中写缓存 -> r02 首次命中缓存 -> r01 重试去标识命中 r99 预置缓存 -> r02 未找到写 found:false 缓存
+        JsonNode seqInput = MAPPER.readTree("""
+                {
+                  "state": {
+                    "finalized": [%s],
+                    "allocated_ids": ["r01", "r02"],
+                    "executions": [
+                      { "execution_id": "r01", "stage": "s1", "entry_type": "def/ai_demo/entry@1", "status": "执行中" },
+                      { "execution_id": "r02", "stage": "s1", "entry_type": "def/ai_demo/entry@1", "status": "执行中" }
+                    ],
+                    "ai_cache": [
+                      {
+                        "call_kind": "定位出处",
+                        "input": {
+                          "materials": ["草稿：北京。正式总部：杭州文三路。"],
+                          "field": { "name": "总部地址" },
+                          "target_type": { "name": "地址", "sentence": "{city}市{street}。" },
+                          "previous_problem": {
+                            "kind": "不清楚",
+                            "position": "inst/s1[r99]/title",
+                            "found_at": "def/ai_demo/entry@1#title/字段校验1",
+                            "reason": "草稿段落非正式总部"
+                          }
+                        },
+                        "output": { "found": true, "quote": "正式总部：杭州文三路。" }
+                      }
+                    ]
+                  },
+                  "fake_ai": {
+                    "format": "baton-fake-ai/1",
+                    "steps": [
+                      {
+                        "call_kind": "定位出处",
+                        "match": { "field_name": "总部地址", "is_retry": false },
+                        "times": 1,
+                        "reply_json": { "found": true, "quote": "草稿：北京。" }
+                      },
+                      {
+                        "call_kind": "定位出处",
+                        "match": { "field_name": "备用地址", "is_retry": false },
+                        "times": 1,
+                        "reply_json": { "found": false, "result": "没有" }
+                      }
+                    ]
+                  },
+                  "calls": [
+                    {
+                      "call_kind": "定位出处",
+                      "execution_id": "r01",
+                      "instance_position": "inst/s1[r01]/title",
+                      "input": {
+                        "materials": ["草稿：北京。正式总部：杭州文三路。"],
+                        "field": { "name": "总部地址" },
+                        "target_type": { "name": "地址", "sentence": "{city}市{street}。" }
+                      }
+                    },
+                    {
+                      "call_kind": "定位出处",
+                      "execution_id": "r02",
+                      "instance_position": "inst/s1[r02]/title",
+                      "input": {
+                        "materials": ["草稿：北京。正式总部：杭州文三路。"],
+                        "field": { "name": "总部地址" },
+                        "target_type": { "name": "地址", "sentence": "{city}市{street}。" }
+                      }
+                    },
+                    {
+                      "call_kind": "定位出处",
+                      "execution_id": "r01",
+                      "instance_position": "inst/s1[r01]/title",
+                      "input": {
+                        "materials": ["草稿：北京。正式总部：杭州文三路。"],
+                        "field": { "name": "总部地址" },
+                        "target_type": { "name": "地址", "sentence": "{city}市{street}。" },
+                        "previous_problem": {
+                          "kind": "不清楚",
+                          "position": "inst/s1[r01]/title",
+                          "found_at": "def/ai_demo/entry@1#title/字段校验1",
+                          "reason": "草稿段落非正式总部"
+                        }
+                      }
+                    },
+                    {
+                      "call_kind": "定位出处",
+                      "execution_id": "r02",
+                      "instance_position": "inst/s1[r02]/title",
+                      "input": {
+                        "materials": ["全文未提备用办公地点。"],
+                        "field": { "name": "备用地址", "description": "可选备用办公点" },
+                        "target_type": {
+                          "name": "地址",
+                          "description": "办公地址信息",
+                          "sentence": "{city}市{street}。"
+                        }
+                      }
+                    }
+                  ]
+                }
+                """.formatted(DEMO_ENTRY_V1));
+
+        CallContext seqCtx = DefaultCapabilities.registry().newCallContext();
+        JsonNode seqActual = seqCtx.call(AiCapabilities.CALL_SEQUENCE, seqInput);
+        assertThat(seqActual.has("ok")).isTrue();
+        JsonNode seqResults = seqActual.path("ok").path("results");
+        assertThat(seqResults).hasSize(4);
+        assertThat(seqResults.get(0).path("cache_hit").asBoolean()).isFalse();
+        assertThat(seqResults.get(0).path("output").path("quote").asText()).isEqualTo("草稿：北京。");
+        assertThat(seqResults.get(1).path("cache_hit").asBoolean()).isTrue();
+        assertThat(seqResults.get(1).path("fingerprint").asText())
+                .isEqualTo(seqResults.get(0).path("fingerprint").asText());
+        assertThat(seqResults.get(2).path("cache_hit").asBoolean()).isTrue();
+        assertThat(seqResults.get(2).path("output").path("quote").asText()).isEqualTo("正式总部：杭州文三路。");
+        assertThat(seqResults.get(3).path("cache_hit").asBoolean()).isFalse();
+        assertThat(seqResults.get(3).path("output"))
+                .isEqualTo(MAPPER.readTree("{\"found\":false,\"result\":\"没有\"}"));
+        assertThat(AiStateExpectation.forCapability(AiCapabilities.CALL_SEQUENCE)
+                .verify(seqInput, seqActual, seqCtx.attachments()))
+                .isEmpty();
+
+        // 2. 第 6 层 ai.call 输出不合格（quote 为空串 ""） -> 报 AI_OUTPUT_INVALID、记 FAILED 日志、零缓存污染，且过 AiStateExpectation
+        CaseGroupFile.CaseItem badLocateOutCase = new CaseGroupFile.CaseItem(
+                "SYNTH-LOCATE-EMPTY-QUOTE",
+                AiCapabilities.CALL,
+                List.of("SYNTH/locate_empty_quote"),
+                "定位出处输出空 quote 时报 AI_OUTPUT_INVALID",
+                MAPPER.readTree("""
+                        {
+                          "call_kind": "定位出处",
+                          "input": {
+                            "materials": ["正式总部：杭州文三路。"],
+                            "field": { "name": "总部地址" },
+                            "target_type": { "name": "地址", "sentence": "{city}市{street}。" }
+                          },
+                          "fake_ai": {
+                            "format": "baton-fake-ai/1",
+                            "steps": [
+                              {
+                                "call_kind": "定位出处",
+                                "reply_json": { "found": true, "quote": "" }
+                              }
+                            ]
+                          }
+                        }
+                        """),
+                MAPPER.readTree("{\"error\": \"AI_OUTPUT_INVALID\"}")
+        );
+        CaseRunner.CaseRunResult badLocateRes = runner.runCase(badLocateOutCase);
+        assertThat(badLocateRes.passed())
+                .as("定位出处空 quote 反例必须通过含 AiStateExpectation 在内的 CaseRunner 校验: "
+                        + badLocateRes.failureReason())
+                .isTrue();
+
+        // 3. AiStateSeeder 预置非法 "定位出处" ai_cache（target_type.sentence 重复槽位，或 output 混带多余键）均抛 StateRejectedException 并整单回滚
+        for (String badCacheState : List.of(
+                """
+                {
+                  "ai_cache": [
+                    {
+                      "call_kind": "定位出处",
+                      "input": {
+                        "materials": ["正文"],
+                        "field": { "name": "地址" },
+                        "target_type": { "name": "地址", "sentence": "{city}与[子段{city} | 无]" }
+                      },
+                      "output": { "found": true, "quote": "正文" }
+                    }
+                  ]
+                }
+                """,
+                """
+                {
+                  "ai_cache": [
+                    {
+                      "call_kind": "定位出处",
+                      "input": {
+                        "materials": ["正文"],
+                        "field": { "name": "地址" },
+                        "target_type": { "name": "地址", "sentence": "{city}市。" }
+                      },
+                      "output": { "found": true, "value": "杭州", "quote": "正文" }
+                    }
+                  ]
+                }
+                """
+        )) {
+            try (H2SandboxDatabase sandbox = H2SandboxDatabase.open(true)) {
+                DataSource ds = sandbox.dataSource();
+                JsonNode parsedState = MAPPER.readTree(badCacheState);
+                assertThatThrownBy(() -> AiStateSeeder.seed(ds, parsedState, true, AiCapabilities.CALL))
+                        .isInstanceOf(StateRejectedException.class);
+                assertThat(AiStateExporter.read(ds)).isEqualTo(AiStateExporter.emptyState());
+            }
+        }
     }
 
     // =========================================================================
