@@ -1,0 +1,47 @@
+{
+  "format": "baton-delivery/1",
+  "step": "5.3",
+  "summary": "交付“定位出处”调用契约与提示词模板，以及单值静态复合字段运行单元（出处定位、前置校验重试、子实例创建传参、下层单值递归推进与落地后校验），46条TC-RUN-COMP用例全部通过。",
+  "case_groups": [
+    "TC-RUN-COMP"
+  ],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "capability",
+      "title": "单值静态复合字段定位出处、传参与下层递归推进",
+      "description": "在单连接事务下对单值静态复合字段执行最多2轮出处定位与进入子实例前的自然语言校验：未找到时可选字段置空确认、必填字段记缺失问题交用户引导；找到且前置校验通过时分配标识创建子实例、绑定上层切出的原文片段、计算按值与按引用传参，按enter_child递归推进下层单值值字段与单值静态复合字段，并在落地后判定或暂缓剩余字段校验。",
+      "capabilities": [
+        "unit.composite_field"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-RUN-COMP-001",
+          "look_for": "返回ok：父实例r01字段hq_addr变为已确认并指向新建子实例r02（原文出处src/d1/5~10）；child_instance为处理中的def/comp/leaf_addr@1，继承素材src/d1/5~10且子字段city=“杭州”、street=“文三路”均已确认；child_args、deferred_checks与problems均为空数组。"
+        },
+        {
+          "case": "TC-RUN-COMP-005",
+          "look_for": "首轮定位片段未通过前置自然语言校验记问题p1（不清楚），自动重新定位出处命中跨实例去标识缓存切出src/d1/13~29并将p1标为已解决（自动）；创建子实例r02提取score=“85”后，立即通过落地后表达式校验与携带完整渲染句的{must_box.item_name}自然语言校验，must_box为已确认。"
+        },
+        {
+          "case": "TC-RUN-COMP-004",
+          "look_for": "定位出处返回found:false时，必填复合字段must_box不创建子实例、不分配新实例标识（ok中省略child_instance与child_args），字段状态置为待引导，problems新增1条缺失问题p1（发现处为抽取查找）并已交给用户。"
+        },
+        {
+          "case": "TC-RUN-COMP-010",
+          "look_for": "callee定位src/d1/6~17创建子实例r07；child_args按子类型参数顺序产出7项绑定（覆盖字面量、集合、参数转交、子字段路径{hq_addr.city}、空可选{opt_memo}、按值列表{opt_bag.notes}及按引用列表{opt_bag.addrs}->[\"r04\"]），子实例单值字段确认通过而引用字段picked_addr保持待处理。"
+        },
+        {
+          "case": "TC-RUN-COMP-015",
+          "look_for": "子实例r02创建并提取score=“45”完结后，父字段表达式校验“{must_box.score} 不低于 60”不成立；因r02已落表，不重定位出处亦不作废r02，记录问题p1（不清楚）直交用户并将must_box置为待引导，ok照常返回child_instance为r02且deferred_checks为空。"
+        }
+      ]
+    }
+  ],
+  "not_included": [
+    "列表字段（unit.list_field）与引用字段（unit.ref_field）提取运行单元（将在步骤5.4实现）",
+    "自定义值类型与复合类型级校验运行单元（将在步骤5.5实现）及实例重新生成、按值渲染、还原检查与run.execute/run.resume（将在步骤5.6–5.8实现）",
+    "运行启动、继续与状态查看业务HTTP接口及前端运行页面（按DEC-20261227-01在步骤5.9统一提供）",
+    "必填复合字段缺失时的回查与推断（将在阶段6.1实现）、人工引导回填（阶段6.2）以及动态复合类型字段（阶段7.2）"
+  ]
+}
