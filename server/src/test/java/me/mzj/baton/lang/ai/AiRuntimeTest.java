@@ -439,6 +439,35 @@ public class AiRuntimeTest {
                 .doesNotContain(PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)
                 .contains(CanonicalJsonPrinter.printCompactJsonNode(canonCompletenessIn));
 
+        // 校验步骤 5.5 新增的 type_check_nl/v1.txt 类路径模板加载、头标、唯一占位符与渲染
+        String typeCheckNlTemplateV1 = PromptTemplateLoader.loadTemplate(AiCallKind.TYPE_CHECK_NL, "v1");
+        assertThat(typeCheckNlTemplateV1).startsWith("[baton-prompt/v1] 类型校验（自然语言）");
+        assertThat(countOccurrences(typeCheckNlTemplateV1, PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)).isEqualTo(1);
+        assertThat(typeCheckNlTemplateV1)
+                .contains("\"conclusion\"")
+                .contains("\"involved_fields\"")
+                .contains("\"evidence_quotes\"")
+                .contains("\"reason\"");
+        JsonNode canonTypeCheckNlIn = TypeCheckNlCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "sentence": "池{pool}含下界{low}[上界{high} | 无上界]主项{chosen}。",
+                  "check_text": "{chosen} 与 {low} 档位匹配",
+                  "bindings": [
+                    { "ref": "chosen", "name": "主项", "value": "A档" },
+                    { "ref": "low", "name": "下界", "value": "100" }
+                  ]
+                }
+                """));
+        String renderedTypeCheckNlPrompt = PromptTemplateLoader.renderPrompt(
+                AiCallKind.TYPE_CHECK_NL,
+                "v1",
+                canonTypeCheckNlIn
+        );
+        assertThat(renderedTypeCheckNlPrompt)
+                .startsWith("[baton-prompt/v1] 类型校验（自然语言）")
+                .doesNotContain(PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)
+                .contains(CanonicalJsonPrinter.printCompactJsonNode(canonTypeCheckNlIn));
+
         assertThatThrownBy(() -> PromptTemplateLoader.loadTemplate(AiCallKind.EXTRACT, "v999"))
                 .isInstanceOf(AiException.class)
                 .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
@@ -483,12 +512,13 @@ public class AiRuntimeTest {
                         AiCallKind.LIST_ITEMS,
                         AiCallKind.INFER,
                         AiCallKind.FIELD_CHECK_NL,
+                        AiCallKind.TYPE_CHECK_NL,
                         AiCallKind.VERIFY_LIST_COMPLETENESS
                 );
         assertThatThrownBy(() -> customRegistry.register(stubInferContract))
                 .isInstanceOf(IllegalStateException.class);
 
-        // 确认全局默认注册表按枚举顺序精确注册 6 种调用契约，且尚未注册 INFER
+        // 确认全局默认注册表按枚举顺序精确注册 7 种调用契约，且尚未注册 INFER
         assertThat(AiCallContractRegistry.withDefaultContracts().isFrozen()).isTrue();
         assertThat(AiCallContractRegistry.withDefaultContracts().registeredKinds())
                 .containsExactly(
@@ -497,6 +527,7 @@ public class AiRuntimeTest {
                         AiCallKind.LOCATE_SOURCE,
                         AiCallKind.LIST_ITEMS,
                         AiCallKind.FIELD_CHECK_NL,
+                        AiCallKind.TYPE_CHECK_NL,
                         AiCallKind.VERIFY_LIST_COMPLETENESS
                 );
         assertThat(AiCallContractRegistry.withDefaultContracts().isRegistered(AiCallKind.INFER)).isFalse();
@@ -1481,6 +1512,7 @@ public class AiRuntimeTest {
                 "me/mzj/baton/lang/ai/LocateSourceCallContract.class",
                 "me/mzj/baton/lang/ai/ListItemsCallContract.class",
                 "me/mzj/baton/lang/ai/FieldCheckNlCallContract.class",
+                "me/mzj/baton/lang/ai/TypeCheckNlCallContract.class",
                 "me/mzj/baton/lang/ai/VerifyListCompletenessCallContract.class",
                 "me/mzj/baton/lang/ai/FakeAiScriptValidator.class",
                 "me/mzj/baton/lang/ai/FakeAiScriptEngine.class",
@@ -3945,6 +3977,625 @@ public class AiRuntimeTest {
                         "has_duplicate": true,
                         "duplicate_groups": [[1, 2]],
                         "reason": "跨输入序号越界"
+                      }
+                    }
+                  ]
+                }
+                """
+        )) {
+            try (H2SandboxDatabase sandbox = H2SandboxDatabase.open(true)) {
+                DataSource ds = sandbox.dataSource();
+                JsonNode parsedState = MAPPER.readTree(badCacheState);
+                assertThatThrownBy(() -> AiStateSeeder.seed(ds, parsedState, true, AiCapabilities.CALL))
+                        .isInstanceOf(StateRejectedException.class);
+                assertThat(AiStateExporter.read(ds)).isEqualTo(AiStateExporter.emptyState());
+            }
+        }
+    }
+
+    // =========================================================================
+    // 11. 步骤 5.5-1 新增："类型校验（自然语言）" 契约、跨输入槽位核对、去标识指纹与第 6 层闭环单测
+    // =========================================================================
+
+    @Test
+    void typeCheckNlCallContractValidatesInputsCrossChecksInvolvedFieldsAgainstSentenceSlotsAndStripsBindingIds()
+            throws Exception {
+        assertThat(TypeCheckNlCallContract.INSTANCE.kind()).isEqualTo(AiCallKind.TYPE_CHECK_NL);
+        assertThat(TypeCheckNlCallContract.INSTANCE.kind().label()).isEqualTo("类型校验（自然语言）");
+        assertThat(TypeCheckNlCallContract.INSTANCE.kind().slug()).isEqualTo("type_check_nl");
+        assertThat(TypeCheckNlCallContract.INSTANCE.defaultPromptVersion()).isEqualTo("v1");
+
+        // 11.1 输入乱序规范化重排（含带双引号与片段嵌套槽位的 sentence、带双引号的 check_text、空数组 value:[] 与位置字符串数组）
+        ObjectNode canonIn1 = TypeCheckNlCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "bindings": [
+                    {
+                      "value": "inst/s1[r01]/pool[r02]",
+                      "name": "主项",
+                      "ref": "chosen"
+                    },
+                    {
+                      "name": "下界",
+                      "ref": "low",
+                      "value": "500"
+                    },
+                    {
+                      "value": [],
+                      "ref": "notes",
+                      "name": "标签列表"
+                    },
+                    {
+                      "ref": "$boxes",
+                      "value": ["inst/s1[r01]/boxes[r03]", "dyn/s1[r01]/ext", "条目\\"甲\\"值100[r01]"],
+                      "name": "候选盒"
+                    },
+                    {
+                      "value": "\\"核心盒\\"",
+                      "ref": "$primary_box.label",
+                      "name": "主盒.标签"
+                    }
+                  ],
+                  "check_text": "\\"{chosen}\\" 与 {low} 及 {$boxes} 档位匹配",
+                  "sentence": "池{pool}含\\"下界\\"{low}[上界{high} | 无上界]主项{chosen}[标签{notes} | 无标签]。"
+                }
+                """));
+        assertThat(actualFieldNames(canonIn1))
+                .containsExactly("sentence", "check_text", "bindings");
+        JsonNode canonBindings1 = canonIn1.get("bindings");
+        assertThat(canonBindings1).hasSize(5);
+        for (JsonNode b : canonBindings1) {
+            assertThat(actualFieldNames(b)).containsExactly("ref", "name", "value");
+        }
+        assertThat(canonBindings1.get(2).get("value").isArray()).isTrue();
+        assertThat(canonBindings1.get(2).get("value")).isEmpty();
+
+        // 11.2 去实例标识缓存指纹跨实例一致性（仅剥离合法 inst/ 与 dyn/ 位置中的 [id]，保留普通业务文本与句子原字）
+        ObjectNode canonIn2 = TypeCheckNlCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "sentence": "池{pool}含\\"下界\\"{low}[上界{high} | 无上界]主项{chosen}[标签{notes} | 无标签]。",
+                  "check_text": "\\"{chosen}\\" 与 {low} 及 {$boxes} 档位匹配",
+                  "bindings": [
+                    { "ref": "chosen", "name": "主项", "value": "inst/s1[r88]/pool[r99]" },
+                    { "ref": "low", "name": "下界", "value": "500" },
+                    { "ref": "notes", "name": "标签列表", "value": [] },
+                    {
+                      "ref": "$boxes",
+                      "name": "候选盒",
+                      "value": ["inst/s1[r88]/boxes[r77]", "dyn/s1[r88]/ext", "条目\\"甲\\"值100[r01]"]
+                    },
+                    { "ref": "$primary_box.label", "name": "主盒.标签", "value": "\\"核心盒\\"" }
+                  ]
+                }
+                """));
+        ObjectNode stripped1 = TypeCheckNlCallContract.INSTANCE.stripInstanceIdsForFingerprint(canonIn1);
+        ObjectNode stripped2 = TypeCheckNlCallContract.INSTANCE.stripInstanceIdsForFingerprint(canonIn2);
+        assertThat(stripped1.path("bindings").get(0).path("value").asText())
+                .isEqualTo("inst/s1[*]/pool[*]");
+        assertThat(stripped1.path("bindings").get(3).path("value").get(0).asText())
+                .isEqualTo("inst/s1[*]/boxes[*]");
+        assertThat(stripped1.path("bindings").get(3).path("value").get(1).asText())
+                .isEqualTo("dyn/s1[*]/ext");
+        // 普通业务文本即使含有 [r01] 子串但整串不是合法位置，必须原字保留
+        assertThat(stripped1.path("bindings").get(3).path("value").get(2).asText())
+                .isEqualTo("条目\"甲\"值100[r01]");
+        assertThat(CanonicalJsonPrinter.printJsonNode(stripped1))
+                .isEqualTo(CanonicalJsonPrinter.printJsonNode(stripped2));
+        String fp1 = AiCacheFingerprints.computeFingerprint(AiCallKind.TYPE_CHECK_NL, "v1", "fake-default", stripped1);
+        String fp2 = AiCacheFingerprints.computeFingerprint(AiCallKind.TYPE_CHECK_NL, "v1", "fake-default", stripped2);
+        assertThat(fp1).hasSize(64).isEqualTo(fp2);
+
+        // 确认 stripInstanceIdsForFingerprint 不修改原输入对象
+        assertThat(canonIn1.path("bindings").get(0).path("value").asText())
+                .isEqualTo("inst/s1[r01]/pool[r02]");
+
+        // 11.3 单点输入反例矩阵（均抛 AiErrorCode.FORMAT_VALUE_INVALID）
+        assertThatThrownBy(() -> TypeCheckNlCallContract.INSTANCE.validateAndCanonicalizeInput(null))
+                .isInstanceOf(AiException.class)
+                .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
+        for (String badIn : List.of(
+                "[]",
+                "{}",
+                "\"text\"",
+                // 缺必填键或含多余键
+                """
+                {"check_text":"合理","bindings":[{"ref":"low","name":"下界","value":"100"}]}
+                """,
+                """
+                {"sentence":"下界{low}。","bindings":[{"ref":"low","name":"下界","value":"100"}]}
+                """,
+                """
+                {"sentence":"下界{low}。","check_text":"合理"}
+                """,
+                """
+                {"sentence":"下界{low}。","check_text":"合理","bindings":[{"ref":"low","name":"下界","value":"100"}],"extra":1}
+                """,
+                // 外层属性为 null、{} 或空 bindings: []
+                """
+                {"sentence":null,"check_text":"合理","bindings":[{"ref":"low","name":"下界","value":"100"}]}
+                """,
+                """
+                {"sentence":"下界{low}。","check_text":"合理","bindings":[]}
+                """,
+                // sentence 非字符串、空串、纯空白、含控制字符、句法错误、重复槽位、无槽位纯文本定义句
+                """
+                {"sentence":123,"check_text":"合理","bindings":[{"ref":"low","name":"下界","value":"100"}]}
+                """,
+                """
+                {"sentence":"","check_text":"合理","bindings":[{"ref":"low","name":"下界","value":"100"}]}
+                """,
+                """
+                {"sentence":"   \\u3000 ","check_text":"合理","bindings":[{"ref":"low","name":"下界","value":"100"}]}
+                """,
+                """
+                {"sentence":"下界{low}\\n换行。","check_text":"合理","bindings":[{"ref":"low","name":"下界","value":"100"}]}
+                """,
+                """
+                {"sentence":"下界{low未闭合。","check_text":"合理","bindings":[{"ref":"low","name":"下界","value":"100"}]}
+                """,
+                """
+                {"sentence":"下界{low}与重复{low}。","check_text":"合理","bindings":[{"ref":"low","name":"下界","value":"100"}]}
+                """,
+                """
+                {"sentence":"下界{low}[重复{low} | 无]。","check_text":"合理","bindings":[{"ref":"low","name":"下界","value":"100"}]}
+                """,
+                """
+                {"sentence":"没有任何字段槽位的纯文本定义句。","check_text":"合理","bindings":[{"ref":"low","name":"下界","value":"100"}]}
+                """,
+                // check_text 非字符串、空串、纯空白、含控制字符
+                """
+                {"sentence":"下界{low}。","check_text":true,"bindings":[{"ref":"low","name":"下界","value":"100"}]}
+                """,
+                """
+                {"sentence":"下界{low}。","check_text":"","bindings":[{"ref":"low","name":"下界","value":"100"}]}
+                """,
+                """
+                {"sentence":"下界{low}。","check_text":"   ","bindings":[{"ref":"low","name":"下界","value":"100"}]}
+                """,
+                """
+                {"sentence":"下界{low}。","check_text":"含控制字符\\u0007","bindings":[{"ref":"low","name":"下界","value":"100"}]}
+                """,
+                // bindings 非数组，或元素结构/键集合/null/{}/非法空数组错误
+                """
+                {"sentence":"下界{low}。","check_text":"合理","bindings":"not-array"}
+                """,
+                """
+                {"sentence":"下界{low}。","check_text":"合理","bindings":[{}]}
+                """,
+                """
+                {"sentence":"下界{low}。","check_text":"合理","bindings":[123]}
+                """,
+                """
+                {"sentence":"下界{low}。","check_text":"合理","bindings":[{"name":"下界","value":"100"}]}
+                """,
+                """
+                {"sentence":"下界{low}。","check_text":"合理","bindings":[{"ref":"low","value":"100"}]}
+                """,
+                """
+                {"sentence":"下界{low}。","check_text":"合理","bindings":[{"ref":"low","name":"下界"}]}
+                """,
+                """
+                {"sentence":"下界{low}。","check_text":"合理","bindings":[{"ref":"low","name":"下界","value":"100","extra":1}]}
+                """,
+                """
+                {"sentence":"下界{low}。","check_text":"合理","bindings":[{"ref":"low","name":"下界","value":null}]}
+                """,
+                """
+                {"sentence":"下界{low}。","check_text":"合理","bindings":[{"ref":"low","name":"下界","value":{}}]}
+                """,
+                """
+                {"sentence":"下界{low}。","check_text":"合理","bindings":[{"ref":[],"name":"下界","value":"100"}]}
+                """,
+                // bindings[*].ref 词法非法或数组内重复
+                """
+                {"sentence":"下界{low}。","check_text":"合理","bindings":[{"ref":"1bad","name":"下界","value":"100"}]}
+                """,
+                """
+                {"sentence":"下界{low}。","check_text":"合理","bindings":[{"ref":"$$cap","name":"上限","value":"100"}]}
+                """,
+                """
+                {"sentence":"下界{low}。","check_text":"合理","bindings":[{"ref":"box..label","name":"标签","value":"甲"}]}
+                """,
+                """
+                {"sentence":"下界{low}。","check_text":"合理","bindings":[{"ref":"low","name":"下界一","value":"100"},{"ref":"low","name":"下界二","value":"200"}]}
+                """,
+                // bindings[*].name 含英文双引号或纯空白，value 非法
+                """
+                {"sentence":"下界{low}。","check_text":"合理","bindings":[{"ref":"low","name":"含\\"双引号\\"","value":"100"}]}
+                """,
+                """
+                {"sentence":"下界{low}。","check_text":"合理","bindings":[{"ref":"low","name":"   ","value":"100"}]}
+                """,
+                """
+                {"sentence":"下界{low}。","check_text":"合理","bindings":[{"ref":"low","name":"下界","value":"   "}]}
+                """,
+                """
+                {"sentence":"下界{low}。","check_text":"合理","bindings":[{"ref":"low","name":"下界","value":"100\\n200"}]}
+                """,
+                """
+                {"sentence":"下界{low}。","check_text":"合理","bindings":[{"ref":"low","name":"下界","value":100}]}
+                """,
+                """
+                {"sentence":"下界{low}。","check_text":"合理","bindings":[{"ref":"notes","name":"列表","value":["100","   "]}]}
+                """,
+                """
+                {"sentence":"下界{low}。","check_text":"合理","bindings":[{"ref":"notes","name":"列表","value":["100",200]}]}
+                """
+        )) {
+            JsonNode parsedBad = MAPPER.readTree(badIn);
+            assertThatThrownBy(() -> TypeCheckNlCallContract.INSTANCE.validateAndCanonicalizeInput(parsedBad))
+                    .as("非法类型校验（自然语言）输入必须抛 FORMAT_VALUE_INVALID: " + badIn)
+                    .isInstanceOf(AiException.class)
+                    .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
+        }
+
+        // 11.4 输出两分支规范化（乱序重排，且契约层原序保留 involved_fields，识别顶层与片段内全部槽位）
+        ObjectNode canonYes = TypeCheckNlCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"reason\":\"预算与主项档位完全匹配\",\"conclusion\":\"是\"}",
+                canonIn1
+        );
+        assertThat(actualFieldNames(canonYes)).containsExactly("conclusion", "reason");
+        assertThat(canonYes.get("conclusion").asText()).isEqualTo("是");
+        assertThat(canonYes.get("reason").asText()).isEqualTo("预算与主项档位完全匹配");
+
+        // conclusion == "否" 省略 evidence_quotes 分支（involved_fields 顺序 ["chosen", "high", "low"] 原样保留）
+        ObjectNode canonNoWithoutQuotes = TypeCheckNlCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"reason\":\"主项档位与下界冲突\",\"involved_fields\":[\"chosen\",\"high\",\"low\"],\"conclusion\":\"否\"}",
+                canonIn1
+        );
+        assertThat(actualFieldNames(canonNoWithoutQuotes))
+                .containsExactly("conclusion", "involved_fields", "reason");
+        assertThat(canonNoWithoutQuotes.get("involved_fields"))
+                .isEqualTo(MAPPER.readTree("[\"chosen\",\"high\",\"low\"]"));
+
+        // conclusion == "否" 携带非空 evidence_quotes 分支
+        ObjectNode canonNoWithQuotes = TypeCheckNlCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"evidence_quotes\":[\"A档\",\"下界500\"],\"reason\":\"A档要求下界不超过300\",\"involved_fields\":[\"chosen\",\"low\"],\"conclusion\":\"否\"}",
+                canonIn1
+        );
+        assertThat(actualFieldNames(canonNoWithQuotes))
+                .containsExactly("conclusion", "involved_fields", "evidence_quotes", "reason");
+        assertThat(canonNoWithQuotes.get("evidence_quotes"))
+                .isEqualTo(MAPPER.readTree("[\"A档\",\"下界500\"]"));
+
+        // 单参重载（canonicalInput == null）仅校验 involved_fields 标识符词法与去重
+        ObjectNode canonNoSingleArg = TypeCheckNlCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"conclusion\":\"否\",\"involved_fields\":[\"any_valid_slot\"],\"reason\":\"单参校验通过\"}"
+        );
+        assertThat(actualFieldNames(canonNoSingleArg))
+                .containsExactly("conclusion", "involved_fields", "reason");
+
+        // 11.5 单点输出与跨输入槽位反例矩阵（均抛 AiErrorCode.AI_OUTPUT_INVALID）
+        assertThatThrownBy(() -> TypeCheckNlCallContract.INSTANCE.validateAndCanonicalizeOutput(null, canonIn1))
+                .isInstanceOf(AiException.class)
+                .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.AI_OUTPUT_INVALID));
+        for (String badOut : List.of(
+                "",
+                "   ",
+                "{bad-json",
+                "```json\n{\"conclusion\":\"是\",\"reason\":\"带围栏\"}\n```",
+                "{\"conclusion\":\"是\",\"reason\":\"尾随字符\"} trailing",
+                "{\"conclusion\":\"是\",\"conclusion\":\"是\",\"reason\":\"重复键\"}",
+                "[]",
+                "{}",
+                // conclusion 缺失、非字符串或取值不在 {"是", "否"}
+                "{\"reason\":\"缺结论\"}",
+                "{\"conclusion\":true,\"reason\":\"布尔结论\"}",
+                "{\"conclusion\":\"成立\",\"reason\":\"错误枚举\"}",
+                // conclusion == "是" 分支：缺 reason、带 involved_fields、带 evidence_quotes、带多余键、reason 含双引号或空白
+                "{\"conclusion\":\"是\"}",
+                "{\"conclusion\":\"是\",\"involved_fields\":[\"low\"],\"reason\":\"禁带涉及字段\"}",
+                "{\"conclusion\":\"是\",\"evidence_quotes\":[\"原文\"],\"reason\":\"禁带引文\"}",
+                "{\"conclusion\":\"是\",\"reason\":\"含多余键\",\"extra\":1}",
+                "{\"conclusion\":\"是\",\"reason\":\"   \"}",
+                "{\"conclusion\":\"是\",\"reason\":\"含\\\"双引号\\\"理由\"}",
+                "{\"conclusion\":\"是\",\"reason\":\"含换行\\n理由\"}",
+                // conclusion == "否" 分支：缺 involved_fields、缺 reason、带多余键
+                "{\"conclusion\":\"否\",\"reason\":\"缺涉及字段\"}",
+                "{\"conclusion\":\"否\",\"involved_fields\":[\"low\"]}",
+                "{\"conclusion\":\"否\",\"involved_fields\":[\"low\"],\"reason\":\"多余键\",\"extra\":1}",
+                // involved_fields 为空数组 []、非数组、元素非标识符（含 $参数 或 a.b 路径）、重复元素、跨输入越出 sentence 槽位
+                "{\"conclusion\":\"否\",\"involved_fields\":[],\"reason\":\"空涉及字段\"}",
+                "{\"conclusion\":\"否\",\"involved_fields\":\"low\",\"reason\":\"非数组\"}",
+                "{\"conclusion\":\"否\",\"involved_fields\":[1],\"reason\":\"非字符串元素\"}",
+                "{\"conclusion\":\"否\",\"involved_fields\":[\"1bad\"],\"reason\":\"非法标识符\"}",
+                "{\"conclusion\":\"否\",\"involved_fields\":[\"$boxes\"],\"reason\":\"参数不能作为本实例涉及字段\"}",
+                "{\"conclusion\":\"否\",\"involved_fields\":[\"box.amount\"],\"reason\":\"路径不能作为本实例涉及字段\"}",
+                "{\"conclusion\":\"否\",\"involved_fields\":[\"low\",\"low\"],\"reason\":\"重复字段\"}",
+                "{\"conclusion\":\"否\",\"involved_fields\":[\"low\",\"not_in_sentence\"],\"reason\":\"越出定义句槽位\"}",
+                // evidence_quotes 为空数组 []、为 null、非数组、含空串或含 NUL
+                "{\"conclusion\":\"否\",\"involved_fields\":[\"low\"],\"evidence_quotes\":[],\"reason\":\"空引文数组非法\"}",
+                "{\"conclusion\":\"否\",\"involved_fields\":[\"low\"],\"evidence_quotes\":null,\"reason\":\"null引文非法\"}",
+                "{\"conclusion\":\"否\",\"involved_fields\":[\"low\"],\"evidence_quotes\":\"原文\",\"reason\":\"非数组引文\"}",
+                "{\"conclusion\":\"否\",\"involved_fields\":[\"low\"],\"evidence_quotes\":[\"\"],\"reason\":\"空串引文\"}",
+                "{\"conclusion\":\"否\",\"involved_fields\":[\"low\"],\"evidence_quotes\":[\"原\\u0000文\"],\"reason\":\"含NUL引文\"}",
+                "{\"conclusion\":\"否\",\"involved_fields\":[\"low\"],\"evidence_quotes\":[123],\"reason\":\"非字符串引文\"}",
+                // conclusion == "否" 分支 reason 含双引号或空白
+                "{\"conclusion\":\"否\",\"involved_fields\":[\"low\"],\"reason\":\"   \"}",
+                "{\"conclusion\":\"否\",\"involved_fields\":[\"low\"],\"reason\":\"含\\\"双引号\\\"理由\"}"
+        )) {
+            assertThatThrownBy(() -> TypeCheckNlCallContract.INSTANCE.validateAndCanonicalizeOutput(badOut, canonIn1))
+                    .as("非法类型校验（自然语言）输出必须抛 AI_OUTPUT_INVALID: " + badOut)
+                    .isInstanceOf(AiException.class)
+                    .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.AI_OUTPUT_INVALID));
+        }
+    }
+
+    @Test
+    void typeCheckNlCallContractExecutesClosedLoopThroughLayer6CapabilitiesAndAiStateExpectation()
+            throws Exception {
+        CaseRunner runner = CaseRunner.createDefault();
+
+        // 1. AiStateSeeder 预置 r99 的 "类型校验（自然语言）" 缓存（bindings 含实例位置），经第 6 层 ai.call_sequence 走通：
+        //    ① r01 首次判定 "是" 未命中写缓存 -> ② r02 同输入命中缓存 ->
+        //    ③ r01 去实例标识命中 r99 预置的带引文 "否" 缓存 -> ④ r02 判定无引文 "否" 写 3 键输出缓存
+        JsonNode seqInput = MAPPER.readTree("""
+                {
+                  "state": {
+                    "finalized": [%s],
+                    "allocated_ids": ["r01", "r02"],
+                    "executions": [
+                      { "execution_id": "r01", "stage": "s1", "entry_type": "def/ai_demo/entry@1", "status": "执行中" },
+                      { "execution_id": "r02", "stage": "s1", "entry_type": "def/ai_demo/entry@1", "status": "执行中" }
+                    ],
+                    "ai_cache": [
+                      {
+                        "call_kind": "类型校验（自然语言）",
+                        "input": {
+                          "sentence": "池{pool}含下界{low}主项{chosen}。",
+                          "check_text": "{chosen} 与 {low} 档位匹配",
+                          "bindings": [
+                            { "ref": "chosen", "name": "主项", "value": "inst/s1[r99]/pool[r98]" },
+                            { "ref": "low", "name": "下界", "value": "500" }
+                          ]
+                        },
+                        "output": {
+                          "conclusion": "否",
+                          "involved_fields": ["chosen", "low"],
+                          "evidence_quotes": ["500"],
+                          "reason": "主项档位与下界500冲突"
+                        }
+                      }
+                    ]
+                  },
+                  "fake_ai": {
+                    "format": "baton-fake-ai/1",
+                    "steps": [
+                      {
+                        "call_kind": "类型校验（自然语言）",
+                        "match": { "input_contains": "\\"value\\":\\"100\\"" },
+                        "times": 1,
+                        "reply_json": {
+                          "reason": "档位与下界100完全匹配",
+                          "conclusion": "是"
+                        }
+                      },
+                      {
+                        "call_kind": "类型校验（自然语言）",
+                        "match": { "input_contains": "\\"value\\":\\"900\\"" },
+                        "times": 1,
+                        "reply_json": {
+                          "reason": "下界900超出档位惯例",
+                          "involved_fields": ["low"],
+                          "conclusion": "否"
+                        }
+                      }
+                    ]
+                  },
+                  "calls": [
+                    {
+                      "call_kind": "类型校验（自然语言）",
+                      "execution_id": "r01",
+                      "instance_position": "inst/s1[r01]",
+                      "input": {
+                        "sentence": "池{pool}含下界{low}主项{chosen}。",
+                        "check_text": "{chosen} 与 {low} 档位匹配",
+                        "bindings": [
+                          { "ref": "chosen", "name": "主项", "value": "A档" },
+                          { "ref": "low", "name": "下界", "value": "100" }
+                        ]
+                      }
+                    },
+                    {
+                      "call_kind": "类型校验（自然语言）",
+                      "execution_id": "r02",
+                      "instance_position": "inst/s1[r02]",
+                      "input": {
+                        "bindings": [
+                          { "value": "A档", "name": "主项", "ref": "chosen" },
+                          { "value": "100", "name": "下界", "ref": "low" }
+                        ],
+                        "check_text": "{chosen} 与 {low} 档位匹配",
+                        "sentence": "池{pool}含下界{low}主项{chosen}。"
+                      }
+                    },
+                    {
+                      "call_kind": "类型校验（自然语言）",
+                      "execution_id": "r01",
+                      "instance_position": "inst/s1[r01]",
+                      "input": {
+                        "sentence": "池{pool}含下界{low}主项{chosen}。",
+                        "check_text": "{chosen} 与 {low} 档位匹配",
+                        "bindings": [
+                          { "ref": "chosen", "name": "主项", "value": "inst/s1[r01]/pool[r03]" },
+                          { "ref": "low", "name": "下界", "value": "500" }
+                        ]
+                      }
+                    },
+                    {
+                      "call_kind": "类型校验（自然语言）",
+                      "execution_id": "r02",
+                      "instance_position": "inst/s1[r02]",
+                      "input": {
+                        "sentence": "池{pool}含下界{low}主项{chosen}。",
+                        "check_text": "{chosen} 与 {low} 档位匹配",
+                        "bindings": [
+                          { "ref": "chosen", "name": "主项", "value": "A档" },
+                          { "ref": "low", "name": "下界", "value": "900" }
+                        ]
+                      }
+                    }
+                  ]
+                }
+                """.formatted(DEMO_ENTRY_V1));
+
+        CallContext seqCtx = DefaultCapabilities.registry().newCallContext();
+        JsonNode seqActual = seqCtx.call(AiCapabilities.CALL_SEQUENCE, seqInput);
+        assertThat(seqActual.has("ok")).isTrue();
+        JsonNode seqResults = seqActual.path("ok").path("results");
+        assertThat(seqResults).hasSize(4);
+        assertThat(seqResults.get(0).path("cache_hit").asBoolean()).isFalse();
+        assertThat(actualFieldNames(seqResults.get(0).path("output")))
+                .containsExactly("conclusion", "reason");
+        assertThat(seqResults.get(1).path("cache_hit").asBoolean()).isTrue();
+        assertThat(seqResults.get(1).path("fingerprint").asText())
+                .isEqualTo(seqResults.get(0).path("fingerprint").asText());
+        assertThat(seqResults.get(2).path("cache_hit").asBoolean()).isTrue();
+        assertThat(actualFieldNames(seqResults.get(2).path("output")))
+                .containsExactly("conclusion", "involved_fields", "evidence_quotes", "reason");
+        assertThat(seqResults.get(3).path("cache_hit").asBoolean()).isFalse();
+        assertThat(actualFieldNames(seqResults.get(3).path("output")))
+                .containsExactly("conclusion", "involved_fields", "reason");
+        assertThat(AiStateExpectation.forCapability(AiCapabilities.CALL_SEQUENCE)
+                .verify(seqInput, seqActual, seqCtx.attachments()))
+                .isEmpty();
+
+        // 2. 第 6 层 ai.call 拦截：involved_fields 跨输入越出 sentence 槽位集合，或 evidence_quotes 为空数组 []
+        //    -> 报 AI_OUTPUT_INVALID、记 FAILED 日志保留原始 reply、ai_cache 零新增，并通过 CaseRunner + AiStateExpectation
+        for (String badOutputCallBody : List.of(
+                """
+                {
+                  "call_kind": "类型校验（自然语言）",
+                  "input": {
+                    "sentence": "池{pool}含下界{low}。",
+                    "check_text": "预算配置合理",
+                    "bindings": [
+                      { "ref": "low", "name": "下界", "value": "500" }
+                    ]
+                  },
+                  "fake_ai": {
+                    "format": "baton-fake-ai/1",
+                    "steps": [
+                      {
+                        "call_kind": "类型校验（自然语言）",
+                        "reply_json": {
+                          "conclusion": "否",
+                          "involved_fields": ["undeclared_slot"],
+                          "reason": "引用了不在定义句中的字段"
+                        }
+                      }
+                    ]
+                  }
+                }
+                """,
+                """
+                {
+                  "call_kind": "类型校验（自然语言）",
+                  "input": {
+                    "sentence": "池{pool}含下界{low}。",
+                    "check_text": "预算配置合理",
+                    "bindings": [
+                      { "ref": "low", "name": "下界", "value": "500" }
+                    ]
+                  },
+                  "fake_ai": {
+                    "format": "baton-fake-ai/1",
+                    "steps": [
+                      {
+                        "call_kind": "类型校验（自然语言）",
+                        "reply_json": {
+                          "conclusion": "否",
+                          "involved_fields": ["low"],
+                          "evidence_quotes": [],
+                          "reason": "空引文数组非法"
+                        }
+                      }
+                    ]
+                  }
+                }
+                """
+        )) {
+            CaseGroupFile.CaseItem badCase = new CaseGroupFile.CaseItem(
+                    "SYNTH-TYPE-CHECK-NL-BAD-OUT",
+                    AiCapabilities.CALL,
+                    List.of("SYNTH/type_check_nl_bad_out"),
+                    "类型校验（自然语言）输出跨输入越界或空引文数组时报 AI_OUTPUT_INVALID",
+                    MAPPER.readTree(badOutputCallBody),
+                    MAPPER.readTree("{\"error\": \"AI_OUTPUT_INVALID\"}")
+            );
+            CaseRunner.CaseRunResult badRes = runner.runCase(badCase);
+            assertThat(badRes.passed())
+                    .as("类型校验（自然语言）输出违规反例必须通过含 AiStateExpectation 在内的 CaseRunner 校验: "
+                            + badRes.failureReason())
+                    .isTrue();
+        }
+
+        // 3. AiStateSeeder 预置非法 "类型校验（自然语言）" ai_cache（无槽位 sentence、空 bindings:[]、越界 involved_fields、空 evidence_quotes:[]）
+        //    均抛 StateRejectedException 并整单原子回滚
+        for (String badCacheState : List.of(
+                """
+                {
+                  "ai_cache": [
+                    {
+                      "call_kind": "类型校验（自然语言）",
+                      "input": {
+                        "sentence": "无任何槽位纯文本句子。",
+                        "check_text": "合理",
+                        "bindings": [{ "ref": "low", "name": "下界", "value": "100" }]
+                      },
+                      "output": { "conclusion": "是", "reason": "通过" }
+                    }
+                  ]
+                }
+                """,
+                """
+                {
+                  "ai_cache": [
+                    {
+                      "call_kind": "类型校验（自然语言）",
+                      "input": {
+                        "sentence": "下界{low}。",
+                        "check_text": "合理",
+                        "bindings": []
+                      },
+                      "output": { "conclusion": "是", "reason": "通过" }
+                    }
+                  ]
+                }
+                """,
+                """
+                {
+                  "ai_cache": [
+                    {
+                      "call_kind": "类型校验（自然语言）",
+                      "input": {
+                        "sentence": "下界{low}。",
+                        "check_text": "合理",
+                        "bindings": [{ "ref": "low", "name": "下界", "value": "100" }]
+                      },
+                      "output": {
+                        "conclusion": "否",
+                        "involved_fields": ["other_field"],
+                        "reason": "跨输入槽位越界"
+                      }
+                    }
+                  ]
+                }
+                """,
+                """
+                {
+                  "ai_cache": [
+                    {
+                      "call_kind": "类型校验（自然语言）",
+                      "input": {
+                        "sentence": "下界{low}。",
+                        "check_text": "合理",
+                        "bindings": [{ "ref": "low", "name": "下界", "value": "100" }]
+                      },
+                      "output": {
+                        "conclusion": "否",
+                        "involved_fields": ["low"],
+                        "evidence_quotes": [],
+                        "reason": "空引文数组"
                       }
                     }
                   ]
