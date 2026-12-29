@@ -50,7 +50,7 @@ public final class UnitStateSeeder {
             "problems"
     );
 
-    private static final Set<String> ALLOWED_STATE_KEYS = Set.of(
+    public static final List<String> LEVEL_B_STATE_KEYS = List.of(
             "finalized",
             "designs",
             "allocated_ids",
@@ -62,6 +62,8 @@ public final class UnitStateSeeder {
             "ai_cache",
             "ai_call_logs"
     );
+
+    private static final Set<String> ALLOWED_STATE_KEYS = Set.copyOf(LEVEL_B_STATE_KEYS);
 
     private UnitStateSeeder() {
     }
@@ -156,6 +158,30 @@ public final class UnitStateSeeder {
             }
             throw ex;
         }
+    }
+
+    /**
+     * 在外层已校验顶层键集合的同一写事务连接上抽取并装入第 B 级 10 键切片（供第 C 级 {@code ReconStateSeeder} 同连接委托复用，
+     * 不改变 {@link #seed} 与 {@link #seedInTransaction} 自身的 10 键白名单契约）。
+     */
+    public static ObjectNode seedLevelBOnConnection(
+            JdbcTypeCatalog catalog,
+            Connection conn,
+            JsonNode compositeState,
+            String capability,
+            AiCallContractRegistry contractRegistry
+    ) throws SQLException {
+        Objects.requireNonNull(catalog, "catalog");
+        Objects.requireNonNull(conn, "conn");
+        Objects.requireNonNull(compositeState, "compositeState");
+        Objects.requireNonNull(contractRegistry, "contractRegistry");
+        ObjectNode levelBState = NF.objectNode();
+        for (String key : LEVEL_B_STATE_KEYS) {
+            if (compositeState.has(key)) {
+                levelBState.set(key, compositeState.get(key));
+            }
+        }
+        return seedInTransaction(catalog, conn, levelBState, true, capability, contractRegistry);
     }
 
     private static void validateTopLevelState(JsonNode state) {

@@ -1783,7 +1783,7 @@ public final class UnitStateExpectation implements PostStateVerifier {
         return null;
     }
 
-    private static Optional<Mismatch> verifyAiCacheAndLogsMonotonicAndCoupled(JsonNode before, JsonNode after) {
+    public static Optional<Mismatch> verifyAiCacheAndLogsMonotonicAndCoupled(JsonNode before, JsonNode after) {
         JsonNode bCache = before.get("ai_cache");
         JsonNode aCache = after.get("ai_cache");
         for (int i = 0; i < aCache.size(); i++) {
@@ -1900,7 +1900,7 @@ public final class UnitStateExpectation implements PostStateVerifier {
         return Optional.empty();
     }
 
-    private static Optional<String> verifyOrderedKeys(
+    public static Optional<String> verifyOrderedKeys(
             JsonNode obj,
             List<String> expectedOrder,
             Set<String> requiredKeys,

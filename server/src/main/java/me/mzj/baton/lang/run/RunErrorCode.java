@@ -5,8 +5,9 @@ import java.util.EnumSet;
 import java.util.Set;
 
 /**
- * 步骤 5.1 第 8 层执行器骨架三个能力（{@code run.start_skeleton}、{@code run.resume_skeleton}、{@code run.get_state}）
- * 共用的 17 个错误码枚举与按能力严格隔离的白名单守卫（{@code docs/tests/README.md} 三、9（六））。
+ * 第 8 层执行能力（步骤 5.1 骨架能力 {@code run.start_skeleton}、{@code run.resume_skeleton}、{@code run.get_state}，
+ * 以及步骤 5.8 阶段 5 闭环能力 {@code run.execute}、{@code run.resume}）共用的错误码枚举与按能力严格隔离的白名单守卫
+ * （{@code docs/tests/README.md} 三、9）。
  */
 public enum RunErrorCode {
     FORMAT_STRUCTURE_INVALID,
@@ -25,11 +26,28 @@ public enum RunErrorCode {
     MATERIAL_DOC_NOT_FOUND,
     MATERIAL_RANGE_OUT_OF_BOUNDS,
     STEP_SCRIPT_NO_MATCH,
-    STORAGE_CONFLICT;
+    STORAGE_CONFLICT,
+    FAKE_AI_SCRIPT_INVALID,
+    MODEL_INSTANCE_NOT_FOUND,
+    MODEL_INSTANCE_DISABLED,
+    FAKE_AI_NO_MATCH,
+    AI_INVOCATION_FAILED,
+    AI_OUTPUT_INVALID;
 
     public static final String CAP_START_SKELETON = "run.start_skeleton";
     public static final String CAP_RESUME_SKELETON = "run.resume_skeleton";
     public static final String CAP_GET_STATE = "run.get_state";
+    public static final String CAP_EXECUTE = "run.execute";
+    public static final String CAP_RESUME = "run.resume";
+
+    /**
+     * 调用期 AI 三类已留痕失败错误码（外层单连接事务须提交已写入的失败 {@code ai_call_log} 及前序合法执行轨迹）。
+     */
+    public static final Set<RunErrorCode> INVOCATION_AI_ERRORS = Collections.unmodifiableSet(EnumSet.of(
+            FAKE_AI_NO_MATCH,
+            AI_INVOCATION_FAILED,
+            AI_OUTPUT_INVALID
+    ));
 
     /** {@code run.start_skeleton} 允许返回的全部 16 项错误码白名单。 */
     public static final Set<RunErrorCode> START_SKELETON_ALLOWED = Collections.unmodifiableSet(EnumSet.of(
@@ -75,8 +93,56 @@ public enum RunErrorCode {
             EXECUTION_NOT_FOUND
     ));
 
+    /** {@code run.execute} 允许返回的全部 20 项错误码白名单。 */
+    public static final Set<RunErrorCode> EXECUTE_ALLOWED = Collections.unmodifiableSet(EnumSet.of(
+            FORMAT_STRUCTURE_INVALID,
+            FORMAT_KEY_UNKNOWN,
+            FORMAT_KEY_MISSING,
+            FORMAT_VALUE_INVALID,
+            EXECUTION_ID_INVALID,
+            MATERIAL_POSITION_INVALID,
+            MATERIAL_CONTENT_EMPTY,
+            FAKE_AI_SCRIPT_INVALID,
+            EXECUTION_NOT_FOUND,
+            PLAN_NOT_FOUND,
+            EXECUTION_STATE_INVALID,
+            ENTRY_PARAMS_UNBOUND,
+            MATERIAL_DOC_NOT_FOUND,
+            MATERIAL_RANGE_OUT_OF_BOUNDS,
+            MODEL_INSTANCE_NOT_FOUND,
+            MODEL_INSTANCE_DISABLED,
+            FAKE_AI_NO_MATCH,
+            AI_INVOCATION_FAILED,
+            AI_OUTPUT_INVALID,
+            STORAGE_CONFLICT
+    ));
+
+    /** {@code run.resume} 允许返回的全部 16 项错误码白名单。 */
+    public static final Set<RunErrorCode> RESUME_ALLOWED = Collections.unmodifiableSet(EnumSet.of(
+            FORMAT_STRUCTURE_INVALID,
+            FORMAT_KEY_UNKNOWN,
+            FORMAT_KEY_MISSING,
+            FORMAT_VALUE_INVALID,
+            EXECUTION_ID_INVALID,
+            FAKE_AI_SCRIPT_INVALID,
+            EXECUTION_NOT_FOUND,
+            PLAN_NOT_FOUND,
+            EXECUTION_STATE_INVALID,
+            ROOT_INSTANCE_NOT_FOUND,
+            MODEL_INSTANCE_NOT_FOUND,
+            MODEL_INSTANCE_DISABLED,
+            FAKE_AI_NO_MATCH,
+            AI_INVOCATION_FAILED,
+            AI_OUTPUT_INVALID,
+            STORAGE_CONFLICT
+    ));
+
+    public boolean isInvocationAiError() {
+        return INVOCATION_AI_ERRORS.contains(this);
+    }
+
     /**
-     * 按白名单返回指定第 8 层骨架能力的允许错误码集合；能力名不在白名单内时一律抛 {@link IllegalStateException}。
+     * 按白名单返回指定第 8 层能力的允许错误码集合；能力名不在白名单内时一律抛 {@link IllegalStateException}。
      */
     public static Set<RunErrorCode> allowedForCapability(String capabilityName) {
         if (capabilityName == null) {
@@ -86,7 +152,9 @@ public enum RunErrorCode {
             case CAP_START_SKELETON -> START_SKELETON_ALLOWED;
             case CAP_RESUME_SKELETON -> RESUME_SKELETON_ALLOWED;
             case CAP_GET_STATE -> GET_STATE_ALLOWED;
-            default -> throw new IllegalStateException("未列入第 8 层骨架白名单的能力名: " + capabilityName);
+            case CAP_EXECUTE -> EXECUTE_ALLOWED;
+            case CAP_RESUME -> RESUME_ALLOWED;
+            default -> throw new IllegalStateException("未列入第 8 层白名单的能力名: " + capabilityName);
         };
     }
 

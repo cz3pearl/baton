@@ -49,11 +49,7 @@ public final class UnitStateExporter {
     }
 
     public static ObjectNode emptyState() {
-        ObjectNode root = ProbStateExporter.emptyState();
-        root.putArray("model_instances");
-        root.putArray("ai_cache");
-        root.putArray("ai_call_logs");
-        return root;
+        return appendEmptyAiThreeSlices(emptyBaseSixSlices());
     }
 
     public static ObjectNode read(DataSource dataSource) {
@@ -63,8 +59,44 @@ public final class UnitStateExporter {
 
     public static ObjectNode export(Connection conn) throws SQLException {
         Objects.requireNonNull(conn, "conn");
-        ObjectNode root = ProbStateExporter.export(conn);
-        return AiStateExporter.appendAiSlices(conn, root);
+        ObjectNode root = exportBaseSixSlices(conn);
+        return appendAiThreeSlices(conn, root);
+    }
+
+    /**
+     * 构造前 6 键（{@code library}、{@code allocated_ids}、{@code executions}、{@code material_docs}、
+     * {@code instances}、{@code problems}）的空快照切片（供第 B/C 级导出器同源复用）。
+     */
+    public static ObjectNode emptyBaseSixSlices() {
+        return ProbStateExporter.emptyState();
+    }
+
+    /**
+     * 在同一连接上读取前 6 键切片（供第 B/C 级导出器在同一一致性只读事务内拼装快照）。
+     */
+    public static ObjectNode exportBaseSixSlices(Connection conn) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        return ProbStateExporter.export(conn);
+    }
+
+    /**
+     * 在目标快照对象末尾依次追加空的 {@code model_instances}、{@code ai_cache}、{@code ai_call_logs} 三切片。
+     */
+    public static ObjectNode appendEmptyAiThreeSlices(ObjectNode targetRoot) {
+        Objects.requireNonNull(targetRoot, "targetRoot");
+        targetRoot.putArray("model_instances");
+        targetRoot.putArray("ai_cache");
+        targetRoot.putArray("ai_call_logs");
+        return targetRoot;
+    }
+
+    /**
+     * 在同一连接上读取并依次追加 {@code model_instances}、{@code ai_cache}、{@code ai_call_logs} 三切片。
+     */
+    public static ObjectNode appendAiThreeSlices(Connection conn, ObjectNode targetRoot) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        Objects.requireNonNull(targetRoot, "targetRoot");
+        return AiStateExporter.appendAiSlices(conn, targetRoot);
     }
 
     public static ObjectNode toDeferredCheckJson(DeferredCheckEntry entry) {
