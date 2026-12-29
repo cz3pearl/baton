@@ -239,6 +239,19 @@ public final class UnitRuntimeService {
             "instance_id"
     );
 
+    private static final List<String> RECONSTRUCT_REQUIRED_KEYS = List.of(
+            "instance_id",
+            "fake_ai"
+    );
+    private static final Set<String> RECONSTRUCT_ALLOWED_KEYS = Set.of(
+            "instance_id",
+            "bubble_unassigned",
+            "root_params",
+            "model_instance",
+            "prompt_version",
+            "fake_ai"
+    );
+
     private static final String TRIGGER_EXPLICIT = "显式重建";
     private static final String TRIGGER_CONTRADICTION = "类型校验矛盾";
     private static final Set<String> REGENERATE_TRIGGERS = Set.of(
@@ -275,11 +288,14 @@ public final class UnitRuntimeService {
 
     /**
      * 跨执行全局共享表（{@code ai_cache} 唯一二级索引 {@code uk_ai_cache_fingerprint} 间隙锁与 {@code run_ident} 全表序号锁）
-     * 防死锁互斥锁：在已获取各自 {@code run_execution} 主键 {@code FOR UPDATE} 行锁之后获取，并持有至当前单连接事务
-     * {@code commit()} / {@code rollback()} 完成，既保留同执行在数据库 {@code FOR UPDATE} 上的真实排他竞争与跨执行 MVCC
-     * 快照下的 {@code Savepoint} 唯一键回退路径，又彻底消除多笔 AI 缓存插入与子实例分配之间的 InnoDB 间隙锁及跨表锁序死锁。
+     * 防死锁公平互斥锁：在已获取各自 {@code run_execution} 主键 {@code FOR UPDATE} 行锁之后获取，并持有至当前单连接事务
+     * {@code commit()} / {@code rollback()} 完成，供 {@link UnitRuntimeService} 与第 8 层 {@code RunRuntimeService} 共用同一把静态公平锁。
      */
-    private static final ReentrantLock CROSS_EXECUTION_SHARED_LEDGER_LOCK = new ReentrantLock();
+    private static final ReentrantLock CROSS_EXECUTION_SHARED_LEDGER_LOCK = new ReentrantLock(true);
+
+    public static ReentrantLock sharedCrossExecutionLedgerLock() {
+        return CROSS_EXECUTION_SHARED_LEDGER_LOCK;
+    }
 
     private final DataSource dataSource;
     private final AiRuntimeService aiService;
@@ -309,6 +325,22 @@ public final class UnitRuntimeService {
         this.srcService = Objects.requireNonNull(srcService, "srcService");
         this.instService = Objects.requireNonNull(instService, "instService");
         this.probService = Objects.requireNonNull(probService, "probService");
+    }
+
+    public AiRuntimeService aiService() {
+        return aiService;
+    }
+
+    public SrcRuntimeService srcService() {
+        return srcService;
+    }
+
+    public InstRuntimeService instService() {
+        return instService;
+    }
+
+    public ProbRuntimeService probService() {
+        return probService;
     }
 
     /**
@@ -949,6 +981,610 @@ public final class UnitRuntimeService {
         return JdbcTransactions.readConsistentSnapshot(
                 dataSource,
                 conn -> renderOnConnection(conn, instanceId)
+        );
+    }
+
+    /**
+     * 验证台 {@code unit.reconstruct} JSON 入口（假 AI 脚本驱动，输入为剥离顶层 {@code state} 后的请求体对象）。
+     */
+    public ReconstructResult reconstructFromJson(JsonNode rawBody, boolean hasState) {
+        try {
+            if (rawBody == null || !rawBody.isObject()) {
+                throw UnitException.precheck(
+                        UnitErrorCode.FORMAT_STRUCTURE_INVALID,
+                        "unit.reconstruct 顶层输入必须是 JSON 对象"
+                );
+            }
+            ObjectNode body = (ObjectNode) rawBody;
+            checkBodyLayer1(body, RECONSTRUCT_REQUIRED_KEYS, RECONSTRUCT_ALLOWED_KEYS, hasState);
+
+            // 第 2 层：① instance_id -> ② bubble_unassigned -> ③ root_params -> ④ model_instance / prompt_version -> ⑤ fake_ai
+            String instanceId = requireInstanceIdLex(body.get("instance_id"));
+
+            boolean bubbleUnassigned = true;
+            if (body.has("bubble_unassigned")) {
+                JsonNode bNode = body.get("bubble_unassigned");
+                if (bNode == null || !bNode.isBoolean()) {
+                    throw UnitException.precheck(
+                            UnitErrorCode.FORMAT_VALUE_INVALID,
+                            "bubble_unassigned 必须是 JSON 布尔值"
+                    );
+                }
+                bubbleUnassigned = bNode.booleanValue();
+            }
+
+            ObjectNode rootParamsObj = validateOptionalRootParamsLayer2(body);
+            String modelInstance = validateModelInstanceLayer2(body.get("model_instance"));
+            String promptVersion = validatePromptVersionLayer2(body.get("prompt_version"));
+            FakeAiScript script = validateFakeAiLayer2(body.get("fake_ai"));
+
+            return executeReconstructSingleTx(
+                    instanceId,
+                    bubbleUnassigned,
+                    rootParamsObj,
+                    modelInstance,
+                    promptVersion,
+                    new FakeAiScriptEngine(script)
+            );
+        } catch (UnitException ex) {
+            UnitErrorCode.requireAllowed(UnitErrorCode.CAP_RECONSTRUCT, ex.errorCode());
+            throw ex;
+        }
+    }
+
+    /**
+     * 编程式 {@code unit.reconstruct} 入口（支持注入任意 {@link AiInvocationBackend}；
+     * {@code bubbleUnassigned} 为 {@code null} 时按默认 {@code true} 处理）。
+     */
+    public ReconstructResult reconstruct(
+            String instanceId,
+            Boolean bubbleUnassigned,
+            Map<String, JsonNode> rawRootParams,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) {
+        Objects.requireNonNull(backend, "backend");
+        try {
+            if (instanceId == null || !LexChars.isInstanceId(instanceId)) {
+                throw UnitException.precheck(
+                        UnitErrorCode.INSTANCE_ID_INVALID,
+                        "instance_id 词法不合法: " + instanceId
+                );
+            }
+            boolean effectiveBubble = bubbleUnassigned == null || bubbleUnassigned;
+            ObjectNode rootParamsObj = validateProgrammaticParamsLayer2(rawRootParams);
+            String effectiveMi = validateProgrammaticModelInstance(modelInstance);
+            String effectivePv = validateProgrammaticPromptVersion(promptVersion);
+
+            return executeReconstructSingleTx(
+                    instanceId,
+                    effectiveBubble,
+                    rootParamsObj,
+                    effectiveMi,
+                    effectivePv,
+                    backend
+            );
+        } catch (UnitException ex) {
+            UnitErrorCode.requireAllowed(UnitErrorCode.CAP_RECONSTRUCT, ex.errorCode());
+            throw ex;
+        }
+    }
+
+    private ReconstructResult executeReconstructSingleTx(
+            String instanceId,
+            boolean bubbleUnassigned,
+            ObjectNode rawRootParamsObj,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) {
+        return runInSingleUnitTransaction(
+                UnitErrorCode.CAP_RECONSTRUCT,
+                instanceId,
+                (conn, lockedExecRowId, lockedMeta) -> executeReconstructOnLockedConnection(
+                        conn,
+                        lockedExecRowId,
+                        lockedMeta,
+                        instanceId,
+                        bubbleUnassigned,
+                        rawRootParamsObj,
+                        modelInstance,
+                        promptVersion,
+                        backend
+                )
+        );
+    }
+
+    private ReconstructResult executeReconstructOnLockedConnection(
+            Connection conn,
+            long lockedExecRowId,
+            ExecutionMetadataRow lockedMeta,
+            String instanceId,
+            boolean bubbleUnassigned,
+            ObjectNode rawRootParamsObj,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) throws SQLException {
+        long executionRowId = findExecutionRowIdOfCompositeOrThrow(conn, instanceId);
+        if (executionRowId != lockedExecRowId) {
+            throw UnitException.precheck(
+                    UnitErrorCode.INSTANCE_NOT_FOUND,
+                    "未找到复合实例: " + instanceId
+            );
+        }
+        ExecutionRecord execRecord = lockedMeta.record();
+
+        // 第 3 层 ①–③：实例存在且为复合实例 -> 可变性核对（G4） -> R6 内置定义部件复合类型拦截
+        List<InstanceSnapshot> initialComposites =
+                InstRuntimeService.queryCompositeSnapshotsOfExecutionOrdered(conn, executionRowId);
+        InstanceSnapshot targetInitial = null;
+        for (InstanceSnapshot snap : initialComposites) {
+            if (instanceId.equals(snap.instanceId())) {
+                targetInitial = snap;
+                break;
+            }
+        }
+        if (targetInitial == null) {
+            throw UnitException.precheck(
+                    UnitErrorCode.INSTANCE_NOT_FOUND,
+                    "未找到复合实例: " + instanceId
+            );
+        }
+        if (targetInitial.status() == InstanceStatus.COMPLETED || targetInitial.voided()) {
+            throw UnitException.precheck(
+                    UnitErrorCode.INSTANCE_IMMUTABLE,
+                    "已完成或已作废实例不可执行还原检查 (G4): " + instanceId
+            );
+        }
+        if (InstRuntimeService.R6_BUILTIN_COMPOSITES.contains(targetInitial.type())) {
+            throw UnitException.precheck(
+                    UnitErrorCode.FORMAT_VALUE_INVALID,
+                    "内置定义部件复合实例不接受运行单元调用: " + targetInitial.type()
+            );
+        }
+
+        // 第 3 层 ④：加载或即时推导执行计划，并沿活跃祖先链核对绑定每层依据参数
+        PlanSnapshotIndex planIndex = loadOrDerivePlanOnConnection(conn, execRecord);
+        ExecutionScheduleContext ctx = new ExecutionScheduleContext(
+                conn,
+                executionRowId,
+                execRecord,
+                planIndex,
+                srcService,
+                instService,
+                probService
+        );
+        InstanceSnapshot targetInst = Objects.requireNonNull(ctx.findComposite(instanceId));
+        if (planIndex.typePlan(targetInst.type()) == null) {
+            throw new StateRejectedException("执行计划中未包含实例类型条目: " + targetInst.type());
+        }
+
+        Map<String, Map<String, BoundParam>> paramsByInst;
+        try {
+            paramsByInst = new LinkedHashMap<>(
+                    DependencyPredicates.deriveAllBoundParamsAlongAncestors(ctx, targetInst, rawRootParamsObj)
+            );
+        } catch (ParamBindingException ex) {
+            throw UnitException.precheck(UnitErrorCode.PARAM_BINDING_INVALID, ex.getMessage(), ex);
+        }
+
+        // 第 3 层 ⑤：目标实例已绑定素材非空
+        if (targetInst.materials().isEmpty()) {
+            throw UnitException.precheck(
+                    UnitErrorCode.INSTANCE_MATERIAL_EMPTY,
+                    "目标实例尚未绑定任何素材片段: " + instanceId
+            );
+        }
+
+        // 第 3 层 ⑥：核对模型实例存在且已启用
+        ResolvedModelProvider resolvedProvider = resolveEnabledModelOrThrowLayer3(conn, modelInstance);
+
+        ReconCoordinator coordinator = new ReconCoordinator(this);
+        return coordinator.executeUnitReconstruct(
+                ctx,
+                targetInst,
+                paramsByInst,
+                bubbleUnassigned,
+                modelInstance,
+                promptVersion,
+                resolvedProvider,
+                backend
+        );
+    }
+
+    // =========================================================================
+    // 0b. 开放供第 8 层 Stage5ExecutionEngine 在同一未提交 Connection 上复用的无事务包装核心委托入口
+    // =========================================================================
+
+    /**
+     * 同连接推进单值内置值字段或单值引用字段（供第 8 层执行引擎复用，不另开事务）。
+     */
+    public List<DeferredCheckEntry> runSingleValueOrRefOnConnection(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot initialInst,
+            CompositeTypeDef typeDef,
+            TypePlanEntry typePlan,
+            Map<String, BoundParam> boundParams,
+            FieldDef fieldDef,
+            FieldPlanEntry fieldPlan,
+            String modelInstance,
+            String promptVersion,
+            ResolvedModelProvider provider,
+            AiInvocationBackend backend,
+            ProblemSnapshot initialPrevProblem,
+            boolean allowAutoRetry,
+            ProblemSnapshot causeProblemForNoRetry
+    ) throws SQLException {
+        return runSingleValueOrRefCore(
+                ctx,
+                initialInst,
+                typeDef,
+                typePlan,
+                boundParams,
+                fieldDef,
+                fieldPlan,
+                modelInstance,
+                promptVersion,
+                provider,
+                backend,
+                initialPrevProblem,
+                allowAutoRetry,
+                causeProblemForNoRetry
+        );
+    }
+
+    /**
+     * 同连接推进单值静态复合字段（{@code enterChild == false} 时仅定位出处、判定前置自然语言校验、
+     * 创建直接子实例并判定父字段自身就绪校验，不内联递归推进子实例）。
+     */
+    public CompositeCoreOutcome runCompositeFieldOnConnection(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot initialInst,
+            CompositeTypeDef typeDef,
+            TypePlanEntry typePlan,
+            Map<String, BoundParam> boundParams,
+            FieldDef fieldDef,
+            boolean enterChild,
+            String modelInstance,
+            String promptVersion,
+            ResolvedModelProvider provider,
+            AiInvocationBackend backend,
+            ProblemSnapshot initialPrevProblem
+    ) throws SQLException {
+        return runCompositeFieldCore(
+                ctx,
+                initialInst,
+                typeDef,
+                typePlan,
+                boundParams,
+                fieldDef,
+                enterChild,
+                enterChild ? ChildRecurseMode.WITH_TYPE_CHECK_56 : null,
+                modelInstance,
+                promptVersion,
+                provider,
+                backend,
+                initialPrevProblem,
+                null
+        );
+    }
+
+    /**
+     * 同连接推进列表字段（{@code enterChildren == false} 时对静态复合列表仅一次性落表创建直接子实例并判定列表自身就绪校验，
+     * 不内联递归推进子实例）。
+     */
+    public ListCoreOutcome runListFieldOnConnection(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot initialInst,
+            CompositeTypeDef typeDef,
+            TypePlanEntry typePlan,
+            Map<String, BoundParam> boundParams,
+            FieldDef fieldDef,
+            FieldPlanEntry fieldPlan,
+            boolean enterChildren,
+            String modelInstance,
+            String promptVersion,
+            ResolvedModelProvider provider,
+            AiInvocationBackend backend,
+            ProblemSnapshot initialPrevProblem
+    ) throws SQLException {
+        return runListFieldCore(
+                ctx,
+                initialInst,
+                typeDef,
+                typePlan,
+                boundParams,
+                fieldDef,
+                fieldPlan,
+                enterChildren,
+                enterChildren ? ChildRecurseMode.WITH_TYPE_CHECK_56 : null,
+                modelInstance,
+                promptVersion,
+                provider,
+                backend,
+                initialPrevProblem,
+                null
+        );
+    }
+
+    /**
+     * 同连接判定已确认字段上尚未执行或需复核的落地后 {@code field_checks}。
+     */
+    public FieldChecksOutcome evaluatePostLandedFieldChecksOnConnection(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot inst,
+            CompositeTypeDef typeDef,
+            TypePlanEntry typePlan,
+            Map<String, BoundParam> boundParams,
+            FieldDef fieldDef,
+            Set<String> skipCheckAts,
+            Set<String> onlyCheckAts,
+            String modelInstance,
+            String promptVersion,
+            ResolvedModelProvider provider,
+            AiInvocationBackend backend
+    ) throws SQLException {
+        return evaluatePostLandedFieldChecks(
+                ctx,
+                inst,
+                typeDef,
+                typePlan,
+                boundParams,
+                fieldDef,
+                skipCheckAts,
+                onlyCheckAts,
+                modelInstance,
+                promptVersion,
+                provider,
+                backend
+        );
+    }
+
+    /**
+     * 同连接求值单条已满足判定时机的 {@code type_check}。
+     */
+    public SingleTypeCheckEvalOutcome evaluateSingleReadyTypeCheckOnConnection(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot inst,
+            CompositeTypeDef typeDef,
+            TypePlanEntry typePlan,
+            Map<String, BoundParam> boundParams,
+            CheckDef tcDef,
+            CheckPlanEntry tcPlan,
+            String modelInstance,
+            String promptVersion,
+            ResolvedModelProvider provider,
+            AiInvocationBackend backend
+    ) throws SQLException {
+        return evaluateSingleReadyTypeCheck(
+                ctx,
+                inst,
+                typeDef,
+                typePlan,
+                boundParams,
+                tcDef,
+                tcPlan,
+                modelInstance,
+                promptVersion,
+                provider,
+                backend
+        );
+    }
+
+    /**
+     * 同连接对无已处理下游消费者的单值值/引用字段执行单次局部重抽与兄弟校验/类型校验复核（返回完整复核防重集合）。
+     */
+    public LocalReextractOutcome executeLocalReextractForContradictionOnConnection(
+            ExecutionScheduleContext ctx,
+            String instanceId,
+            CompositeTypeDef typeDef,
+            TypePlanEntry typePlan,
+            Map<String, BoundParam> boundParams,
+            ProblemSnapshot p1Snap,
+            List<String> invFields,
+            int upToTcIdx1Based,
+            String modelInstance,
+            String promptVersion,
+            ResolvedModelProvider provider,
+            AiInvocationBackend backend
+    ) throws SQLException {
+        return executeLocalReextractForContradiction(
+                ctx,
+                instanceId,
+                typeDef,
+                typePlan,
+                boundParams,
+                p1Snap,
+                invFields,
+                upToTcIdx1Based,
+                modelInstance,
+                promptVersion,
+                provider,
+                backend
+        );
+    }
+
+    /**
+     * 供第 8 层执行引擎在单连接内执行三步无冲突作废重建的数据库级准备步骤：
+     * ① 作废旧起点子树（释放列表项活跃槽位）；
+     * ② 创建空 {@code "处理中"} 新起点实例 {@code C'}，将 {@code COMPLETED} 活跃祖先切回 {@code PROCESSING}、原位换绑紧邻父字段，
+     *    并沿依赖关系作废及重置受波及后序字段；
+     * ③ 统一回填 {@code voided_by = C'} 并返回新实例标识、全部新置作废标识及各层祖先受影响字段信息（不内联推进 {@code C'}，交由引擎第一阶段统一调度）。
+     */
+    public EngineRegeneratePrepareOutcome prepareRegenerateForEngineOnConnection(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot targetInst,
+            String startVoidReason
+    ) throws SQLException {
+        Objects.requireNonNull(ctx, "ctx");
+        Objects.requireNonNull(targetInst, "targetInst");
+        Objects.requireNonNull(startVoidReason, "startVoidReason");
+        if (startVoidReason.length() > InstRuntimeService.MAX_VOID_REASON_LENGTH) {
+            throw UnitException.precheck(
+                    UnitErrorCode.STORAGE_CONFLICT,
+                    "作废原因超过 255 字符列宽上限: length=" + startVoidReason.length()
+            );
+        }
+
+        String propVoidReason = "因上游依赖重新生成而作废";
+        Connection conn = ctx.connection();
+        long execRowId = ctx.executionRowId();
+
+        List<InstanceSnapshot> ancestors = new ArrayList<>();
+        String curParentId = targetInst.parentInstanceId();
+        while (curParentId != null) {
+            InstanceSnapshot pSnap = Objects.requireNonNull(ctx.findComposite(curParentId));
+            ancestors.add(pSnap);
+            curParentId = pSnap.parentInstanceId();
+        }
+
+        // ① 第一步：作废旧起点子树（active_marker = NULL, voided_by = NULL）
+        List<Long> newlyVoidedRowIds = new ArrayList<>(instService.voidActiveSubtreeRowsOnConnection(
+                conn,
+                execRowId,
+                targetInst.instanceId(),
+                startVoidReason,
+                null
+        ));
+
+        // ② 第二步：创建空 PROCESSING 新起点实例、切回祖先状态、原位换绑父字段并沿依赖传播重置受影响后序字段
+        RegeneratedStartInstance newStart = instService.createRegeneratedStartInstanceOnConnection(
+                conn,
+                execRowId,
+                targetInst.instanceId()
+        );
+        String newId = newStart.ident();
+
+        for (InstanceSnapshot anc : ancestors) {
+            if (anc.status() == InstanceStatus.COMPLETED) {
+                instService.reopenCompletedInstanceToProcessingOnConnection(conn, execRowId, anc.instanceId());
+            }
+        }
+
+        if (!ancestors.isEmpty()) {
+            InstanceSnapshot p1 = ancestors.get(0);
+            instService.rebindParentFieldToRegeneratedChildOnConnection(
+                    conn,
+                    execRowId,
+                    p1.instanceId(),
+                    targetInst.parentField(),
+                    targetInst.itemSeq(),
+                    newStart.rowId()
+            );
+        }
+        ctx.invalidateInstancesCache();
+
+        List<EngineAncestorResetEntry> ancestorResets = new ArrayList<>(ancestors.size());
+        boolean childWholeRegenerated = true;
+        Set<String> childAffectedFields = null;
+        String originFidInParent = targetInst.parentField();
+
+        for (InstanceSnapshot ancMeta : ancestors) {
+            String pInstId = ancMeta.instanceId();
+            InstanceSnapshot pInst = Objects.requireNonNull(ctx.findComposite(pInstId));
+            TypePlanEntry pTp = Objects.requireNonNull(ctx.planIndex().typePlan(pInst.type()));
+
+            Set<String> affectedFields = new LinkedHashSet<>();
+            affectedFields.add(originFidInParent);
+
+            List<String> pFieldOrder = pTp.fieldOrder();
+            int originFoIdx = pFieldOrder.indexOf(originFidInParent);
+            for (int fi = originFoIdx + 1; fi < pFieldOrder.size(); fi++) {
+                String fAfter = pFieldOrder.get(fi);
+                boolean isAffected = false;
+                for (DependencyEdge dep : pTp.dependencies()) {
+                    if (!fAfter.equals(dep.toField()) || !"字段".equals(dep.fromKind())) {
+                        continue;
+                    }
+                    String ff = dep.fromField();
+                    if (!affectedFields.contains(ff)) {
+                        continue;
+                    }
+                    if (ff.equals(originFidInParent) && !childWholeRegenerated) {
+                        List<String> fpSegs = dep.fromPath();
+                        if (fpSegs.size() >= 2 && !childAffectedFields.contains(fpSegs.get(1))) {
+                            continue;
+                        }
+                    }
+                    isAffected = true;
+                    break;
+                }
+                if (!isAffected) {
+                    continue;
+                }
+
+                FieldStateSnapshot curRec = Objects.requireNonNull(UnitValueCodec.findFieldState(pInst, fAfter));
+                boolean wasUntouchedPending = curRec.status() == FieldStatus.PENDING
+                        && curRec.result() == null
+                        && (curRec.items() == null || curRec.items().isEmpty());
+                if (!wasUntouchedPending) {
+                    List<Long> propVoided = instService.voidAndResetFieldForPropagationOnConnection(
+                            conn,
+                            execRowId,
+                            pInstId,
+                            fAfter,
+                            propVoidReason,
+                            newStart.rowId()
+                    );
+                    newlyVoidedRowIds.addAll(propVoided);
+                    ctx.invalidateInstancesCache();
+                    pInst = Objects.requireNonNull(ctx.findComposite(pInstId));
+                }
+                affectedFields.add(fAfter);
+            }
+
+            ancestorResets.add(new EngineAncestorResetEntry(
+                    pInstId,
+                    originFidInParent,
+                    Collections.unmodifiableSet(new LinkedHashSet<>(affectedFields))
+            ));
+            childWholeRegenerated = false;
+            childAffectedFields = Set.copyOf(affectedFields);
+            originFidInParent = pInst.parentField();
+        }
+
+        // ③ 第三步：按 run_instance.id ASC 统一回填 voided_by = C'
+        List<String> voidedIds = instService.backfillVoidedByAndListIdentsOrderedOnConnection(
+                conn,
+                execRowId,
+                newlyVoidedRowIds,
+                newStart.rowId()
+        );
+        ctx.invalidateInstancesCache();
+
+        return new EngineRegeneratePrepareOutcome(newId, voidedIds, List.copyOf(ancestorResets));
+    }
+
+    /**
+     * 供同包 {@link ReconCoordinator} 在 {@code unit.reconstruct} 首轮检出遗漏时执行单次三步作废重建。
+     */
+    RegenerateCoreOutcome executeRegenerateCoreForOmission(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot targetInst,
+            Map<String, Map<String, BoundParam>> paramsByInst,
+            String startVoidReason,
+            List<String> injectFields,
+            ProblemSnapshot injectProbSnap,
+            String modelInstance,
+            String promptVersion,
+            ResolvedModelProvider provider,
+            AiInvocationBackend backend
+    ) throws SQLException {
+        return executeRegenerateCore(
+                ctx,
+                targetInst,
+                paramsByInst,
+                startVoidReason,
+                injectFields,
+                injectProbSnap,
+                null,
+                ChildRecurseMode.WITH_TYPE_CHECK_56,
+                modelInstance,
+                promptVersion,
+                provider,
+                backend
         );
     }
 
@@ -2268,24 +2904,43 @@ public final class UnitRuntimeService {
     // 3. 单值内置值字段（5.2）核心执行逻辑（含局部重抽单轮模式支持）
     // =========================================================================
 
-    private record CheckFailureInfo(
+    public record CheckFailureInfo(
             FoundAtInput foundAt,
             JudgmentInput judgment,
             boolean noRetryRelTime
     ) {
     }
 
-    private record FieldChecksOutcome(
+    public record FieldChecksOutcome(
             boolean passed,
             List<DeferredCheckEntry> deferredChecks,
+            Set<String> executedAts,
             CheckFailureInfo failureInfo
     ) {
         static FieldChecksOutcome ok(List<DeferredCheckEntry> deferred) {
-            return new FieldChecksOutcome(true, deferred, null);
+            return ok(deferred, Set.of());
+        }
+
+        static FieldChecksOutcome ok(List<DeferredCheckEntry> deferred, Set<String> executedAts) {
+            return new FieldChecksOutcome(
+                    true,
+                    List.copyOf(deferred),
+                    Collections.unmodifiableSet(new LinkedHashSet<>(executedAts)),
+                    null
+            );
         }
 
         static FieldChecksOutcome fail(CheckFailureInfo failureInfo) {
-            return new FieldChecksOutcome(false, List.of(), failureInfo);
+            return fail(failureInfo, Set.of());
+        }
+
+        static FieldChecksOutcome fail(CheckFailureInfo failureInfo, Set<String> executedAts) {
+            return new FieldChecksOutcome(
+                    false,
+                    List.of(),
+                    Collections.unmodifiableSet(new LinkedHashSet<>(executedAts)),
+                    failureInfo
+            );
         }
     }
 
@@ -2303,18 +2958,32 @@ public final class UnitRuntimeService {
         }
     }
 
-    private record CompositeCoreOutcome(
+    public record CompositeCoreOutcome(
             String childInstanceId,
             List<ChildArgumentBinding> childArgs,
-            List<DeferredCheckEntry> deferredChecks
+            List<DeferredCheckEntry> deferredChecks,
+            Set<String> executedCheckAts
     ) {
+        public CompositeCoreOutcome {
+            deferredChecks = List.copyOf(Objects.requireNonNull(deferredChecks, "deferredChecks"));
+            executedCheckAts = Collections.unmodifiableSet(new LinkedHashSet<>(
+                    Objects.requireNonNull(executedCheckAts, "executedCheckAts")
+            ));
+        }
     }
 
-    private record ListCoreOutcome(
+    public record ListCoreOutcome(
             boolean isCompListLanded,
             List<String> childInstanceIds,
-            List<DeferredCheckEntry> deferredChecks
+            List<DeferredCheckEntry> deferredChecks,
+            Set<String> executedCheckAts
     ) {
+        public ListCoreOutcome {
+            deferredChecks = List.copyOf(Objects.requireNonNull(deferredChecks, "deferredChecks"));
+            executedCheckAts = Collections.unmodifiableSet(new LinkedHashSet<>(
+                    Objects.requireNonNull(executedCheckAts, "executedCheckAts")
+            ));
+        }
     }
 
     private record QuoteAndPos(
@@ -2370,7 +3039,7 @@ public final class UnitRuntimeService {
     ) {
     }
 
-    private record SingleTypeCheckEvalOutcome(
+    public record SingleTypeCheckEvalOutcome(
             boolean passed,
             ProblemKind problemKind,
             List<String> invFields,
@@ -2400,10 +3069,63 @@ public final class UnitRuntimeService {
         }
     }
 
-    private record LocalReextractOutcome(
+    public record FieldCheckKey(String field, String checkAt) {
+        public FieldCheckKey {
+            Objects.requireNonNull(field, "field");
+            Objects.requireNonNull(checkAt, "checkAt");
+        }
+    }
+
+    public record LocalReextractOutcome(
             boolean resolved,
-            List<String> retriedFields
+            List<String> retriedFields,
+            Set<FieldCheckKey> verifiedFieldChecks,
+            Set<FieldCheckKey> deferredFieldChecks,
+            Set<Integer> verifiedTypeChecks,
+            Set<Integer> deferredTypeChecks,
+            String failedOtherFid
     ) {
+        public LocalReextractOutcome {
+            retriedFields = List.copyOf(Objects.requireNonNull(retriedFields, "retriedFields"));
+            verifiedFieldChecks = Collections.unmodifiableSet(new LinkedHashSet<>(
+                    Objects.requireNonNull(verifiedFieldChecks, "verifiedFieldChecks")
+            ));
+            deferredFieldChecks = Collections.unmodifiableSet(new LinkedHashSet<>(
+                    Objects.requireNonNull(deferredFieldChecks, "deferredFieldChecks")
+            ));
+            verifiedTypeChecks = Collections.unmodifiableSet(new LinkedHashSet<>(
+                    Objects.requireNonNull(verifiedTypeChecks, "verifiedTypeChecks")
+            ));
+            deferredTypeChecks = Collections.unmodifiableSet(new LinkedHashSet<>(
+                    Objects.requireNonNull(deferredTypeChecks, "deferredTypeChecks")
+            ));
+        }
+    }
+
+    public record EngineAncestorResetEntry(
+            String ancestorInstanceId,
+            String originFieldInParent,
+            Set<String> affectedFields
+    ) {
+        public EngineAncestorResetEntry {
+            Objects.requireNonNull(ancestorInstanceId, "ancestorInstanceId");
+            Objects.requireNonNull(originFieldInParent, "originFieldInParent");
+            affectedFields = Collections.unmodifiableSet(new LinkedHashSet<>(
+                    Objects.requireNonNull(affectedFields, "affectedFields")
+            ));
+        }
+    }
+
+    public record EngineRegeneratePrepareOutcome(
+            String newInstanceId,
+            List<String> voidedIds,
+            List<EngineAncestorResetEntry> ancestorResets
+    ) {
+        public EngineRegeneratePrepareOutcome {
+            Objects.requireNonNull(newInstanceId, "newInstanceId");
+            voidedIds = List.copyOf(Objects.requireNonNull(voidedIds, "voidedIds"));
+            ancestorResets = List.copyOf(Objects.requireNonNull(ancestorResets, "ancestorResets"));
+        }
     }
 
     private List<DeferredCheckEntry> runSingleValueOrRefCore(
@@ -3022,7 +3744,11 @@ public final class UnitRuntimeService {
                             false,
                             null
                     ));
-                    return new CompositeCoreOutcome(null, null, List.of());
+                    Set<String> skippedEmptyAts = new LinkedHashSet<>();
+                    for (CheckPlanEntry cp : typePlan.fieldChecks(fid)) {
+                        skippedEmptyAts.add(cp.at());
+                    }
+                    return new CompositeCoreOutcome(null, null, List.of(), skippedEmptyAts);
                 }
 
                 ProblemSnapshot pMiss = ctx.recordProblemOnConnection(new RecordProblemInput(
@@ -3048,7 +3774,7 @@ public final class UnitRuntimeService {
                             List.of(fieldPos)
                     );
                 }
-                return new CompositeCoreOutcome(null, null, List.of());
+                return new CompositeCoreOutcome(null, null, List.of(), Set.of());
             }
 
             String locatedPos = Objects.requireNonNull(locateAi.locatedPos(), "found==true 时必须有定位出处");
@@ -3086,7 +3812,7 @@ public final class UnitRuntimeService {
                     continue;
                 }
                 finalizeRetryFailureChain(ctx, p1ForRetry.problemId(), "重新定位出处", prob, List.of(fieldPos));
-                return new CompositeCoreOutcome(null, null, List.of());
+                return new CompositeCoreOutcome(null, null, List.of(), Set.of());
             }
 
             // 前置自然语言校验全部通过：若曾发生自动重定位则结案 p1，随后创建子实例并确认绑定父字段
@@ -3175,15 +3901,17 @@ public final class UnitRuntimeService {
                     provider,
                     backend
             );
+            Set<String> allExecutedAts = new LinkedHashSet<>(executedPreAts);
+            allExecutedAts.addAll(postOutcome.executedAts());
             if (!postOutcome.passed()) {
                 recordAndHandPostLandedCompositeCheckFailure(ctx, fieldPos, postOutcome.failureInfo());
-                return new CompositeCoreOutcome(childId, computedArgs.childArgs(), List.of());
+                return new CompositeCoreOutcome(childId, computedArgs.childArgs(), List.of(), allExecutedAts);
             }
 
-            return new CompositeCoreOutcome(childId, computedArgs.childArgs(), postOutcome.deferredChecks());
+            return new CompositeCoreOutcome(childId, computedArgs.childArgs(), postOutcome.deferredChecks(), allExecutedAts);
         }
 
-        return new CompositeCoreOutcome(null, null, List.of());
+        return new CompositeCoreOutcome(null, null, List.of(), Set.of());
     }
 
     private PreChildNlOutcome checkPreChildCompositeNlFieldChecks(
@@ -3762,6 +4490,7 @@ public final class UnitRuntimeService {
                             );
                         } else {
                             deferred = fcOutcome.deferredChecks();
+                            executedAts = fcOutcome.executedAts();
                         }
                     }
                 }
@@ -3785,7 +4514,7 @@ public final class UnitRuntimeService {
                             "相对时间先后无法确定，不自动重试，直接请用户确认",
                             List.of(fieldPos)
                     );
-                    return new ListCoreOutcome(false, null, List.of());
+                    return new ListCoreOutcome(false, null, List.of(), Set.of());
                 }
                 if (!isRetryRound) {
                     p1ForRetry = prob;
@@ -3793,7 +4522,7 @@ public final class UnitRuntimeService {
                     continue;
                 }
                 finalizeRetryFailureChain(ctx, p1ForRetry.problemId(), "重新列项", prob, List.of(fieldPos));
-                return new ListCoreOutcome(false, null, List.of());
+                return new ListCoreOutcome(false, null, List.of(), Set.of());
             }
 
             // 落地前全部通过：若曾触发重新列项则先自动结案 p1，随后一次性分配全局唯一标识落地
@@ -3847,7 +4576,7 @@ public final class UnitRuntimeService {
                         true,
                         erItems
                 ));
-                return new ListCoreOutcome(false, null, deferred);
+                return new ListCoreOutcome(false, null, deferred, executedAts);
             }
 
             // 静态复合列表：一次性创建 1..k 个 COMPOSITE 子实例（0 项时不创建子实例）并绑定落地
@@ -3936,15 +4665,17 @@ public final class UnitRuntimeService {
                     provider,
                     backend
             );
+            Set<String> allExecutedAts = new LinkedHashSet<>(executedAts);
+            allExecutedAts.addAll(postOutcome.executedAts());
             if (!postOutcome.passed()) {
                 recordAndHandPostLandedCompositeCheckFailure(ctx, fieldPos, postOutcome.failureInfo());
-                return new ListCoreOutcome(true, List.copyOf(childIds), List.of());
+                return new ListCoreOutcome(true, List.copyOf(childIds), List.of(), allExecutedAts);
             }
 
-            return new ListCoreOutcome(true, List.copyOf(childIds), postOutcome.deferredChecks());
+            return new ListCoreOutcome(true, List.copyOf(childIds), postOutcome.deferredChecks(), allExecutedAts);
         }
 
-        return new ListCoreOutcome(false, null, List.of());
+        return new ListCoreOutcome(false, null, List.of(), Set.of());
     }
 
     private FieldChecksOutcome checkPreLandedValueOrRefListChecks(
@@ -3974,6 +4705,7 @@ public final class UnitRuntimeService {
 
         int k = candItems.size();
         List<DeferredCheckEntry> deferred = new ArrayList<>();
+        Set<String> executedAts = new LinkedHashSet<>();
         String tgtElemTy = isRefList
                 ? UnitValueCodec.resolveRefUltimateElemType(typeDef, fieldDef)
                 : fieldDef.type().format();
@@ -3992,6 +4724,7 @@ public final class UnitRuntimeService {
             String at = cPlan.at();
             String cScope = cPlan.scope();
             if (k == 0 && "每项".equals(cScope)) {
+                executedAts.add(at);
                 continue;
             }
 
@@ -4188,24 +4921,29 @@ public final class UnitRuntimeService {
                     );
                     JsonNode nlOut = nlAi.output();
                     if ("否".equals(nlOut.get("conclusion").textValue())) {
+                        executedAts.add(at);
                         List<String> evList = nlAi.evidencePositions().isEmpty()
                                 ? null
                                 : nlAi.evidencePositions();
-                        return FieldChecksOutcome.fail(new CheckFailureInfo(
-                                FoundAtInput.ofCheck(at, null),
-                                JudgmentInput.ofJudgment(
-                                        "否",
-                                        evList,
-                                        nlOut.get("reason").textValue()
+                        return FieldChecksOutcome.fail(
+                                new CheckFailureInfo(
+                                        FoundAtInput.ofCheck(at, null),
+                                        JudgmentInput.ofJudgment(
+                                                "否",
+                                                evList,
+                                                nlOut.get("reason").textValue()
+                                        ),
+                                        false
                                 ),
-                                false
-                        ));
+                                executedAts
+                        );
                     }
                 }
             }
+            executedAts.add(at);
         }
 
-        return FieldChecksOutcome.ok(List.copyOf(deferred));
+        return FieldChecksOutcome.ok(List.copyOf(deferred), executedAts);
     }
 
     private FieldChecksOutcome evaluatePostLandedFieldChecks(
@@ -4235,11 +4973,16 @@ public final class UnitRuntimeService {
         }
 
         if (fq == Quantity.OPTIONAL && fRec.status() == FieldStatus.CONFIRMED && fRec.result() == null) {
-            return FieldChecksOutcome.ok(List.of());
+            Set<String> allFieldCheckAts = new LinkedHashSet<>();
+            for (CheckPlanEntry cp : checkPlans) {
+                allFieldCheckAts.add(cp.at());
+            }
+            return FieldChecksOutcome.ok(List.of(), allFieldCheckAts);
         }
 
         boolean selfReady = DependencyPredicates.isFieldValueReady(ctx, inst, fid);
         List<DeferredCheckEntry> deferred = new ArrayList<>();
+        Set<String> newlyExecuted = new LinkedHashSet<>();
         List<String> hostMaterialPositions = new ArrayList<>(inst.materials().size());
         for (InstanceMaterialEntry m : inst.materials()) {
             hostMaterialPositions.add(m.position());
@@ -4257,6 +5000,7 @@ public final class UnitRuntimeService {
             }
             String cScope = cPlan.scope();
             if (fq == Quantity.LIST && fRec.status() == FieldStatus.CONFIRMED && fRec.items().isEmpty() && "每项".equals(cScope)) {
+                newlyExecuted.add(at);
                 continue;
             }
 
@@ -4282,11 +5026,15 @@ public final class UnitRuntimeService {
                                 itemBind
                         );
                         if (evalRes != EvalResult.TRUE) {
-                            return FieldChecksOutcome.fail(new CheckFailureInfo(
-                                    FoundAtInput.ofCheck(at, null),
-                                    JudgmentInput.ofSystemExpr(cDef.content(), evalRes.label()),
-                                    evalRes == EvalResult.UNCLEAR
-                            ));
+                            newlyExecuted.add(at);
+                            return FieldChecksOutcome.fail(
+                                    new CheckFailureInfo(
+                                            FoundAtInput.ofCheck(at, null),
+                                            JudgmentInput.ofSystemExpr(cDef.content(), evalRes.label()),
+                                            evalRes == EvalResult.UNCLEAR
+                                    ),
+                                    newlyExecuted
+                            );
                         }
                     }
                 } else {
@@ -4301,13 +5049,18 @@ public final class UnitRuntimeService {
                             null
                     );
                     if (evalRes != EvalResult.TRUE) {
-                        return FieldChecksOutcome.fail(new CheckFailureInfo(
-                                FoundAtInput.ofCheck(at, null),
-                                JudgmentInput.ofSystemExpr(cDef.content(), evalRes.label()),
-                                evalRes == EvalResult.UNCLEAR
-                        ));
+                        newlyExecuted.add(at);
+                        return FieldChecksOutcome.fail(
+                                new CheckFailureInfo(
+                                        FoundAtInput.ofCheck(at, null),
+                                        JudgmentInput.ofSystemExpr(cDef.content(), evalRes.label()),
+                                        evalRes == EvalResult.UNCLEAR
+                                ),
+                                newlyExecuted
+                        );
                     }
                 }
+                newlyExecuted.add(at);
             } else {
                 List<BracePath> bracePaths = UnitValueCodec.extractNlBracePaths(cDef.content());
                 boolean extReady = areExternalNlBraceRefsReady(ctx, inst, boundParams, fid, bracePaths);
@@ -4361,18 +5114,22 @@ public final class UnitRuntimeService {
                     );
                     JsonNode nlOut = nlAi.output();
                     if ("否".equals(nlOut.get("conclusion").textValue())) {
+                        newlyExecuted.add(at);
                         List<String> evList = nlAi.evidencePositions().isEmpty()
                                 ? null
                                 : nlAi.evidencePositions();
-                        return FieldChecksOutcome.fail(new CheckFailureInfo(
-                                FoundAtInput.ofCheck(at, null),
-                                JudgmentInput.ofJudgment(
-                                        "否",
-                                        evList,
-                                        nlOut.get("reason").textValue()
+                        return FieldChecksOutcome.fail(
+                                new CheckFailureInfo(
+                                        FoundAtInput.ofCheck(at, null),
+                                        JudgmentInput.ofJudgment(
+                                                "否",
+                                                evList,
+                                                nlOut.get("reason").textValue()
+                                        ),
+                                        false
                                 ),
-                                false
-                        ));
+                                newlyExecuted
+                        );
                     }
                 } else if ("每项".equals(cScope)) {
                     ArrayNode encList = (ArrayNode) UnitValueCodec.encodeInstanceFieldForAi(ctx, inst, fid);
@@ -4421,18 +5178,22 @@ public final class UnitRuntimeService {
                         );
                         JsonNode nlOut = nlAi.output();
                         if ("否".equals(nlOut.get("conclusion").textValue())) {
+                            newlyExecuted.add(at);
                             List<String> evList = nlAi.evidencePositions().isEmpty()
                                     ? null
                                     : nlAi.evidencePositions();
-                            return FieldChecksOutcome.fail(new CheckFailureInfo(
-                                    FoundAtInput.ofCheck(at, null),
-                                    JudgmentInput.ofJudgment(
-                                            "否",
-                                            evList,
-                                            nlOut.get("reason").textValue()
+                            return FieldChecksOutcome.fail(
+                                    new CheckFailureInfo(
+                                            FoundAtInput.ofCheck(at, null),
+                                            JudgmentInput.ofJudgment(
+                                                    "否",
+                                                    evList,
+                                                    nlOut.get("reason").textValue()
+                                            ),
+                                            false
                                     ),
-                                    false
-                            ));
+                                    newlyExecuted
+                            );
                         }
                     }
                 } else {
@@ -4486,24 +5247,29 @@ public final class UnitRuntimeService {
                     );
                     JsonNode nlOut = nlAi.output();
                     if ("否".equals(nlOut.get("conclusion").textValue())) {
+                        newlyExecuted.add(at);
                         List<String> evList = nlAi.evidencePositions().isEmpty()
                                 ? null
                                 : nlAi.evidencePositions();
-                        return FieldChecksOutcome.fail(new CheckFailureInfo(
-                                FoundAtInput.ofCheck(at, null),
-                                JudgmentInput.ofJudgment(
-                                        "否",
-                                        evList,
-                                        nlOut.get("reason").textValue()
+                        return FieldChecksOutcome.fail(
+                                new CheckFailureInfo(
+                                        FoundAtInput.ofCheck(at, null),
+                                        JudgmentInput.ofJudgment(
+                                                "否",
+                                                evList,
+                                                nlOut.get("reason").textValue()
+                                        ),
+                                        false
                                 ),
-                                false
-                        ));
+                                newlyExecuted
+                        );
                     }
                 }
+                newlyExecuted.add(at);
             }
         }
 
-        return FieldChecksOutcome.ok(List.copyOf(deferred));
+        return FieldChecksOutcome.ok(List.copyOf(deferred), newlyExecuted);
     }
 
     private void advanceInstanceByMode(
@@ -4798,7 +5564,7 @@ public final class UnitRuntimeService {
         }
     }
 
-    private static void recordAndHandPostLandedCompositeCheckFailure(
+    public static void recordAndHandPostLandedCompositeCheckFailure(
             ExecutionScheduleContext ctx,
             String fieldPos,
             CheckFailureInfo failInfo
@@ -4818,7 +5584,7 @@ public final class UnitRuntimeService {
         handProblemDirectlyToUser(ctx, prob.problemId(), stepMsg, List.of(fieldPos));
     }
 
-    private static boolean canLocallyReextractUnusedFields(
+    public static boolean canLocallyReextractUnusedFields(
             InstanceSnapshot inst,
             TypePlanEntry typePlan,
             List<String> invFields
@@ -4860,7 +5626,7 @@ public final class UnitRuntimeService {
     // 4c. 类型校验（5.5）判定时机、求值/AI 判断、无消费者单值字段局部重抽与复核核心逻辑
     // =========================================================================
 
-    private static boolean isTypeCheckReady(
+    public static boolean isTypeCheckReady(
             ExecutionScheduleContext ctx,
             InstanceSnapshot inst,
             TypePlanEntry typePlan,
@@ -5002,7 +5768,7 @@ public final class UnitRuntimeService {
         );
     }
 
-    private static ArrayNode buildNlTypeCheckBindings(
+    public static ArrayNode buildNlTypeCheckBindings(
             ExecutionScheduleContext ctx,
             InstanceSnapshot inst,
             CompositeTypeDef typeDef,
@@ -5054,6 +5820,12 @@ public final class UnitRuntimeService {
             }
         }
 
+        Set<FieldCheckKey> verifiedFieldChecks = new LinkedHashSet<>();
+        Set<FieldCheckKey> deferredFieldChecks = new LinkedHashSet<>();
+        Set<Integer> verifiedTypeChecks = new LinkedHashSet<>();
+        Set<Integer> deferredTypeChecks = new LinkedHashSet<>();
+        String failedOtherFid = null;
+
         List<String> retried = new ArrayList<>(invS4.size());
         String lastAction = "重新抽取";
 
@@ -5061,6 +5833,12 @@ public final class UnitRuntimeService {
         for (String fid : invS4) {
             FieldDef fDef = Objects.requireNonNull(fDefMap.get(fid));
             FieldPlanEntry fPlan = Objects.requireNonNull(typePlan.field(fid));
+            List<CheckPlanEntry> fCheckPlans = typePlan.fieldChecks(fid);
+            for (CheckPlanEntry cp : fCheckPlans) {
+                FieldCheckKey ckKey = new FieldCheckKey(fid, cp.at());
+                verifiedFieldChecks.remove(ckKey);
+                deferredFieldChecks.add(ckKey);
+            }
             lastAction = "选择".equals(fPlan.fillMode()) ? "重新选择" : "重新抽取";
             retried.add(fid);
 
@@ -5076,7 +5854,7 @@ public final class UnitRuntimeService {
                     false,
                     null
             ));
-            runSingleValueOrRefCore(
+            List<DeferredCheckEntry> deferredAfter = runSingleValueOrRefCore(
                     ctx,
                     resetInst,
                     typeDef,
@@ -5095,7 +5873,26 @@ public final class UnitRuntimeService {
             curInst = Objects.requireNonNull(ctx.findComposite(instanceId));
             FieldStateSnapshot afterFieldState = UnitValueCodec.findFieldState(curInst, fid);
             if (afterFieldState == null || afterFieldState.status() != FieldStatus.CONFIRMED) {
-                return new LocalReextractOutcome(false, List.copyOf(retried));
+                return new LocalReextractOutcome(
+                        false,
+                        retried,
+                        verifiedFieldChecks,
+                        deferredFieldChecks,
+                        verifiedTypeChecks,
+                        deferredTypeChecks,
+                        failedOtherFid
+                );
+            }
+            Set<String> defAts = new HashSet<>(deferredAfter.size());
+            for (DeferredCheckEntry d : deferredAfter) {
+                defAts.add(d.at());
+            }
+            for (CheckPlanEntry cp : fCheckPlans) {
+                if (!defAts.contains(cp.at())) {
+                    FieldCheckKey ckKey = new FieldCheckKey(fid, cp.at());
+                    deferredFieldChecks.remove(ckKey);
+                    verifiedFieldChecks.add(ckKey);
+                }
             }
         }
 
@@ -5131,6 +5928,12 @@ public final class UnitRuntimeService {
                 continue;
             }
 
+            for (String at : targetAts) {
+                FieldCheckKey ckKey = new FieldCheckKey(otherFid, at);
+                verifiedFieldChecks.remove(ckKey);
+                deferredFieldChecks.add(ckKey);
+            }
+
             FieldChecksOutcome fcOutcome = evaluatePostLandedFieldChecks(
                     ctx,
                     curInst,
@@ -5145,7 +5948,13 @@ public final class UnitRuntimeService {
                     provider,
                     backend
             );
+            for (String execAt : fcOutcome.executedAts()) {
+                FieldCheckKey ckKey = new FieldCheckKey(otherFid, execAt);
+                deferredFieldChecks.remove(ckKey);
+                verifiedFieldChecks.add(ckKey);
+            }
             if (!fcOutcome.passed()) {
+                failedOtherFid = otherFid;
                 CheckFailureInfo fcFail = fcOutcome.failureInfo();
                 String otherPos = instPos + "/" + otherFid;
                 ProblemSnapshot p2 = ctx.recordProblemOnConnection(new RecordProblemInput(
@@ -5158,7 +5967,15 @@ public final class UnitRuntimeService {
                         p1Id
                 ));
                 finalizeRetryFailureChain(ctx, p1Id, lastAction, p2, List.of(otherPos));
-                return new LocalReextractOutcome(false, List.copyOf(retried));
+                return new LocalReextractOutcome(
+                        false,
+                        retried,
+                        verifiedFieldChecks,
+                        deferredFieldChecks,
+                        verifiedTypeChecks,
+                        deferredTypeChecks,
+                        failedOtherFid
+                );
             }
         }
 
@@ -5166,6 +5983,7 @@ public final class UnitRuntimeService {
         List<CheckDef> tcDefs = typeDef.typeChecks();
         List<CheckPlanEntry> tcPlans = typePlan.typeChecks();
         for (int idx0 = 0; idx0 < upToTcIdx1Based; idx0++) {
+            int tcIdx1 = idx0 + 1;
             CheckDef tcd = tcDefs.get(idx0);
             CheckPlanEntry tcp = tcPlans.get(idx0);
             if (idx0 < upToTcIdx1Based - 1 && !typeCheckReferencesAny(tcd, tcp, invSet)) {
@@ -5173,6 +5991,7 @@ public final class UnitRuntimeService {
             }
             curInst = Objects.requireNonNull(ctx.findComposite(instanceId));
             if (!isTypeCheckReady(ctx, curInst, typePlan, boundParams, tcd, tcp)) {
+                deferredTypeChecks.add(tcIdx1);
                 continue;
             }
             SingleTypeCheckEvalOutcome tcCheckRes = evaluateSingleReadyTypeCheck(
@@ -5203,8 +6022,17 @@ public final class UnitRuntimeService {
                         : tcCheckRes.invFields();
                 List<String> inv2Positions = toFieldInstancePositions(instPos, inv2);
                 finalizeRetryFailureChain(ctx, p1Id, lastAction, p2, inv2Positions);
-                return new LocalReextractOutcome(false, List.copyOf(retried));
+                return new LocalReextractOutcome(
+                        false,
+                        retried,
+                        verifiedFieldChecks,
+                        deferredFieldChecks,
+                        verifiedTypeChecks,
+                        deferredTypeChecks,
+                        failedOtherFid
+                );
             }
+            verifiedTypeChecks.add(tcIdx1);
         }
 
         // 阶段 3D：全部复核通过 -> p1 追加 (lastAction, "自动重试通过") 并完结为 "已解决（自动）"
@@ -5217,7 +6045,15 @@ public final class UnitRuntimeService {
                 null,
                 null
         ));
-        return new LocalReextractOutcome(true, List.copyOf(retried));
+        return new LocalReextractOutcome(
+                true,
+                retried,
+                verifiedFieldChecks,
+                deferredFieldChecks,
+                verifiedTypeChecks,
+                deferredTypeChecks,
+                null
+        );
     }
 
     // =========================================================================
@@ -5253,7 +6089,7 @@ public final class UnitRuntimeService {
     ) {
     }
 
-    private record RegenerateCoreOutcome(
+    record RegenerateCoreOutcome(
             String newTargetInstanceId,
             List<String> voidedIds,
             List<RegeneratedFieldEntry> regeneratedFields
@@ -6737,7 +7573,7 @@ public final class UnitRuntimeService {
         }
     }
 
-    private static List<String> toFieldInstancePositions(String instPos, List<String> fieldIdents) {
+    public static List<String> toFieldInstancePositions(String instPos, List<String> fieldIdents) {
         List<String> out = new ArrayList<>(fieldIdents.size());
         for (String fid : fieldIdents) {
             out.add(instPos + "/" + fid);
@@ -6823,7 +7659,7 @@ public final class UnitRuntimeService {
         return out;
     }
 
-    private static boolean fieldCheckReferencesAny(
+    public static boolean fieldCheckReferencesAny(
             CheckDef cDef,
             CheckPlanEntry cPlan,
             Set<String> targetFieldIdents
@@ -6846,7 +7682,7 @@ public final class UnitRuntimeService {
         return false;
     }
 
-    private static boolean typeCheckReferencesAny(
+    public static boolean typeCheckReferencesAny(
             CheckDef tcDef,
             CheckPlanEntry tcPlan,
             Set<String> targetFieldIdents
@@ -6872,7 +7708,7 @@ public final class UnitRuntimeService {
         return false;
     }
 
-    private static boolean areExternalExprRefsReady(
+    public static boolean areExternalExprRefsReady(
             ExecutionScheduleContext ctx,
             InstanceSnapshot inst,
             Map<String, BoundParam> boundParams,
@@ -6894,7 +7730,7 @@ public final class UnitRuntimeService {
         return true;
     }
 
-    private static boolean areExternalNlBraceRefsReady(
+    public static boolean areExternalNlBraceRefsReady(
             ExecutionScheduleContext ctx,
             InstanceSnapshot inst,
             Map<String, BoundParam> boundParams,
@@ -7181,7 +8017,7 @@ public final class UnitRuntimeService {
         return new VerifyCompletenessAiOutcome(callResult.output(), List.copyOf(evidencePositions));
     }
 
-    private AiCallResult invokeAiOnConnection(
+    AiCallResult invokeAiOnConnection(
             ExecutionScheduleContext ctx,
             String callKindLabel,
             String logInstancePosition,
@@ -7235,7 +8071,7 @@ public final class UnitRuntimeService {
         }
     }
 
-    private String locateUniqueQuoteOrThrowAiInvalid(
+    String locateUniqueQuoteOrThrowAiInvalid(
             ExecutionScheduleContext ctx,
             List<String> scopePositions,
             String quote
@@ -7276,7 +8112,7 @@ public final class UnitRuntimeService {
         return logInstancePosition;
     }
 
-    private static String requireValidLogInstanceLevelPosition(InstanceSnapshot inst) {
+    static String requireValidLogInstanceLevelPosition(InstanceSnapshot inst) {
         String logInstancePosition = inst.position();
         if (logInstancePosition.length() > AiRuntimeService.MAX_INSTANCE_POSITION_LENGTH) {
             throw UnitException.precheck(
@@ -7329,7 +8165,7 @@ public final class UnitRuntimeService {
         );
     }
 
-    private static void handProblemDirectlyToUser(
+    public static void handProblemDirectlyToUser(
             ExecutionScheduleContext ctx,
             String problemId,
             String stepResult,
@@ -7346,7 +8182,7 @@ public final class UnitRuntimeService {
         ));
     }
 
-    private static void finalizeRetryFailureChain(
+    public static void finalizeRetryFailureChain(
             ExecutionScheduleContext ctx,
             String p1Id,
             String retryAction,
@@ -7386,7 +8222,7 @@ public final class UnitRuntimeService {
         return arr;
     }
 
-    private static FieldDef findDeclaredField(CompositeTypeDef typeDef, String fieldIdent) {
+    public static FieldDef findDeclaredField(CompositeTypeDef typeDef, String fieldIdent) {
         for (FieldDef f : typeDef.fields()) {
             if (f.identifier().value().equals(fieldIdent)) {
                 return f;
@@ -7395,7 +8231,7 @@ public final class UnitRuntimeService {
         return null;
     }
 
-    private static Map<String, FieldDef> indexDeclaredFields(CompositeTypeDef typeDef) {
+    public static Map<String, FieldDef> indexDeclaredFields(CompositeTypeDef typeDef) {
         Map<String, FieldDef> map = new LinkedHashMap<>(typeDef.fields().size());
         for (FieldDef f : typeDef.fields()) {
             map.put(f.identifier().value(), f);
