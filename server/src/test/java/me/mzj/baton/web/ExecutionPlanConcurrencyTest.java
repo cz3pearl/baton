@@ -2,14 +2,24 @@ package me.mzj.baton.web;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import me.mzj.baton.ai.AiConfigManagementService;
+import me.mzj.baton.ai.AiConfigManagementService.InstanceUpsertCommand;
+import me.mzj.baton.ai.AiConfigManagementService.ProviderUpsertCommand;
+import me.mzj.baton.ai.model.ProviderConfigView;
 import me.mzj.baton.execution.ExecutionPlanApiErrorCode;
 import me.mzj.baton.execution.ExecutionPlanApiException;
 import me.mzj.baton.execution.ExecutionPlanService;
 import me.mzj.baton.lang.db.JdbcTypeCatalog;
 import me.mzj.baton.lang.db.TypeLibraryTestCleaner;
+import me.mzj.baton.lang.lex.MaterialPosition;
 import me.mzj.baton.lang.link.ExecutionPlanValidator;
+import me.mzj.baton.lang.link.RunIdentAllocator;
 import me.mzj.baton.lang.model.BuiltinTypes;
+import me.mzj.baton.lang.model.CanonicalJsonPrinter;
 import me.mzj.baton.typelibrary.TypeLibraryApiException;
 import me.mzj.baton.typelibrary.TypeLibraryLock;
 import me.mzj.baton.typelibrary.TypeLibraryService;
@@ -23,14 +33,22 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
 import javax.sql.DataSource;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -80,6 +98,9 @@ public class ExecutionPlanConcurrencyTest {
 
     @Autowired
     private TypeLibraryLock containerLock;
+
+    @Autowired
+    private AiConfigManagementService aiConfigManagementService;
 
     @BeforeEach
     void verifyIsolatedH2Guard() throws Exception {
@@ -158,6 +179,104 @@ public class ExecutionPlanConcurrencyTest {
         );
         System.out.println("[ExecutionPlanConcurrencyTest] " + summary);
         assertThat(summary).contains("零撕裂、零异常、标识严格连续唯一、快照 100% 逐字节不变");
+    }
+
+    @Test
+    void concurrentStartResumeRuntimeReadAndTypeLibraryMutationsNeverDeadlockOrTear() throws Exception {
+        CrossModuleRuntimeConcurrencyVerifier.RuntimeConcurrencyClient mockMvcRuntimeClient =
+                new CrossModuleRuntimeConcurrencyVerifier.RuntimeConcurrencyClient() {
+                    @Override
+                    public CrossModuleExecutionConcurrencyVerifier.ApiCallResult postJson(String path, ObjectNode body)
+                            throws Exception {
+                        byte[] raw = MAPPER.writeValueAsBytes(body);
+                        MvcResult res = mockMvc.perform(post(path)
+                                        .contentType(MediaType.APPLICATION_JSON)
+                                        .content(raw))
+                                .andReturn();
+                        return parseMvcResult(res);
+                    }
+
+                    @Override
+                    public CrossModuleExecutionConcurrencyVerifier.ApiCallResult putJson(String path, ObjectNode body)
+                            throws Exception {
+                        byte[] raw = MAPPER.writeValueAsBytes(body);
+                        MvcResult res = mockMvc.perform(put(path)
+                                        .contentType(MediaType.APPLICATION_JSON)
+                                        .content(raw))
+                                .andReturn();
+                        return parseMvcResult(res);
+                    }
+
+                    @Override
+                    public CrossModuleExecutionConcurrencyVerifier.ApiCallResult getExecutions(String status)
+                            throws Exception {
+                        var req = get("/api/executions");
+                        if (status != null) {
+                            req = req.param("status", status);
+                        }
+                        return parseMvcResult(mockMvc.perform(req).andReturn());
+                    }
+
+                    @Override
+                    public CrossModuleExecutionConcurrencyVerifier.ApiCallResult getExecutionDetail(String executionId)
+                            throws Exception {
+                        return parseMvcResult(mockMvc.perform(get("/api/executions/detail")
+                                .param("execution_id", executionId)).andReturn());
+                    }
+
+                    @Override
+                    public CrossModuleExecutionConcurrencyVerifier.ApiCallResult getExecutionPlan(String executionId)
+                            throws Exception {
+                        return parseMvcResult(mockMvc.perform(get("/api/executions/plan")
+                                .param("execution_id", executionId)).andReturn());
+                    }
+
+                    @Override
+                    public CrossModuleExecutionConcurrencyVerifier.ApiCallResult getExecutionRuntime(String executionId)
+                            throws Exception {
+                        return parseMvcResult(mockMvc.perform(get("/api/executions/runtime")
+                                .param("execution_id", executionId)).andReturn());
+                    }
+                };
+
+        String summary = CrossModuleRuntimeConcurrencyVerifier.verifyAll(
+                dataSource,
+                mockMvcRuntimeClient,
+                baseUrl -> registerDefaultOpenAiStubModel(aiConfigManagementService, baseUrl),
+                6,
+                8,
+                "H2(MockMvc)"
+        );
+        System.out.println("[ExecutionPlanConcurrencyTest] " + summary);
+        assertThat(summary).contains("并发双启动互斥、跨模块运行态读写零死锁零撕裂与 V9 快照不变性全部通过");
+    }
+
+    public static void registerDefaultOpenAiStubModel(
+            AiConfigManagementService managementService,
+            String stubBaseUrl
+    ) {
+        ProviderConfigView provider = managementService.createProvider(new ProviderUpsertCommand(
+                "local-openai-stub",
+                "本地确定性 OpenAI HTTP 桩",
+                "openai",
+                stubBaseUrl,
+                "stub-local-api-key-123456",
+                false,
+                null,
+                30,
+                2048,
+                true,
+                "仅绑定 127.0.0.1 回环端口，零外部网络请求"
+        ));
+        managementService.createInstance(new InstanceUpsertCommand(
+                "local-openai-default",
+                "本地确定性默认模型实例",
+                provider.id(),
+                "gpt-4o-mini-stub",
+                true,
+                true,
+                "步骤 5.9 测试默认启用模型"
+        ));
     }
 
     private static CrossModuleExecutionConcurrencyVerifier.ApiCallResult parseMvcResult(MvcResult res)
@@ -589,6 +708,1202 @@ public class ExecutionPlanConcurrencyTest {
         }
 
         private static void expectOk(ApiCallResult res, String op) {
+            if (res.status() != 200) {
+                throw new IllegalStateException(op + " 期望 HTTP 200，实际 " + res.status() + ": " + res.body());
+            }
+        }
+    }
+
+    /**
+     * 绑定 {@code 127.0.0.1:0} 的本地确定性 OpenAI {@code /v1/chat/completions} HTTP 桩服务器
+     * （零外部网络请求，驱动真实 {@code RealModelInvocationBackend -> AiService -> OpenAiHttpClient} 全链路；
+     * 类名不以 {@code Test} 结尾，符合 {@code DEC-20261221-01}）。
+     */
+    public static final class LocalOpenAiStub implements AutoCloseable {
+
+        public record StubRequest(
+                int callSeq,
+                String model,
+                String authHeader,
+                String callKind,
+                JsonNode input,
+                String rawPrompt
+        ) {
+        }
+
+        public record StubResponse(int httpStatus, String rawHttpBody) {
+
+            public static StubResponse chatReply(String modelReplyContent) {
+                ObjectNode root = MAPPER.createObjectNode();
+                root.put("id", "chatcmpl-local-stub");
+                root.put("object", "chat.completion");
+                ArrayNode choices = MAPPER.createArrayNode();
+                ObjectNode choice0 = MAPPER.createObjectNode();
+                choice0.put("index", 0);
+                ObjectNode msg = MAPPER.createObjectNode();
+                msg.put("role", "assistant");
+                msg.put("content", Objects.requireNonNull(modelReplyContent, "modelReplyContent"));
+                choice0.set("message", msg);
+                choice0.put("finish_reason", "stop");
+                choices.add(choice0);
+                root.set("choices", choices);
+                return new StubResponse(200, CanonicalJsonPrinter.printCompactJsonNode(root));
+            }
+
+            public static StubResponse chatJson(JsonNode replyJson) {
+                Objects.requireNonNull(replyJson, "replyJson");
+                return chatReply(CanonicalJsonPrinter.printCompactJsonNode(replyJson));
+            }
+
+            public static StubResponse httpError(int httpStatus, String errorMessage) {
+                ObjectNode root = MAPPER.createObjectNode();
+                ObjectNode err = MAPPER.createObjectNode();
+                err.put("message", errorMessage != null ? errorMessage : "stub error");
+                err.put("type", "stub_upstream_error");
+                root.set("error", err);
+                return new StubResponse(httpStatus, CanonicalJsonPrinter.printCompactJsonNode(root));
+            }
+        }
+
+        @FunctionalInterface
+        public interface StubHandler {
+            StubResponse handle(StubRequest request) throws Exception;
+        }
+
+        private final HttpServer server;
+        private final ExecutorService executor;
+        private final AtomicInteger callCounter = new AtomicInteger();
+        private final CopyOnWriteArrayList<StubRequest> capturedRequests = new CopyOnWriteArrayList<>();
+        private volatile StubHandler handler;
+
+        public LocalOpenAiStub(StubHandler initialHandler) throws IOException {
+            this.handler = Objects.requireNonNull(initialHandler, "initialHandler");
+            this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            AtomicInteger threadSeq = new AtomicInteger();
+            this.executor = Executors.newCachedThreadPool(r -> {
+                Thread t = new Thread(r, "baton-local-openai-stub-" + threadSeq.incrementAndGet());
+                t.setDaemon(true);
+                return t;
+            });
+            this.server.setExecutor(this.executor);
+            this.server.createContext("/v1/chat/completions", this::handleChatCompletions);
+            this.server.start();
+        }
+
+        public String baseUrl() {
+            return "http://127.0.0.1:" + server.getAddress().getPort();
+        }
+
+        public void setHandler(StubHandler newHandler) {
+            this.handler = Objects.requireNonNull(newHandler, "newHandler");
+        }
+
+        public int totalHttpCalls() {
+            return callCounter.get();
+        }
+
+        public List<StubRequest> capturedRequests() {
+            return List.copyOf(capturedRequests);
+        }
+
+        public void clearCapturedRequests() {
+            capturedRequests.clear();
+            callCounter.set(0);
+        }
+
+        private void handleChatCompletions(HttpExchange exchange) throws IOException {
+            try {
+                if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                    writeResponse(exchange, 405, "{\"error\":{\"message\":\"method not allowed\"}}");
+                    return;
+                }
+                byte[] reqBytes = exchange.getRequestBody().readAllBytes();
+                JsonNode reqJson = MAPPER.readTree(new String(reqBytes, StandardCharsets.UTF_8));
+                String model = reqJson.path("model").asText("");
+                String authHeader = exchange.getRequestHeaders().getFirst("Authorization");
+                String rawPrompt = reqJson.path("messages").path(0).path("content").asText("");
+
+                ParsedTemplatePrompt parsed = parseRenderedPrompt(rawPrompt);
+                int seq = callCounter.incrementAndGet();
+                StubRequest stubReq = new StubRequest(
+                        seq,
+                        model,
+                        authHeader,
+                        parsed.callKind(),
+                        parsed.inputJson(),
+                        rawPrompt
+                );
+                capturedRequests.add(stubReq);
+
+                StubResponse resp = handler.handle(stubReq);
+                writeResponse(exchange, resp.httpStatus(), resp.rawHttpBody());
+            } catch (Throwable ex) {
+                ObjectNode errRoot = MAPPER.createObjectNode();
+                ObjectNode err = MAPPER.createObjectNode();
+                err.put("message", "LocalOpenAiStub handler exception: " + ex);
+                errRoot.set("error", err);
+                writeResponse(exchange, 500, CanonicalJsonPrinter.printCompactJsonNode(errRoot));
+            }
+        }
+
+        private static void writeResponse(HttpExchange exchange, int status, String bodyText) throws IOException {
+            byte[] bytes = bodyText.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json;charset=UTF-8");
+            exchange.sendResponseHeaders(status, bytes.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(bytes);
+            }
+        }
+
+        private record ParsedTemplatePrompt(String callKind, JsonNode inputJson) {
+        }
+
+        private static ParsedTemplatePrompt parseRenderedPrompt(String rawPrompt) throws IOException {
+            String[] lines = rawPrompt.split("\n");
+            String firstLine = lines.length > 0 ? lines[0].trim() : "";
+            final String callKind;
+            if (firstLine.startsWith("[baton-prompt/")) {
+                int closeIdx = firstLine.indexOf(']');
+                callKind = closeIdx >= 0 ? firstLine.substring(closeIdx + 1).trim() : firstLine;
+            } else if (firstLine.contains("“抽取”调用模型")) {
+                callKind = "抽取";
+            } else if (firstLine.contains("“选择”调用模型")) {
+                callKind = "选择";
+            } else if (firstLine.contains("“字段校验（自然语言）”调用模型")) {
+                callKind = "字段校验（自然语言）";
+            } else {
+                throw new IllegalStateException("无法从渲染提示词首行识别调用种类: " + firstLine);
+            }
+
+            String jsonLine = null;
+            for (int i = 0; i < lines.length; i++) {
+                String trimmed = lines[i].trim();
+                if ("【固定输入 JSON】".equals(trimmed) || "输入 JSON：".equals(trimmed)) {
+                    for (int j = i + 1; j < lines.length; j++) {
+                        String candidate = lines[j].trim();
+                        if (!candidate.isEmpty()) {
+                            jsonLine = candidate;
+                            break;
+                        }
+                    }
+                    if (jsonLine != null) {
+                        break;
+                    }
+                }
+            }
+            if (jsonLine == null) {
+                throw new IllegalStateException("无法从渲染提示词定位固定输入 JSON 行: " + rawPrompt);
+            }
+            return new ParsedTemplatePrompt(callKind, MAPPER.readTree(jsonLine));
+        }
+
+        @Override
+        public void close() {
+            server.stop(0);
+            executor.shutdownNow();
+        }
+    }
+
+    /**
+     * 步骤 5.9 跨模块共享公平锁（{@link TypeLibraryLock}）执行启动、继续、运行态只读快照与类型库演进并发核对器
+     * （供 H2 {@code MockMvc} 与真实临时 MySQL 直接服务调用同源复用；类名不以 {@code Test} 结尾）。
+     */
+    public static final class CrossModuleRuntimeConcurrencyVerifier {
+
+        public interface RuntimeConcurrencyClient extends CrossModuleExecutionConcurrencyVerifier.ConcurrencyClient {
+            CrossModuleExecutionConcurrencyVerifier.ApiCallResult getExecutionRuntime(String executionId)
+                    throws Exception;
+        }
+
+        @FunctionalInterface
+        public interface StubModelSeeder {
+            void seedDefaultStubModel(String stubBaseUrl) throws Exception;
+        }
+
+        private CrossModuleRuntimeConcurrencyVerifier() {
+        }
+
+        public static RuntimeConcurrencyClient directServiceClient(
+                TypeLibraryService typeService,
+                ExecutionPlanService execService
+        ) {
+            CrossModuleExecutionConcurrencyVerifier.ConcurrencyClient base =
+                    CrossModuleExecutionConcurrencyVerifier.directServiceClient(typeService, execService);
+            return new RuntimeConcurrencyClient() {
+                @Override
+                public CrossModuleExecutionConcurrencyVerifier.ApiCallResult postJson(String path, ObjectNode body)
+                        throws Exception {
+                    byte[] raw = MAPPER.writeValueAsBytes(body);
+                    if ("/api/executions/start".equals(path)) {
+                        try {
+                            return new CrossModuleExecutionConcurrencyVerifier.ApiCallResult(
+                                    200,
+                                    execService.start(raw)
+                            );
+                        } catch (ExecutionPlanApiException ex) {
+                            return errorNode(ex.status().value(), ex.errorCode(), ex.getMessage());
+                        }
+                    }
+                    if ("/api/executions/resume".equals(path)) {
+                        try {
+                            return new CrossModuleExecutionConcurrencyVerifier.ApiCallResult(
+                                    200,
+                                    execService.resume(raw)
+                            );
+                        } catch (ExecutionPlanApiException ex) {
+                            return errorNode(ex.status().value(), ex.errorCode(), ex.getMessage());
+                        }
+                    }
+                    return base.postJson(path, body);
+                }
+
+                @Override
+                public CrossModuleExecutionConcurrencyVerifier.ApiCallResult putJson(String path, ObjectNode body)
+                        throws Exception {
+                    return base.putJson(path, body);
+                }
+
+                @Override
+                public CrossModuleExecutionConcurrencyVerifier.ApiCallResult getExecutions(String status)
+                        throws Exception {
+                    return base.getExecutions(status);
+                }
+
+                @Override
+                public CrossModuleExecutionConcurrencyVerifier.ApiCallResult getExecutionDetail(String executionId)
+                        throws Exception {
+                    return base.getExecutionDetail(executionId);
+                }
+
+                @Override
+                public CrossModuleExecutionConcurrencyVerifier.ApiCallResult getExecutionPlan(String executionId)
+                        throws Exception {
+                    return base.getExecutionPlan(executionId);
+                }
+
+                @Override
+                public CrossModuleExecutionConcurrencyVerifier.ApiCallResult getExecutionRuntime(String executionId) {
+                    try {
+                        return new CrossModuleExecutionConcurrencyVerifier.ApiCallResult(
+                                200,
+                                execService.getExecutionRuntime(executionId)
+                        );
+                    } catch (ExecutionPlanApiException ex) {
+                        return errorNode(ex.status().value(), ex.errorCode(), ex.getMessage());
+                    }
+                }
+
+                private CrossModuleExecutionConcurrencyVerifier.ApiCallResult errorNode(
+                        int status,
+                        String code,
+                        String message
+                ) {
+                    ObjectNode err = MAPPER.createObjectNode();
+                    err.put("error", code);
+                    err.put("message", message);
+                    return new CrossModuleExecutionConcurrencyVerifier.ApiCallResult(status, err);
+                }
+            };
+        }
+
+        public static String verifyAll(
+                DataSource dataSource,
+                RuntimeConcurrencyClient client,
+                StubModelSeeder modelSeeder,
+                int dualStartRounds,
+                int evolutionRounds,
+                String engineLabel
+        ) throws Exception {
+            Set<String> triggeredMidwayFailures = ConcurrentHashMap.newKeySet();
+            try (LocalOpenAiStub stub = new LocalOpenAiStub(
+                    req -> handleRuntimeConcurrencyPrompt(req, triggeredMidwayFailures)
+            )) {
+                // 第一部分：CyclicBarrier 双线程并发 start 竞争同一 "已就绪" 执行
+                for (int round = 1; round <= dualStartRounds; round++) {
+                    verifySingleDualStartRound(dataSource, client, modelSeeder, stub.baseUrl(), round);
+                }
+
+                // 第二部分：多线程跨模块并发交错（TypeLibrary 定稿升版/不再推荐 + prepare/start/resume/void/plan/runtime）
+                String stressSummary = verifyInterleavedCrossModuleStress(
+                        dataSource,
+                        client,
+                        modelSeeder,
+                        stub.baseUrl(),
+                        triggeredMidwayFailures,
+                        evolutionRounds,
+                        engineLabel
+                );
+                return String.format(
+                        "%s 并发双启动互斥（%d 轮）与 %s；并发双启动互斥、跨模块运行态读写零死锁零撕裂与 V9 快照不变性全部通过",
+                        engineLabel,
+                        dualStartRounds,
+                        stressSummary
+                );
+            }
+        }
+
+        private static void verifySingleDualStartRound(
+                DataSource dataSource,
+                RuntimeConcurrencyClient client,
+                StubModelSeeder modelSeeder,
+                String stubBaseUrl,
+                int round
+        ) throws Exception {
+            resetCleanTablesAndSeedTypesAndModel(dataSource, client, modelSeeder, stubBaseUrl);
+
+            ObjectNode prevReq = MAPPER.createObjectNode().put("entry_type", "def/rtconc/entry@1");
+            var prevRes = client.postJson("/api/executions/preview", prevReq);
+            assertThat(prevRes.status()).isEqualTo(200);
+            String planJson = prevRes.body().path("plan_json").asText();
+
+            var prepRes = client.postJson(
+                    "/api/executions/prepare",
+                    buildPrepareBody("dual_start_s" + round, "def/rtconc/entry@1", planJson)
+            );
+            assertThat(prepRes.status()).isEqualTo(200);
+            String execId = prepRes.body().path("execution").path("execution_id").asText();
+            assertThat(execId).isEqualTo("r01");
+
+            ObjectNode startA = buildStartBody(
+                    execId,
+                    "dual_start_s" + round,
+                    "def/rtconc/entry@1",
+                    "已就绪",
+                    "【游离甲🚀】标题《甲案_" + round + "》：子项〖标题《甲案_" + round + "》叶值100〗。",
+                    "补充🚀备注：甲案备注通过。"
+            );
+            ObjectNode startB = buildStartBody(
+                    execId,
+                    "dual_start_s" + round,
+                    "def/rtconc/entry@1",
+                    "已就绪",
+                    "【游离乙🚀】标题《乙案_" + round + "》：子项〖标题《乙案_" + round + "》叶值200〗。",
+                    "补充🚀备注：乙案备注通过。"
+            );
+
+            CyclicBarrier barrier = new CyclicBarrier(2);
+            ExecutorService pool = Executors.newFixedThreadPool(2);
+            try {
+                Future<CrossModuleExecutionConcurrencyVerifier.ApiCallResult> fa = pool.submit(() -> {
+                    barrier.await(15, TimeUnit.SECONDS);
+                    return client.postJson("/api/executions/start", startA);
+                });
+                Future<CrossModuleExecutionConcurrencyVerifier.ApiCallResult> fb = pool.submit(() -> {
+                    barrier.await(15, TimeUnit.SECONDS);
+                    return client.postJson("/api/executions/start", startB);
+                });
+
+                var ra = fa.get(30, TimeUnit.SECONDS);
+                var rb = fb.get(30, TimeUnit.SECONDS);
+
+                boolean aWon = ra.status() == 200;
+                boolean bWon = rb.status() == 200;
+                assertThat(aWon ^ bWon)
+                        .as("round " + round + ": 并发双 start 必须严格 1 胜 1 败，实际 status=("
+                                + ra.status() + ", " + rb.status() + ")")
+                        .isTrue();
+
+                var winner = aWon ? ra : rb;
+                var loser = aWon ? rb : ra;
+                assertThat(loser.status()).isEqualTo(409);
+                assertThat(loser.body().path("error").asText())
+                        .isEqualTo(ExecutionPlanApiErrorCode.EXECUTION_STATE_CHANGED.name());
+
+                assertThat(winner.body().path("execution").path("status").asText()).isEqualTo("已结束");
+                assertThat(winner.body().path("execution").path("outcome").asText()).isEqualTo("完成");
+                assertThat(winner.body().path("material_docs")).hasSize(2);
+                assertThat(winner.body().path("instances")).hasSize(2);
+                assertRuntimeSnapshotReferentialClosure(winner.body());
+
+                var runtimeRes = client.getExecutionRuntime(execId);
+                assertThat(runtimeRes.status()).isEqualTo(200);
+                assertThat(runtimeRes.body().path("material_docs")).hasSize(2);
+                assertThat(runtimeRes.body().path("instances")).hasSize(2);
+                assertRuntimeSnapshotReferentialClosure(runtimeRes.body());
+
+                // 严格仅分配 r01（执行/根实例）与 r02（唯一子复合实例），连续唯一无空洞
+                assertRunIdentContiguousAndExactCount(dataSource, 2);
+            } finally {
+                pool.shutdownNow();
+            }
+        }
+
+        private static String verifyInterleavedCrossModuleStress(
+                DataSource dataSource,
+                RuntimeConcurrencyClient client,
+                StubModelSeeder modelSeeder,
+                String stubBaseUrl,
+                Set<String> triggeredMidwayFailures,
+                int evolutionRounds,
+                String engineLabel
+        ) throws Exception {
+            triggeredMidwayFailures.clear();
+            resetCleanTablesAndSeedTypesAndModel(dataSource, client, modelSeeder, stubBaseUrl);
+
+            AtomicInteger latestVersion = new AtomicInteger(1);
+            AtomicBoolean evolutionFinished = new AtomicBoolean(false);
+            AtomicBoolean executionWriterFinished = new AtomicBoolean(false);
+            ConcurrentHashMap<String, String> savedPlanSnapshots = new ConcurrentHashMap<>();
+            CopyOnWriteArrayList<String> createdExecutionIds = new CopyOnWriteArrayList<>();
+
+            AtomicInteger startCompletedCount = new AtomicInteger();
+            AtomicInteger midwayFailThenResumeCount = new AtomicInteger();
+            AtomicInteger voidCompletedCount = new AtomicInteger();
+            AtomicInteger runtimeSnapshotChecks = new AtomicInteger();
+            AtomicInteger planSnapshotChecks = new AtomicInteger();
+
+            CyclicBarrier startGate = new CyclicBarrier(5);
+            ExecutorService pool = Executors.newFixedThreadPool(5);
+            try {
+                // 线程 1：持续演进 def/rtconc/leaf -> 自动级联升版 def/rtconc/entry，并将旧版本标为不再推荐
+                Callable<Void> libraryEvolutionTask = () -> {
+                    startGate.await(15, TimeUnit.SECONDS);
+                    try {
+                        for (int r = 1; r <= evolutionRounds; r++) {
+                            String designName = "运行态并发演进_" + r;
+                            expect200(client.postJson(
+                                    "/api/type-library/designs",
+                                    MAPPER.createObjectNode().put("name", designName)
+                            ), "createDesign");
+                            expect200(client.postJson(
+                                    "/api/type-library/drafts",
+                                    MAPPER.createObjectNode()
+                                            .put("design", designName)
+                                            .put("identifier", "def/rtconc/leaf")
+                            ), "createDraft");
+                            ObjectNode saveDraft = MAPPER.createObjectNode();
+                            saveDraft.put("design", designName);
+                            saveDraft.set("entry", buildRuntimeConcLeaf("第" + (r + 1) + "版并发叶子说明"));
+                            expect200(client.putJson("/api/type-library/drafts", saveDraft), "saveDraft");
+
+                            var finRes = client.postJson(
+                                    "/api/type-library/designs/finalize",
+                                    MAPPER.createObjectNode().put("design", designName)
+                            );
+                            expect200(finRes, "finalizeDesign");
+                            assertThat(finRes.body().path("finalized").asBoolean()).isTrue();
+                            latestVersion.set(r + 1);
+
+                            expect200(client.postJson(
+                                    "/api/type-library/versions/deprecate",
+                                    MAPPER.createObjectNode().put("name", "def/rtconc/leaf@" + r)
+                            ), "deprecateVersion");
+                        }
+                    } finally {
+                        evolutionFinished.set(true);
+                    }
+                    return null;
+                };
+
+                // 线程 2：并发执行 preview -> prepare -> start（含中途 502 失败后携带 expected_current 调用 resume 续跑完结）
+                Callable<Void> startAndResumeTask = () -> {
+                    startGate.await(15, TimeUnit.SECONDS);
+                    try {
+                        int seq = 0;
+                        while (!evolutionFinished.get() || seq < evolutionRounds + 4) {
+                            seq++;
+                            int ver = Math.max(1, latestVersion.get());
+                            String entryType = "def/rtconc/entry@" + ver;
+                            String stage = "rt_conc_" + seq;
+
+                            var prevRes = client.postJson(
+                                    "/api/executions/preview",
+                                    MAPPER.createObjectNode().put("entry_type", entryType)
+                            );
+                            expect200(prevRes, "preview");
+                            String planJson = prevRes.body().path("plan_json").asText();
+
+                            var prepRes = client.postJson(
+                                    "/api/executions/prepare",
+                                    buildPrepareBody(stage, entryType, planJson)
+                            );
+                            if (prepRes.status() != 200) {
+                                assertThat(prepRes.status()).isEqualTo(409);
+                                assertThat(prepRes.body().path("error").asText())
+                                        .isEqualTo(ExecutionPlanApiErrorCode.PLAN_PREVIEW_STALE.name());
+                                continue;
+                            }
+
+                            String execId = prepRes.body().path("execution").path("execution_id").asText();
+                            savedPlanSnapshots.put(execId, planJson);
+                            createdExecutionIds.add(execId);
+
+                            boolean simulateMidway502 = (seq % 3 == 2);
+                            String noteDoc = simulateMidway502
+                                    ? "补充🚀备注：模拟首轮中断标记【MIDWAY_502_" + seq + "】通过。"
+                                    : "补充🚀备注：常规批次_" + seq + "通过。";
+
+                            ObjectNode startReq = buildStartBody(
+                                    execId,
+                                    stage,
+                                    entryType,
+                                    "已就绪",
+                                    "【游离🚀_" + seq + "】标题《批次_" + seq + "》：子项〖标题《批次_" + seq + "》叶值" + (10 + seq) + "〗。",
+                                    noteDoc
+                            );
+                            var startRes = client.postJson("/api/executions/start", startReq);
+                            if (!simulateMidway502) {
+                                if (startRes.status() == 200) {
+                                    assertThat(startRes.body().path("execution").path("status").asText())
+                                            .isEqualTo("已结束");
+                                    assertThat(startRes.body().path("execution").path("outcome").asText())
+                                            .isEqualTo("完成");
+                                    assertRuntimeSnapshotReferentialClosure(startRes.body());
+                                    startCompletedCount.incrementAndGet();
+                                } else {
+                                    // 仅允许与作废线程竞争时返回 409 EXECUTION_STATE_CHANGED
+                                    assertThat(startRes.status()).isEqualTo(409);
+                                    assertThat(startRes.body().path("error").asText())
+                                            .isEqualTo(ExecutionPlanApiErrorCode.EXECUTION_STATE_CHANGED.name());
+                                }
+                            } else {
+                                if (startRes.status() == 502) {
+                                    assertThat(startRes.body().path("error").asText())
+                                            .isEqualTo("AI_INVOCATION_FAILED");
+                                    ObjectNode resumeReq = buildResumeBody(execId, stage, entryType, "执行中");
+                                    var resumeRes = client.postJson("/api/executions/resume", resumeReq);
+                                    if (resumeRes.status() == 200) {
+                                        assertThat(resumeRes.body().path("execution").path("status").asText())
+                                                .isEqualTo("已结束");
+                                        assertThat(resumeRes.body().path("execution").path("outcome").asText())
+                                                .isEqualTo("完成");
+                                        assertRuntimeSnapshotReferentialClosure(resumeRes.body());
+                                        midwayFailThenResumeCount.incrementAndGet();
+                                    } else {
+                                        assertThat(resumeRes.status()).isEqualTo(409);
+                                        assertThat(resumeRes.body().path("error").asText())
+                                                .isEqualTo(ExecutionPlanApiErrorCode.EXECUTION_STATE_CHANGED.name());
+                                    }
+                                } else {
+                                    assertThat(startRes.status()).isEqualTo(409);
+                                    assertThat(startRes.body().path("error").asText())
+                                            .isEqualTo(ExecutionPlanApiErrorCode.EXECUTION_STATE_CHANGED.name());
+                                }
+                            }
+                        }
+                    } finally {
+                        executionWriterFinished.set(true);
+                    }
+                    return null;
+                };
+
+                // 线程 3：并发对部分未结束执行发起带确认依据的作废操作（仅抽样 seq % 3 == 0 的记录，与 start 真实竞争且不饿死续跑分支）
+                Callable<Void> voidTask = () -> {
+                    startGate.await(15, TimeUnit.SECONDS);
+                    int idx = 2; // 对应第 3、6、9... 条创建记录
+                    while (!executionWriterFinished.get() || idx < createdExecutionIds.size()) {
+                        int curSize = createdExecutionIds.size();
+                        if (idx >= curSize) {
+                            Thread.yield();
+                            continue;
+                        }
+                        String targetId = createdExecutionIds.get(idx);
+                        idx += 3;
+
+                        var detailRes = client.getExecutionDetail(targetId);
+                        expect200(detailRes, "getExecutionDetail(" + targetId + ")");
+                        JsonNode execMeta = detailRes.body().path("execution");
+                        String curStatus = execMeta.path("status").asText();
+                        if ("已结束".equals(curStatus)) {
+                            continue;
+                        }
+                        ObjectNode voidReq = MAPPER.createObjectNode();
+                        voidReq.put("execution_id", targetId);
+                        ObjectNode expCur = MAPPER.createObjectNode();
+                        expCur.put("stage", execMeta.path("stage").asText());
+                        expCur.put("entry_type", execMeta.path("entry_type").asText());
+                        expCur.put("status", curStatus);
+                        voidReq.set("expected_current", expCur);
+
+                        var voidRes = client.postJson("/api/executions/void", voidReq);
+                        if (voidRes.status() == 200) {
+                            assertThat(voidRes.body().path("execution").path("status").asText()).isEqualTo("已结束");
+                            assertThat(voidRes.body().path("execution").path("outcome").asText()).isEqualTo("已作废");
+                            voidCompletedCount.incrementAndGet();
+                        } else {
+                            assertThat(voidRes.status()).isEqualTo(409);
+                            assertThat(voidRes.body().path("error").asText())
+                                    .isIn(
+                                            ExecutionPlanApiErrorCode.EXECUTION_STATE_CHANGED.name(),
+                                            "EXECUTION_ALREADY_ENDED"
+                                    );
+                        }
+                    }
+                    return null;
+                };
+
+                // 线程 4：高频调用 GET /api/executions/runtime，对每次跨表快照执行严格引用闭合与零撕裂断言
+                Callable<Void> runtimeReaderTask = () -> {
+                    startGate.await(15, TimeUnit.SECONDS);
+                    int loops = 0;
+                    while (!executionWriterFinished.get() || loops < 6) {
+                        loops++;
+                        for (String execId : createdExecutionIds) {
+                            var rtRes = client.getExecutionRuntime(execId);
+                            expect200(rtRes, "getExecutionRuntime(" + execId + ")");
+                            assertRuntimeSnapshotReferentialClosure(rtRes.body());
+                            runtimeSnapshotChecks.incrementAndGet();
+                        }
+                        Thread.yield();
+                    }
+                    return null;
+                };
+
+                // 线程 5：高频调用 GET /api/executions/plan，验证并发演进/启动/续跑/作废期间已存 plan_json 逐字节不变（V9）
+                Callable<Void> planReaderTask = () -> {
+                    startGate.await(15, TimeUnit.SECONDS);
+                    int loops = 0;
+                    while (!executionWriterFinished.get() || loops < 6) {
+                        loops++;
+                        for (Map.Entry<String, String> entry : savedPlanSnapshots.entrySet()) {
+                            var planRes = client.getExecutionPlan(entry.getKey());
+                            expect200(planRes, "getExecutionPlan(" + entry.getKey() + ")");
+                            ExecutionPlanValidator.validate(planRes.body().get("plan"), true);
+                            assertThat(planRes.body().path("plan_json").asText())
+                                    .as("V9 快照不变性: " + entry.getKey())
+                                    .isEqualTo(entry.getValue());
+                            planSnapshotChecks.incrementAndGet();
+                        }
+                        Thread.yield();
+                    }
+                    return null;
+                };
+
+                List<Future<Void>> futures = List.of(
+                        pool.submit(libraryEvolutionTask),
+                        pool.submit(startAndResumeTask),
+                        pool.submit(voidTask),
+                        pool.submit(runtimeReaderTask),
+                        pool.submit(planReaderTask)
+                );
+                for (Future<Void> f : futures) {
+                    f.get(90, TimeUnit.SECONDS);
+                }
+            } finally {
+                pool.shutdownNow();
+            }
+
+            assertThat(startCompletedCount.get()).isPositive();
+            assertThat(midwayFailThenResumeCount.get()).isPositive();
+            assertThat(runtimeSnapshotChecks.get()).isPositive();
+            assertThat(planSnapshotChecks.get()).isPositive();
+
+            // 终态核对：run_ident 从 1..K 严格连续唯一无跳号无空洞，且全部已存计划快照逐字节不变
+            assertRunIdentContiguousNonEmpty(dataSource);
+            for (Map.Entry<String, String> entry : savedPlanSnapshots.entrySet()) {
+                var planRes = client.getExecutionPlan(entry.getKey());
+                expect200(planRes, "finalPlanCheck(" + entry.getKey() + ")");
+                assertThat(planRes.body().path("plan_json").asText()).isEqualTo(entry.getValue());
+
+                var rtRes = client.getExecutionRuntime(entry.getKey());
+                expect200(rtRes, "finalRuntimeCheck(" + entry.getKey() + ")");
+                assertRuntimeSnapshotReferentialClosure(rtRes.body());
+            }
+
+            return String.format(
+                    "跨模块交错演进 %d 轮（直接启动完结 %d 笔，中途 502 续跑完结 %d 笔，并发作废 %d 笔，运行态跨表快照闭合核验 %d 次，V9 计划快照核验 %d 次）",
+                    evolutionRounds,
+                    startCompletedCount.get(),
+                    midwayFailThenResumeCount.get(),
+                    voidCompletedCount.get(),
+                    runtimeSnapshotChecks.get(),
+                    planSnapshotChecks.get()
+            );
+        }
+
+        public static void assertRuntimeSnapshotReferentialClosure(JsonNode rt) {
+            List<String> topKeys = fieldNames(rt);
+            boolean hasActiveRoot = rt.has("active_root_instance_id");
+            assertThat(rt.has("rendered_root")).isEqualTo(hasActiveRoot);
+            if (hasActiveRoot) {
+                assertThat(topKeys).containsExactly(
+                        "execution",
+                        "active_root_instance_id",
+                        "rendered_root",
+                        "type_metadata",
+                        "material_docs",
+                        "instances",
+                        "problems",
+                        "unassigned",
+                        "ai_call_summary",
+                        "ai_call_logs"
+                );
+            } else {
+                assertThat(topKeys).containsExactly(
+                        "execution",
+                        "type_metadata",
+                        "material_docs",
+                        "instances",
+                        "problems",
+                        "unassigned",
+                        "ai_call_summary",
+                        "ai_call_logs"
+                );
+            }
+
+            JsonNode exec = rt.get("execution");
+            String execId = exec.path("execution_id").asText();
+            String execStatus = exec.path("status").asText();
+
+            Map<Integer, Integer> docCharCountByNo = new HashMap<>();
+            int expectedDocNo = 1;
+            for (JsonNode doc : rt.get("material_docs")) {
+                int docNo = doc.path("doc_no").asInt();
+                assertThat(docNo).isEqualTo(expectedDocNo++);
+                assertThat(doc.path("doc").asText()).isEqualTo("src/d" + docNo);
+                String content = doc.path("content").asText();
+                int charCount = doc.path("char_count").asInt();
+                assertThat(content.codePointCount(0, content.length())).isEqualTo(charCount);
+                docCharCountByNo.put(docNo, charCount);
+            }
+
+            JsonNode typeMeta = rt.get("type_metadata");
+            Map<String, JsonNode> instancesById = new HashMap<>();
+            List<JsonNode> activeRoots = new ArrayList<>();
+            for (JsonNode inst : rt.get("instances")) {
+                String iid = inst.path("instance_id").asText();
+                assertThat(inst.path("execution_id").asText()).isEqualTo(execId);
+                assertThat(inst.path("rendered_sentence").asText()).isNotBlank();
+                String typeName = inst.path("type").asText();
+                assertThat(typeMeta.has(typeName)).as("type_metadata 须包含 " + typeName).isTrue();
+                instancesById.put(iid, inst);
+                if (!inst.path("voided").asBoolean() && !inst.has("parent_instance_id")) {
+                    activeRoots.add(inst);
+                }
+                for (JsonNode mat : inst.path("materials")) {
+                    assertValidMaterialPos(mat.path("position").asText(), docCharCountByNo);
+                }
+            }
+
+            assertThat(activeRoots.size()).isLessThanOrEqualTo(1);
+            if (activeRoots.size() == 1) {
+                JsonNode activeRoot = activeRoots.getFirst();
+                assertThat(hasActiveRoot).isTrue();
+                assertThat(rt.path("active_root_instance_id").asText())
+                        .isEqualTo(activeRoot.path("instance_id").asText());
+                assertThat(rt.path("rendered_root").asText())
+                        .isEqualTo(activeRoot.path("rendered_sentence").asText());
+            } else {
+                assertThat(hasActiveRoot).isFalse();
+            }
+
+            Set<String> problemIds = new HashSet<>();
+            int expectedProbNo = 1;
+            for (JsonNode prob : rt.get("problems")) {
+                int pno = prob.path("problem_no").asInt();
+                assertThat(pno).isEqualTo(expectedProbNo++);
+                String pid = prob.path("problem_id").asText();
+                assertThat(pid).isEqualTo("p" + pno);
+                if (prob.has("cause_problem_id")) {
+                    assertThat(problemIds).contains(prob.path("cause_problem_id").asText());
+                }
+                problemIds.add(pid);
+                if (prob.has("candidate_sources")) {
+                    for (JsonNode cs : prob.get("candidate_sources")) {
+                        assertValidMaterialPos(cs.asText(), docCharCountByNo);
+                    }
+                }
+                JsonNode judgment = prob.path("judgment");
+                if (judgment.has("evidence")) {
+                    for (JsonNode ev : judgment.get("evidence")) {
+                        assertValidMaterialPos(ev.asText(), docCharCountByNo);
+                    }
+                }
+            }
+
+            for (JsonNode inst : rt.get("instances")) {
+                if (inst.path("voided").asBoolean() && inst.has("voided_by")) {
+                    assertThat(instancesById).containsKey(inst.path("voided_by").asText());
+                }
+                for (JsonNode fld : inst.path("fields")) {
+                    if (fld.has("blocked_by_problem")) {
+                        assertThat(problemIds).contains(fld.path("blocked_by_problem").asText());
+                    }
+                    if (fld.has("result")) {
+                        assertResultClosure(fld.get("result"), instancesById, docCharCountByNo);
+                    }
+                    if (fld.has("items")) {
+                        for (JsonNode item : fld.get("items")) {
+                            assertResultClosure(item, instancesById, docCharCountByNo);
+                        }
+                    }
+                }
+            }
+
+            for (JsonNode u : rt.get("unassigned")) {
+                assertThat(instancesById).containsKey(u.path("instance_id").asText());
+                assertValidMaterialPos(u.path("position").asText(), docCharCountByNo);
+                String uStatus = u.path("status").asText();
+                if ("已消去".equals(uStatus)) {
+                    assertThat(u.path("eliminated").asBoolean()).isTrue();
+                    assertThat(instancesById).containsKey(u.path("eliminated_by_instance_id").asText());
+                    assertThat(u.path("eliminated_by_field").asText()).isNotBlank();
+                } else if ("已上报".equals(uStatus)) {
+                    assertThat(u.path("eliminated").asBoolean()).isFalse();
+                    assertThat(problemIds).contains(u.path("reported_problem_id").asText());
+                }
+            }
+
+            JsonNode summary = rt.get("ai_call_summary");
+            JsonNode logs = rt.get("ai_call_logs");
+            int total = summary.path("total_calls").asInt();
+            int cacheHit = summary.path("cache_hit_calls").asInt();
+            int modelInvoked = summary.path("model_invoked_calls").asInt();
+            int succeeded = summary.path("succeeded_calls").asInt();
+            int failed = summary.path("failed_calls").asInt();
+            assertThat(logs.size()).isEqualTo(total);
+            assertThat(cacheHit + modelInvoked).isEqualTo(total);
+            assertThat(succeeded + failed).isEqualTo(total);
+
+            int expectedSeq = 1;
+            for (JsonNode log : logs) {
+                assertThat(log.path("seq").asInt()).isEqualTo(expectedSeq++);
+                long durationMs = log.path("duration_ms").asLong();
+                assertThat(durationMs).isGreaterThanOrEqualTo(0L);
+                if (log.path("cache_hit").asBoolean()) {
+                    assertThat(durationMs).isZero();
+                }
+            }
+
+            if ("已结束".equals(execStatus) && "完成".equals(exec.path("outcome").asText())) {
+                assertThat(activeRoots).hasSize(1);
+                assertThat(activeRoots.getFirst().path("status").asText()).isEqualTo("已完成");
+            }
+        }
+
+        private static void assertResultClosure(
+                JsonNode res,
+                Map<String, JsonNode> instancesById,
+                Map<Integer, Integer> docCharCountByNo
+        ) {
+            if ("下层实例".equals(res.path("value_kind").asText())) {
+                assertThat(instancesById).containsKey(res.path("child_instance_id").asText());
+            }
+            for (JsonNode mp : res.path("source").path("materials")) {
+                assertValidMaterialPos(mp.asText(), docCharCountByNo);
+            }
+        }
+
+        private static void assertValidMaterialPos(String posText, Map<Integer, Integer> docCharCountByNo) {
+            MaterialPosition mp = MaterialPosition.parse(posText);
+            Integer charCount = docCharCountByNo.get(mp.doc());
+            assertThat(charCount).as("素材位置引用文档须存在: " + posText).isNotNull();
+            if (mp.hasRange()) {
+                assertThat(mp.end()).isLessThanOrEqualTo(charCount);
+            }
+        }
+
+        private static LocalOpenAiStub.StubResponse handleRuntimeConcurrencyPrompt(
+                LocalOpenAiStub.StubRequest req,
+                Set<String> triggeredMidwayFailures
+        ) {
+            JsonNode in = req.input();
+            String mat0 = in.path("materials").path(0).asText("");
+            String matAll = collectMaterialsJoined(in.path("materials"));
+
+            switch (req.callKind()) {
+                case "抽取" -> {
+                    String fieldName = in.path("field").path("name").asText("");
+                    if ("标题".equals(fieldName)) {
+                        int open = matAll.indexOf('《');
+                        int close = matAll.indexOf('》', open + 1);
+                        String titleVal = matAll.substring(open + 1, close);
+                        String quote = "标题《" + titleVal + "》：";
+                        return LocalOpenAiStub.StubResponse.chatJson(
+                                MAPPER.createObjectNode()
+                                        .put("found", true)
+                                        .put("value", titleVal)
+                                        .put("quote", quote)
+                        );
+                    }
+                    if ("底层数值".equals(fieldName)) {
+                        int idx = mat0.indexOf("叶值");
+                        int end = idx + 2;
+                        while (end < mat0.length() && Character.isDigit(mat0.charAt(end))) {
+                            end++;
+                        }
+                        String num = mat0.substring(idx + 2, end);
+                        return LocalOpenAiStub.StubResponse.chatJson(
+                                MAPPER.createObjectNode()
+                                        .put("found", true)
+                                        .put("value", num)
+                                        .put("quote", "叶值" + num)
+                        );
+                    }
+                    if ("备注".equals(fieldName)) {
+                        int markerStart = matAll.indexOf("【MIDWAY_502_");
+                        if (markerStart >= 0) {
+                            int markerEnd = matAll.indexOf('】', markerStart);
+                            String marker = matAll.substring(markerStart, markerEnd + 1);
+                            if (triggeredMidwayFailures.add(marker)) {
+                                return LocalOpenAiStub.StubResponse.httpError(
+                                        500,
+                                        "模拟并发中途首轮上游 HTTP 500 故障 " + marker
+                                );
+                            }
+                        }
+                        for (JsonNode m : in.path("materials")) {
+                            String txt = m.asText("");
+                            int p = txt.indexOf("备注：");
+                            if (p >= 0) {
+                                int dot = txt.indexOf('。', p + 3);
+                                String val = dot > p + 3 ? txt.substring(p + 3, dot) : txt.substring(p + 3);
+                                return LocalOpenAiStub.StubResponse.chatJson(
+                                        MAPPER.createObjectNode()
+                                                .put("found", true)
+                                                .put("value", val)
+                                                .put("quote", "备注：" + val)
+                                );
+                            }
+                        }
+                        return LocalOpenAiStub.StubResponse.chatJson(
+                                MAPPER.createObjectNode().put("found", false).put("result", "没有")
+                        );
+                    }
+                    throw new IllegalStateException("未预期的并发测试抽取字段: " + fieldName);
+                }
+                case "定位出处" -> {
+                    int open = matAll.indexOf('〖');
+                    int close = matAll.indexOf('〗', open + 1);
+                    String subQuote = matAll.substring(open + 1, close);
+                    return LocalOpenAiStub.StubResponse.chatJson(
+                            MAPPER.createObjectNode().put("found", true).put("quote", subQuote)
+                    );
+                }
+                case "还原检查" -> {
+                    String sentence = in.path("rendered_sentence").asText("");
+                    ObjectNode out = MAPPER.createObjectNode();
+                    ArrayNode covered = MAPPER.createArrayNode();
+                    ArrayNode omitted = MAPPER.createArrayNode();
+                    ArrayNode unassigned = MAPPER.createArrayNode();
+                    if (sentence.startsWith("叶值")) {
+                        int open = mat0.indexOf("标题《");
+                        int close = mat0.indexOf('》', open);
+                        if (open >= 0 && close > open) {
+                            String dupTitleQuote = mat0.substring(open, close + 1);
+                            unassigned.add(MAPPER.createObjectNode()
+                                    .put("quote", dupTitleQuote)
+                                    .put("reason", "子层前置标题交上层标题字段消去"));
+                        }
+                    } else {
+                        int tOpen = mat0.indexOf("标题《");
+                        int tClose = mat0.indexOf('》', tOpen);
+                        if (tOpen >= 0 && tClose > tOpen) {
+                            String titleVal = mat0.substring(tOpen + 3, tClose);
+                            String coverChildDup = "子项〖标题《" + titleVal + "》";
+                            if (mat0.contains(coverChildDup)) {
+                                covered.add(MAPPER.createObjectNode()
+                                        .put("field", "title")
+                                        .put("quote", coverChildDup));
+                            }
+                        }
+                        int open = mat0.indexOf("【游离");
+                        int close = mat0.indexOf('】', open);
+                        if (open >= 0 && close > open) {
+                            unassigned.add(MAPPER.createObjectNode()
+                                    .put("quote", mat0.substring(open, close + 1))
+                                    .put("reason", "根级游离标注上报设计"));
+                        }
+                    }
+                    out.set("covered", covered);
+                    out.set("omitted", omitted);
+                    out.set("unassigned", unassigned);
+                    return LocalOpenAiStub.StubResponse.chatJson(out);
+                }
+                default -> throw new IllegalStateException("未预期的并发测试 AI 调用种类: " + req.callKind());
+            }
+        }
+
+        private static String collectMaterialsJoined(JsonNode mats) {
+            StringBuilder sb = new StringBuilder();
+            if (mats != null && mats.isArray()) {
+                for (JsonNode m : mats) {
+                    sb.append(m.asText("")).append('\n');
+                }
+            }
+            return sb.toString();
+        }
+
+        private static void resetCleanTablesAndSeedTypesAndModel(
+                DataSource dataSource,
+                RuntimeConcurrencyClient client,
+                StubModelSeeder modelSeeder,
+                String stubBaseUrl
+        ) throws Exception {
+            try (Connection conn = dataSource.getConnection()) {
+                TypeLibraryTestCleaner.clearAllTypeTables(conn);
+                TypeLibraryTestCleaner.clearAiModelTablesIfPresent(conn);
+            }
+            new JdbcTypeCatalog(dataSource).storeBuiltinPackage(BuiltinTypes.packageDef());
+            modelSeeder.seedDefaultStubModel(stubBaseUrl);
+
+            String designName = "运行态并发初始设计";
+            expect200(client.postJson(
+                    "/api/type-library/designs",
+                    MAPPER.createObjectNode().put("name", designName)
+            ), "seed.createDesign");
+
+            for (ObjectNode entry : List.of(buildRuntimeConcLeaf("初始叶子说明"), buildRuntimeConcEntry())) {
+                ObjectNode draftReq = MAPPER.createObjectNode();
+                draftReq.put("design", designName);
+                draftReq.set("entry", entry);
+                expect200(client.postJson("/api/type-library/drafts", draftReq), "seed.createDraft");
+            }
+            var finRes = client.postJson(
+                    "/api/type-library/designs/finalize",
+                    MAPPER.createObjectNode().put("design", designName)
+            );
+            expect200(finRes, "seed.finalize");
+            assertThat(finRes.body().path("finalized").asBoolean()).isTrue();
+        }
+
+        private static ObjectNode buildRuntimeConcLeaf(String desc) throws Exception {
+            ObjectNode node = (ObjectNode) MAPPER.readTree("""
+                    {
+                      "identifier": "def/rtconc/leaf",
+                      "name": "运行并发叶",
+                      "description": "叶子说明",
+                      "sentence": "叶值为{num}。",
+                      "fields": [
+                        {
+                          "identifier": "num",
+                          "name": "底层数值",
+                          "quantity": "必填",
+                          "type": "def/core/number",
+                          "description": "正整数值"
+                        }
+                      ]
+                    }
+                    """);
+            node.put("description", desc);
+            return node;
+        }
+
+        private static ObjectNode buildRuntimeConcEntry() throws Exception {
+            return (ObjectNode) MAPPER.readTree("""
+                    {
+                      "identifier": "def/rtconc/entry",
+                      "name": "运行并发入口",
+                      "sentence": "{title}，含{leaf_item}[，备注为{note} | ，无备注]。",
+                      "fields": [
+                        {
+                          "identifier": "title",
+                          "name": "标题",
+                          "quantity": "必填",
+                          "type": "def/core/text",
+                          "description": "入口标题"
+                        },
+                        {
+                          "identifier": "leaf_item",
+                          "name": "子项",
+                          "quantity": "必填",
+                          "type": "def/rtconc/leaf"
+                        },
+                        {
+                          "identifier": "note",
+                          "name": "备注",
+                          "quantity": "可选",
+                          "type": "def/core/text",
+                          "description": "补充备注"
+                        }
+                      ]
+                    }
+                    """);
+        }
+
+        private static ObjectNode buildPrepareBody(String stage, String entryType, String planJson) {
+            ObjectNode req = MAPPER.createObjectNode();
+            req.put("stage", stage);
+            req.put("entry_type", entryType);
+            ObjectNode exp = MAPPER.createObjectNode();
+            exp.put("entry_type", entryType);
+            exp.put("plan_json", planJson);
+            req.set("expected_preview", exp);
+            return req;
+        }
+
+        private static ObjectNode buildStartBody(
+                String executionId,
+                String stage,
+                String entryType,
+                String status,
+                String rawDoc1,
+                String rawDoc2
+        ) {
+            ObjectNode req = MAPPER.createObjectNode();
+            req.put("execution_id", executionId);
+            ObjectNode exp = MAPPER.createObjectNode();
+            exp.put("stage", stage);
+            exp.put("entry_type", entryType);
+            exp.put("status", status);
+            req.set("expected_current", exp);
+            ArrayNode docs = MAPPER.createArrayNode();
+            docs.add(rawDoc1);
+            docs.add(MAPPER.createObjectNode()
+                    .put("source", "用户补充")
+                    .put("content", rawDoc2));
+            req.set("raw_docs", docs);
+            return req;
+        }
+
+        private static ObjectNode buildResumeBody(
+                String executionId,
+                String stage,
+                String entryType,
+                String status
+        ) {
+            ObjectNode req = MAPPER.createObjectNode();
+            req.put("execution_id", executionId);
+            ObjectNode exp = MAPPER.createObjectNode();
+            exp.put("stage", stage);
+            exp.put("entry_type", entryType);
+            exp.put("status", status);
+            req.set("expected_current", exp);
+            return req;
+        }
+
+        private static void assertRunIdentContiguousAndExactCount(DataSource dataSource, int expectedCount)
+                throws Exception {
+            try (Connection conn = dataSource.getConnection();
+                 PreparedStatement ps = conn.prepareStatement("SELECT seq, ident FROM run_ident ORDER BY seq ASC");
+                 ResultSet rs = ps.executeQuery()) {
+                long expectedSeq = 1L;
+                int count = 0;
+                while (rs.next()) {
+                    assertThat(rs.getLong(1)).isEqualTo(expectedSeq);
+                    assertThat(rs.getString(2)).isEqualTo(RunIdentAllocator.formatCandidate(expectedSeq));
+                    expectedSeq++;
+                    count++;
+                }
+                assertThat(count).isEqualTo(expectedCount);
+            }
+        }
+
+        private static void assertRunIdentContiguousNonEmpty(DataSource dataSource) throws Exception {
+            try (Connection conn = dataSource.getConnection();
+                 PreparedStatement ps = conn.prepareStatement("SELECT seq, ident FROM run_ident ORDER BY seq ASC");
+                 ResultSet rs = ps.executeQuery()) {
+                long expectedSeq = 1L;
+                int count = 0;
+                while (rs.next()) {
+                    assertThat(rs.getLong(1)).isEqualTo(expectedSeq);
+                    assertThat(rs.getString(2)).isEqualTo(RunIdentAllocator.formatCandidate(expectedSeq));
+                    expectedSeq++;
+                    count++;
+                }
+                assertThat(count).isPositive();
+            }
+        }
+
+        private static List<String> fieldNames(JsonNode node) {
+            List<String> names = new ArrayList<>();
+            for (Iterator<String> it = node.fieldNames(); it.hasNext(); ) {
+                names.add(it.next());
+            }
+            return names;
+        }
+
+        private static void expect200(CrossModuleExecutionConcurrencyVerifier.ApiCallResult res, String op) {
             if (res.status() != 200) {
                 throw new IllegalStateException(op + " 期望 HTTP 200，实际 " + res.status() + ": " + res.body());
             }
