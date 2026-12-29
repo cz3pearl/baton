@@ -297,6 +297,27 @@ public final class ExecutionScheduleContext implements InstanceRenderContext {
         }
     }
 
+    /**
+     * 将同一执行下未作废且处于 {@code COMPLETED} 的复合实例回退为 {@code PROCESSING}，并自动失效实例快照缓存
+     *（供下层子树局部重抽或重新生成导致上层需重跑校验与终态还原检查时调用；已处于 {@code PROCESSING} 时幂等无副作用）。
+     */
+    public void reopenCompletedInstanceToProcessingOnConnection(String instanceId) {
+        try {
+            instService.reopenCompletedInstanceToProcessingOnConnection(connection, executionRowId, instanceId);
+            invalidateInstancesCache();
+        } catch (InstException ex) {
+            if (ex.code() == InstErrorCode.STORAGE_CONFLICT) {
+                throw new RunException(RunErrorCode.STORAGE_CONFLICT, ex.getMessage(), ex);
+            }
+            throw new IllegalStateException(
+                    "将已完成复合实例回退为处理中时出现未放行的内部 InstErrorCode: " + ex.code(),
+                    ex
+            );
+        } catch (SQLException ex) {
+            throw translateSqlException(ex);
+        }
+    }
+
     public ProblemSnapshot recordProblemOnConnection(RecordProblemInput input) {
         try {
             ProblemSnapshot recorded = probService.recordOnConnection(connection, executionRowId, input);

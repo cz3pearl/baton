@@ -1,5 +1,13 @@
 package me.mzj.baton.lang.run;
 
+import me.mzj.baton.lang.ai.AiException;
+import me.mzj.baton.lang.ai.AiInvocationBackend;
+import me.mzj.baton.lang.ai.AiModelRoutingConfig;
+import me.mzj.baton.lang.ai.AiRuntimeService;
+import me.mzj.baton.lang.ai.AiRuntimeService.ResolvedModelProvider;
+import me.mzj.baton.lang.ai.FakeAiScript;
+import me.mzj.baton.lang.ai.FakeAiScriptEngine;
+import me.mzj.baton.lang.ai.PromptTemplateLoader;
 import me.mzj.baton.lang.db.JdbcTransactions;
 import me.mzj.baton.lang.inst.InstErrorCode;
 import me.mzj.baton.lang.inst.InstException;
@@ -10,12 +18,15 @@ import me.mzj.baton.lang.lex.LexChars;
 import me.mzj.baton.lang.lex.LexException;
 import me.mzj.baton.lang.lex.MaterialPosition;
 import me.mzj.baton.lang.library.state.StateRejectedException;
+import me.mzj.baton.lang.link.ExecutionRecord;
 import me.mzj.baton.lang.link.ExecutionStatus;
 import me.mzj.baton.lang.link.LinkErrorCode;
 import me.mzj.baton.lang.link.LinkException;
 import me.mzj.baton.lang.link.LinkRuntimeService;
 import me.mzj.baton.lang.link.LinkRuntimeService.ExecutionMetadataRow;
 import me.mzj.baton.lang.link.LinkRuntimeService.StoredPlanSnapshotRow;
+import me.mzj.baton.lang.prob.ProbErrorCode;
+import me.mzj.baton.lang.prob.ProbException;
 import me.mzj.baton.lang.prob.ProbRuntimeService;
 import me.mzj.baton.lang.prob.ProblemSnapshot;
 import me.mzj.baton.lang.run.PlanSnapshotIndex.TypePlanEntry;
@@ -24,6 +35,9 @@ import me.mzj.baton.lang.src.MaterialSourceKind;
 import me.mzj.baton.lang.src.SrcErrorCode;
 import me.mzj.baton.lang.src.SrcException;
 import me.mzj.baton.lang.src.SrcRuntimeService;
+import me.mzj.baton.lang.unit.UnitErrorCode;
+import me.mzj.baton.lang.unit.UnitException;
+import me.mzj.baton.lang.unit.UnitRuntimeService;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -31,25 +45,29 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * 步骤 5.1 执行器骨架运行态服务门面（纯 JDBC，零 Spring / Web 层依赖）：
+ * 第 8 层执行运行态服务门面（纯 JDBC，零 Spring / Web 层依赖）：
  * <ul>
- *   <li>{@link #startSkeletonWithRawDocs} 与 {@link #startSkeletonWithMaterials}：写事务外只读预查 {@code run_execution.id}，
- *       进入单个 {@link JdbcTransactions#write} 事务后首条 SQL 直接按主键 {@code FOR UPDATE} 排他锁定 {@code run_execution}，
- *       严格按第 3 层顺序核对计划快照、执行状态、入口参数与顶层素材，流转为 {@code RUNNING}、创建根实例并驱动 {@link ExecutionEngine}
- *       推进至不动点；中途任何异常整单原子回滚（零 {@code run_ident} 消耗、零脏写残留）；</li>
- *   <li>{@link #resumeSkeleton}：在同一主键排他锁保护的单写事务内从存活根实例恢复 {@code S4} 深度优先推进并自底向上收口；</li>
- *   <li>{@link #getState}：在 {@link JdbcTransactions#readConsistentSnapshot}（{@code REPEATABLE_READ} + 显式回滚事务）
- *       中跨表读取同一一致性快照的执行摘要、当前存活根实例标识、复合实例列表与问题列表。</li>
+ *   <li>步骤 5.1 骨架能力（{@link #startSkeletonWithRawDocs}、{@link #startSkeletonWithMaterials}、
+ *       {@link #resumeSkeleton}、{@link #getState}）：严格保持第 A 级运行态契约与整单回滚语义不变；</li>
+ *   <li>步骤 5.8 阶段 5 闭环能力（{@link #executeWithRawDocs}、{@link #executeWithMaterials}、{@link #resume}）：
+ *       写事务外只读预查 {@code run_execution.id}，打开单条显式事务 {@link Connection}（{@code autoCommit = false}），
+ *       首条 SQL 按主键 {@code FOR UPDATE} 排他锁定 {@code run_execution}，随后获取与 {@link UnitRuntimeService}
+ *       共用的静态跨执行共享账本公平锁，严格按第 3 层顺序前置核对并驱动 {@link Stage5ExecutionEngine} 完成同轮两阶段与增量恢复调度；
+ *       正常收敛或捕获调用期三类 AI 中止异常（{@code FAKE_AI_NO_MATCH}、{@code AI_INVOCATION_FAILED}、{@code AI_OUTPUT_INVALID}）
+ *       时提交事务保留合法轨迹与末尾 {@code FAILED} 日志，其余一切异常（含任意阶段 {@code STORAGE_CONFLICT}）整单原子回滚。</li>
  * </ul>
  */
 public final class RunRuntimeService {
 
     private final DataSource dataSource;
+    private final AiRuntimeService aiService;
     private final SrcRuntimeService srcService;
     private final InstRuntimeService instService;
     private final ProbRuntimeService probService;
+    private final UnitRuntimeService unitService;
 
     public RunRuntimeService(DataSource dataSource) {
         this(
@@ -66,10 +84,34 @@ public final class RunRuntimeService {
             InstRuntimeService instService,
             ProbRuntimeService probService
     ) {
+        this(
+                dataSource,
+                new AiRuntimeService(Objects.requireNonNull(dataSource, "dataSource")),
+                srcService,
+                instService,
+                probService
+        );
+    }
+
+    public RunRuntimeService(
+            DataSource dataSource,
+            AiRuntimeService aiService,
+            SrcRuntimeService srcService,
+            InstRuntimeService instService,
+            ProbRuntimeService probService
+    ) {
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
+        this.aiService = Objects.requireNonNull(aiService, "aiService");
         this.srcService = Objects.requireNonNull(srcService, "srcService");
         this.instService = Objects.requireNonNull(instService, "instService");
         this.probService = Objects.requireNonNull(probService, "probService");
+        this.unitService = new UnitRuntimeService(
+                this.dataSource,
+                this.aiService,
+                this.srcService,
+                this.instService,
+                this.probService
+        );
     }
 
     /**
@@ -280,6 +322,411 @@ public final class RunRuntimeService {
         } catch (RunException ex) {
             RunErrorCode.requireAllowed(RunErrorCode.CAP_GET_STATE, ex.errorCode());
             throw ex;
+        }
+    }
+
+    // ==================== 步骤 5.8 阶段 5 闭环执行与增量恢复入口 ====================
+
+    /**
+     * 以新原始文档列表启动阶段 5 完整闭环执行（假 AI 脚本驱动，对应 {@code run.execute} 传 {@code raw_docs} 分支）。
+     */
+    public RunExecuteResult executeWithRawDocs(
+            String executionId,
+            List<RawDocInput> rawDocs,
+            String modelInstance,
+            String promptVersion,
+            FakeAiScript fakeAiScript
+    ) {
+        try {
+            // 第 2 层：① execution_id -> ② raw_docs -> ③ model_instance / prompt_version -> ④ fake_ai
+            requireExecutionIdLexical(executionId);
+            validateRawDocsLayer2(rawDocs);
+            String effectiveMi = validateModelInstanceLayer2(modelInstance);
+            String effectivePv = validatePromptVersionLayer2(promptVersion);
+            if (fakeAiScript == null) {
+                throw new RunException(RunErrorCode.FAKE_AI_SCRIPT_INVALID, "fakeAiScript 不能为空");
+            }
+            return executeStartStage5(
+                    executionId,
+                    List.copyOf(rawDocs),
+                    null,
+                    null,
+                    effectiveMi,
+                    effectivePv,
+                    new FakeAiScriptEngine(fakeAiScript)
+            );
+        } catch (RunException ex) {
+            RunErrorCode.requireAllowed(RunErrorCode.CAP_EXECUTE, ex.errorCode());
+            throw ex;
+        }
+    }
+
+    /**
+     * 编程式以新原始文档列表启动阶段 5 完整闭环执行（支持注入任意 {@link AiInvocationBackend}）。
+     */
+    public RunExecuteResult executeWithRawDocsWithBackend(
+            String executionId,
+            List<RawDocInput> rawDocs,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) {
+        Objects.requireNonNull(backend, "backend");
+        try {
+            requireExecutionIdLexical(executionId);
+            validateRawDocsLayer2(rawDocs);
+            String effectiveMi = validateModelInstanceLayer2(modelInstance);
+            String effectivePv = validatePromptVersionLayer2(promptVersion);
+            return executeStartStage5(
+                    executionId,
+                    List.copyOf(rawDocs),
+                    null,
+                    null,
+                    effectiveMi,
+                    effectivePv,
+                    backend
+            );
+        } catch (RunException ex) {
+            RunErrorCode.requireAllowed(RunErrorCode.CAP_EXECUTE, ex.errorCode());
+            throw ex;
+        }
+    }
+
+    /**
+     * 以本执行已登记素材位置列表启动阶段 5 完整闭环执行（假 AI 脚本驱动，对应 {@code run.execute} 传 {@code materials} 分支）。
+     */
+    public RunExecuteResult executeWithMaterials(
+            String executionId,
+            List<String> materials,
+            String modelInstance,
+            String promptVersion,
+            FakeAiScript fakeAiScript
+    ) {
+        try {
+            // 第 2 层：① execution_id -> ② materials -> ③ model_instance / prompt_version -> ④ fake_ai
+            requireExecutionIdLexical(executionId);
+            List<MaterialPosition> parsedMaterials = validateMaterialsLayer2(materials);
+            String effectiveMi = validateModelInstanceLayer2(modelInstance);
+            String effectivePv = validatePromptVersionLayer2(promptVersion);
+            if (fakeAiScript == null) {
+                throw new RunException(RunErrorCode.FAKE_AI_SCRIPT_INVALID, "fakeAiScript 不能为空");
+            }
+            return executeStartStage5(
+                    executionId,
+                    null,
+                    List.copyOf(materials),
+                    parsedMaterials,
+                    effectiveMi,
+                    effectivePv,
+                    new FakeAiScriptEngine(fakeAiScript)
+            );
+        } catch (RunException ex) {
+            RunErrorCode.requireAllowed(RunErrorCode.CAP_EXECUTE, ex.errorCode());
+            throw ex;
+        }
+    }
+
+    /**
+     * 编程式以本执行已登记素材位置列表启动阶段 5 完整闭环执行（支持注入任意 {@link AiInvocationBackend}）。
+     */
+    public RunExecuteResult executeWithMaterialsWithBackend(
+            String executionId,
+            List<String> materials,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) {
+        Objects.requireNonNull(backend, "backend");
+        try {
+            requireExecutionIdLexical(executionId);
+            List<MaterialPosition> parsedMaterials = validateMaterialsLayer2(materials);
+            String effectiveMi = validateModelInstanceLayer2(modelInstance);
+            String effectivePv = validatePromptVersionLayer2(promptVersion);
+            return executeStartStage5(
+                    executionId,
+                    null,
+                    List.copyOf(materials),
+                    parsedMaterials,
+                    effectiveMi,
+                    effectivePv,
+                    backend
+            );
+        } catch (RunException ex) {
+            RunErrorCode.requireAllowed(RunErrorCode.CAP_EXECUTE, ex.errorCode());
+            throw ex;
+        }
+    }
+
+    /**
+     * 从暂停处增量恢复推进处于 {@code "执行中"} 的阶段 5 执行（假 AI 脚本驱动，对应 {@code run.resume}）。
+     */
+    public RunExecuteResult resume(
+            String executionId,
+            String modelInstance,
+            String promptVersion,
+            FakeAiScript fakeAiScript
+    ) {
+        try {
+            // 第 2 层：① execution_id -> ② model_instance / prompt_version -> ③ fake_ai
+            requireExecutionIdLexical(executionId);
+            String effectiveMi = validateModelInstanceLayer2(modelInstance);
+            String effectivePv = validatePromptVersionLayer2(promptVersion);
+            if (fakeAiScript == null) {
+                throw new RunException(RunErrorCode.FAKE_AI_SCRIPT_INVALID, "fakeAiScript 不能为空");
+            }
+            return executeResumeStage5(
+                    executionId,
+                    effectiveMi,
+                    effectivePv,
+                    new FakeAiScriptEngine(fakeAiScript)
+            );
+        } catch (RunException ex) {
+            RunErrorCode.requireAllowed(RunErrorCode.CAP_RESUME, ex.errorCode());
+            throw ex;
+        }
+    }
+
+    /**
+     * 编程式从暂停处增量恢复推进处于 {@code "执行中"} 的阶段 5 执行（支持注入任意 {@link AiInvocationBackend}）。
+     */
+    public RunExecuteResult resumeWithBackend(
+            String executionId,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) {
+        Objects.requireNonNull(backend, "backend");
+        try {
+            requireExecutionIdLexical(executionId);
+            String effectiveMi = validateModelInstanceLayer2(modelInstance);
+            String effectivePv = validatePromptVersionLayer2(promptVersion);
+            return executeResumeStage5(
+                    executionId,
+                    effectiveMi,
+                    effectivePv,
+                    backend
+            );
+        } catch (RunException ex) {
+            RunErrorCode.requireAllowed(RunErrorCode.CAP_RESUME, ex.errorCode());
+            throw ex;
+        }
+    }
+
+    // ==================== 单连接显式事务（主键 FOR UPDATE + 共享账本锁）核心实现 ====================
+
+    @FunctionalInterface
+    private interface LockedStage5Work {
+        RunExecuteResult execute(Connection conn, long lockedExecRowId, ExecutionMetadataRow lockedMeta)
+                throws SQLException;
+    }
+
+    private RunExecuteResult executeStartStage5(
+            String executionId,
+            List<RawDocInput> rawDocs,
+            List<String> rawMaterials,
+            List<MaterialPosition> parsedMaterials,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) {
+        return runInSingleStage5Transaction(executionId, (conn, lockedExecRowId, lockedMeta) -> {
+            // 第 3 层 ②：PLAN_NOT_FOUND 严格先于 EXECUTION_STATE_INVALID
+            StoredPlanSnapshotRow storedPlan = queryStoredPlanTranslatingError(conn, executionId);
+            PlanSnapshotIndex planIndex = PlanSnapshotIndex.fromPlan(storedPlan.plan());
+
+            // 第 3 层 ③：执行状态必须为已就绪（PLANNED）
+            if (lockedMeta.record().status() != ExecutionStatus.PLANNED) {
+                throw new RunException(
+                        RunErrorCode.EXECUTION_STATE_INVALID,
+                        "仅处于 '已就绪' 的执行允许启动，当前状态为 "
+                                + lockedMeta.record().status().label() + ": " + executionId
+                );
+            }
+
+            // 第 3 层 ④：入口类型不含未绑定依据参数
+            TypePlanEntry entryTp = planIndex.typePlan(planIndex.entryType());
+            if (entryTp == null) {
+                throw new StateRejectedException(
+                        "执行计划缺少 entry_type 对应的 type_plan: " + planIndex.entryType()
+                );
+            }
+            if (!entryTp.params().isEmpty()) {
+                throw new RunException(
+                        RunErrorCode.ENTRY_PARAMS_UNBOUND,
+                        "单环节启动不支持带未绑定依据参数的入口类型: " + planIndex.entryType()
+                );
+            }
+
+            // 第 3 层 ⑤：materials 分支先核对文档存在性与码点边界（严格先于模型启用核对）
+            if (parsedMaterials != null) {
+                validateTopMaterialsOnConnection(conn, lockedExecRowId, parsedMaterials);
+            }
+
+            // 第 3 层 ⑥：在登记 raw_docs 前核对模型实例存在且已启用（失败零残留回滚）
+            ResolvedModelProvider resolvedProvider = resolveEnabledModelOrThrowLayer3(conn, modelInstance);
+
+            List<String> rootMaterials;
+            if (parsedMaterials != null) {
+                rootMaterials = rawMaterials;
+            } else {
+                rootMaterials = new ArrayList<>(rawDocs.size());
+                for (RawDocInput docInput : rawDocs) {
+                    MaterialDocRecord registered = registerRawDocOnConnection(
+                            conn, lockedExecRowId, executionId, docInput
+                    );
+                    rootMaterials.add(registered.doc());
+                }
+            }
+
+            ExecutionRecord runningExec = LinkRuntimeService.markExecutionRunningOnConnection(
+                    conn, lockedExecRowId, executionId
+            );
+            createRootOnConnectionTranslatingError(
+                    conn, lockedExecRowId, executionId, rootMaterials
+            );
+
+            ExecutionScheduleContext ctx = new ExecutionScheduleContext(
+                    conn,
+                    lockedExecRowId,
+                    runningExec,
+                    planIndex,
+                    srcService,
+                    instService,
+                    probService
+            );
+            Stage5ExecutionEngine engine = new Stage5ExecutionEngine(
+                    ctx,
+                    unitService,
+                    modelInstance,
+                    promptVersion,
+                    resolvedProvider,
+                    backend,
+                    false
+            );
+            return engine.runToCompletionOrPause();
+        });
+    }
+
+    private RunExecuteResult executeResumeStage5(
+            String executionId,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) {
+        return runInSingleStage5Transaction(executionId, (conn, lockedExecRowId, lockedMeta) -> {
+            // 第 3 层 ②：PLAN_NOT_FOUND 严格先于 EXECUTION_STATE_INVALID
+            StoredPlanSnapshotRow storedPlan = queryStoredPlanTranslatingError(conn, executionId);
+            PlanSnapshotIndex planIndex = PlanSnapshotIndex.fromPlan(storedPlan.plan());
+
+            // 第 3 层 ③：执行状态必须为执行中（RUNNING），严格先于 ROOT_INSTANCE_NOT_FOUND 与 MODEL_INSTANCE_*
+            if (lockedMeta.record().status() != ExecutionStatus.RUNNING) {
+                throw new RunException(
+                        RunErrorCode.EXECUTION_STATE_INVALID,
+                        "仅处于 '执行中' 的执行允许继续推进，当前状态为 "
+                                + lockedMeta.record().status().label() + ": " + executionId
+                );
+            }
+
+            // 第 3 层 ④：存在未作废的存活根实例，且入口类型不含未绑定依据参数
+            ExecutionScheduleContext ctx = new ExecutionScheduleContext(
+                    conn,
+                    lockedExecRowId,
+                    lockedMeta.record(),
+                    planIndex,
+                    srcService,
+                    instService,
+                    probService
+            );
+            InstanceSnapshot activeRoot = ctx.findActiveRootInstance();
+            if (activeRoot == null) {
+                throw new RunException(
+                        RunErrorCode.ROOT_INSTANCE_NOT_FOUND,
+                        "当前执行不存在未作废的存活根实例: " + executionId
+                );
+            }
+            TypePlanEntry rootTp = planIndex.typePlan(activeRoot.type());
+            if (rootTp == null || !rootTp.params().isEmpty()) {
+                throw new StateRejectedException(
+                        "活跃根实例 " + activeRoot.instanceId() + " 类型与执行计划不匹配或入口含未绑定参数"
+                );
+            }
+
+            // 第 3 层 ⑤：核对模型实例存在且已启用
+            ResolvedModelProvider resolvedProvider = resolveEnabledModelOrThrowLayer3(conn, modelInstance);
+
+            Stage5ExecutionEngine engine = new Stage5ExecutionEngine(
+                    ctx,
+                    unitService,
+                    modelInstance,
+                    promptVersion,
+                    resolvedProvider,
+                    backend,
+                    true
+            );
+            return engine.runToCompletionOrPause();
+        });
+    }
+
+    private RunExecuteResult runInSingleStage5Transaction(
+            String executionId,
+            LockedStage5Work work
+    ) {
+        if (executionId.length() > InstRuntimeService.MAX_IDENT_LENGTH) {
+            throw new RunException(RunErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + executionId);
+        }
+        Long precheckedExecRowId = precheckExecutionRowIdReadOnly(executionId);
+        if (precheckedExecRowId == null) {
+            throw new RunException(RunErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + executionId);
+        }
+
+        ReentrantLock sharedLock = UnitRuntimeService.sharedCrossExecutionLedgerLock();
+        try (Connection conn = dataSource.getConnection()) {
+            boolean originalAutoCommit = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            boolean crossExecLocked = false;
+            try {
+                // 第一把锁：写事务首条 SQL 直接按主键 FOR UPDATE 排他锁定目标 run_execution
+                ExecutionMetadataRow lockedMeta = LinkRuntimeService.lockExecutionMetadataById(
+                                conn, precheckedExecRowId
+                        )
+                        .orElseThrow(() -> new RunException(
+                                RunErrorCode.EXECUTION_NOT_FOUND,
+                                "未找到执行记录: " + executionId
+                        ));
+                if (!lockedMeta.record().executionId().equals(executionId)) {
+                    throw new RunException(RunErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + executionId);
+                }
+
+                // 第二把锁：获取与 UnitRuntimeService 共用的静态跨执行共享账本公平锁
+                sharedLock.lock();
+                crossExecLocked = true;
+
+                RunExecuteResult result = work.execute(conn, precheckedExecRowId, lockedMeta);
+                conn.commit();
+                return result;
+            } catch (Throwable t) {
+                if (t instanceof Error err) {
+                    safeRollback(conn);
+                    throw err;
+                }
+                RuntimeException translated = translateStage5TransactionThrowable(t);
+                if (translated instanceof RunException rex && rex.errorCode().isInvocationAiError()) {
+                    conn.commit();
+                } else {
+                    safeRollback(conn);
+                }
+                throw translated;
+            } finally {
+                try {
+                    restoreAutoCommitQuietly(conn, originalAutoCommit);
+                } finally {
+                    if (crossExecLocked) {
+                        sharedLock.unlock();
+                    }
+                }
+            }
+        } catch (SQLException ex) {
+            throw ExecutionScheduleContext.translateSqlException(ex);
         }
     }
 
@@ -554,6 +1001,119 @@ public final class RunRuntimeService {
                 throw new RunException(RunErrorCode.EXECUTION_NOT_FOUND, ex.getMessage(), ex);
             }
             throw new IllegalStateException("创建根实例出现未列入白名单的内部 InstErrorCode: " + code, ex);
+        }
+    }
+
+    public static String validateModelInstanceLayer2(String modelInstance) {
+        String effectiveMi = modelInstance == null
+                ? AiModelRoutingConfig.FAKE_DEFAULT_INSTANCE
+                : modelInstance;
+        if (!AiModelRoutingConfig.isValidKeyIdent64(effectiveMi)) {
+            throw new RunException(
+                    RunErrorCode.FORMAT_VALUE_INVALID,
+                    "model_instance 格式不合法: " + effectiveMi
+            );
+        }
+        return effectiveMi;
+    }
+
+    public static String validatePromptVersionLayer2(String promptVersion) {
+        String effectivePv = promptVersion == null ? "v1" : promptVersion;
+        if (!PromptTemplateLoader.isValidPromptVersion(effectivePv)) {
+            throw new RunException(
+                    RunErrorCode.FORMAT_VALUE_INVALID,
+                    "prompt_version 格式不合法: " + effectivePv
+            );
+        }
+        return effectivePv;
+    }
+
+    private static ResolvedModelProvider resolveEnabledModelOrThrowLayer3(
+            Connection conn,
+            String modelInstance
+    ) throws SQLException {
+        try {
+            return AiRuntimeService.checkModelEnabledOnConnection(conn, modelInstance);
+        } catch (AiException ex) {
+            throw switch (ex.code()) {
+                case MODEL_INSTANCE_NOT_FOUND -> new RunException(
+                        RunErrorCode.MODEL_INSTANCE_NOT_FOUND,
+                        ex.getMessage(),
+                        ex
+                );
+                case MODEL_INSTANCE_DISABLED -> new RunException(
+                        RunErrorCode.MODEL_INSTANCE_DISABLED,
+                        ex.getMessage(),
+                        ex
+                );
+                default -> new RunException(
+                        RunErrorCode.FORMAT_VALUE_INVALID,
+                        ex.getMessage(),
+                        ex
+                );
+            };
+        }
+    }
+
+    private static RuntimeException translateStage5TransactionThrowable(Throwable t) {
+        if (t instanceof RunException rex) {
+            return rex;
+        }
+        if (t instanceof UnitException uex) {
+            UnitErrorCode uCode = uex.errorCode();
+            if (uex.isInvocationAiAborted()) {
+                return switch (uCode) {
+                    case FAKE_AI_NO_MATCH -> new RunException(RunErrorCode.FAKE_AI_NO_MATCH, uex.getMessage(), uex);
+                    case AI_INVOCATION_FAILED -> new RunException(
+                            RunErrorCode.AI_INVOCATION_FAILED,
+                            uex.getMessage(),
+                            uex
+                    );
+                    case AI_OUTPUT_INVALID -> new RunException(RunErrorCode.AI_OUTPUT_INVALID, uex.getMessage(), uex);
+                    default -> new IllegalStateException("未列入第 8 层调用期 AI 白名单的 UnitErrorCode: " + uCode, uex);
+                };
+            }
+            if (uCode == UnitErrorCode.STORAGE_CONFLICT) {
+                return new RunException(RunErrorCode.STORAGE_CONFLICT, uex.getMessage(), uex);
+            }
+            return new IllegalStateException("第 8 层单连接事务捕获未放行的内部 UnitErrorCode: " + uCode, uex);
+        }
+        if (t instanceof InstException iex) {
+            if (iex.code() == InstErrorCode.STORAGE_CONFLICT) {
+                return new RunException(RunErrorCode.STORAGE_CONFLICT, iex.getMessage(), iex);
+            }
+            return new IllegalStateException("第 8 层单连接事务捕获未放行的内部 InstErrorCode: " + iex.code(), iex);
+        }
+        if (t instanceof ProbException pex) {
+            if (pex.code() == ProbErrorCode.STORAGE_CONFLICT) {
+                return new RunException(RunErrorCode.STORAGE_CONFLICT, pex.getMessage(), pex);
+            }
+            return new IllegalStateException("第 8 层单连接事务捕获未放行的内部 ProbErrorCode: " + pex.code(), pex);
+        }
+        if (t instanceof SQLException sqlEx) {
+            return ExecutionScheduleContext.translateSqlException(sqlEx);
+        }
+        if (t instanceof RuntimeException rex) {
+            return rex;
+        }
+        return new IllegalStateException("第 8 层单连接事务捕获未预期受检异常: " + t.getMessage(), t);
+    }
+
+    private static void safeRollback(Connection conn) {
+        try {
+            conn.rollback();
+        } catch (SQLException ignored) {
+            // 保留原始业务或数据库异常
+        }
+    }
+
+    private static void restoreAutoCommitQuietly(Connection conn, boolean originalAutoCommit) {
+        try {
+            if (conn.getAutoCommit() != originalAutoCommit) {
+                conn.setAutoCommit(originalAutoCommit);
+            }
+        } catch (SQLException ignored) {
+            // 连接即将归还连接池或关闭
         }
     }
 }
