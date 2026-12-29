@@ -1,0 +1,73 @@
+{
+  "format": "baton-delivery/1",
+  "step": "5.9",
+  "summary": "扩展“执行”页签与 /api/executions/* 运行接口，支持录入素材启动与继续执行、实例树与按值渲染句、Unicode 码点原文高亮、问题清单与 AI 调用记录查看",
+  "case_groups": [],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "page",
+      "title": "执行启动续跑与五维运行态只读查看页",
+      "description": "在顶栏“执行”页签详情视图提供录入单份或多份原始素材并选择可用模型启动执行、从暂停或模型失败处增量继续执行，以及查看活跃复合实例树与单源按值渲染句子、已作废历史实例与未归属片段、按 1-based Unicode 码点精确切分的素材出处高亮、多层级状态、问题清单（含因果链与实例/定义跳转）和 AI 调用记录（B8–B13），并保留 V9 原样计划快照。",
+      "page": {
+        "tab": "executions",
+        "location": "“执行”页签详情视图运行操作栏与五维运行态查看区（B8–B13）"
+      },
+      "tryouts": [
+        {
+          "steps": [
+            "切换到顶栏“执行”页签，选定不含动态类型与未绑定入口参数的已定稿静态类型预览并保存执行计划",
+            "在执行详情录入原始数据素材、选择可用模型点击“启动执行”（若中途调用失败可点击“继续执行”续跑）",
+            "在详情页依次查看活跃实例树与渲染句子、点击字段或问题出处高亮素材原文、筛选问题清单并展开 AI 调用记录"
+          ],
+          "look_for": "实例树完整展示多层级状态、按值渲染句子、已作废历史实例与未归属记录；含四字节表情的素材按 Unicode 码点精确高亮无偏移；问题因果链与 AI 提示词、回复、缓存命中及耗时清晰可查",
+          "test": "me.mzj.baton.web.ConsoleSmokeTest#step59ExecutionRuntimeViewerCoversStartResumeTreeUnicodeHighlightProblemsAndAiLogs"
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "kind": "api",
+      "title": "执行启动、增量继续与运行态快照查询接口",
+      "description": "新增与类型库服务共用同一公平锁的 3 个 HTTP 接口：携带当前状态确认依据录入素材并调用真实可用模型启动阶段 5 执行、从执行中暂停处增量恢复继续执行（前置拦截测试专用键与未实现的阶段 7 动态类型计划，调用期模型失败保留已确认轨迹与失败日志返回 502），以及在一致性只读快照中聚合查询素材全文、实例树与单源渲染句、问题、未归属片段与 AI 调用日志。",
+      "endpoints": [
+        "POST /api/executions/start",
+        "POST /api/executions/resume",
+        "GET /api/executions/runtime"
+      ],
+      "tryouts": [
+        {
+          "test": "me.mzj.baton.web.ExecutionPlanControllerTest#startResumeAndRuntimeViewCoverMultiLayerSamplesUnicodeRegenerationAndPause",
+          "look_for": "多层复合样例启动执行至完成或待引导暂停后，运行态查询返回的实例树、单源渲染句、码点出处、重生成作废历史、未归属记录、问题与调用日志准确闭合"
+        },
+        {
+          "test": "me.mzj.baton.web.ExecutionPlanControllerTest#startMidwayAiFailureCommitsProgressAndResumeCompletesWithCacheHits",
+          "look_for": "调用期模型失败返回 502 并保留前序已确认字段与 FAILED 日志，随后继续执行复用缓存增量推进至完成"
+        },
+        {
+          "test": "me.mzj.baton.web.ExecutionPlanControllerTest#startAndResumeConfirmationBasisAndPrecheckNegativeCasesLeaveZeroSideEffects",
+          "look_for": "测试专用键、确认依据过期、动态类型计划、未绑定入口参数及不可用模型均被准确拦截且数据库零脏写"
+        },
+        {
+          "test": "me.mzj.baton.web.ExecutionPlanConcurrencyTest#concurrentStartResumeRuntimeReadAndTypeLibraryMutationsNeverDeadlockOrTear",
+          "look_for": "并发双启动竞争同一就绪执行严格 1 胜 1 败零多余文档与实例，并发读写运行态快照无死锁与跨表撕裂"
+        }
+      ]
+    },
+    {
+      "id": "F3",
+      "kind": "document",
+      "title": "执行运行接口与执行查看页设计文档扩展",
+      "description": "在既有执行接口与页面设计文档原位增量扩展阶段 5 启动、继续与运行态查询接口契约、29 项错误码映射表、单连接锁序规则，以及新增用户目标 G6–G10 与页面具名区块 B8–B13。",
+      "files": [
+        "docs/design/execution-plan-api.md",
+        "docs/design/execution-plan-pages.md"
+      ]
+    }
+  ],
+  "not_included": [
+    "不支持缺失回查推断、引导问题生成与页面提交人工回答、注解或暂缺确认（阶段 6）",
+    "不支持含动态类型槽位或定义字段的计划执行（阶段 7，当前前置返回 409 DYNAMIC_TYPE_NOT_SUPPORTED）",
+    "不支持带未绑定入口参数的跨环节执行链（阶段 8）及单步、断点或手动触发局部重跑"
+  ]
+}
