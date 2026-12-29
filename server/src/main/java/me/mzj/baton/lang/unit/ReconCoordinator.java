@@ -547,7 +547,9 @@ public final class ReconCoordinator {
         Set<String> allowedFieldIdents = new HashSet<>();
         for (String fid : typePlan.fieldOrder()) {
             FieldStateSnapshot fState = Objects.requireNonNull(UnitValueCodec.findFieldState(inst, fid));
-            if (fState.status() == FieldStatus.AWAITING_GUIDE || fState.status() == FieldStatus.BLOCKED) {
+            if (fState.status() == FieldStatus.AWAITING_GUIDE
+                    || fState.status() == FieldStatus.BLOCKED
+                    || fState.status() == FieldStatus.MISSING_TEMP) {
                 continue;
             }
             FieldDef fDef = Objects.requireNonNull(fDefMap.get(fid));

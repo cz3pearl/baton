@@ -89,6 +89,7 @@ import me.mzj.baton.lang.run.PlanSnapshotIndex.TypePlanEntry;
 import me.mzj.baton.lang.run.RunErrorCode;
 import me.mzj.baton.lang.run.RunException;
 import me.mzj.baton.lang.src.MaterialReadResult;
+import me.mzj.baton.lang.src.MaterialSourceKind;
 import me.mzj.baton.lang.src.QuoteLocationResult;
 import me.mzj.baton.lang.src.SrcErrorCode;
 import me.mzj.baton.lang.src.SrcException;
@@ -1192,6 +1193,22 @@ public final class UnitRuntimeService {
                 resolvedProvider,
                 backend
         );
+    }
+
+    private ValueSourceKind resolveNormalExtractSourceKind(ExecutionScheduleContext ctx, List<String> materialPositions)
+            throws SQLException {
+        for (String mp : materialPositions) {
+            MaterialReadResult slice = srcService.readDocOnConnection(
+                    ctx.connection(),
+                    ctx.executionRowId(),
+                    ctx.executionId(),
+                    mp
+            );
+            if (slice.source() == MaterialSourceKind.USER_SUPPLEMENT) {
+                return ValueSourceKind.USER_SUPPLEMENT;
+            }
+        }
+        return ValueSourceKind.ORIGINAL;
     }
 
     // =========================================================================
@@ -3401,13 +3418,15 @@ public final class UnitRuntimeService {
 
             if (failInfo == null) {
                 // 通过类型检查与全部可立即判定的字段校验：写入 run_field_value 并确认字段
+                List<String> locatedMats = List.of(locatedPos);
+                ValueSourceKind srcKind = resolveNormalExtractSourceKind(ctx, locatedMats);
                 ExtractionInput extractionInput = isRef
                         ? new ExtractionInput(
                                 ValueKind.REF,
                                 null,
                                 null,
                                 candValOrRefId,
-                                new SourceInput(ValueSourceKind.ORIGINAL, null, List.of(locatedPos)),
+                                new SourceInput(srcKind, null, locatedMats),
                                 FieldStatus.CONFIRMED,
                                 null,
                                 null
@@ -3417,7 +3436,7 @@ public final class UnitRuntimeService {
                                 candValOrRefId,
                                 null,
                                 null,
-                                new SourceInput(ValueSourceKind.ORIGINAL, null, List.of(locatedPos)),
+                                new SourceInput(srcKind, null, locatedMats),
                                 FieldStatus.CONFIRMED,
                                 null,
                                 null
@@ -3838,12 +3857,14 @@ public final class UnitRuntimeService {
             );
             String childId = createdChild.instanceId();
 
+            List<String> locatedMats = List.of(locatedPos);
+            ValueSourceKind childSrcKind = resolveNormalExtractSourceKind(ctx, locatedMats);
             ExtractionInput childBinding = new ExtractionInput(
                     ValueKind.COMPOSITE,
                     null,
                     childId,
                     null,
-                    new SourceInput(ValueSourceKind.ORIGINAL, null, List.of(locatedPos)),
+                    new SourceInput(childSrcKind, null, locatedMats),
                     FieldStatus.CONFIRMED,
                     null,
                     null
@@ -4541,13 +4562,15 @@ public final class UnitRuntimeService {
             if (!isCompList) {
                 List<ExtractionInput> erItems = new ArrayList<>(candItems.size());
                 for (PreLandedListCandItem ci : candItems) {
+                    List<String> itemMats = List.of(ci.pos());
+                    ValueSourceKind itemSrcKind = resolveNormalExtractSourceKind(ctx, itemMats);
                     if (isRefList) {
                         erItems.add(new ExtractionInput(
                                 ValueKind.REF,
                                 null,
                                 null,
                                 ci.val(),
-                                new SourceInput(ValueSourceKind.ORIGINAL, null, List.of(ci.pos())),
+                                new SourceInput(itemSrcKind, null, itemMats),
                                 FieldStatus.CONFIRMED,
                                 null,
                                 null
@@ -4558,7 +4581,7 @@ public final class UnitRuntimeService {
                                 ci.val(),
                                 null,
                                 null,
-                                new SourceInput(ValueSourceKind.ORIGINAL, null, List.of(ci.pos())),
+                                new SourceInput(itemSrcKind, null, itemMats),
                                 FieldStatus.CONFIRMED,
                                 null,
                                 null
@@ -4599,12 +4622,14 @@ public final class UnitRuntimeService {
                 );
                 String cid = createdChild.instanceId();
                 childIds.add(cid);
+                List<String> itemMats = List.of(itemPos);
+                ValueSourceKind itemSrcKind = resolveNormalExtractSourceKind(ctx, itemMats);
                 erItems.add(new ExtractionInput(
                         ValueKind.COMPOSITE,
                         null,
                         cid,
                         null,
-                        new SourceInput(ValueSourceKind.ORIGINAL, null, List.of(itemPos)),
+                        new SourceInput(itemSrcKind, null, itemMats),
                         FieldStatus.CONFIRMED,
                         null,
                         null

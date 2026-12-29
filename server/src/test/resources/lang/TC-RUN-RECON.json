@@ -1826,7 +1826,7 @@
       "covers": [
         "RECON_CLASSIFY_AND_OMISSION/正例.含待处理字段暂缓还原检查（零AI调用）与无待处理时排除待引导受阻字段调用还原检查AI"
       ],
-      "title": "实例无“待处理”字段时排除“待引导”（dept）与“受阻”（note）字段调用还原检查 AI：仅传入 title 与暂缺字段 tag，通过后因含未确认字段保持“处理中”",
+      "title": "实例无“待处理”字段时排除“待引导”（dept）、“受阻”（note）与“暂缺”（tag）字段调用还原检查 AI：仅传入已确认的 title，通过后因含未确认字段保持“处理中”",
       "input": {
         "state": {
           "finalized": [
@@ -22999,7 +22999,7 @@
                       "value_kind": "字面量",
                       "value": "阿岚",
                       "source": {
-                        "kind": "原文",
+                        "kind": "用户补充",
                         "materials": [
                           "src/d2/6~7"
                         ]
@@ -23013,7 +23013,7 @@
                       "value_kind": "字面量",
                       "value": "小岚",
                       "source": {
-                        "kind": "原文",
+                        "kind": "用户补充",
                         "materials": [
                           "src/d2/9~10"
                         ]

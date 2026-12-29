@@ -17,7 +17,7 @@
       "tryouts": [
         {
           "case": "TC-RUN-RECON-002",
-          "look_for": "实例r01无待处理字段，排除待引导的dept与受阻的note，仅将已确认的title与暂缺的tag传入还原检查AI；返回status为“通过”，covered定位title引文为src/d1/1~4，因仍有未确认字段实例保持“处理中”。"
+          "look_for": "实例r01无待处理字段，排除待引导的dept、受阻的note与暂缺的tag，仅将已确认的title传入还原检查AI；返回status为“通过”，covered定位title引文为src/d1/1~4，因仍有未确认字段实例保持“处理中”。"
         },
         {
           "case": "TC-RUN-RECON-004",

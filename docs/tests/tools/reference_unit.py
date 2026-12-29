@@ -1167,6 +1167,13 @@ class UnitAiRuntime(PROB.ProbRuntime):
     # 三类 dependencies 解锁检查与向子实例计算传参
     # =====================================================================
 
+    def _normal_extract_source_kind(self, eid, mat_positions):
+        for mp in mat_positions:
+            doc, _ = self._validate_material_in_exec(eid, mp)
+            if doc["source"] == "用户补充":
+                return "用户补充"
+        return "原文"
+
     def are_field_dependencies_ready(self, inst, type_plan, tp_map, bound_params, to_field):
         """检查 to_field 的全部入边是否已满足三类 dependencies 解锁条件。"""
         field_plan_map = {f["identifier"]: f for f in type_plan["fields"]}
@@ -2714,18 +2721,19 @@ class UnitAiRuntime(PROB.ProbRuntime):
 
             if fail_info is None:
                 # 列宽核对并写入 run_field_value
+                src_kind = self._normal_extract_source_kind(inst["execution_id"], [located_pos])
                 if cand_kind == "literal":
                     er_body = OrderedDict([
                         ("value_kind", "字面量"),
                         ("value", cand_val),
-                        ("source", OrderedDict([("kind", "原文"), ("materials", [located_pos])])),
+                        ("source", OrderedDict([("kind", src_kind), ("materials", [located_pos])])),
                         ("status", "已确认"),
                     ])
                 else:
                     er_body = OrderedDict([
                         ("value_kind", "引用"),
                         ("ref_target_id", cand_val),
-                        ("source", OrderedDict([("kind", "原文"), ("materials", [located_pos])])),
+                        ("source", OrderedDict([("kind", src_kind), ("materials", [located_pos])])),
                         ("status", "已确认"),
                     ])
                 put_res = self.put_field({
@@ -2921,6 +2929,7 @@ class UnitAiRuntime(PROB.ProbRuntime):
             child_id = cc_res["ok"]["instance"]["instance_id"]
             child_inst = self._find_composite_instance(child_id)
 
+            child_src_kind = self._normal_extract_source_kind(inst["execution_id"], [located_pos])
             put_res = self.put_field({
                 "instance_id": inst["ident"],
                 "field": fid,
@@ -2928,7 +2937,7 @@ class UnitAiRuntime(PROB.ProbRuntime):
                 "result": OrderedDict([
                     ("value_kind", "下层实例"),
                     ("child_instance_id", child_id),
-                    ("source", OrderedDict([("kind", "原文"), ("materials", [located_pos])])),
+                    ("source", OrderedDict([("kind", child_src_kind), ("materials", [located_pos])])),
                     ("status", "已确认"),
                 ]),
             })
@@ -3553,18 +3562,19 @@ class UnitAiRuntime(PROB.ProbRuntime):
             if not is_comp_list:
                 er_items = []
                 for ci in cand_items:
+                    item_src_kind = self._normal_extract_source_kind(inst["execution_id"], [ci["pos"]])
                     if is_ref_list:
                         er_items.append(OrderedDict([
                             ("value_kind", "引用"),
                             ("ref_target_id", ci["val"]),
-                            ("source", OrderedDict([("kind", "原文"), ("materials", [ci["pos"]])])),
+                            ("source", OrderedDict([("kind", item_src_kind), ("materials", [ci["pos"]])])),
                             ("status", "已确认"),
                         ]))
                     else:
                         er_items.append(OrderedDict([
                             ("value_kind", "字面量"),
                             ("value", ci["val"]),
-                            ("source", OrderedDict([("kind", "原文"), ("materials", [ci["pos"]])])),
+                            ("source", OrderedDict([("kind", item_src_kind), ("materials", [ci["pos"]])])),
                             ("status", "已确认"),
                         ]))
                 put_res = self.put_field({
@@ -3594,10 +3604,11 @@ class UnitAiRuntime(PROB.ProbRuntime):
                     raise M.Bad(cc_res["error"])
                 cid = cc_res["ok"]["instance"]["instance_id"]
                 child_insts.append(self._find_composite_instance(cid))
+                item_src_kind = self._normal_extract_source_kind(inst["execution_id"], [item_pos])
                 er_items.append(OrderedDict([
                     ("value_kind", "下层实例"),
                     ("child_instance_id", cid),
-                    ("source", OrderedDict([("kind", "原文"), ("materials", [item_pos])])),
+                    ("source", OrderedDict([("kind", item_src_kind), ("materials", [item_pos])])),
                     ("status", "已确认"),
                 ]))
 
@@ -5987,7 +5998,7 @@ class ReconRuntime(UnitAiRuntime):
         f_def_map = {f["identifier"]: f for f in type_entry["fields"]}
         for fid in type_plan["field_order"]:
             st = inst["fields"][fid]["status"]
-            if st in ("待引导", "受阻"):
+            if st in ("待引导", "受阻", "暂缺"):
                 continue
             fd = f_def_map[fid]
             fm = OrderedDict([("identifier", fid), ("name", fd["name"])])
