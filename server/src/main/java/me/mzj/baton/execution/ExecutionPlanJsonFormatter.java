@@ -3,22 +3,46 @@ package me.mzj.baton.execution;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import me.mzj.baton.lang.ai.AiRuntimeService.ExecutionAiCallLogSnapshot;
 import me.mzj.baton.lang.cases.LinkCapabilities;
+import me.mzj.baton.lang.inst.InstanceSnapshot;
+import me.mzj.baton.lang.inst.state.InstStateExporter;
 import me.mzj.baton.lang.link.ExecutionRecord;
 import me.mzj.baton.lang.link.LinkCheckResult;
 import me.mzj.baton.lang.link.LinkRuntimeService.ExecutionMetadataRow;
 import me.mzj.baton.lang.link.LinkRuntimeService.StoredPlanSnapshotRow;
+import me.mzj.baton.lang.model.CompositeTypeDef;
+import me.mzj.baton.lang.model.FieldDef;
+import me.mzj.baton.lang.prob.ProblemSnapshot;
+import me.mzj.baton.lang.prob.state.ProbStateExporter;
+import me.mzj.baton.lang.run.state.ReconStateExporter;
+import me.mzj.baton.lang.src.SrcRuntimeService.ExecutionMaterialDocSnapshot;
+import me.mzj.baton.lang.unit.UnassignedRowSnapshot;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
- * 链接与执行计划 HTTP 接口响应 JSON 构造器（计划 3.4，严格按 {@code docs/design/execution-plan-api.md} 固定键序构造，
+ * 链接、执行计划与阶段 5 执行运行态 HTTP 接口响应 JSON 构造器（计划 3.4 & 5.9，严格按 {@code docs/design/execution-plan-api.md} 固定键序构造，
  * 可选无值字段直接省略，绝不写 {@code null}）。
  */
 public final class ExecutionPlanJsonFormatter {
 
     private static final JsonNodeFactory NF = JsonNodeFactory.instance;
+
+    /**
+     * 附带单一真源按值渲染句子的复合实例运行态条目。
+     */
+    public record RenderedCompositeInstance(
+            InstanceSnapshot snapshot,
+            String renderedSentence
+    ) {
+        public RenderedCompositeInstance {
+            Objects.requireNonNull(snapshot, "snapshot");
+            Objects.requireNonNull(renderedSentence, "renderedSentence");
+        }
+    }
 
     private ExecutionPlanJsonFormatter() {
     }
@@ -85,6 +109,104 @@ public final class ExecutionPlanJsonFormatter {
         return out;
     }
 
+    /**
+     * 按顶层固定键序 {@code ["execution", "active_root_instance_id"?, "rendered_root"?, "type_metadata",
+     * "material_docs", "instances", "problems", "unassigned", "ai_call_summary", "ai_call_logs"]}
+     * 构造执行运行态响应对象（无值条件键一律省略，绝不输出 {@code null}）。
+     */
+    public static ObjectNode formatExecutionRuntime(
+            ExecutionMetadataRow executionMeta,
+            String activeRootInstanceId,
+            String renderedRoot,
+            Map<String, CompositeTypeDef> typeMetadataByType,
+            List<ExecutionMaterialDocSnapshot> materialDocs,
+            List<RenderedCompositeInstance> renderedInstances,
+            List<ProblemSnapshot> problems,
+            List<UnassignedRowSnapshot> unassigned,
+            List<ExecutionAiCallLogSnapshot> aiCallLogs
+    ) {
+        Objects.requireNonNull(executionMeta, "executionMeta");
+        Objects.requireNonNull(typeMetadataByType, "typeMetadataByType");
+        Objects.requireNonNull(materialDocs, "materialDocs");
+        Objects.requireNonNull(renderedInstances, "renderedInstances");
+        Objects.requireNonNull(problems, "problems");
+        Objects.requireNonNull(unassigned, "unassigned");
+        Objects.requireNonNull(aiCallLogs, "aiCallLogs");
+        if ((activeRootInstanceId == null) != (renderedRoot == null)) {
+            throw new IllegalArgumentException("activeRootInstanceId 与 renderedRoot 必须成对同时出现或同时省略");
+        }
+
+        ObjectNode out = NF.objectNode();
+        out.set("execution", formatExecutionMetadata(executionMeta));
+        if (activeRootInstanceId != null) {
+            out.put("active_root_instance_id", activeRootInstanceId);
+            out.put("rendered_root", renderedRoot);
+        }
+
+        ObjectNode typeMetaObj = NF.objectNode();
+        for (Map.Entry<String, CompositeTypeDef> entry : typeMetadataByType.entrySet()) {
+            typeMetaObj.set(entry.getKey(), formatTypeMetadataEntry(entry.getKey(), entry.getValue()));
+        }
+        out.set("type_metadata", typeMetaObj);
+
+        ArrayNode docsArr = NF.arrayNode(materialDocs.size());
+        for (ExecutionMaterialDocSnapshot doc : materialDocs) {
+            docsArr.add(formatMaterialDocSnapshot(doc));
+        }
+        out.set("material_docs", docsArr);
+
+        ArrayNode instArr = NF.arrayNode(renderedInstances.size());
+        for (RenderedCompositeInstance item : renderedInstances) {
+            ObjectNode instJson = InstStateExporter.toInstanceJson(item.snapshot());
+            instJson.put("rendered_sentence", item.renderedSentence());
+            instArr.add(instJson);
+        }
+        out.set("instances", instArr);
+
+        ArrayNode probArr = NF.arrayNode(problems.size());
+        for (ProblemSnapshot prob : problems) {
+            probArr.add(ProbStateExporter.toProblemJson(prob));
+        }
+        out.set("problems", probArr);
+
+        ArrayNode unassignedArr = NF.arrayNode(unassigned.size());
+        for (UnassignedRowSnapshot row : unassigned) {
+            unassignedArr.add(ReconStateExporter.toUnassignedJson(row));
+        }
+        out.set("unassigned", unassignedArr);
+
+        int totalCalls = aiCallLogs.size();
+        int cacheHitCalls = 0;
+        int succeededCalls = 0;
+        int failedCalls = 0;
+        ArrayNode logsArr = NF.arrayNode(totalCalls);
+        for (int i = 0; i < totalCalls; i++) {
+            ExecutionAiCallLogSnapshot log = aiCallLogs.get(i);
+            if (log.cacheHit()) {
+                cacheHitCalls++;
+            }
+            if ("SUCCESS".equals(log.status())) {
+                succeededCalls++;
+            } else if ("FAILED".equals(log.status())) {
+                failedCalls++;
+            } else {
+                throw new IllegalStateException("未知的 ai_call_log.status 取值: " + log.status());
+            }
+            logsArr.add(formatAiCallLogSnapshot(i + 1, log));
+        }
+
+        ObjectNode summaryNode = NF.objectNode();
+        summaryNode.put("total_calls", totalCalls);
+        summaryNode.put("cache_hit_calls", cacheHitCalls);
+        summaryNode.put("model_invoked_calls", totalCalls - cacheHitCalls);
+        summaryNode.put("succeeded_calls", succeededCalls);
+        summaryNode.put("failed_calls", failedCalls);
+        out.set("ai_call_summary", summaryNode);
+        out.set("ai_call_logs", logsArr);
+
+        return out;
+    }
+
     public static ObjectNode formatExecutionMetadata(ExecutionMetadataRow row) {
         Objects.requireNonNull(row, "row");
         ExecutionRecord rec = row.record();
@@ -108,5 +230,83 @@ public final class ExecutionPlanJsonFormatter {
             node.put("ended_at", row.endedAt());
         }
         return node;
+    }
+
+    private static ObjectNode formatTypeMetadataEntry(String typeName, CompositeTypeDef def) {
+        ObjectNode out = NF.objectNode();
+        out.put("type", typeName);
+        out.put("name", def.name());
+        out.put("sentence", def.sentence());
+
+        ObjectNode fieldsObj = NF.objectNode();
+        for (FieldDef f : def.fields()) {
+            ObjectNode fNode = NF.objectNode();
+            fNode.put("name", f.name());
+            fNode.put("quantity", f.quantity().label());
+            if (f.type() != null) {
+                fNode.put("type", f.type().format());
+            } else {
+                fNode.put("ref_target", f.refTarget().format());
+            }
+            fieldsObj.set(f.identifier().format(), fNode);
+        }
+        out.set("fields", fieldsObj);
+        return out;
+    }
+
+    private static ObjectNode formatMaterialDocSnapshot(ExecutionMaterialDocSnapshot doc) {
+        ObjectNode out = NF.objectNode();
+        out.put("doc", doc.doc());
+        out.put("doc_no", doc.docNo());
+        out.put("source", doc.source().label());
+        out.put("char_count", doc.charCount());
+        if (doc.replacesDoc() != null) {
+            out.put("replaces_doc", doc.replacesDoc());
+        }
+        if (doc.replacedBy() != null) {
+            out.put("replaced_by", doc.replacedBy());
+        }
+        out.put("created_at", doc.createdAt());
+        out.put("content", doc.content());
+        return out;
+    }
+
+    private static ObjectNode formatAiCallLogSnapshot(int seq, ExecutionAiCallLogSnapshot log) {
+        ObjectNode out = NF.objectNode();
+        out.put("seq", seq);
+        out.put("log_id", log.id());
+        if (log.callKind() != null) {
+            out.put("call_kind", log.callKind());
+        }
+        if (log.promptVersion() != null) {
+            out.put("prompt_version", log.promptVersion());
+        }
+        if (log.instanceKey() != null) {
+            out.put("instance_key", log.instanceKey());
+        }
+        if (log.providerType() != null) {
+            out.put("provider_type", log.providerType());
+        }
+        if (log.modelId() != null) {
+            out.put("model_id", log.modelId());
+        }
+        out.put("cache_hit", log.cacheHit());
+        if (log.fingerprint() != null) {
+            out.put("fingerprint", log.fingerprint());
+        }
+        if (log.instancePosition() != null) {
+            out.put("instance_position", log.instancePosition());
+        }
+        out.put("status", log.status());
+        out.put("duration_ms", log.durationMs());
+        out.put("created_at", log.createdAt());
+        out.put("prompt", log.prompt());
+        if (log.reply() != null) {
+            out.put("reply", log.reply());
+        }
+        if (log.errorMessage() != null) {
+            out.put("error_message", log.errorMessage());
+        }
+        return out;
     }
 }

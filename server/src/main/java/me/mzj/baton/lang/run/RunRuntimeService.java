@@ -512,11 +512,252 @@ public final class RunRuntimeService {
         }
     }
 
+    // ==================== 步骤 5.9 单连接三阶段守卫与同连接结果读取入口 ====================
+
+    /**
+     * 阶段 5 单连接写事务内的三阶段纯内核守卫接口（零 Spring / 上层业务依赖，消除外层预检连接与内层事务连接重入
+     * {@code run_execution} 主键 {@code FOR UPDATE} 的双连接自死锁）：
+     * <ol>
+     *   <li>{@link #verifyExpectedCurrent}：紧随按主键 {@code FOR UPDATE} 锁定 {@code run_execution} 后立即核对确认依据，
+     *       严格先于 {@code run_plan} 存在性与执行状态核对；</li>
+     *   <li>{@link #verifyPlanSupported}：紧随 {@code run_plan} 存在性与执行状态核对通过后立即核对阶段 7 动态类型支持性，
+     *       严格先于入口参数/存活根实例与 {@code materials} 核对；</li>
+     *   <li>{@link #resolveModelProvider}：在全部计划、参数、根实例及 {@code materials} 核对通过后最后执行，
+     *       解析并校验真实可用模型实例，严格早于登记 {@code raw_docs} 或流转运行状态。</li>
+     * </ol>
+     */
+    public interface Stage5LockedGuard {
+        void verifyExpectedCurrent(ExecutionMetadataRow lockedMeta) throws SQLException;
+
+        void verifyPlanSupported(StoredPlanSnapshotRow storedPlan, PlanSnapshotIndex planIndex) throws SQLException;
+
+        ResolvedModelProvider resolveModelProvider(Connection conn) throws SQLException;
+    }
+
+    /**
+     * 在阶段 5 单连接写事务正常收敛后、{@code commit()} 之前，于同一 {@link Connection} 上构造最终返回视图的读取回调。
+     */
+    @FunctionalInterface
+    public interface LockedResultReader<T> {
+        T read(Connection conn, long lockedExecRowId, RunExecuteResult result) throws SQLException;
+    }
+
+    /**
+     * 在单条显式写事务 {@link Connection} 上嵌入三阶段守卫启动阶段 5 执行，并在提交前通过 {@code resultReader} 同连接读取运行态快照。
+     */
+    public <T> T executeStartStage5WithGuard(
+            String executionId,
+            List<RawDocInput> rawDocs,
+            List<String> materials,
+            String promptVersion,
+            Stage5LockedGuard guard,
+            AiInvocationBackend backend,
+            LockedResultReader<T> resultReader
+    ) {
+        Objects.requireNonNull(guard, "guard");
+        Objects.requireNonNull(backend, "backend");
+        Objects.requireNonNull(resultReader, "resultReader");
+        requireExecutionIdLexical(executionId);
+        if (rawDocs == null && materials == null) {
+            throw new RunException(RunErrorCode.FORMAT_KEY_MISSING, "raw_docs 与 materials 必须二选一提供");
+        }
+        if (rawDocs != null && materials != null) {
+            throw new RunException(RunErrorCode.FORMAT_STRUCTURE_INVALID, "raw_docs 与 materials 互斥，不能同时提供");
+        }
+        final List<RawDocInput> safeRawDocs;
+        final List<String> safeMaterials;
+        final List<MaterialPosition> parsedMaterials;
+        if (rawDocs != null) {
+            validateRawDocsLayer2(rawDocs);
+            safeRawDocs = List.copyOf(rawDocs);
+            safeMaterials = null;
+            parsedMaterials = null;
+        } else {
+            parsedMaterials = validateMaterialsLayer2(materials);
+            safeMaterials = List.copyOf(materials);
+            safeRawDocs = null;
+        }
+        String effectivePv = validatePromptVersionLayer2(promptVersion);
+
+        return runInSingleStage5TransactionWithResult(executionId, (conn, lockedExecRowId, lockedMeta) -> {
+            // 第 3 层 ②：确认依据 expected_current 比对（严格先于 run_plan 与状态核对）
+            guard.verifyExpectedCurrent(lockedMeta);
+
+            // 第 3 层 ③：run_plan 快照存在性核对
+            StoredPlanSnapshotRow storedPlan = queryStoredPlanTranslatingError(conn, executionId);
+            PlanSnapshotIndex planIndex = PlanSnapshotIndex.fromPlan(storedPlan.plan());
+
+            // 第 3 层 ④：执行状态必须为已就绪（PLANNED）
+            if (lockedMeta.record().status() != ExecutionStatus.PLANNED) {
+                throw new RunException(
+                        RunErrorCode.EXECUTION_STATE_INVALID,
+                        "仅处于 '已就绪' 的执行允许启动，当前状态为 "
+                                + lockedMeta.record().status().label() + ": " + executionId
+                );
+            }
+
+            // 第 3 层 ⑤：阶段 7 未实现动态类型前置保护
+            guard.verifyPlanSupported(storedPlan, planIndex);
+
+            // 第 3 层 ⑥：入口类型不含未绑定依据参数
+            TypePlanEntry entryTp = planIndex.typePlan(planIndex.entryType());
+            if (entryTp == null) {
+                throw new StateRejectedException(
+                        "执行计划缺少 entry_type 对应的 type_plan: " + planIndex.entryType()
+                );
+            }
+            if (!entryTp.params().isEmpty()) {
+                throw new RunException(
+                        RunErrorCode.ENTRY_PARAMS_UNBOUND,
+                        "单环节启动不支持带未绑定依据参数的入口类型: " + planIndex.entryType()
+                );
+            }
+
+            // 第 3 层 ⑦：materials 分支核对文档存在性与码点边界（严格先于模型解析）
+            if (parsedMaterials != null) {
+                validateTopMaterialsOnConnection(conn, lockedExecRowId, parsedMaterials);
+            }
+
+            // 第 3 层 ⑧：真实模型实例解析与通道可用性核对（在登记 raw_docs 或写实例前执行）
+            ResolvedModelProvider resolvedProvider = Objects.requireNonNull(
+                    guard.resolveModelProvider(conn),
+                    "guard.resolveModelProvider 返回了 null"
+            );
+
+            List<String> rootMaterials;
+            if (parsedMaterials != null) {
+                rootMaterials = safeMaterials;
+            } else {
+                rootMaterials = new ArrayList<>(safeRawDocs.size());
+                for (RawDocInput docInput : safeRawDocs) {
+                    MaterialDocRecord registered = registerRawDocOnConnection(
+                            conn, lockedExecRowId, executionId, docInput
+                    );
+                    rootMaterials.add(registered.doc());
+                }
+            }
+
+            ExecutionRecord runningExec = LinkRuntimeService.markExecutionRunningOnConnection(
+                    conn, lockedExecRowId, executionId
+            );
+            createRootOnConnectionTranslatingError(
+                    conn, lockedExecRowId, executionId, rootMaterials
+            );
+
+            ExecutionScheduleContext ctx = new ExecutionScheduleContext(
+                    conn,
+                    lockedExecRowId,
+                    runningExec,
+                    planIndex,
+                    srcService,
+                    instService,
+                    probService
+            );
+            Stage5ExecutionEngine engine = new Stage5ExecutionEngine(
+                    ctx,
+                    unitService,
+                    resolvedProvider.instanceKey(),
+                    effectivePv,
+                    resolvedProvider,
+                    backend,
+                    false
+            );
+            RunExecuteResult execResult = engine.runToCompletionOrPause();
+            return resultReader.read(conn, lockedExecRowId, execResult);
+        });
+    }
+
+    /**
+     * 在单条显式写事务 {@link Connection} 上嵌入三阶段守卫增量恢复阶段 5 执行，并在提交前通过 {@code resultReader} 同连接读取运行态快照。
+     */
+    public <T> T executeResumeStage5WithGuard(
+            String executionId,
+            String promptVersion,
+            Stage5LockedGuard guard,
+            AiInvocationBackend backend,
+            LockedResultReader<T> resultReader
+    ) {
+        Objects.requireNonNull(guard, "guard");
+        Objects.requireNonNull(backend, "backend");
+        Objects.requireNonNull(resultReader, "resultReader");
+        requireExecutionIdLexical(executionId);
+        String effectivePv = validatePromptVersionLayer2(promptVersion);
+
+        return runInSingleStage5TransactionWithResult(executionId, (conn, lockedExecRowId, lockedMeta) -> {
+            // 第 3 层 ②：确认依据 expected_current 比对（严格先于 run_plan 与状态核对）
+            guard.verifyExpectedCurrent(lockedMeta);
+
+            // 第 3 层 ③：run_plan 快照存在性核对
+            StoredPlanSnapshotRow storedPlan = queryStoredPlanTranslatingError(conn, executionId);
+            PlanSnapshotIndex planIndex = PlanSnapshotIndex.fromPlan(storedPlan.plan());
+
+            // 第 3 层 ④：执行状态必须为执行中（RUNNING）
+            if (lockedMeta.record().status() != ExecutionStatus.RUNNING) {
+                throw new RunException(
+                        RunErrorCode.EXECUTION_STATE_INVALID,
+                        "仅处于 '执行中' 的执行允许继续推进，当前状态为 "
+                                + lockedMeta.record().status().label() + ": " + executionId
+                );
+            }
+
+            // 第 3 层 ⑤：阶段 7 未实现动态类型前置保护
+            guard.verifyPlanSupported(storedPlan, planIndex);
+
+            // 第 3 层 ⑥：存在未作废的存活根实例，且入口类型不含未绑定依据参数
+            ExecutionScheduleContext ctx = new ExecutionScheduleContext(
+                    conn,
+                    lockedExecRowId,
+                    lockedMeta.record(),
+                    planIndex,
+                    srcService,
+                    instService,
+                    probService
+            );
+            InstanceSnapshot activeRoot = ctx.findActiveRootInstance();
+            if (activeRoot == null) {
+                throw new RunException(
+                        RunErrorCode.ROOT_INSTANCE_NOT_FOUND,
+                        "当前执行不存在未作废的存活根实例: " + executionId
+                );
+            }
+            TypePlanEntry rootTp = planIndex.typePlan(activeRoot.type());
+            if (rootTp == null) {
+                throw new StateRejectedException(
+                        "活跃根实例 " + activeRoot.instanceId() + " 类型与执行计划不匹配: " + activeRoot.type()
+                );
+            }
+            if (!rootTp.params().isEmpty()) {
+                throw new RunException(
+                        RunErrorCode.ENTRY_PARAMS_UNBOUND,
+                        "单环节继续执行不支持带未绑定依据参数的入口类型: " + activeRoot.type()
+                );
+            }
+
+            // 第 3 层 ⑦：真实模型实例解析与通道可用性核对
+            ResolvedModelProvider resolvedProvider = Objects.requireNonNull(
+                    guard.resolveModelProvider(conn),
+                    "guard.resolveModelProvider 返回了 null"
+            );
+
+            Stage5ExecutionEngine engine = new Stage5ExecutionEngine(
+                    ctx,
+                    unitService,
+                    resolvedProvider.instanceKey(),
+                    effectivePv,
+                    resolvedProvider,
+                    backend,
+                    true
+            );
+            RunExecuteResult execResult = engine.runToCompletionOrPause();
+            return resultReader.read(conn, lockedExecRowId, execResult);
+        });
+    }
+
     // ==================== 单连接显式事务（主键 FOR UPDATE + 共享账本锁）核心实现 ====================
 
     @FunctionalInterface
-    private interface LockedStage5Work {
-        RunExecuteResult execute(Connection conn, long lockedExecRowId, ExecutionMetadataRow lockedMeta)
+    private interface LockedStage5Work<T> {
+        T execute(Connection conn, long lockedExecRowId, ExecutionMetadataRow lockedMeta)
                 throws SQLException;
     }
 
@@ -669,7 +910,14 @@ public final class RunRuntimeService {
 
     private RunExecuteResult runInSingleStage5Transaction(
             String executionId,
-            LockedStage5Work work
+            LockedStage5Work<RunExecuteResult> work
+    ) {
+        return runInSingleStage5TransactionWithResult(executionId, work);
+    }
+
+    private <T> T runInSingleStage5TransactionWithResult(
+            String executionId,
+            LockedStage5Work<T> work
     ) {
         if (executionId.length() > InstRuntimeService.MAX_IDENT_LENGTH) {
             throw new RunException(RunErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + executionId);
@@ -701,7 +949,7 @@ public final class RunRuntimeService {
                 sharedLock.lock();
                 crossExecLocked = true;
 
-                RunExecuteResult result = work.execute(conn, precheckedExecRowId, lockedMeta);
+                T result = work.execute(conn, precheckedExecRowId, lockedMeta);
                 conn.commit();
                 return result;
             } catch (Throwable t) {

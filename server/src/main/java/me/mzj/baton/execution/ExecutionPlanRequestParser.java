@@ -2,6 +2,7 @@ package me.mzj.baton.execution;
 
 import me.mzj.baton.lang.lex.LexChars;
 import me.mzj.baton.lang.lex.LexException;
+import me.mzj.baton.lang.lex.MaterialPosition;
 import me.mzj.baton.lang.lex.StaticTypeRef;
 import me.mzj.baton.lang.lex.TypeRef;
 import me.mzj.baton.lang.link.ExecutionStatus;
@@ -15,29 +16,47 @@ import me.mzj.baton.lang.model.TypePackageReader.RawJsonValue;
 import me.mzj.baton.lang.model.TypePackageReader.RawNull;
 import me.mzj.baton.lang.model.TypePackageReader.RawObject;
 import me.mzj.baton.lang.model.TypePackageReader.RawString;
+import me.mzj.baton.lang.run.RawDocInput;
+import me.mzj.baton.lang.run.RunErrorCode;
+import me.mzj.baton.lang.run.RunException;
+import me.mzj.baton.lang.src.MaterialSourceKind;
+import me.mzj.baton.lang.src.SrcErrorCode;
+import me.mzj.baton.lang.src.SrcException;
+import me.mzj.baton.lang.src.SrcRuntimeService;
 import me.mzj.baton.typelibrary.TypeLibraryRequestParser;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
- * 链接与执行计划接口请求体严格解析器（计划 3.4，对齐 {@code docs/design/execution-plan-api.md} 第一、三、四节）：
+ * 链接、执行计划与阶段 5 执行运行接口请求体严格解析器（计划 3.4 & 5.9，对齐 {@code docs/design/execution-plan-api.md} 第一、三、四、五节）：
  * <ul>
  *   <li>同源复用 {@link TypeLibraryRequestParser#decodeStrictUtf8(byte[])} 与
  *       {@link TypePackageReader#parseStrictJson(String)}，拒绝空体、BOM、非法 UTF-8、同一对象内重复键与根后多余内容；</li>
- *   <li>拒绝顶层非对象/空对象、属性值为 {@code null}/空数组/空对象、以及 {@code state} 等任何未知顶层键或未知确认依据子键；</li>
- *   <li>严格按固定参数先后检查词法与确认依据（{@code expected_preview}、{@code expected_current}）结构与取值。</li>
+ *   <li>拒绝顶层非对象/空对象、已声明键属性值为 {@code null}/空数组/空对象、以及 {@code state}/{@code step_script}/{@code fake_ai}/{@code prompt_version}
+ *       等任何未知顶层键或未知确认依据子键；</li>
+ *   <li>严格按固定参数先后检查词法、确认依据（{@code expected_preview}、{@code expected_current}）、启动素材（{@code raw_docs} / {@code materials}）与可选模型实例标识。</li>
  * </ul>
  */
 public final class ExecutionPlanRequestParser {
+
+    private static final Pattern MODEL_INSTANCE_KEY_PATTERN =
+            Pattern.compile("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$");
 
     private static final List<String> PREVIEW_REQUIRED_KEYS = List.of("entry_type");
     private static final List<String> PREPARE_REQUIRED_KEYS = List.of("stage", "entry_type", "expected_preview");
     private static final List<String> EXPECTED_PREVIEW_REQUIRED_KEYS = List.of("entry_type", "plan_json");
     private static final List<String> VOID_REQUIRED_KEYS = List.of("execution_id", "expected_current");
     private static final Set<String> VOID_OPTIONAL_KEYS = Set.of("superseded_by");
+    private static final List<String> START_REQUIRED_KEYS = List.of("execution_id", "expected_current");
+    private static final Set<String> START_OPTIONAL_KEYS = Set.of("raw_docs", "materials", "model_instance");
+    private static final List<String> RESUME_REQUIRED_KEYS = List.of("execution_id", "expected_current");
+    private static final Set<String> RESUME_OPTIONAL_KEYS = Set.of("model_instance");
     private static final List<String> EXPECTED_CURRENT_REQUIRED_KEYS = List.of("stage", "entry_type", "status");
+    private static final Set<String> RAW_DOC_OBJECT_ALLOWED_KEYS = Set.of("content", "source");
 
     public record PreviewRequest(StaticTypeRef entryType) {
     }
@@ -52,6 +71,22 @@ public final class ExecutionPlanRequestParser {
     }
 
     public record VoidRequest(String executionId, String supersededBy, ExpectedCurrent expectedCurrent) {
+    }
+
+    public record StartRequest(
+            String executionId,
+            ExpectedCurrent expectedCurrent,
+            List<RawDocInput> rawDocs,
+            List<String> materials,
+            String modelInstance
+    ) {
+    }
+
+    public record ResumeRequest(
+            String executionId,
+            ExpectedCurrent expectedCurrent,
+            String modelInstance
+    ) {
     }
 
     private ExecutionPlanRequestParser() {
@@ -120,27 +155,101 @@ public final class ExecutionPlanRequestParser {
         RawObject obj = validateObjectLayer1(root, VOID_REQUIRED_KEYS, VOID_OPTIONAL_KEYS, Set.of("expected_current"));
 
         // ① 先查 execution_id 实例标识词法
-        RawJsonValue eidNode = obj.get("execution_id");
-        if (!(eidNode instanceof RawString eidStr) || !LexChars.isInstanceId(eidStr.value())) {
-            throw new LinkException(LinkErrorCode.EXECUTION_ID_INVALID, "execution_id 实例标识词法不合法");
-        }
+        String executionId = parseExecutionIdField(obj.get("execution_id"), "execution_id 实例标识词法不合法");
 
         // ② 若给出 superseded_by，查词法及自指取代
         String supersededBy = null;
         if (obj.has("superseded_by")) {
-            RawJsonValue sbNode = obj.get("superseded_by");
-            if (!(sbNode instanceof RawString sbStr) || !LexChars.isInstanceId(sbStr.value())) {
-                throw new LinkException(LinkErrorCode.EXECUTION_ID_INVALID, "superseded_by 实例标识词法不合法");
-            }
-            if (sbStr.value().equals(eidStr.value())) {
+            String sbVal = parseExecutionIdField(obj.get("superseded_by"), "superseded_by 实例标识词法不合法");
+            if (sbVal.equals(executionId)) {
                 throw new LinkException(LinkErrorCode.FORMAT_VALUE_INVALID, "superseded_by 不能指向自身");
             }
-            supersededBy = sbStr.value();
+            supersededBy = sbVal;
         }
 
         // ③ 再查 expected_current 子对象结构、键与取值
+        ExpectedCurrent expectedCurrent = parseExpectedCurrentObject(obj.get("expected_current"));
+
+        return new VoidRequest(executionId, supersededBy, expectedCurrent);
+    }
+
+    public static StartRequest readStartRequest(byte[] rawBody) {
+        RawJsonValue root = decodeAndParseStrictJson(rawBody);
+        RawObject obj = validateObjectLayer1(
+                root,
+                START_REQUIRED_KEYS,
+                START_OPTIONAL_KEYS,
+                Set.of("expected_current")
+        );
+
+        // 第 1 层末尾：raw_docs 与 materials 二选一互斥检查（对齐 reference_run.py#_check_start_body_layer1）
+        boolean hasRawDocs = obj.has("raw_docs");
+        boolean hasMaterials = obj.has("materials");
+        if (!hasRawDocs && !hasMaterials) {
+            throw new LinkException(LinkErrorCode.FORMAT_KEY_MISSING, "raw_docs 与 materials 必须二选一提供");
+        }
+        if (hasRawDocs && hasMaterials) {
+            throw new LinkException(LinkErrorCode.FORMAT_STRUCTURE_INVALID, "raw_docs 与 materials 互斥，不能同时提供");
+        }
+
+        // 第 2 层 ①：execution_id 实例标识词法
+        String executionId = parseExecutionIdField(obj.get("execution_id"), "execution_id 实例标识词法不合法");
+
+        // 第 2 层 ②：expected_current 子对象结构、键与取值
+        ExpectedCurrent expectedCurrent = parseExpectedCurrentObject(obj.get("expected_current"));
+
+        // 第 2 层 ③：raw_docs 或 materials（对齐 reference_run.py#_validate_raw_docs_or_materials_layer2 与 RunCapabilities）
+        List<RawDocInput> parsedRawDocs = null;
+        List<String> parsedMaterials = null;
+        if (hasRawDocs) {
+            parsedRawDocs = parseRawDocsLayer2(obj.get("raw_docs"));
+        } else {
+            parsedMaterials = parseMaterialsLayer2(obj.get("materials"));
+        }
+
+        // 第 2 层 ④：可选 model_instance 词法
+        String modelInstance = parseOptionalModelInstance(obj);
+
+        return new StartRequest(
+                executionId,
+                expectedCurrent,
+                parsedRawDocs,
+                parsedMaterials,
+                modelInstance
+        );
+    }
+
+    public static ResumeRequest readResumeRequest(byte[] rawBody) {
+        RawJsonValue root = decodeAndParseStrictJson(rawBody);
+        RawObject obj = validateObjectLayer1(
+                root,
+                RESUME_REQUIRED_KEYS,
+                RESUME_OPTIONAL_KEYS,
+                Set.of("expected_current")
+        );
+
+        // 第 2 层 ①：execution_id 实例标识词法
+        String executionId = parseExecutionIdField(obj.get("execution_id"), "execution_id 实例标识词法不合法");
+
+        // 第 2 层 ②：expected_current 子对象结构、键与取值
+        ExpectedCurrent expectedCurrent = parseExpectedCurrentObject(obj.get("expected_current"));
+
+        // 第 2 层 ③：可选 model_instance 词法
+        String modelInstance = parseOptionalModelInstance(obj);
+
+        return new ResumeRequest(executionId, expectedCurrent, modelInstance);
+    }
+
+    private static String parseExecutionIdField(RawJsonValue node, String errorMessage) {
+        if (!(node instanceof RawString str) || !LexChars.isInstanceId(str.value())) {
+            throw new LinkException(LinkErrorCode.EXECUTION_ID_INVALID, errorMessage);
+        }
+        return str.value();
+    }
+
+    private static ExpectedCurrent parseExpectedCurrentObject(RawJsonValue curRaw) {
         RawObject curObj = validateObjectLayer1(
-                obj.get("expected_current"),
+                curRaw,
                 EXPECTED_CURRENT_REQUIRED_KEYS,
                 Set.of(),
                 Set.of()
@@ -176,12 +285,138 @@ public final class ExecutionPlanRequestParser {
                     ex
             );
         }
+        return new ExpectedCurrent(stageStr.value(), entryStr.value(), expectedStatus);
+    }
 
-        return new VoidRequest(
-                eidStr.value(),
-                supersededBy,
-                new ExpectedCurrent(stageStr.value(), entryStr.value(), expectedStatus)
-        );
+    private static List<RawDocInput> parseRawDocsLayer2(RawJsonValue rawDocsNode) {
+        if (!(rawDocsNode instanceof RawArray rawDocsArr)) {
+            throw new RunException(RunErrorCode.FORMAT_VALUE_INVALID, "raw_docs 必须是 JSON 数组");
+        }
+        List<RawJsonValue> elements = rawDocsArr.elements();
+        List<RawDocInput> out = new ArrayList<>(elements.size());
+        for (int i = 0; i < elements.size(); i++) {
+            RawJsonValue elem = elements.get(i);
+            if (elem instanceof RawNull) {
+                throw new RunException(RunErrorCode.FORMAT_STRUCTURE_INVALID, "raw_docs[" + i + "] 不能为 null");
+            }
+            if (elem instanceof RawString strElem) {
+                validateDocContentText(strElem.value());
+                out.add(RawDocInput.of(strElem.value()));
+            } else if (elem instanceof RawObject objElem) {
+                if (objElem.fields().isEmpty()) {
+                    throw new RunException(
+                            RunErrorCode.FORMAT_STRUCTURE_INVALID,
+                            "raw_docs[" + i + "] 对象不能为空"
+                    );
+                }
+                for (Map.Entry<String, RawJsonValue> entry : objElem.fields().entrySet()) {
+                    RawJsonValue val = entry.getValue();
+                    if (val instanceof RawNull
+                            || (val instanceof RawArray arr && arr.elements().isEmpty())
+                            || (val instanceof RawObject sub && sub.fields().isEmpty())) {
+                        throw new RunException(
+                                RunErrorCode.FORMAT_STRUCTURE_INVALID,
+                                "raw_docs[" + i + "] 字段值不能为 null、空数组或空对象: " + entry.getKey()
+                        );
+                    }
+                }
+                for (String key : objElem.fields().keySet()) {
+                    if (!RAW_DOC_OBJECT_ALLOWED_KEYS.contains(key)) {
+                        throw new RunException(
+                                RunErrorCode.FORMAT_KEY_UNKNOWN,
+                                "raw_docs[" + i + "] 含未知键: " + key
+                        );
+                    }
+                }
+                if (!objElem.has("content")) {
+                    throw new RunException(
+                            RunErrorCode.FORMAT_KEY_MISSING,
+                            "raw_docs[" + i + "] 缺少必填键 content"
+                    );
+                }
+                String source = RawDocInput.DEFAULT_SOURCE_LABEL;
+                if (objElem.has("source")) {
+                    RawJsonValue srcNode = objElem.get("source");
+                    if (!(srcNode instanceof RawString srcStr)
+                            || MaterialSourceKind.tryFromLabel(srcStr.value()).isEmpty()) {
+                        throw new RunException(
+                                RunErrorCode.FORMAT_VALUE_INVALID,
+                                "raw_docs[" + i + "].source 取值不合法"
+                        );
+                    }
+                    source = srcStr.value();
+                }
+                RawJsonValue contentNode = objElem.get("content");
+                if (!(contentNode instanceof RawString contentStr)) {
+                    throw new RunException(
+                            RunErrorCode.MATERIAL_CONTENT_EMPTY,
+                            "raw_docs[" + i + "].content 必须是非空有效文本"
+                    );
+                }
+                validateDocContentText(contentStr.value());
+                out.add(RawDocInput.of(source, contentStr.value()));
+            } else {
+                throw new RunException(
+                        RunErrorCode.FORMAT_VALUE_INVALID,
+                        "raw_docs[" + i + "] 必须是字符串或对象"
+                );
+            }
+        }
+        return List.copyOf(out);
+    }
+
+    private static void validateDocContentText(String content) {
+        try {
+            SrcRuntimeService.validateAndCountCodePoints(content);
+        } catch (SrcException ex) {
+            if (ex.code() == SrcErrorCode.MATERIAL_CONTENT_EMPTY) {
+                throw new RunException(RunErrorCode.MATERIAL_CONTENT_EMPTY, ex.getMessage(), ex);
+            }
+            throw new IllegalStateException("校验文档正文出现未预期 SrcErrorCode: " + ex.code(), ex);
+        }
+    }
+
+    private static List<String> parseMaterialsLayer2(RawJsonValue matsNode) {
+        if (!(matsNode instanceof RawArray matsArr)) {
+            throw new RunException(RunErrorCode.FORMAT_VALUE_INVALID, "materials 必须是 JSON 数组");
+        }
+        List<RawJsonValue> elements = matsArr.elements();
+        List<String> out = new ArrayList<>(elements.size());
+        for (int i = 0; i < elements.size(); i++) {
+            RawJsonValue mpNode = elements.get(i);
+            if (!(mpNode instanceof RawString mpStr)) {
+                throw new RunException(
+                        RunErrorCode.MATERIAL_POSITION_INVALID,
+                        "materials[" + i + "] 必须是素材位置字符串"
+                );
+            }
+            try {
+                MaterialPosition.parse(mpStr.value());
+            } catch (LexException ex) {
+                throw new RunException(
+                        RunErrorCode.MATERIAL_POSITION_INVALID,
+                        "materials[" + i + "] 素材位置词法不合法: " + mpStr.value(),
+                        ex
+                );
+            }
+            out.add(mpStr.value());
+        }
+        return List.copyOf(out);
+    }
+
+    private static String parseOptionalModelInstance(RawObject obj) {
+        if (!obj.has("model_instance")) {
+            return null;
+        }
+        RawJsonValue miNode = obj.get("model_instance");
+        if (!(miNode instanceof RawString miStr)
+                || !MODEL_INSTANCE_KEY_PATTERN.matcher(miStr.value()).matches()) {
+            throw new RunException(
+                    RunErrorCode.FORMAT_VALUE_INVALID,
+                    "model_instance 标识词法不合法（须以字母或数字开头，仅允许字母、数字、点、下划线、短横线，长度 1..64）"
+            );
+        }
+        return miStr.value();
     }
 
     private static RawJsonValue decodeAndParseStrictJson(byte[] rawBody) {

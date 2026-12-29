@@ -12,6 +12,9 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -36,6 +39,9 @@ import java.util.Set;
  * </ul>
  */
 public final class SrcRuntimeService {
+
+    private static final DateTimeFormatter STORED_DATETIME_FMT =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss");
 
     private static final String SELECT_DOC_CONTENT_FOR_LOCATE_SQL = """
             SELECT doc_no,
@@ -85,6 +91,49 @@ public final class SrcRuntimeService {
             LEFT JOIN run_material_doc newer ON newer.replaces_doc_id = d.id
             ORDER BY e.id ASC, d.doc_no ASC
             """;
+
+    private static final String SELECT_EXECUTION_DOCS_ORDERED_SQL = """
+            SELECT d.doc_no,
+                   d.source_kind,
+                   d.char_count,
+                   older.doc_no AS replaces_doc_no,
+                   newer.doc_no AS replaced_by_no,
+                   d.created_at,
+                   d.content
+            FROM run_material_doc d
+            LEFT JOIN run_material_doc older ON older.id = d.replaces_doc_id
+            LEFT JOIN run_material_doc newer ON newer.replaces_doc_id = d.id
+            WHERE d.execution_id = ?
+            ORDER BY d.doc_no ASC
+            """;
+
+    /**
+     * 单次执行内素材文档只读运行态快照（含库表字面登记时间 {@code created_at} 与原文 {@code content}，
+     * 供运行态视图同连接聚合查询，保持既有 {@link MaterialDocRecord} 与 {@code SrcStateExporter} 不变）。
+     */
+    public record ExecutionMaterialDocSnapshot(
+            String doc,
+            int docNo,
+            MaterialSourceKind source,
+            int charCount,
+            String replacesDoc,
+            String replacedBy,
+            String createdAt,
+            String content
+    ) {
+        public ExecutionMaterialDocSnapshot {
+            Objects.requireNonNull(doc, "doc");
+            if (docNo < 1) {
+                throw new IllegalArgumentException("docNo 必须 >= 1: " + docNo);
+            }
+            Objects.requireNonNull(source, "source");
+            if (charCount < 1) {
+                throw new IllegalArgumentException("charCount 必须 >= 1: " + charCount);
+            }
+            Objects.requireNonNull(createdAt, "createdAt");
+            Objects.requireNonNull(content, "content");
+        }
+    }
 
     private final DataSource dataSource;
 
@@ -619,6 +668,48 @@ public final class SrcRuntimeService {
                         replacedBy,
                         content
                 ));
+            }
+        }
+        return List.copyOf(list);
+    }
+
+    /**
+     * 在同一数据库连接上按 {@code doc_no ASC} 查询指定执行的全部素材文档快照
+     * （同源复用 {@code run_material_doc} 双自 {@code LEFT JOIN} 还原 {@code replaces_doc} 与 {@code replaced_by}，
+     * {@code created_at} 以 {@link LocalDateTime} 原样截断到秒格式化为 {@code "yyyy-MM-dd'T'HH:mm:ss"}）。
+     */
+    public static List<ExecutionMaterialDocSnapshot> queryMaterialDocsOfExecutionOrdered(
+            Connection conn,
+            long execRowId
+    ) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        List<ExecutionMaterialDocSnapshot> list = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(SELECT_EXECUTION_DOCS_ORDERED_SQL)) {
+            ps.setLong(1, execRowId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    int docNo = rs.getInt("doc_no");
+                    MaterialSourceKind sourceKind = MaterialSourceKind.fromCode(rs.getString("source_kind"));
+                    int charCount = rs.getInt("char_count");
+                    String replacesDoc = formatOptionalDocNo(rs, "replaces_doc_no");
+                    String replacedBy = formatOptionalDocNo(rs, "replaced_by_no");
+                    LocalDateTime rawCreatedAt = rs.getObject("created_at", LocalDateTime.class);
+                    if (rawCreatedAt == null) {
+                        throw new IllegalStateException("run_material_doc.created_at 不能为空: doc_no=" + docNo);
+                    }
+                    String createdAt = rawCreatedAt.truncatedTo(ChronoUnit.SECONDS).format(STORED_DATETIME_FMT);
+                    String content = rs.getString("content");
+                    list.add(new ExecutionMaterialDocSnapshot(
+                            "src/d" + docNo,
+                            docNo,
+                            sourceKind,
+                            charCount,
+                            replacesDoc,
+                            replacedBy,
+                            createdAt,
+                            content
+                    ));
+                }
             }
         }
         return List.copyOf(list);

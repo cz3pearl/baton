@@ -19,6 +19,9 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Savepoint;
 import java.sql.Types;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -45,6 +48,9 @@ import java.util.Set;
 public final class AiRuntimeService {
 
     public static final int MAX_INSTANCE_POSITION_LENGTH = 512;
+
+    private static final DateTimeFormatter STORED_DATETIME_FMT =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss");
 
     private static final List<String> CALL_REQUIRED_KEYS = List.of("call_kind", "input", "fake_ai");
     private static final List<String> SEQ_REQUIRED_KEYS = List.of("fake_ai", "calls");
@@ -81,9 +87,58 @@ public final class AiRuntimeService {
     private static final String INSERT_CALL_LOG_SQL = """
             INSERT INTO ai_call_log (
                 instance_key, provider_type, model_id, prompt, reply, status, error_message,
-                call_kind, prompt_version, fingerprint, cache_hit, execution_id, instance_position
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                duration_ms, call_kind, prompt_version, fingerprint, cache_hit, execution_id, instance_position
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
+
+    private static final String SELECT_EXECUTION_CALL_LOGS_ORDERED_SQL = """
+            SELECT id,
+                   call_kind,
+                   prompt_version,
+                   instance_key,
+                   provider_type,
+                   model_id,
+                   cache_hit,
+                   fingerprint,
+                   instance_position,
+                   status,
+                   duration_ms,
+                   created_at,
+                   prompt,
+                   reply,
+                   error_message
+            FROM ai_call_log
+            WHERE execution_id = ?
+            ORDER BY id ASC
+            """;
+
+    /**
+     * 单次执行内关联 {@code ai_call_log} 的同连接只读快照（包含 {@code id}、实测 {@code duration_ms} 与字面 {@code created_at}，
+     * 供运行态视图同连接聚合查询，保持既有 {@code AiStateExporter} 不变）。
+     */
+    public record ExecutionAiCallLogSnapshot(
+            long id,
+            String callKind,
+            String promptVersion,
+            String instanceKey,
+            String providerType,
+            String modelId,
+            boolean cacheHit,
+            String fingerprint,
+            String instancePosition,
+            String status,
+            long durationMs,
+            String createdAt,
+            String prompt,
+            String reply,
+            String errorMessage
+    ) {
+        public ExecutionAiCallLogSnapshot {
+            Objects.requireNonNull(status, "status");
+            Objects.requireNonNull(createdAt, "createdAt");
+            Objects.requireNonNull(prompt, "prompt");
+        }
+    }
 
     private final DataSource dataSource;
     private final AiCallContractRegistry contractRegistry;
@@ -367,6 +422,7 @@ public final class AiRuntimeService {
                             lockedExecutionRowId,
                             call.instancePosition(),
                             "FAILED",
+                            0L,
                             promptText,
                             cachedResponseJson,
                             AiErrorCode.AI_OUTPUT_INVALID.name()
@@ -388,6 +444,7 @@ public final class AiRuntimeService {
                     lockedExecutionRowId,
                     call.instancePosition(),
                     "SUCCESS",
+                    0L,
                     promptText,
                     cachedResponseJson,
                     null
@@ -395,7 +452,7 @@ public final class AiRuntimeService {
             return new AiCallResult(callKindLabel, mi, pv, fp, true, cachedOutput);
         }
 
-        // 路径 A：未命中缓存，调用后端
+        // 路径 A：未命中缓存，调用后端并计量真实毫秒耗时
         AiInvocationContext ctx = new AiInvocationContext(
                 kind,
                 mi,
@@ -409,7 +466,9 @@ public final class AiRuntimeService {
                 fp,
                 promptText
         );
+        long invokeStartNs = System.nanoTime();
         BackendReply reply = Objects.requireNonNull(backend.invoke(ctx), "backend.invoke 返回了 null");
+        long durationMs = Math.max(0L, (System.nanoTime() - invokeStartNs) / 1_000_000L);
 
         if (reply instanceof BackendReply.NoMatch) {
             insertCallLogRow(
@@ -424,6 +483,7 @@ public final class AiRuntimeService {
                     lockedExecutionRowId,
                     call.instancePosition(),
                     "FAILED",
+                    durationMs,
                     promptText,
                     null,
                     AiErrorCode.FAKE_AI_NO_MATCH.name()
@@ -444,6 +504,7 @@ public final class AiRuntimeService {
                     lockedExecutionRowId,
                     call.instancePosition(),
                     "FAILED",
+                    durationMs,
                     promptText,
                     null,
                     failure.errorMessage()
@@ -471,6 +532,7 @@ public final class AiRuntimeService {
                     lockedExecutionRowId,
                     call.instancePosition(),
                     "FAILED",
+                    durationMs,
                     promptText,
                     rawReplyText,
                     AiErrorCode.AI_OUTPUT_INVALID.name()
@@ -506,6 +568,7 @@ public final class AiRuntimeService {
                 lockedExecutionRowId,
                 call.instancePosition(),
                 "SUCCESS",
+                durationMs,
                 promptText,
                 respJson,
                 null
@@ -754,6 +817,7 @@ public final class AiRuntimeService {
                         target.executionRowId(),
                         call.instancePosition(),
                         "SUCCESS",
+                        0L,
                         promptText,
                         cachedResponseJson,
                         null
@@ -763,7 +827,7 @@ public final class AiRuntimeService {
             return new AiCallResult(callKindLabel, mi, pv, fp, true, cachedOutput);
         }
 
-        // 未命中缓存：调用后端
+        // 未命中缓存：调用后端并计量真实毫秒耗时
         AiInvocationContext ctx = new AiInvocationContext(
                 kind,
                 mi,
@@ -777,7 +841,9 @@ public final class AiRuntimeService {
                 fp,
                 promptText
         );
+        long invokeStartNs = System.nanoTime();
         BackendReply reply = Objects.requireNonNull(backend.invoke(ctx), "backend.invoke 返回了 null");
+        long durationMs = Math.max(0L, (System.nanoTime() - invokeStartNs) / 1_000_000L);
 
         if (reply instanceof BackendReply.NoMatch) {
             // 分支 ④：假 AI 脚本无匹配 -> 独立写事务记 FAILED 日志
@@ -794,6 +860,7 @@ public final class AiRuntimeService {
                         target.executionRowId(),
                         call.instancePosition(),
                         "FAILED",
+                        durationMs,
                         promptText,
                         null,
                         AiErrorCode.FAKE_AI_NO_MATCH.name()
@@ -818,6 +885,7 @@ public final class AiRuntimeService {
                         target.executionRowId(),
                         call.instancePosition(),
                         "FAILED",
+                        durationMs,
                         promptText,
                         null,
                         failure.errorMessage()
@@ -846,6 +914,7 @@ public final class AiRuntimeService {
                         target.executionRowId(),
                         call.instancePosition(),
                         "FAILED",
+                        durationMs,
                         promptText,
                         rawReplyText,
                         AiErrorCode.AI_OUTPUT_INVALID.name()
@@ -885,6 +954,7 @@ public final class AiRuntimeService {
                     target.executionRowId(),
                     call.instancePosition(),
                     "SUCCESS",
+                    durationMs,
                     promptText,
                     respJson,
                     null
@@ -893,6 +963,62 @@ public final class AiRuntimeService {
         });
 
         return new AiCallResult(callKindLabel, mi, pv, fp, false, canonOutput);
+    }
+
+    /**
+     * 在同一数据库连接上按 {@code id ASC} 查询指定执行关联的全部 {@code ai_call_log} 记录快照
+     * （{@code created_at} 以 {@link LocalDateTime} 原样截断到秒格式化为 {@code "yyyy-MM-dd'T'HH:mm:ss"}）。
+     */
+    public static List<ExecutionAiCallLogSnapshot> queryCallLogsOfExecutionOrdered(
+            Connection conn,
+            long execRowId
+    ) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        List<ExecutionAiCallLogSnapshot> list = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(SELECT_EXECUTION_CALL_LOGS_ORDERED_SQL)) {
+            ps.setLong(1, execRowId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    long id = rs.getLong("id");
+                    String callKind = rs.getString("call_kind");
+                    String promptVersion = rs.getString("prompt_version");
+                    String instanceKey = rs.getString("instance_key");
+                    String providerType = rs.getString("provider_type");
+                    String modelId = rs.getString("model_id");
+                    boolean cacheHit = rs.getInt("cache_hit") != 0;
+                    String fingerprint = rs.getString("fingerprint");
+                    String instancePosition = rs.getString("instance_position");
+                    String status = rs.getString("status");
+                    long durationMs = rs.getLong("duration_ms");
+                    LocalDateTime rawCreatedAt = rs.getObject("created_at", LocalDateTime.class);
+                    if (rawCreatedAt == null) {
+                        throw new IllegalStateException("ai_call_log.created_at 不能为空: id=" + id);
+                    }
+                    String createdAt = rawCreatedAt.truncatedTo(ChronoUnit.SECONDS).format(STORED_DATETIME_FMT);
+                    String prompt = rs.getString("prompt");
+                    String reply = rs.getString("reply");
+                    String errorMessage = rs.getString("error_message");
+                    list.add(new ExecutionAiCallLogSnapshot(
+                            id,
+                            callKind,
+                            promptVersion,
+                            instanceKey,
+                            providerType,
+                            modelId,
+                            cacheHit,
+                            fingerprint,
+                            instancePosition,
+                            status,
+                            durationMs,
+                            createdAt,
+                            prompt,
+                            reply,
+                            errorMessage
+                    ));
+                }
+            }
+        }
+        return List.copyOf(list);
     }
 
     private static String findCachedResponseJson(Connection conn, String fingerprint) throws SQLException {
@@ -936,6 +1062,7 @@ public final class AiRuntimeService {
             Long executionRowId,
             String instancePosition,
             String status,
+            long durationMs,
             String prompt,
             String reply,
             String errorMessage
@@ -956,19 +1083,20 @@ public final class AiRuntimeService {
             } else {
                 ps.setNull(7, Types.LONGVARCHAR);
             }
-            ps.setString(8, callKind);
-            ps.setString(9, promptVersion);
-            ps.setString(10, fingerprint);
-            ps.setInt(11, cacheHit ? 1 : 0);
+            ps.setLong(8, Math.max(0L, durationMs));
+            ps.setString(9, callKind);
+            ps.setString(10, promptVersion);
+            ps.setString(11, fingerprint);
+            ps.setInt(12, cacheHit ? 1 : 0);
             if (executionRowId != null) {
-                ps.setLong(12, executionRowId);
+                ps.setLong(13, executionRowId);
             } else {
-                ps.setNull(12, Types.BIGINT);
+                ps.setNull(13, Types.BIGINT);
             }
             if (instancePosition != null) {
-                ps.setString(13, instancePosition);
+                ps.setString(14, instancePosition);
             } else {
-                ps.setNull(13, Types.VARCHAR);
+                ps.setNull(14, Types.VARCHAR);
             }
             ps.executeUpdate();
         }

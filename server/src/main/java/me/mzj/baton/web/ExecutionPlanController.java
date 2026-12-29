@@ -11,7 +11,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 链接校验与执行计划 REST 接口控制器（计划 3.4，路径 {@code /api/executions/*}，见 {@code docs/design/execution-plan-api.md}）。
+ * 链接校验、执行计划与阶段 5 执行运行态 REST 接口控制器（计划 3.4 & 5.9，路径 {@code /api/executions/*}，见 {@code docs/design/execution-plan-api.md}）。
  * <p>
  * 含 {@code /} 的类型全名一律通过 UTF-8 JSON 请求体传递，绝不放进 URL 路径段。
  */
@@ -59,5 +59,22 @@ public class ExecutionPlanController {
     @PostMapping(value = "/void", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     public ObjectNode voidExecution(@RequestBody(required = false) byte[] rawBody) {
         return executionPlanService.voidExecution(rawBody);
+    }
+
+    @PostMapping(value = "/start", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
+    public ObjectNode start(@RequestBody(required = false) byte[] rawBody) {
+        return executionPlanService.start(rawBody);
+    }
+
+    @PostMapping(value = "/resume", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
+    public ObjectNode resume(@RequestBody(required = false) byte[] rawBody) {
+        return executionPlanService.resume(rawBody);
+    }
+
+    @GetMapping(value = "/runtime", produces = MediaType.APPLICATION_JSON_VALUE)
+    public ObjectNode getExecutionRuntime(
+            @RequestParam(name = "execution_id", required = false) String executionId
+    ) {
+        return executionPlanService.getExecutionRuntime(executionId);
     }
 }
