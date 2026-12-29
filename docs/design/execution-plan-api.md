@@ -1,40 +1,50 @@
 # 链接与执行计划接口设计
 
-> 日期：2026-12-18
-> 依据：《元逻辑》（版本/文件见 `AGENTS.md` 第 5 节）一、1–3，五、1–3，五、11，五、16，七 V9；测试能力与语义 `docs/tests/README.md` 第三节第 7 小节；库表设计 `docs/design/db-schema.md`（原则 R1、R5、R7）；用户拍板决定 `docs/process/decisions.md`（`DEC-20261218-01` 的 `Q1-A`、`Q2-A`，以及 `DEC-20261216-02`、`DEC-20261217-02`）；类型库接口设计 `docs/design/type-library-api.md`；页面设计 `docs/design/execution-plan-pages.md`
-> 对应计划：实施计划（版本/文件见 `AGENTS.md` 第 5 节）第四节第 3.4 步
+> 日期：2026-12-18（步骤 5.9 原位扩展阶段 5 执行启动、继续与运行态查询接口）
+> 依据：《元逻辑》（版本/文件见 `AGENTS.md` 第 5 节）一、1–3，五、1–9，五、11–12（G1–G4），五、14–16，六，七 V9；测试能力与语义 `docs/tests/README.md` 第三节第 7–9 小节；库表设计 `docs/design/db-schema.md`（原则 R1–R7）；用户拍板决定 `docs/process/decisions.md`（`DEC-20261218-01` 的 `Q1-A`、`Q2-A`，`DEC-20261227-01` 的 `Q1-A`、`Q2-A`、`Q3-A`，以及 `DEC-20261216-02`、`DEC-20261217-02`、`DEC-20261226-01`）；类型库接口设计 `docs/design/type-library-api.md`；页面设计 `docs/design/execution-plan-pages.md`
+> 对应计划：实施计划（版本/文件见 `AGENTS.md` 第 5 节）第四节第 3.4 步、第 5.9 步
 
 ---
 
 ## 一、运行前提与通用约定
 
-1. **单实例部署与跨模块共用公平锁全程串行**：
+1. **单实例部署、跨模块共用公平锁、单连接无自死锁架构与全局唯一单向锁序**：
    - Baton 服务以**单实例**方式部署运行。
-   - 链接与执行计划服务（`ExecutionPlanService`，共 6 个 HTTP 接口：4 个只读查询与预览接口 + 2 个带确认依据的写接口）与类型库服务（`TypeLibraryService`，全部 `/api/type-library/*` 只读查询、预演核验与写接口）**共用同一把模块级公平锁单例 `TypeLibraryLock`（`new ReentrantLock(true)`）全程串行执行**。
-   - **锁外前置校验与锁内完整连接生命周期**：所有接口的严格 UTF-8 解码、严格 JSON 语法与键集合核对、`GET` 查询参数及标量词法校验（环节标识 `stage`、入口类型名 `entry_type`、执行标识 `execution_id` / `superseded_by`、确认依据子对象结构与取值）均在获取 `TypeLibraryLock` 之前完成，非法输入不占用全局公平锁；进入 `TypeLibraryLock` 后才从数据源借出数据库连接（`JdbcTransactions.read` / `JdbcTransactions.write`），在锁内执行全部 SQL 查询、重算比对确认依据、分配 `run_ident`、写入或更新 `run_execution` / `run_plan`，完成事务提交或回滚并关闭归还连接之后才释放公平锁。该边界从根源上消除了并发定稿、一律级联升版或标为不再推荐与依赖树链接预览、准备执行或计划读取交错时的多语句读取撕裂隐患。
+   - 链接、执行计划与运行查看服务（`ExecutionPlanService`，共 **9 个 HTTP 接口**：5 个只读查询与预览接口 + 4 个带确认依据的写接口）与类型库服务（`TypeLibraryService`，全部 `/api/type-library/*` 只读查询、预演核验与写接口）**共用同一把模块级公平锁单例 `TypeLibraryLock`（`new ReentrantLock(true)`）全程串行执行**。
+   - **锁外前置校验与锁内完整连接生命周期**：所有接口的严格 UTF-8 解码、严格 JSON 语法与键集合核对、`GET` 查询参数及标量/子结构词法校验（环节标识 `stage`、入口类型名 `entry_type`、执行标识 `execution_id` / `superseded_by`、确认依据子对象结构与取值、启动素材 `raw_docs` / `materials`、可选模型实例标识 `model_instance`）均在获取 `TypeLibraryLock` 之前完成，非法输入不占用全局公平锁；进入 `TypeLibraryLock` 后才从数据源借出数据库连接，在锁内执行全部 SQL 查询、重算或行锁比对确认依据、分配 `run_ident`、写入或更新运行表，完成事务提交或回滚并关闭归还连接之后才释放公平锁。该边界从根源上消除了并发定稿、一律级联升版或标为不再推荐与依赖树链接预览、准备执行、计划读取、启动/继续执行及运行态快照读取交错时的多语句读取撕裂隐患。
+   - **单连接无自死锁架构**：
+     - 内核 `RunRuntimeService` 在开启写事务时，首条 SQL 调用 `LinkRuntimeService.lockExecutionMetadataById(conn, execRowId)` 执行 `SELECT ... FROM run_execution WHERE id = ? FOR UPDATE`，随后获取跨执行共享账本公平锁 `UnitRuntimeService.sharedCrossExecutionLedgerLock()`。若业务层先开启外层连接对同一 `run_execution` 行执行 `FOR UPDATE` 核对 `expected_current`，并在未提交时调用内部另开第二条连接的方法，第二条连接对同一行重入 `FOR UPDATE` 必然产生自死锁。
+     - 为彻底消除双连接自死锁并保持 `me.mzj.baton.lang.*` 纯内核边界，`RunRuntimeService` 定义与锁内第 3 层核对顺序严格一一对应的三阶段纯内核守卫接口 `RunRuntimeService.Stage5LockedGuard`（含 `verifyExpectedCurrent`、`verifyPlanSupported`、`resolveModelProvider` 三个分阶段钩子）、同连接结果读取接口 `RunRuntimeService.LockedResultReader<T>` 及同连接业务入口 `executeStartStage5WithGuard` / `executeResumeStage5WithGuard`：`POST /api/executions/start` 与 `POST /api/executions/resume` 全程只打开**唯一一条** JDBC 写事务 `Connection`，在同一连接上依次完成第 3 层分阶段前置校验、素材登记、阶段 5 执行引擎推进以及提交前的运行态响应快照构造；同时底层真实模型调用适配器 `RealModelInvocationBackend` → `AiService.invokeInstanceRawForFramework` 仅对 `ai_model_instance`、`ai_provider_config` 执行无锁只读 `SELECT`，不开启写事务、不访问 `run_*`、不调用独立 `persistCallLog`（运行期调用日志统一由 `AiRuntimeService.callOnConnection` 在该同一写事务连接上落库）。
+   - **全局唯一单向锁序**：
+     - 全部 `/api/executions/*` 写请求（`prepare`、`void`、`start`、`resume`）的锁获取顺序严格固定为单向无环：
+       `① TypeLibraryLock（模块级公平锁 new ReentrantLock(true)） → ② 单条 JDBC 写事务 Connection 上 SELECT ... FROM run_execution WHERE id = ? FOR UPDATE（仅主键记录锁） → ③ UnitRuntimeService.sharedCrossExecutionLedgerLock()`；
+     - 释放顺序严格反向：先在该唯一 `Connection` 上完成 `conn.commit()` 或 `conn.rollback()` 并关闭归还连接、释放 `UnitRuntimeService.sharedCrossExecutionLedgerLock()`，最后释放 `TypeLibraryLock`。
+   - **运行态一致性跨表只读快照**：
+     - `GET /api/executions/runtime` 在 `TypeLibraryLock` 公平锁内调用 `JdbcTransactions.readConsistentSnapshot(dataSource, ...)`（`TRANSACTION_REPEATABLE_READ` 一致性只读事务，读取完成后无条件执行 `rollback()` 并恢复原连接状态），在同一 `Connection` 内一次性读取 `run_execution`、`run_material_doc`、`run_instance`（含字段状态、提取结果与值出处）、`run_problem`（含候选出处与处理经过）、`run_unassigned`、`ai_call_log` 以及无草稿类型目录 `JdbcTypeCatalog.onConnection(conn).withoutDrafts()`，关闭归还连接后再释放 `TypeLibraryLock`，保证跨表引用严格闭合无撕裂。
 2. **分层纯净性与单一真源边界**：
-   - 语言与链接内核层（`me.mzj.baton.lang.*`，含 `me.mzj.baton.lang.link.*`）保持纯 JDK 标准库、Jackson 与 JDK `javax.sql.DataSource` / `java.sql.*` 实现，**零 Spring / Spring MVC 依赖**。
-   - 服务与 Web 接口层（`me.mzj.baton.execution.*`、`me.mzj.baton.web.ExecutionPlanController`）同源复用 `LinkRuntimeService`、`DependencyTreeResolver`、`ExecutionPlanBuilder`、`ExecutionPlanValidator`、`CanonicalJsonPrinter`、`TypePackageReader.parseStrictJson` 与 `TypeLibraryRequestParser.decodeStrictUtf8`，不复制核心 SQL、列宽约束分类或另写平行校验逻辑。
+   - 语言、链接与运行内核层（`me.mzj.baton.lang.*`，含 `link`、`src`、`inst`、`eval`、`prob`、`ai`、`unit`、`run`）保持纯 JDK 标准库、Jackson（`com.fasterxml.jackson.*`）与 JDK `javax.sql.DataSource` / `java.sql.*` 实现，**零 Spring / Spring MVC 及上层业务包依赖**（仅挂载 Jackson 类路径即可独立通过 `javac` 编译）。
+   - 服务与 Web 接口层（`me.mzj.baton.execution.*`、`me.mzj.baton.web.ExecutionPlanController`）同源复用 `LinkRuntimeService`、`DependencyTreeResolver`、`ExecutionPlanBuilder`、`ExecutionPlanValidator`、`SrcRuntimeService`（含同连接读取本执行素材快照的 `queryMaterialDocsOfExecutionOrdered`）、`InstRuntimeService`、`InstStateExporter`、`ProbRuntimeService`、`ProbStateExporter`、`RunUnassignedRepository`、`ReconStateExporter`、`AiRuntimeService`（含实测毫秒耗时 `duration_ms` 写入及同连接读取本执行日志的 `queryCallLogsOfExecutionOrdered`）、`InstanceRenderContext`、`InstanceSentenceRenderer`、`RunRuntimeService`、`CanonicalJsonPrinter`、`TypePackageReader.parseStrictJson` 与 `TypeLibraryRequestParser.decodeStrictUtf8`，不在业务服务层复制核心 SQL、列宽约束分类、平行状态序列化或平行句子渲染逻辑。
+   - `ExecutionPlanService(DataSource, TypeLibraryLock)` 双参兼容构造函数（供非 Spring 测试直接实例化）内部基于同一 `DataSource` 装配本地 `ProviderConfigRepository`、`ModelInstanceRepository`、`AiCallLogRepository`、`AiConfigManagementService`、`AiService` 与 `RealModelInvocationBackend` 时，采用 `ApiKeyCryptoService.withRawKeyMaterial(...)` 纯内存密钥材料，绝不触碰宿主机 `~/.baton/master.key`。
 3. **基础路径、鉴权与请求追踪日志**：
    - 所有接口统一挂载在基础路径 `/api/executions` 下。
    - 自动接入 `/api/*` 统一令牌鉴权（`ApiTokenAuthFilter`：配置 `baton.security.api-token` 时须携带 `X-Baton-Token` 或 `Authorization: Bearer <token>`，未通过返回 `401`）与统一请求追踪日志（`ApiRequestLoggingFilter`，携带与回写 `X-Request-Id`）。
 4. **路径与参数位置（含 `/` 类型名不入 URL 路径段）**：
    - 类型全名包含 `/`（如 `def/goal/goal@1`），**一律经 JSON 请求体或 `GET` 查询参数传递，绝不放进 URL 路径段**（避免容器拒绝路径段中转义后的 `%2F`）。
-   - 执行列表、单条摘要详情与计划快照读取使用 `GET` 查询参数；链接/计划预览、准备执行与作废执行使用 `POST` 的 UTF-8 JSON 请求体（`Content-Type: application/json`）。
-5. **严格 UTF-8 / JSON 请求解析与多余键（含 `"state"`）拦截**：
+   - 执行列表、单条摘要详情、计划快照读取与运行态快照读取使用 `GET` 查询参数；链接/计划预览、准备执行、作废执行、启动执行与继续执行使用 `POST` 的 UTF-8 JSON 请求体（`Content-Type: application/json`）。
+5. **严格 UTF-8 / JSON 请求解析与多余键（含测试专用键）拦截**：
    - 全部 `POST` 请求体先经严格 UTF-8 解码（拒绝空请求体、非法 UTF-8 字节序列、UTF-8 BOM `U+FEFF`），再经严格 JSON 解析（拒绝同一对象内重复键、根元素后尾部多余内容）；顶层必须为非空 JSON 对象 `{...}`，且顶层与确认依据子对象内任一属性值均不得为 `null`、空数组 `[]` 或空对象 `{}`，违反时一律报 `400 FORMAT_STRUCTURE_INVALID`。
-   - 严格按各接口白名单核对顶层键与确认依据子对象键：出现任何未声明的多余键（包括测试专用的 `"state"` 键）一律报 `400 FORMAT_KEY_UNKNOWN`；缺少任何必填键或必填子键一律报 `400 FORMAT_KEY_MISSING`。
+   - 严格按各接口白名单核对顶层键与确认依据子对象键：出现任何未声明的多余键（包括测试专用的 `"state"`、`"step_script"`、`"fake_ai"`、`"prompt_version"` 等键）一律在锁外报 `400 FORMAT_KEY_UNKNOWN`；缺少任何必填键或必填子键一律报 `400 FORMAT_KEY_MISSING`。
 6. **链接校验未通过返回 `HTTP 200` + `linked: false`**：
    - 只读链接与计划预览（`POST /api/executions/preview`）在 `entry_type` 词法合法但依赖树未通过 `L1` 或 `L2` 校验时，按规范 `五、11`“链接时出现的问题，执行不开始”返回 `HTTP 200` 与 `{"linked": false, "outcome": "执行未开始", "problems": [...]}`，不写库、零 `run_ident` 消耗。
    - 准备执行（`POST /api/executions/prepare`）要求调用方必带通过态预览确认依据 `expected_preview`；若预览通过后、确认保存前类型库状态发生变化导致锁内重算变为 `linked: false`，则按预览依据过期回滚并返回 `HTTP 409 PLAN_PREVIEW_STALE`（零 `run_ident` 消耗）。
-7. **数据库 `DATETIME` 字面时间原样格式化**：
-   - 接口返回的全部时间字段（`created_at`、`updated_at`、`ended_at`、`plan_created_at`）统一按数据库 `DATETIME` 列存储的字面时间（`LocalDateTime`）截断到秒原样格式化为 `"yyyy-MM-dd'T'HH:mm:ss"`，**不做任何时区换算**；可空列（如未结束执行的 `ended_at`）在数据库为 `NULL` 时直接省略对应 JSON 键，绝不写 `null`。
+7. **数据库 `DATETIME` 字面时间原样格式化与无值可选键省略**：
+   - 接口返回的全部时间字段（`created_at`、`updated_at`、`ended_at`、`plan_created_at` 以及 `material_docs[*].created_at`、`ai_call_logs[*].created_at`）统一通过 `ResultSet.getObject(col, LocalDateTime.class)` 读取数据库 `DATETIME` 列存储的字面时间截断到秒原样格式化为 `"yyyy-MM-dd'T'HH:mm:ss"`，**不做任何时区换算**；可空列与条件字段在无值时**一律直接省略对应 JSON 键，绝不写 `null`**。
 8. **确认写操作必带确认依据防并发覆盖**：
    - 凡页面上用户看清当前预览计划或执行状态后点击确认才触发的写操作，请求体必须携带确认依据快照：
      - 准备执行（`POST /api/executions/prepare`）：必填 `expected_preview: {entry_type, plan_json}`；锁与同一写事务内重算链接校验与规范计划文本，一旦链接未通过或 `plan_json` 有任一字符不一致，立即无条件回滚并报 `409 PLAN_PREVIEW_STALE`（尚未调用全局标识分配器，零 `run_ident` 消耗）；
-     - 作废执行（`POST /api/executions/void`）：必填 `expected_current: {stage, entry_type, status}`；锁与同一写事务内 `FOR UPDATE` 读取目标执行当前状态逐项比对，任一项不一致立即回滚并报 `409 EXECUTION_STATE_CHANGED`。
-9. **明确排除的内部原语**：
-   - 依据 `DEC-20261218-01`（`Q2-A`），业务接口与页面**不暴露**步骤 `3.1` 内部无计划的空 `createExecution` 与独立全局标识分配 `allocateIds`。通过业务接口准备生成的执行记录自落库起即处于 `"已就绪"`（`PLANNED`）状态并一对一绑定 `run_plan` 快照（若库中存在底层测试预置的 `"已创建"` 态无计划执行记录，只读列表与摘要详情如实返回 `has_plan: false`，读取计划接口返回 `404 PLAN_NOT_FOUND`）。
+     - 作废执行（`POST /api/executions/void`）、启动执行（`POST /api/executions/start`）与继续执行（`POST /api/executions/resume`）：必填 `expected_current: {stage, entry_type, status}`；在公平锁与单连接写事务内按主键 `FOR UPDATE` 读取目标执行当前元数据逐项比对，任一项不一致立即无条件回滚并报 `409 EXECUTION_STATE_CHANGED`（严格先于 `run_plan` 存在性与状态合法性判断）。
+9. **明确排除的内部原语与沙盒测试通道**：
+   - 依据 `DEC-20261218-01`（`Q2-A`）与 `DEC-20261227-01`（`Q1-A`、`Q2-A`），业务 `/api/executions/*` 接口与页面**不暴露**步骤 `3.1` 内部无计划的空 `createExecution`、独立全局标识分配 `allocateIds`，也不接受步骤 `5.1` 骨架步骤脚本 `step_script`、阶段 4–5 假 AI 脚本 `fake_ai`、沙盒预置状态 `state` 或虚拟模型旁路标识 `"fake-default"`（测试脚本与沙盒状态仅在验证台 `/api/workbench/*` 使用）。通过业务接口准备生成的执行记录自落库起即处于 `"已就绪"`（`PLANNED`）状态并一对一绑定 `run_plan` 快照（若库中存在底层测试预置的 `"已创建"` 态无计划执行记录，只读列表、摘要详情与运行态快照均如实返回 `200` 且 `has_plan: false`，读取计划及携带匹配 `expected_current` 启动/继续执行时返回 `404 PLAN_NOT_FOUND`）。
 
 ---
 
@@ -51,28 +61,43 @@
 }
 ```
 
-### 2. 错误码与 HTTP 状态码字面映射表（全量 16 项，零 `default` 分支）
+### 2. 错误码与 HTTP 状态码字面映射表（全量 29 项，零 `default` 分支）
 
-`LinkErrorCode`（14 项）与 `ExecutionPlanApiErrorCode`（2 项）的并集共 **16 项**（`400` 共 9 项、`404` 共 3 项、`409` 共 4 项），通过无 `default` 通配分支的显式映射表一一对应，且与 `docs/design/type-library-api.md` 第二节中所有同名错误码的 HTTP 状态码完全一致：
+`LinkErrorCode`（14 项）、`ExecutionPlanApiErrorCode`（4 项：`PLAN_PREVIEW_STALE`、`EXECUTION_STATE_CHANGED`、`DYNAMIC_TYPE_NOT_SUPPORTED`、`DEFAULT_MODEL_NOT_CONFIGURED`）与业务可达 `RunErrorCode`（19 项：`RunErrorCode` 共 23 项扣除 4 项验证台测试专用错误码，其中与 `LinkErrorCode` 同名重合 8 项：`14 + 4 + 19 - 8 = 29`）的并集共 **29 项**（`400` 共 11 项、`404` 共 5 项、`409` 共 11 项、`502` 共 2 项），在 `ExecutionPlanErrorMapper` 中通过**零 `default` 通配分支**的穷尽 `switch` 一一映射，且与 `docs/design/type-library-api.md` 第二节中所有同名错误码的 HTTP 状态码完全一致。
+
+> **测试专用错误码隔离红线**：`RunErrorCode` 中仅服务于验证台脚本测试的 4 项错误码——`STEP_SCRIPT_INVALID`、`STEP_SCRIPT_NO_MATCH`、`FAKE_AI_SCRIPT_INVALID`、`FAKE_AI_NO_MATCH`——严禁泄漏到业务 HTTP 层；`ExecutionPlanErrorMapper` 对这 4 个枚举分支显式抛出 `IllegalStateException`，不纳入业务 HTTP 错误码表。
 
 | 错误码 | 来源枚举 | HTTP 状态码 | 分类 | 触发条件说明 |
 |---|---|---:|---|---|
-| `FORMAT_STRUCTURE_INVALID` | `LinkErrorCode` | `400` | 格式与写法不对 | 请求体非合法 UTF-8 / 严格 JSON（空体、BOM、重复键、尾部多余内容）、顶层非对象或空对象、字段值为 `null` / `[]` / `{}`，或确认依据非对象 |
-| `FORMAT_KEY_UNKNOWN` | `LinkErrorCode` | `400` | 格式与写法不对 | 请求体顶层或确认依据子对象包含未知键（含测试专用的 `"state"` 键） |
-| `FORMAT_KEY_MISSING` | `LinkErrorCode` | `400` | 格式与写法不对 | 请求体顶层或确认依据子对象缺少必填键 |
-| `FORMAT_VALUE_INVALID` | `LinkErrorCode` | `400` | 格式与写法不对 | 查询筛选 `status` 非法、`superseded_by` 自指自身，或确认依据子字段取值不合规范/与目标不一致 |
-| `IDENTIFIER_INVALID` | `LinkErrorCode` | `400` | 格式与写法不对 | 环节标识 `stage` 非字符串或不符合规范 `一、1` 标识符词法（`^[a-z][a-z0-9_]*$`） |
-| `TYPE_INVALID` | `LinkErrorCode` | `400` | 格式与写法不对 | `entry_type` 非字符串、词法不合法或为动态类型路径 `{…}` |
+| `FORMAT_STRUCTURE_INVALID` | `LinkErrorCode` / `RunErrorCode` | `400` | 格式与写法不对 | 请求体非合法 UTF-8 / 严格 JSON（空体、BOM、重复键、尾部多余内容）、顶层非对象或空对象、字段值为 `null` / `[]` / `{}`、确认依据非对象，`raw_docs` 与 `materials` 同时给出，或 `raw_docs[*]` 元素为 `null` / `{}` |
+| `FORMAT_KEY_UNKNOWN` | `LinkErrorCode` / `RunErrorCode` | `400` | 格式与写法不对 | 请求体顶层、确认依据子对象或 `raw_docs[*]` 元素对象包含未声明键（含 `"state"`、`"step_script"`、`"fake_ai"`、`"prompt_version"` 等测试专用键） |
+| `FORMAT_KEY_MISSING` | `LinkErrorCode` / `RunErrorCode` | `400` | 格式与写法不对 | 请求体顶层、确认依据子对象或 `raw_docs[*]` 元素对象缺少必填键，或 `/start` 同时缺少 `raw_docs` 与 `materials` |
+| `FORMAT_VALUE_INVALID` | `LinkErrorCode` / `RunErrorCode` | `400` | 格式与写法不对 | 查询筛选 `status` 非法、`superseded_by` 自指自身、确认依据子字段取值不合规范/与目标不一致、`raw_docs` / `materials` 类型非法、`raw_docs[*].source` 取值非法，或 `model_instance` 标识词法不合法 |
+| `IDENTIFIER_INVALID` | `LinkErrorCode` | `400` | 格式与写法不对 | `/prepare` 的环节标识 `stage` 非字符串或不符合规范 `一、1` 标识符词法（`^[a-z][a-z0-9_]*$`） |
+| `TYPE_INVALID` | `LinkErrorCode` | `400` | 格式与写法不对 | `/preview` 或 `/prepare` 的 `entry_type` 非字符串、词法不合法或为动态类型路径 `{…}` |
 | `TYPE_BUILTIN` | `LinkErrorCode` | `400` | 格式与写法不对 | `entry_type` 为内置类型 `def/core/…` |
 | `NOT_FINALIZED` | `LinkErrorCode` | `400` | 格式与写法不对 | `entry_type` 为不带 `@版本` 的静态类型全名 |
-| `EXECUTION_ID_INVALID` | `LinkErrorCode` | `400` | 格式与写法不对 | `execution_id` 或 `superseded_by` 缺失、非字符串或不符合实例标识词法（`^[a-z][a-z0-9]*$`） |
+| `EXECUTION_ID_INVALID` | `LinkErrorCode` / `RunErrorCode` | `400` | 格式与写法不对 | `execution_id` 或 `superseded_by` 缺失、非字符串或不符合实例标识词法（`^[a-z][a-z0-9]*$`） |
+| `MATERIAL_POSITION_INVALID` | `RunErrorCode` | `400` | 格式与写法不对 | `/start` 的 `materials[*]` 元素非字符串或不符合规范 `一、3` 素材位置词法（`src/dN` 或 `src/dN/起~止`） |
+| `MATERIAL_CONTENT_EMPTY` | `RunErrorCode` | `400` | 格式与写法不对 | `/start` 的 `raw_docs[*]` 字符串或 `content` 字段非字符串、为空、纯空白或包含 `NUL`（`\u0000`）字符 |
 | `VERSION_NOT_FOUND` | `LinkErrorCode` | `404` | 找不到 | 指定的已定稿版本 `def/…@版本` 在类型库中不存在 |
-| `EXECUTION_NOT_FOUND` | `LinkErrorCode` | `404` | 找不到 | 指定的 `execution_id` 或 `superseded_by` 指向的执行记录不存在 |
-| `PLAN_NOT_FOUND` | `LinkErrorCode` | `404` | 找不到 | 指定的执行记录存在，但 `run_plan` 中无对应的执行计划快照（如处于 `"已创建"` 态） |
-| `STORAGE_CONFLICT` | `LinkErrorCode` | `409` | 与现状冲突 | 违反运行表唯一键、`CHECK` 约束或列宽上限（如 `stage` 超过 `VARCHAR(64)`，整单回滚零标识消耗） |
-| `EXECUTION_ALREADY_ENDED` | `LinkErrorCode` | `409` | 与现状冲突 | 目标执行已处于 `"已结束"` 状态（完成、未完成或已作废），不能再次作废 |
-| `PLAN_PREVIEW_STALE` | `ExecutionPlanApiErrorCode` | `409` | 与现状冲突 | 准备执行时，锁与写事务内重算链接未通过或规范计划文本与 `expected_preview` 不一致（整单回滚零标识消耗） |
-| `EXECUTION_STATE_CHANGED` | `ExecutionPlanApiErrorCode` | `409` | 与现状冲突 | 作废执行时，库中目标执行当前实际状态/元数据与确认依据 `expected_current` 不一致（整单回滚） |
+| `EXECUTION_NOT_FOUND` | `LinkErrorCode` / `RunErrorCode` | `404` | 找不到 | 指定的 `execution_id` 或 `superseded_by` 指向的执行记录不存在 |
+| `PLAN_NOT_FOUND` | `LinkErrorCode` / `RunErrorCode` | `404` | 找不到 | 指定的执行记录存在，但 `run_plan` 中无对应的执行计划快照（如处于 `"已创建"` 态） |
+| `MATERIAL_DOC_NOT_FOUND` | `RunErrorCode` | `404` | 找不到 | `/start` 的 `materials[*]` 引用了本执行尚未登记的素材文档 `src/dN` |
+| `MODEL_INSTANCE_NOT_FOUND` | `RunErrorCode` | `404` | 找不到 | `/start` 或 `/resume` 显式指定的 `model_instance`（含虚拟标识 `"fake-default"`）在 `ai_model_instance` 表中不存在 |
+| `STORAGE_CONFLICT` | `LinkErrorCode` / `RunErrorCode` | `409` | 与现状冲突 | 违反运行表唯一键、`CHECK` 约束或超出数据库 `VARCHAR` 列宽上限（整单回滚，零脏数据） |
+| `EXECUTION_ALREADY_ENDED` | `LinkErrorCode` | `409` | 与现状冲突 | `/void` 目标执行已处于 `"已结束"` 状态（完成、未完成或已作废），不能再次作废 |
+| `PLAN_PREVIEW_STALE` | `ExecutionPlanApiErrorCode` | `409` | 与现状冲突 | `/prepare` 锁与写事务内重算链接未通过或规范计划文本与 `expected_preview.plan_json` 不一致（整单回滚零标识消耗） |
+| `EXECUTION_STATE_CHANGED` | `ExecutionPlanApiErrorCode` | `409` | 与现状冲突 | `/void`、`/start` 或 `/resume` 锁与单连接行锁内实测 `{stage, entry_type, status}` 与确认依据 `expected_current` 不一致（整单回滚） |
+| `EXECUTION_STATE_INVALID` | `RunErrorCode` | `409` | 与现状冲突 | `/start` 目标执行当前状态不是 `"已就绪"`，或 `/resume` 目标执行当前状态不是 `"执行中"`（整单回滚） |
+| `DYNAMIC_TYPE_NOT_SUPPORTED` | `ExecutionPlanApiErrorCode` | `409` | 与现状冲突 | 执行计划包含阶段 7 动态类型槽位（`dynamic_slots` 非空）或非阶段 5 静态字段种类（整单回滚零标识消耗） |
+| `ENTRY_PARAMS_UNBOUND` | `RunErrorCode` | `409` | 与现状冲突 | `/start` 或 `/resume` 入口类型声明了未绑定的依据参数（需阶段 8 执行链绑定，整单回滚） |
+| `ROOT_INSTANCE_NOT_FOUND` | `RunErrorCode` | `409` | 与现状冲突 | `/resume` 目标 `"执行中"` 执行不存在未作废的存活根复合实例（整单回滚） |
+| `MATERIAL_RANGE_OUT_OF_BOUNDS` | `RunErrorCode` | `409` | 与现状冲突 | `/start` 的 `materials[*]` 码点区间结束位置超过对应素材文档的 `char_count`（整单回滚） |
+| `DEFAULT_MODEL_NOT_CONFIGURED` | `ExecutionPlanApiErrorCode` | `409` | 与现状冲突 | `/start` 或 `/resume` 省略 `model_instance` 时，`ai_model_instance` 表中无 `is_default = 1` 的默认模型实例（整单回滚） |
+| `MODEL_INSTANCE_DISABLED` | `RunErrorCode` | `409` | 与现状冲突 | 目标或默认模型实例未启用、关联通道未启用，或通道可用性检查未就绪（如缺 API Key / CLI 不可用，整单回滚） |
+| `AI_INVOCATION_FAILED` | `RunErrorCode` | `502` | 模型调用失败 | 调用期底层真实模型 HTTP/CLI 请求抛错或超时（已提交前序合法进度与末尾 `FAILED` `ai_call_log`） |
+| `AI_OUTPUT_INVALID` | `RunErrorCode` | `502` | 模型输出不合格 | 调用期真实模型回复未通过严格 JSON 契约或原文引文唯一定位复核（已提交前序合法进度与带原始 `reply` 的末尾 `FAILED` `ai_call_log`，不写入 `ai_cache`） |
 
 非业务异常沿用全局 HTTP 协议处理：未通过令牌鉴权返回 `401`；HTTP 方法不支持返回 `405`；请求媒体类型不是 `application/json` 返回 `415`；底层数据库连接故障等 `DbAccessException` 记录 `ERROR` 日志并返回 `500`。
 
@@ -383,15 +408,233 @@
 
 ---
 
-## 五、与阶段 3 里程碑及后续步骤（`5.9`、`6.2`、`8.1`）的边界与演进衔接
+## 五、阶段 5 执行启动、增量继续与运行态快照查询接口（步骤 5.9，3 个）
 
-1. **阶段 3 里程碑闭环支撑**：
-   - 步骤 `3.4` 通过上述 6 个接口在顶栏独立一级页签 `执行`（`#executions`）上完整承接阶段 3 里程碑要求：“对样例集的入口类型生成执行计划，在页面上逐项核对”。
-   - 同时通过 `POST /api/executions/prepare` → 类型库标为不再推荐 / 新建设计升版级联 → `POST /api/executions/void` → `GET /api/executions/plan` 的完整业务链路，在页面与接口层直接验证规范 `七 V9`（被执行用过的版本不可删除，且执行作废或类型库演进后，当时固化的 `baton-plan/1` 执行计划快照永久原样保留可读）。
-2. **与验证台第 5 层（`/api/workbench/*`）的边界**：
-   - 验证台第 5 层（`link.*` 共 7 项能力）服务于基于前置 `state` 的自包含回归测试与单能力手动试验，保持通用 JSON 结果树展示；
-   - `/api/executions/*` 面向主库中的真实已定稿类型库与运行表提供持久化业务能力，禁止夹带 `"state"`，二者在内核层同源共用 `me.mzj.baton.lang.link.*`。
+### 1. 接口 7：携带确认依据启动阶段 5 执行
+
+- **方法与路径**：`POST /api/executions/start`
+- **对应内核能力**：`run.execute`（注入 `RealModelInvocationBackend` 调用真实可用模型实例，固定 `promptVersion = "v1"`，附加接口层必填确认依据 `expected_current` 与 `RunRuntimeService.Stage5LockedGuard` 三阶段锁内守卫）
+- **请求体**：
+  - 必填顶层键：`execution_id`、`expected_current`（仅允许且必填 3 个子键 `stage`、`entry_type`、`status`）；
+  - 二选一互斥必填顶层键：`raw_docs`（内联登记 1 份或多份原始数据文档并作为根实例初始素材）或 `materials`（使用本执行已登记素材位置列表启动）；两者同时缺失报 `400 FORMAT_KEY_MISSING`，两者同时给出报 `400 FORMAT_STRUCTURE_INVALID`（逐函数对齐 `reference_run.py#_check_start_body_layer1`）；
+  - 可选顶层键：`model_instance`（满足 `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$` 的模型实例标识；省略时在锁内自动解析 `ai_model_instance` 中 `is_default = 1` 的默认模型实例）；
+  - 严禁传入 `"state"`、`"step_script"`、`"fake_ai"`、`"prompt_version"` 等任何未声明键，一经出现一律在锁外报 `400 FORMAT_KEY_UNKNOWN`。
+  ```json
+  {
+    "execution_id": "r01",
+    "expected_current": {
+      "stage": "team_s1",
+      "entry_type": "def/sample/list/team@1",
+      "status": "已就绪"
+    },
+    "raw_docs": [
+      {
+        "source": "原始数据",
+        "content": "研发一组由林晓峰带队，成员包括林晓峰与陈予安。"
+      },
+      "补充名单：陈予安兼任副组长。"
+    ],
+    "model_instance": "openai-default"
+  }
+  ```
+- **第 1 → 2 → 3 层确定性检查顺序、单连接锁序与事务边界**：
+  1. **第 1 层：严格 UTF-8 与外层结构、键检查（锁外）**：
+     - 空体、非法 UTF-8、BOM、重复键、尾部多余 token、顶层非对象或空对象 `{}`，或任意顶层属性值（`execution_id`、`expected_current`、`raw_docs`、`materials`、`model_instance`）为 `null`、`[]`、`{}`，或 `expected_current` 不是 JSON 对象 → `400 FORMAT_STRUCTURE_INVALID`；
+     - 顶层含 `execution_id`、`expected_current`、`raw_docs`、`materials`、`model_instance` 以外的任何键（含 `"state"`、`"step_script"`、`"fake_ai"`、`"prompt_version"`） → `400 FORMAT_KEY_UNKNOWN`；
+     - 顶层缺少 `execution_id` 或 `expected_current` → `400 FORMAT_KEY_MISSING`；
+     - `raw_docs` 与 `materials` 二选一核对：两者均未给出 → `400 FORMAT_KEY_MISSING`；两者同时给出 → `400 FORMAT_STRUCTURE_INVALID`。
+  2. **第 2 层：参数词法与子结构检查（锁外，按固定先后）**：
+     - ① 先查 `execution_id`：非字符串或不匹配实例标识词法 `^[a-z][a-z0-9]*$` → `400 EXECUTION_ID_INVALID`；
+     - ② 再查 `expected_current` 子对象：任意子键值为 `null`、`[]`、`{}` → `400 FORMAT_STRUCTURE_INVALID`；含 `stage`、`entry_type`、`status` 以外的未知子键 → `400 FORMAT_KEY_UNKNOWN`；缺少 `stage`、`entry_type`、`status` 任一子键 → `400 FORMAT_KEY_MISSING`；`stage` 不是合法标识符、`entry_type` 不是合法带版本静态类型名（`def/…@版本`）、或 `status` 不是 `"已创建"` / `"已就绪"` / `"执行中"` / `"已结束"` 四种状态名之一 → `400 FORMAT_VALUE_INVALID`；
+     - ③ 再查 `raw_docs` 或 `materials`（逐函数对齐 `reference_run.py#_validate_raw_docs_or_materials_layer2` 与 `RunCapabilities#parseRawDocsLayer2`）：
+       - 若传 `raw_docs`：非 JSON 数组 → `400 FORMAT_VALUE_INVALID`；按元素下标 `0..n-1` 依次检查——元素为 `null` 或空对象 `{}` → `400 FORMAT_STRUCTURE_INVALID`；元素为字符串简写时（等价于 `source = "原始数据"`），为空、纯空白或含 `\u0000` → `400 MATERIAL_CONTENT_EMPTY`；元素为非空对象时，任一子键值为 `null`、`[]`、`{}` → `400 FORMAT_STRUCTURE_INVALID`，含 `"content"`、`"source"` 以外的未知子键 → `400 FORMAT_KEY_UNKNOWN`，缺少 `"content"` → `400 FORMAT_KEY_MISSING`，给出 `"source"` 但非字符串或不属于 `{"原始数据", "用户补充"}` → `400 FORMAT_VALUE_INVALID`（省略默认 `"原始数据"`），`"content"` 非字符串、为空、纯空白或含 `\u0000` → `400 MATERIAL_CONTENT_EMPTY`；其他非字符串且非对象的元素（数字、布尔、数组） → `400 FORMAT_VALUE_INVALID`；
+       - 若传 `materials`：非 JSON 数组 → `400 FORMAT_VALUE_INVALID`；按元素下标 `0..n-1` 依次核对每项必须为符合规范 `一、3` 素材位置词法（`src/dN` 或 `src/dN/起~止`）的字符串，否则 → `400 MATERIAL_POSITION_INVALID`；
+     - ④ 最后查可选 `model_instance`：若给出，非字符串或不匹配 `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$` → `400 FORMAT_VALUE_INVALID`。
+  3. **第 3 层：共享公平锁与单条 JDBC 写事务连接内分阶段前置核对（`TypeLibraryLock` → `RunRuntimeService.executeStartStage5WithGuard`；在写入任何 `run_material_doc`、`run_ident`、`run_instance` 之前严格按 ①–⑧ 执行，任一失败整单 `rollback`）**：
+     - ① 执行记录存在性并按主键 `SELECT ... FROM run_execution WHERE id = ? FOR UPDATE` 加排他锁（随后获取 `UnitRuntimeService.sharedCrossExecutionLedgerLock()`）：`execution_id.length() > 32` 或 `run_execution` 不存在 → `404 EXECUTION_NOT_FOUND`；
+     - ② `Stage5LockedGuard.verifyExpectedCurrent(lockedMeta)`：将库中当前 `{stage, entry_type, status}` 与 `expected_current` 逐项严格比对，任一不一致 → **`409 EXECUTION_STATE_CHANGED`**（严格先于 `run_plan` 存在性与状态合法性判断）；
+     - ③ `run_plan` 快照存在性核对：目标执行无 `run_plan` 行（如预置 `"已创建"` 态且客户端携带匹配的 `status: "已创建"`） → `404 PLAN_NOT_FOUND`；
+     - ④ 执行状态核对：当前状态必须为 `"已就绪"`（`PLANNED`），否则（如客户端携带匹配的 `"执行中"` 或 `"已结束"` 调用 `/start`） → `409 EXECUTION_STATE_INVALID`；
+     - ⑤ `Stage5LockedGuard.verifyPlanSupported(storedPlan, planIndex)`（阶段 7 未实现动态类型前置整单回滚保护）：若 `storedPlan.plan().path("dynamic_slots")` 非空，或 `PlanSnapshotIndex` 中任一 `TypePlanEntry` 存在 `FieldPlanEntry.valueKind()` 不属于 `{"内置值类型", "静态复合类型", "引用"}`（如定义字段或使用动态类型的字段），立即抛 **`409 DYNAMIC_TYPE_NOT_SUPPORTED`** 回滚；
+     - ⑥ 入口依据参数核对：入口类型 `entryTp.params()` 非空（需阶段 8 执行链绑定） → `409 ENTRY_PARAMS_UNBOUND`；
+     - ⑦ 若走 `materials` 分支，核对本执行已登记素材文档存在性（引用不存在的 `src/dN` → `404 MATERIAL_DOC_NOT_FOUND`）与 1-based Unicode 码点区间上界（`end > char_count` → `409 MATERIAL_RANGE_OUT_OF_BOUNDS`）；
+     - ⑧ `Stage5LockedGuard.resolveModelProvider(conn)`（真实模型实例解析与可用性核对，**严禁 `"fake-default"` 虚拟旁路**）：
+       - 省略 `model_instance` 时：在同一连接查询 `ai_model_instance WHERE is_default = 1 ORDER BY id ASC LIMIT 1`；无默认实例行 → **`409 DEFAULT_MODEL_NOT_CONFIGURED`**；存在但实例未启用、关联通道未启用或 `AiConfigManagementService.evaluateAvailability` 返回 `!available()`（如 HTTP 通道缺 `baseUrl` / `apiKey` 或 CLI 命令不可用） → `409 MODEL_INSTANCE_DISABLED`；
+       - 显式传入 `model_instance`（含传入 `"fake-default"`）时：查询 `ai_model_instance WHERE instance_key = ?`；不存在 → `404 MODEL_INSTANCE_NOT_FOUND`；未启用、通道未启用或 `evaluateAvailability` 返回 `!available()` → `409 MODEL_INSTANCE_DISABLED`。
+  4. **单连接执行推进与提交 / 回滚边界**：
+     - 前置核对全部通过后，在同一写事务连接上依次登记 `raw_docs`（若为 `raw_docs` 分支）、将 `run_execution` 流转为 `"执行中"`、创建根复合实例（标识等于 `execution_id`），并以 `promptVersion = "v1"`、`resolvedProvider.instanceKey()` 与 `RealModelInvocationBackend` 驱动 `Stage5ExecutionEngine(..., isResume = false)` 执行两阶段调度直至完结（`"已结束"` / `"完成"`）或停在暂停态（`"执行中"`，如字段停在 `"待引导"`）；
+     - **正常完结或暂停（`HTTP 200`）**：在 `conn.commit()` 之前经 `LockedResultReader` 在同一事务连接上构造完整运行态快照 JSON，提交事务并返回 `HTTP 200`（响应结构与接口 9 `GET /api/executions/runtime` 完全同构）；
+     - **调用期模型失败（`HTTP 502`）**：调用期触发 `AI_INVOCATION_FAILED` 或 `AI_OUTPUT_INVALID` 时，**提交当前写事务**（按规范第六部分完整保留已登记素材、已流转的 `"执行中"` 状态、前序已确认实例字段与末尾 `FAILED` `ai_call_log`，不合格输出绝不写入 `ai_cache`），映射返回 `HTTP 502`；
+     - **存储约束冲突（`HTTP 409`）**：任意阶段触发运行表唯一键/检查约束或超出列宽上限（`STORAGE_CONFLICT`）时，**整单原子回滚**（数据库状态 `after == before`），映射返回 `HTTP 409`。
+- **`200` 返回**：与本章第 3 小节接口 9（`GET /api/executions/runtime`）的顶层键序及全部子切片结构**完全同构**。
+- **可能错误码**：`FORMAT_STRUCTURE_INVALID`（`400`）、`FORMAT_KEY_UNKNOWN`（`400`）、`FORMAT_KEY_MISSING`（`400`）、`FORMAT_VALUE_INVALID`（`400`）、`EXECUTION_ID_INVALID`（`400`）、`MATERIAL_POSITION_INVALID`（`400`）、`MATERIAL_CONTENT_EMPTY`（`400`）、`EXECUTION_NOT_FOUND`（`404`）、`PLAN_NOT_FOUND`（`404`）、`MATERIAL_DOC_NOT_FOUND`（`404`）、`MODEL_INSTANCE_NOT_FOUND`（`404`）、`EXECUTION_STATE_CHANGED`（`409`）、`EXECUTION_STATE_INVALID`（`409`）、`DYNAMIC_TYPE_NOT_SUPPORTED`（`409`）、`ENTRY_PARAMS_UNBOUND`（`409`）、`MATERIAL_RANGE_OUT_OF_BOUNDS`（`409`）、`DEFAULT_MODEL_NOT_CONFIGURED`（`409`）、`MODEL_INSTANCE_DISABLED`（`409`）、`STORAGE_CONFLICT`（`409`）、`AI_INVOCATION_FAILED`（`502`）、`AI_OUTPUT_INVALID`（`502`）。
+
+### 2. 接口 8：携带确认依据增量继续阶段 5 执行
+
+- **方法与路径**：`POST /api/executions/resume`
+- **对应内核能力**：`run.resume`（注入 `RealModelInvocationBackend` 调用真实可用模型实例，固定 `promptVersion = "v1"`，附加接口层必填确认依据 `expected_current` 与 `RunRuntimeService.Stage5LockedGuard` 三阶段锁内守卫）
+- **请求体**（必填顶层键 `execution_id`、`expected_current`；可选顶层键 `model_instance`；其他任何键含 `"raw_docs"`、`"materials"`、`"state"`、`"step_script"`、`"fake_ai"`、`"prompt_version"` 一律在锁外报 `400 FORMAT_KEY_UNKNOWN`）：
+  ```json
+  {
+    "execution_id": "r01",
+    "expected_current": {
+      "stage": "team_s1",
+      "entry_type": "def/sample/list/team@1",
+      "status": "执行中"
+    },
+    "model_instance": "openai-default"
+  }
+  ```
+- **第 1 → 2 → 3 层确定性检查顺序、单连接锁序与事务边界**：
+  1. **第 1 层：严格 UTF-8 与外层结构、键检查（锁外）**：
+     - 空体、非法 UTF-8、BOM、重复键、尾部多余 token、顶层非对象或空对象 `{}`，或任意顶层属性值（`execution_id`、`expected_current`、`model_instance`）为 `null`、`[]`、`{}`，或 `expected_current` 不是 JSON 对象 → `400 FORMAT_STRUCTURE_INVALID`；
+     - 顶层含 `execution_id`、`expected_current`、`model_instance` 以外的任何键 → `400 FORMAT_KEY_UNKNOWN`；
+     - 顶层缺少 `execution_id` 或 `expected_current` → `400 FORMAT_KEY_MISSING`。
+  2. **第 2 层：参数词法与 `expected_current` 子对象检查（锁外，按固定先后）**：
+     - ① 先查 `execution_id`：非字符串或不匹配 `^[a-z][a-z0-9]*$` → `400 EXECUTION_ID_INVALID`；
+     - ② 再查 `expected_current` 子对象（结构、键白名单与 3 字段词法/状态名规则同 `/start`） → `400`；
+     - ③ 最后查可选 `model_instance`：若给出，非字符串或不匹配 `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$` → `400 FORMAT_VALUE_INVALID`。
+  3. **第 3 层：共享公平锁与单条 JDBC 写事务连接内分阶段前置核对（`TypeLibraryLock` → `RunRuntimeService.executeResumeStage5WithGuard`，严格按 ①–⑦ 执行，任一失败整单 `rollback`）**：
+     - ① 执行记录存在性并按主键 `SELECT ... FROM run_execution WHERE id = ? FOR UPDATE` 加排他锁（随后获取 `UnitRuntimeService.sharedCrossExecutionLedgerLock()`）：不存在 → `404 EXECUTION_NOT_FOUND`；
+     - ② `Stage5LockedGuard.verifyExpectedCurrent(lockedMeta)`：比对当前 `{stage, entry_type, status}` 与 `expected_current`，任一不一致 → **`409 EXECUTION_STATE_CHANGED`**（严格先于 `run_plan` 存在性与状态合法性判断）；
+     - ③ `run_plan` 快照存在性核对：不存在 → `404 PLAN_NOT_FOUND`；
+     - ④ 执行状态核对：当前状态必须为 `"执行中"`（`RUNNING`），否则 → `409 EXECUTION_STATE_INVALID`；
+     - ⑤ `Stage5LockedGuard.verifyPlanSupported(storedPlan, planIndex)`：阶段 7 未实现动态类型前置保护 → **`409 DYNAMIC_TYPE_NOT_SUPPORTED`**；
+     - ⑥ 存活根实例与入口参数核对：查询本执行 `node_kind = 'COMPOSITE' AND parent_instance_id IS NULL AND voided = 0` 的存活根复合实例，不存在 → `409 ROOT_INSTANCE_NOT_FOUND`；核对存活根实例在 `PlanSnapshotIndex` 中的 `rootTp`（`rootTp == null` 抛 `StateRejectedException`；当 `!rootTp.params().isEmpty()` 时，在业务同连接入口 `executeResumeStage5WithGuard` 中显式抛 `RunException(RunErrorCode.ENTRY_PARAMS_UNBOUND, ...)` 映射为 **`409 ENTRY_PARAMS_UNBOUND`**，同时保持既有测试入口 `RunRuntimeService#resume` / `resumeWithBackend` 与 `RunErrorCode.RESUME_ALLOWED` 白名单不变）；
+     - ⑦ `Stage5LockedGuard.resolveModelProvider(conn)`（无顶层 `materials` 输入，同源调用第 3 阶段钩子）：真实模型实例解析与通道可用性核对（省略无默认 → `409 DEFAULT_MODEL_NOT_CONFIGURED`；显式不存在或 `"fake-default"` → `404 MODEL_INSTANCE_NOT_FOUND`；未启用或 `!available()` → `409 MODEL_INSTANCE_DISABLED`）。
+  4. **单连接增量恢复与提交 / 回滚边界**：
+     - 前置核对通过后，在同一连接上以 `promptVersion = "v1"`、`resolvedProvider.instanceKey()` 与 `RealModelInvocationBackend` 驱动 `Stage5ExecutionEngine(..., isResume = true)` 从中断处增量恢复推进（通过 `seedPreExecutedChecksForResume` 与 `ai_cache` 复用，绝不重抽已确认字段、不重跑暂停前已完结通过的校验）；
+     - `HTTP 200`（同连接读取完整运行态快照后提交事务）、`HTTP 502`（`AI_INVOCATION_FAILED` / `AI_OUTPUT_INVALID` 提交已推进进度与末尾 `FAILED` `ai_call_log`）、`HTTP 409 STORAGE_CONFLICT`（整单回滚）边界与 `/start` 完全一致。
+- **`200` 返回**：与本章第 3 小节接口 9（`GET /api/executions/runtime`）**完全同构**。
+- **可能错误码**：`FORMAT_STRUCTURE_INVALID`（`400`）、`FORMAT_KEY_UNKNOWN`（`400`）、`FORMAT_KEY_MISSING`（`400`）、`FORMAT_VALUE_INVALID`（`400`）、`EXECUTION_ID_INVALID`（`400`）、`EXECUTION_NOT_FOUND`（`404`）、`PLAN_NOT_FOUND`（`404`）、`MODEL_INSTANCE_NOT_FOUND`（`404`）、`EXECUTION_STATE_CHANGED`（`409`）、`EXECUTION_STATE_INVALID`（`409`）、`DYNAMIC_TYPE_NOT_SUPPORTED`（`409`）、`ROOT_INSTANCE_NOT_FOUND`（`409`）、`ENTRY_PARAMS_UNBOUND`（`409`）、`DEFAULT_MODEL_NOT_CONFIGURED`（`409`）、`MODEL_INSTANCE_DISABLED`（`409`）、`STORAGE_CONFLICT`（`409`）、`AI_INVOCATION_FAILED`（`502`）、`AI_OUTPUT_INVALID`（`502`）。
+
+### 3. 接口 9：单次执行全量运行态一致性只读快照
+
+- **方法与路径**：`GET /api/executions/runtime`
+- **查询参数**：
+  - `execution_id`（必填）：执行标识（实例标识格式）。
+- **逐层检查顺序与一致性只读快照边界**：
+  1. **锁外词法检查**：`execution_id` 缺失、为空字符串或不匹配 `LexChars.isInstanceId`（`^[a-z][a-z0-9]*$`） → `400 EXECUTION_ID_INVALID`；
+  2. **锁内一致性只读快照查询**（`TypeLibraryLock` + `JdbcTransactions.readConsistentSnapshot` 同一 `Connection`）：
+     - ① 查 `run_execution` 中是否存在该 `execution_id`（`length <= 32`），不存在 → `404 EXECUTION_NOT_FOUND`；
+     - ② **四态全量可读与 `V9` 解耦**：只要执行记录存在，对 `"已创建"`、`"已就绪"`、`"执行中"`、`"已结束"` **全部四种状态均返回 `HTTP 200`**（尚未启动的执行省略 `active_root_instance_id` 与 `rendered_root`，`type_metadata` 为 `{}`，其余数组为 `[]`，`ai_call_summary` 五项计数全为 `0`）；全程通过 `InstanceRenderContext.onConnection(conn, execRowId)` 读取无草稿类型定义并完成句子渲染，**不读取、不重算 `run_plan`**。
+- **`200` 返回顶层固定键序与各切片精确定义**：
+  - **顶层固定键序**（无值条件键一律省略，绝不输出 `null`）：
+    `["execution", "active_root_instance_id"?, "rendered_root"?, "type_metadata", "material_docs", "instances", "problems", "unassigned", "ai_call_summary", "ai_call_logs"]`
+  - **各切片字段定义与排序规则**：
+    1. **`execution`**：与 `GET /api/executions/detail` 完全同源的 `ExecutionPlanJsonFormatter.formatExecutionMetadata` 对象，固定键序 `["execution_id", "root_instance_id", "stage", "entry_type", "entry_type_name", "status", "outcome"?, "superseded_by"?, "has_plan", "created_at", "updated_at", "ended_at"?]`。
+    2. **`active_root_instance_id` 与 `rendered_root`（成对出现的条件键）**：仅当本执行存在 `node_kind == COMPOSITE && parent_instance_id == null && !voided` 的唯一存活根复合实例时输出（否则两键同时省略）；`active_root_instance_id` 为存活根实例标识（发生根实例重新生成后更新为新根实例标识），`rendered_root` 为经 `InstanceRenderContext.onConnection(conn, execRowId)` + `InstanceSentenceRenderer.renderCompositeInstance` 单一真源渲染的顶层完整句子。
+    3. **`type_metadata`**：按 `instances[*].type` 首次出现顺序收集的类型显示元数据字典（`instances` 为空时为 `{}`），键为类型名（如 `"def/sample/list/team@1"`），每个值固定键序 `["type", "name", "sentence", "fields"]`；其中 `fields` 按该复合类型 `S4` 字段声明顺序排列，键为字段标识符 `<field_ident>`，值固定键序 `["name", "quantity", "type"?, "ref_target"?]`（`type` 与 `ref_target` 按字段定义二选一输出，直接取自 `InstanceRenderContext.requireCompositeTypeDef`，零 N+1 查询）。
+    4. **`material_docs`**：由 `SrcRuntimeService.queryMaterialDocsOfExecutionOrdered(conn, execRowId)`（返回内嵌记录 `SrcRuntimeService.ExecutionMaterialDocSnapshot`，同源复用 `run_material_doc` 双自 `LEFT JOIN` SQL 还原替换链并读取 `created_at` 与 `content`，不改动既有 `MaterialDocRecord` 与 `SrcStateExporter`）按 `doc_no ASC` 排列，每项固定键序 `["doc", "doc_no", "source", "char_count", "replaces_doc"?, "replaced_by"?, "created_at", "content"]`（`doc` 为 `"src/d" + doc_no`，`char_count` 为 Unicode 码点总数）。
+    5. **`instances`**：本执行全部 `node_kind == COMPOSITE` 实例（含活跃实例树节点与 `voided == true` 的历史已作废实例）按 `run_instance.id ASC` 排列；每项在 `InstStateExporter.toInstanceJson(snap)` 固定键序 `["instance_id", "execution_id", "position", "node_kind", "type_kind", "type", "parent_instance_id"?, "parent_field"?, "item_seq"?, "status", "voided", "void_reason"?, "voided_by"?, "materials", "fields"]` 末尾追加 `"rendered_sentence"`（均由单一真源 `InstanceSentenceRenderer.renderCompositeInstance` 渲染）。内部 `materials[*]` 固定键序 `["position", "source"]`；`fields[*]` 按 `S4` 顺序排列，固定键序 `["field", "quantity", "status", "blocked_by_problem"?, "provided_by"?, "provide_when"?, "items"? | "result"?]`；提取结果（列表元素多前导 `"item_seq"`、`"item_id"`、`"item_position"` 三键）固定键序 `[("item_seq", "item_id", "item_position")?, "value_kind", ("value" | "child_instance_id" | "ref_position", "ref_target_id"), "source", "status", "blocked_by_problem"?, "provided_by"?, "provide_when"?]`，其中 `source` 固定键序 `["kind", "basis_positions"?, "materials"]`。
+    6. **`problems`**：本执行全部问题记录按 `problem_no ASC` 排列，每项与 `ProbStateExporter.toProblemJson` 完全一致，固定键序 `["problem_id", "problem_no", "execution_id", "kind", "position_kind", "position", "candidate_sources"?, "found_at", "judgment", "cause_problem_id"?, "steps", "hand_to"?, "outcome"?]`。
+    7. **`unassigned`**：本执行全部未归属素材片段记录（`RunUnassignedRepository.querySnapshotsOfExecutionOrdered`）按 `run_unassigned.id ASC` 排列，每项与 `ReconStateExporter.toUnassignedJson` 完全一致，固定键序 `["instance_id", "seq", "position", "status", "eliminated", "eliminated_by_instance_id"?, "eliminated_by_field"?, "reported_problem_id"?]`。
+    8. **`ai_call_summary`**：固定 5 键统计对象 `["total_calls", "cache_hit_calls", "model_invoked_calls", "succeeded_calls", "failed_calls"]`（`total_calls == cache_hit_calls + model_invoked_calls == succeeded_calls + failed_calls`）。
+    9. **`ai_call_logs`**：由 `AiRuntimeService.queryCallLogsOfExecutionOrdered(conn, execRowId)`（返回内嵌记录 `AiRuntimeService.ExecutionAiCallLogSnapshot`，按 `WHERE execution_id = ? ORDER BY id ASC` 单一真源查询，不改动既有 `AiStateExporter`）返回本执行关联的全部 `ai_call_log`，每项固定键序 `["seq", "log_id", "call_kind"?, "prompt_version"?, "instance_key"?, "provider_type"?, "model_id"?, "cache_hit", "fingerprint"?, "instance_position"?, "status", "duration_ms", "created_at", "prompt", "reply"?, "error_message"?]`（`seq` 为本执行内从 `1` 起连续序号，`log_id` 为 `ai_call_log.id`，`duration_ms` 为实测毫秒耗时且 `cache_hit == true` 时为 `0`）。
+  ```json
+  {
+    "execution": {
+      "execution_id": "r01",
+      "root_instance_id": "r01",
+      "stage": "person_s1",
+      "entry_type": "def/sample/basic/person@1",
+      "entry_type_name": "人",
+      "status": "已结束",
+      "outcome": "完成",
+      "has_plan": true,
+      "created_at": "2026-12-29T10:00:00",
+      "updated_at": "2026-12-29T10:00:02",
+      "ended_at": "2026-12-29T10:00:02"
+    },
+    "active_root_instance_id": "r01",
+    "rendered_root": "林晓峰，身高1.75米，是会员，无外号，余额不详。",
+    "type_metadata": {
+      "def/sample/basic/person@1": {
+        "type": "def/sample/basic/person@1",
+        "name": "人",
+        "sentence": "{name}[，{age}岁 | ]，身高{height}米，{is_member}会员，[外号有{nicknames} | 无外号]，[余额{balance}元 | 余额不详]。",
+        "fields": {
+          "name": {
+            "name": "姓名",
+            "quantity": "必填",
+            "type": "def/core/text"
+          }
+        }
+      }
+    },
+    "material_docs": [
+      {
+        "doc": "src/d1",
+        "doc_no": 1,
+        "source": "原始数据",
+        "char_count": 21,
+        "created_at": "2026-12-29T10:00:01",
+        "content": "林晓峰身高1.75米，目前已登记为正式会员"
+      }
+    ],
+    "instances": [
+      {
+        "instance_id": "r01",
+        "execution_id": "r01",
+        "position": "inst/person_s1[r01]",
+        "node_kind": "COMPOSITE",
+        "type_kind": "STATIC",
+        "type": "def/sample/basic/person@1",
+        "status": "已完成",
+        "voided": false,
+        "materials": [
+          {
+            "position": "src/d1",
+            "source": "原始数据"
+          }
+        ],
+        "fields": [ ... ],
+        "rendered_sentence": "林晓峰，身高1.75米，是会员，无外号，余额不详。"
+      }
+    ],
+    "problems": [],
+    "unassigned": [],
+    "ai_call_summary": {
+      "total_calls": 6,
+      "cache_hit_calls": 0,
+      "model_invoked_calls": 6,
+      "succeeded_calls": 6,
+      "failed_calls": 0
+    },
+    "ai_call_logs": [
+      {
+        "seq": 1,
+        "log_id": 1,
+        "call_kind": "抽取",
+        "prompt_version": "v1",
+        "instance_key": "openai-default",
+        "provider_type": "OPENAI_COMPATIBLE_HTTP",
+        "model_id": "gpt-4o-mini",
+        "cache_hit": false,
+        "fingerprint": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        "instance_position": "inst/person_s1[r01]/name",
+        "status": "SUCCESS",
+        "duration_ms": 18,
+        "created_at": "2026-12-29T10:00:01",
+        "prompt": "...",
+        "reply": "{\"found\":true,\"result\":\"林晓峰\",\"evidence_quotes\":[\"林晓峰\"]}"
+      }
+    ]
+  }
+  ```
+- **可能错误码**：`EXECUTION_ID_INVALID`（`400`）、`EXECUTION_NOT_FOUND`（`404`）。
+
+---
+
+## 六、与阶段 3 / 阶段 5 里程碑及后续步骤（`6.2`、`8.1`）的边界与演进衔接
+
+1. **阶段 3 与阶段 5 里程碑闭环支撑**：
+   - 步骤 `3.4` 通过前 6 个接口在顶栏独立一级页签 `执行`（`#executions`）上完整承接阶段 3 里程碑要求（“对样例集的入口类型生成执行计划，在页面上逐项核对”）及 `V9` 快照原样保留验证。
+   - 步骤 `5.9` 通过新增的接口 7–9（`POST /api/executions/start`、`POST /api/executions/resume`、`GET /api/executions/runtime`）在同一命名空间与公平锁下完整承接阶段 5 里程碑要求（“用样例素材跑通样例集中不含动态类型的部分，问题停在‘待引导’”），支持录入单份或多份原始数据、调用真实可用模型启动/继续执行，并在一致性快照中完整查看素材全文、实例树与单源按值渲染句子、已作废历史实例、未归属片段、问题清单与 AI 调用记录。
+2. **与验证台第 5–8 层（`/api/workbench/*`）的边界**：
+   - 验证台第 5–8 层（`link.*`、`src.*`、`inst.*`、`eval.*`、`prob.*`、`ai.*`、`unit.*`、`run.*`）服务于基于前置 `state` 与 `step_script` / `fake_ai` 的确定性沙盒回归测试与单能力手动试验，保持通用 JSON 结果树展示；
+   - `/api/executions/*` 面向主库（或演示实例独立库）中的真实已定稿类型库、真实可用模型实例与持久化运行表提供业务能力，严格拒绝 `"state"`、`"step_script"`、`"fake_ai"`、`"prompt_version"` 与虚拟 `"fake-default"` 旁路，二者在内核层同源共用 `me.mzj.baton.lang.*`。
 3. **后续阶段在 `/api/executions` 命名空间下的同路径演进**：
-   - **步骤 `5.1`–`5.9`（最小抽取闭环与执行查看页）**：在已生成的 `"已就绪"` 执行及 `run_plan` 快照基础上，于 `/api/executions` 下增量扩展原始数据素材登记、启动/继续执行（状态由 `"已就绪"` 流转至 `"执行中"`）、实例树与字段值出处定位、问题清单及 AI 调用记录读取接口，前端直接在 `执行` 页签详情视图扩展实例运行面板；
-   - **步骤 `6.2`–`6.4`（引导回答与结束判定）**：在 `/api/executions` 下扩展引导问题读取、人工回答提交（生成补充素材文档与人工注解、触发局部或向上传递重新生成）与结束判定（`"已结束"` 下的 `"完成"` / `"未完成"`）；
-   - **步骤 `8.1`–`8.4`（多环节执行链与新版本重跑）**：启用 `run_execution.upstream_execution_id` 与 `L3` 输入相容性检查，上游环节重新执行或按新版本重跑（`V8`）时，自动将依赖旧上游输出的下游执行作废并写入 `superseded_by`，与本步落地的执行元数据模型及作废保留机制无缝衔接。
+   - **步骤 `6.2`–`6.4`（引导回答与结束判定）**：在 `/api/executions` 下扩展引导问题读取、人工回答提交（生成补充素材文档与人工注解、触发局部或按影响范围向上传递重新生成）与结束判定（`"已结束"` 下的 `"完成"` / `"未完成"` 及 `"暂缺"` 确认）；
+   - **步骤 `7.1`–`7.4`（动态类型与收敛）**：完成值类型定义、复合类型定义、动态链接 `D1`–`D3`、定义失败排查与递归收敛核验后，解除 `DYNAMIC_TYPE_NOT_SUPPORTED` 前置拦截，使含 `dynamic_slots` 的计划可直接在同一 `/start` 与 `/resume` 接口执行；
+   - **步骤 `8.1`–`8.4`（多环节执行链与新版本重跑）**：启用 `run_execution.upstream_execution_id`、入口依据参数跨环节绑定与 `L3` 输入相容性检查，上游环节重新执行或按新版本重跑（`V8`）时，自动将依赖旧上游输出的下游执行作废并写入 `superseded_by`，与现有执行元数据模型及作废保留机制无缝衔接。
