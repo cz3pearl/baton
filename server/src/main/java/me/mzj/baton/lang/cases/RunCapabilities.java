@@ -3,6 +3,9 @@ package me.mzj.baton.lang.cases;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import me.mzj.baton.lang.ai.AiException;
+import me.mzj.baton.lang.ai.FakeAiScript;
+import me.mzj.baton.lang.ai.FakeAiScriptValidator;
 import me.mzj.baton.lang.capability.CallContext;
 import me.mzj.baton.lang.capability.CapabilityHandler;
 import me.mzj.baton.lang.capability.CapabilityInputException;
@@ -21,10 +24,14 @@ import me.mzj.baton.lang.run.ExecutionStateSnapshot;
 import me.mzj.baton.lang.run.RawDocInput;
 import me.mzj.baton.lang.run.RunErrorCode;
 import me.mzj.baton.lang.run.RunException;
+import me.mzj.baton.lang.run.RunExecuteResult;
 import me.mzj.baton.lang.run.RunRuntimeService;
 import me.mzj.baton.lang.run.SkeletonRunResult;
 import me.mzj.baton.lang.run.StepScript;
 import me.mzj.baton.lang.run.StepScriptValidator;
+import me.mzj.baton.lang.run.state.ReconStateExpectation;
+import me.mzj.baton.lang.run.state.ReconStateExporter;
+import me.mzj.baton.lang.run.state.ReconStateSeeder;
 import me.mzj.baton.lang.run.state.RunStateExpectation;
 import me.mzj.baton.lang.run.state.RunStateExporter;
 import me.mzj.baton.lang.run.state.RunStateSeeder;
@@ -44,25 +51,28 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * 验证台第 8 层（{@code 8 实例与环节}，{@link CapabilityLayer#INSTANCE_AND_STAGE}）步骤 5.1 执行器骨架与字段依赖调度能力的
- * JSON 适配（{@code docs/tests/README.md} 三、9）：
- * {@code run.start_skeleton}、{@code run.resume_skeleton}、{@code run.get_state}（关联用例组 {@code TC-RUN-EXEC}）。
- * <p>
- * 三个能力均为有状态能力，严格按第 0–3 层及同层参数检查优先级运行；不经 {@link CallContext#call} 串联下层独立提交写库能力，
- * 直接通过 {@link RunRuntimeService} 在单个数据库写事务（或 {@code REPEATABLE_READ} 一致性只读回滚事务）内执行，
- * 确保推进中途遇到 {@code STEP_SCRIPT_INVALID}、{@code STEP_SCRIPT_NO_MATCH}、{@code STORAGE_CONFLICT} 等任何异常均整单原子回滚
- * （{@code after == before}，零 {@code run_ident} 消耗、零脏写残留），并在返回后执行 {@link RunStateExpectation} 强不变量核验。
+ * 验证台第 8 层（{@code 8 实例与环节}，{@link CapabilityLayer#INSTANCE_AND_STAGE}）执行器能力 JSON 适配
+ * （{@code docs/tests/README.md} 三、9）：
+ * <ul>
+ *   <li>步骤 5.1 骨架能力（第 A 级运行态，关联 {@code TC-RUN-EXEC}）：
+ *       {@code run.start_skeleton}、{@code run.resume_skeleton}、{@code run.get_state}；</li>
+ *   <li>步骤 5.8 阶段 5 闭环能力（第 C 级运行态，关联 {@code TC-RUN-RECON}）：
+ *       {@code run.execute}、{@code run.resume}。</li>
+ * </ul>
  */
 public final class RunCapabilities {
 
     public static final String START_SKELETON = RunErrorCode.CAP_START_SKELETON;
     public static final String RESUME_SKELETON = RunErrorCode.CAP_RESUME_SKELETON;
     public static final String GET_STATE = RunErrorCode.CAP_GET_STATE;
+    public static final String EXECUTE = RunErrorCode.CAP_EXECUTE;
+    public static final String RESUME = RunErrorCode.CAP_RESUME;
 
     /** 附件名：{@code {"before": 状态快照, "after": 状态快照}}。 */
     public static final String STATE_ATTACHMENT = RunStateExpectation.STATE_ATTACHMENT;
 
     public static final String RUN_EXEC_GROUP = "TC-RUN-EXEC";
+    public static final String RUN_RECON_GROUP = "TC-RUN-RECON";
 
     private static final JsonNodeFactory NF = JsonNodeFactory.instance;
 
@@ -71,6 +81,15 @@ public final class RunCapabilities {
             "raw_docs",
             "materials",
             "step_script"
+    );
+
+    private static final Set<String> EXECUTE_ALLOWED_KEYS = Set.of(
+            "execution_id",
+            "raw_docs",
+            "materials",
+            "model_instance",
+            "prompt_version",
+            "fake_ai"
     );
 
     private static final Set<String> RAW_DOC_OBJECT_ALLOWED_KEYS = Set.of(
@@ -113,6 +132,46 @@ public final class RunCapabilities {
                 List.of(RUN_EXEC_GROUP),
                 "见 docs/tests/README.md 三、9（{\"execution\": …, \"root_instance_id\"?: …, \"instances\": […], \"problems\": […]}，或 FORMAT_* / EXECUTION_ID_INVALID / EXECUTION_NOT_FOUND）"
         );
+        registerReconStateful(
+                builder,
+                provider,
+                EXECUTE,
+                "启动阶段 5 单环节两阶段闭环执行",
+                List.of(RUN_RECON_GROUP),
+                "见 docs/tests/README.md 三、9（{\"execution\": …, \"root_instance_id\": …, \"rendered_root\": …, \"instances\": […], \"problems\": […], \"unassigned\": […]}，或 FORMAT_* / EXECUTION_ID_INVALID / MATERIAL_POSITION_INVALID / MATERIAL_CONTENT_EMPTY / FAKE_AI_SCRIPT_INVALID / EXECUTION_NOT_FOUND / PLAN_NOT_FOUND / EXECUTION_STATE_INVALID / ENTRY_PARAMS_UNBOUND / MATERIAL_DOC_NOT_FOUND / MATERIAL_RANGE_OUT_OF_BOUNDS / MODEL_INSTANCE_NOT_FOUND / MODEL_INSTANCE_DISABLED / FAKE_AI_NO_MATCH / AI_INVOCATION_FAILED / AI_OUTPUT_INVALID / STORAGE_CONFLICT）"
+        );
+        registerReconStateful(
+                builder,
+                provider,
+                RESUME,
+                "从暂停现场增量解锁恢复阶段 5 执行",
+                List.of(RUN_RECON_GROUP),
+                "见 docs/tests/README.md 三、9（{\"execution\": …, \"root_instance_id\": …, \"rendered_root\": …, \"instances\": […], \"problems\": […], \"unassigned\": […]}，或 FORMAT_* / EXECUTION_ID_INVALID / FAKE_AI_SCRIPT_INVALID / EXECUTION_NOT_FOUND / PLAN_NOT_FOUND / EXECUTION_STATE_INVALID / ROOT_INSTANCE_NOT_FOUND / MODEL_INSTANCE_NOT_FOUND / MODEL_INSTANCE_DISABLED / FAKE_AI_NO_MATCH / AI_INVOCATION_FAILED / AI_OUTPUT_INVALID / STORAGE_CONFLICT）"
+        );
+    }
+
+    private static void registerReconStateful(
+            CapabilityRegistry.Builder builder,
+            SandboxDatabaseProvider provider,
+            String name,
+            String title,
+            List<String> groups,
+            String outputDescription
+    ) {
+        CapabilityHandler handler = (input, ctx) -> runReconStateful(name, input, ctx, provider);
+        builder.register(new RegisteredCapability(
+                CapabilityLayer.INSTANCE_AND_STAGE,
+                name,
+                title,
+                InputFormat.JSON,
+                outputDescription,
+                groups,
+                handler,
+                null,
+                null,
+                null,
+                ReconStateExpectation.forCapability(name)
+        ));
     }
 
     private static void registerStateful(
@@ -184,6 +243,115 @@ public final class RunCapabilities {
         }
     }
 
+    private static JsonNode runReconStateful(
+            String capability,
+            JsonNode input,
+            CallContext ctx,
+            SandboxDatabaseProvider provider
+    ) {
+        // 第 0 层（1）：顶层 input 不是 JSON 对象 -> 不装入 state，挂第 C 级 10 键空前后状态快照，返回 FORMAT_STRUCTURE_INVALID
+        if (input == null || !input.isObject()) {
+            ObjectNode empty = ReconStateExporter.emptyState();
+            attachStates(ctx, empty, empty.deepCopy());
+            return error(capability, RunErrorCode.FORMAT_STRUCTURE_INVALID);
+        }
+
+        // 第 0 层（2）：装入第 C 级 11 键白名单前置 state 并执行跨表一致性约束
+        boolean hasState = input.has("state");
+        JsonNode stateNode = input.get("state");
+        ObjectNode body = ((ObjectNode) input).deepCopy();
+        body.remove("state");
+
+        try (SandboxSession session = provider.open(true)) {
+            DataSource ds = session.dataSource();
+            ObjectNode before;
+            try {
+                before = ReconStateSeeder.seed(ds, stateNode, hasState, capability);
+            } catch (StateRejectedException ex) {
+                throw new CapabilityInputException("前置 state 不合规: " + ex.getMessage(), ex);
+            }
+
+            JsonNode response;
+            try {
+                response = executeReconStateful(capability, body, hasState, new RunRuntimeService(ds));
+            } catch (StateRejectedException ex) {
+                throw new CapabilityInputException("前置 state 运行态不合规: " + ex.getMessage(), ex);
+            }
+
+            ObjectNode after = ReconStateExporter.read(ds);
+            attachStates(ctx, before, after);
+            return response;
+        } catch (SQLException ex) {
+            throw new DbAccessException("关闭或准备沙盒数据库失败: " + ex.getMessage(), ex);
+        }
+    }
+
+    private static JsonNode executeReconStateful(
+            String capability,
+            ObjectNode body,
+            boolean hasState,
+            RunRuntimeService service
+    ) {
+        try {
+            return switch (capability) {
+                case EXECUTE -> executeRunExecute(body, service);
+                case RESUME -> executeRunResume(body, hasState, service);
+                default -> throw new IllegalStateException("未知的第 8 层阶段 5 闭环能力: " + capability);
+            };
+        } catch (RunException ex) {
+            return error(capability, ex.errorCode());
+        }
+    }
+
+    private static JsonNode executeRunExecute(ObjectNode body, RunRuntimeService service) {
+        // 第 1 层
+        checkStartBodyLayer1(body, EXECUTE_ALLOWED_KEYS, List.of("execution_id", "fake_ai"));
+
+        // 第 2 层：① execution_id -> ② raw_docs 或 materials -> ③ model_instance / prompt_version -> ④ fake_ai
+        String executionId = requireExecutionId(body.get("execution_id"));
+        boolean useRawDocs = body.has("raw_docs");
+        List<RawDocInput> parsedRawDocs = null;
+        List<String> parsedMaterials = null;
+        if (useRawDocs) {
+            parsedRawDocs = parseRawDocsLayer2(body.get("raw_docs"));
+        } else {
+            parsedMaterials = parseMaterialsLayer2(body.get("materials"));
+        }
+        String modelInstance = parseModelInstanceLayer2(body.get("model_instance"));
+        String promptVersion = parsePromptVersionLayer2(body.get("prompt_version"));
+        FakeAiScript fakeAiScript = parseFakeAiLayer2(body.get("fake_ai"));
+
+        // 第 3 层
+        RunExecuteResult result = useRawDocs
+                ? service.executeWithRawDocs(executionId, parsedRawDocs, modelInstance, promptVersion, fakeAiScript)
+                : service.executeWithMaterials(executionId, parsedMaterials, modelInstance, promptVersion, fakeAiScript);
+        return okPayload(ReconStateExporter.toRunExecuteResultJson(result));
+    }
+
+    private static JsonNode executeRunResume(
+            ObjectNode body,
+            boolean hasState,
+            RunRuntimeService service
+    ) {
+        // 第 1 层
+        checkStandardBodyLayer1(
+                body,
+                List.of("execution_id", "fake_ai"),
+                Set.of("model_instance", "prompt_version"),
+                hasState
+        );
+
+        // 第 2 层：① execution_id -> ② model_instance / prompt_version -> ③ fake_ai
+        String executionId = requireExecutionId(body.get("execution_id"));
+        String modelInstance = parseModelInstanceLayer2(body.get("model_instance"));
+        String promptVersion = parsePromptVersionLayer2(body.get("prompt_version"));
+        FakeAiScript fakeAiScript = parseFakeAiLayer2(body.get("fake_ai"));
+
+        // 第 3 层
+        RunExecuteResult result = service.resume(executionId, modelInstance, promptVersion, fakeAiScript);
+        return okPayload(ReconStateExporter.toRunExecuteResultJson(result));
+    }
+
     private static JsonNode executeStateful(
             String capability,
             ObjectNode body,
@@ -204,7 +372,7 @@ public final class RunCapabilities {
 
     private static JsonNode executeStartSkeleton(ObjectNode body, RunRuntimeService service) {
         // 第 1 层
-        checkStartBodyLayer1(body);
+        checkStartBodyLayer1(body, START_ALLOWED_KEYS, List.of("execution_id", "step_script"));
 
         // 第 2 层：① execution_id -> ② raw_docs 或 materials -> ③ step_script
         String executionId = requireExecutionId(body.get("execution_id"));
@@ -260,19 +428,25 @@ public final class RunCapabilities {
 
     // ==================== 第 1 层与第 2 层请求体校验 ====================
 
-    private static void checkStartBodyLayer1(ObjectNode body) {
+    private static void checkStartBodyLayer1(
+            ObjectNode body,
+            Set<String> allowedKeys,
+            List<String> extraRequired
+    ) {
         if (body.isEmpty()) {
             throw new RunException(RunErrorCode.FORMAT_STRUCTURE_INVALID, "启动请求体不能为空对象");
         }
         requireNoNullOrEmptyContainerDirectValues(body);
         for (Iterator<String> it = body.fieldNames(); it.hasNext(); ) {
             String key = it.next();
-            if (!START_ALLOWED_KEYS.contains(key)) {
+            if (!allowedKeys.contains(key)) {
                 throw new RunException(RunErrorCode.FORMAT_KEY_UNKNOWN, "请求含未声明的键: " + key);
             }
         }
-        if (!body.has("execution_id") || !body.has("step_script")) {
-            throw new RunException(RunErrorCode.FORMAT_KEY_MISSING, "请求缺少必填键 execution_id 或 step_script");
+        for (String req : extraRequired) {
+            if (!body.has(req)) {
+                throw new RunException(RunErrorCode.FORMAT_KEY_MISSING, "请求缺少必填键: " + req);
+            }
         }
         boolean hasRaw = body.has("raw_docs");
         boolean hasMat = body.has("materials");
@@ -433,6 +607,34 @@ public final class RunCapabilities {
             out.add(mp.textValue());
         }
         return out;
+    }
+
+    private static String parseModelInstanceLayer2(JsonNode node) {
+        if (node == null) {
+            return null;
+        }
+        if (!node.isTextual()) {
+            throw new RunException(RunErrorCode.FORMAT_VALUE_INVALID, "model_instance 必须是字符串");
+        }
+        return RunRuntimeService.validateModelInstanceLayer2(node.textValue());
+    }
+
+    private static String parsePromptVersionLayer2(JsonNode node) {
+        if (node == null) {
+            return null;
+        }
+        if (!node.isTextual()) {
+            throw new RunException(RunErrorCode.FORMAT_VALUE_INVALID, "prompt_version 必须是字符串");
+        }
+        return RunRuntimeService.validatePromptVersionLayer2(node.textValue());
+    }
+
+    private static FakeAiScript parseFakeAiLayer2(JsonNode node) {
+        try {
+            return FakeAiScriptValidator.validate(node);
+        } catch (AiException ex) {
+            throw new RunException(RunErrorCode.FAKE_AI_SCRIPT_INVALID, ex.getMessage(), ex);
+        }
     }
 
     // ==================== 状态快照挂载与后状态强不变量核验 ====================

@@ -78,9 +78,10 @@ class WorkbenchCoreTest {
                 "TC-RUN-CHK",
                 "TC-RUN-REGEN",
                 "TC-RENDER",
+                "TC-RUN-RECON",
                 "TC-RUN-EXEC"
         );
-        assertThat(reg.registeredCaseGroups()).hasSize(31);
+        assertThat(reg.registeredCaseGroups()).hasSize(32);
         assertThat(reg.all())
                 .extracting(RegisteredCapability::name)
                 .containsExactly(
@@ -149,11 +150,14 @@ class WorkbenchCoreTest {
                         "unit.type_check",
                         "unit.regenerate",
                         "unit.render",
+                        "unit.reconstruct",
                         "run.start_skeleton",
                         "run.resume_skeleton",
-                        "run.get_state"
+                        "run.get_state",
+                        "run.execute",
+                        "run.resume"
                 );
-        assertThat(reg.all()).hasSize(68);
+        assertThat(reg.all()).hasSize(71);
 
         // 核对第 6 层（运行原子）src.locate_quote 与三个 ai.* 能力的分层归属与元数据
         RegisteredCapability srcLocCap = reg.getRequired("src.locate_quote");
@@ -214,7 +218,14 @@ class WorkbenchCoreTest {
         assertThat(renderCap.caseGroups()).containsExactly("TC-RENDER");
         assertThat(renderCap.postStateVerifier()).isNotNull();
 
+        RegisteredCapability reconstructCap = reg.getRequired("unit.reconstruct");
+        assertThat(reconstructCap.layer()).isEqualTo(CapabilityLayer.RUNTIME_UNIT);
+        assertThat(reconstructCap.inputFormat()).isEqualTo(InputFormat.JSON);
+        assertThat(reconstructCap.caseGroups()).containsExactly("TC-RUN-RECON");
+        assertThat(reconstructCap.postStateVerifier()).isNotNull();
+
         assertThat(reg.byLayer(CapabilityLayer.RUNTIME_UNIT))
+                .hasSize(8)
                 .extracting(RegisteredCapability::name)
                 .containsExactly(
                         "unit.value_field",
@@ -223,10 +234,11 @@ class WorkbenchCoreTest {
                         "unit.ref_field",
                         "unit.type_check",
                         "unit.regenerate",
-                        "unit.render"
+                        "unit.render",
+                        "unit.reconstruct"
                 );
 
-        // 核对第 8 层（实例与环节）三个 run.* 执行器骨架能力的分层归属与元数据
+        // 核对第 8 层（实例与环节）五个 run.* 能力的分层归属与元数据
         for (String runCapName : List.of("run.start_skeleton", "run.resume_skeleton", "run.get_state")) {
             RegisteredCapability runCap = reg.getRequired(runCapName);
             assertThat(runCap.layer()).isEqualTo(CapabilityLayer.INSTANCE_AND_STAGE);
@@ -234,9 +246,23 @@ class WorkbenchCoreTest {
             assertThat(runCap.caseGroups()).containsExactly("TC-RUN-EXEC");
             assertThat(runCap.postStateVerifier()).isNotNull();
         }
+        for (String reconRunCapName : List.of("run.execute", "run.resume")) {
+            RegisteredCapability reconRunCap = reg.getRequired(reconRunCapName);
+            assertThat(reconRunCap.layer()).isEqualTo(CapabilityLayer.INSTANCE_AND_STAGE);
+            assertThat(reconRunCap.inputFormat()).isEqualTo(InputFormat.JSON);
+            assertThat(reconRunCap.caseGroups()).containsExactly("TC-RUN-RECON");
+            assertThat(reconRunCap.postStateVerifier()).isNotNull();
+        }
         assertThat(reg.byLayer(CapabilityLayer.INSTANCE_AND_STAGE))
+                .hasSize(5)
                 .extracting(RegisteredCapability::name)
-                .containsExactly("run.start_skeleton", "run.resume_skeleton", "run.get_state");
+                .containsExactly(
+                        "run.start_skeleton",
+                        "run.resume_skeleton",
+                        "run.get_state",
+                        "run.execute",
+                        "run.resume"
+                );
 
         // 验证台同源按组与根节点全量回归运行 0 失败断言
         WorkbenchService wbService = new WorkbenchService(
@@ -292,6 +318,12 @@ class WorkbenchCoreTest {
         assertThat(renderGroupRun.failedCases()).isZero();
         assertThat(renderGroupRun.failures()).isEmpty();
 
+        RunNodeResponse runReconGroupRun = wbService.runNode("group:TC-RUN-RECON");
+        assertThat(runReconGroupRun.totalCases()).isEqualTo(86);
+        assertThat(runReconGroupRun.passedCases()).isEqualTo(86);
+        assertThat(runReconGroupRun.failedCases()).isZero();
+        assertThat(runReconGroupRun.failures()).isEmpty();
+
         RunNodeResponse runExecGroupRun = wbService.runNode("group:TC-RUN-EXEC");
         assertThat(runExecGroupRun.totalCases()).isEqualTo(61);
         assertThat(runExecGroupRun.passedCases()).isEqualTo(61);
@@ -299,8 +331,8 @@ class WorkbenchCoreTest {
         assertThat(runExecGroupRun.failures()).isEmpty();
 
         RunNodeResponse rootRun = wbService.runNode("root");
-        assertThat(rootRun.totalCases()).isEqualTo(2546);
-        assertThat(rootRun.passedCases()).isEqualTo(2546);
+        assertThat(rootRun.totalCases()).isEqualTo(2632);
+        assertThat(rootRun.passedCases()).isEqualTo(2632);
         assertThat(rootRun.failedCases()).isZero();
         assertThat(rootRun.failures()).isEmpty();
 
