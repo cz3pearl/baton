@@ -108,18 +108,32 @@ class TestRealRepoSchemasSettingsAndQueue(unittest.TestCase):
                 "5.8",
                 "5.9",
                 "milestone-5",
+                "6.0",
+                "6.1",
+                "6.2",
+                "6.3",
+                "6.4",
+                "milestone-6",
             ],
         )
         q_by_id = {it.item_id: it for it in items}
         self.assertIn(items[0].status, ("OPEN", "RESOLVED"))
         self.assertEqual(q_by_id["milestone-3"].status, "RESOLVED")
         self.assertEqual(q_by_id["milestone-4"].status, "RESOLVED")
+        self.assertEqual(q_by_id["milestone-5"].status, "RESOLVED")
         self.assertEqual(
             q_by_id["5.0"].allow_paths,
             (
                 "docs/tests/**",
                 "server/src/test/resources/lang/TC-RUN*.json",
                 "server/src/test/resources/lang/TC-RENDER*.json",
+            ),
+        )
+        self.assertEqual(
+            q_by_id["6.0"].allow_paths,
+            (
+                "docs/tests/**",
+                "server/src/test/resources/lang/TC-RUN*.json",
             ),
         )
         self.assertEqual(items[-1].status, "OPEN")

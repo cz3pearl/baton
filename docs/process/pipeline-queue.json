@@ -179,6 +179,42 @@
       "id": "milestone-5",
       "kind": "MILESTONE_GATE",
       "title": "阶段 5 里程碑验证与复盘",
+      "status": "RESOLVED",
+      "note": "阶段 5 里程碑验证与复盘已完成并记录于 docs/milestones/stage-5.md（2026-12-29）。"
+    },
+    {
+      "id": "6.0",
+      "kind": "PLAN_STEP",
+      "title": "阶段 6（异常修补与人工交互）测试用例设计与评审",
+      "allow_paths": [
+        "docs/tests/**",
+        "server/src/test/resources/lang/TC-RUN*.json"
+      ]
+    },
+    {
+      "id": "6.1",
+      "kind": "PLAN_STEP",
+      "title": "缺失的异常修补：回查（三项回查核验、上报派发不足）、推断（推断核验）与来源不成立"
+    },
+    {
+      "id": "6.2",
+      "kind": "PLAN_STEP",
+      "title": "引导与回答：生成引导问题、按位置排序、一次一小项、回答作为新素材文档和人工注解、重新生成与记暂缺"
+    },
+    {
+      "id": "6.3",
+      "kind": "PLAN_STEP",
+      "title": "影响范围判定：默认不传递、需要传递时确定终点（先限本环节）与从终点向下重新生成"
+    },
+    {
+      "id": "6.4",
+      "kind": "PLAN_STEP",
+      "title": "结束判定：完成、未完成与暂缺的人工确认"
+    },
+    {
+      "id": "milestone-6",
+      "kind": "MILESTONE_GATE",
+      "title": "阶段 6 里程碑验证与复盘",
       "status": "OPEN"
     }
   ]
