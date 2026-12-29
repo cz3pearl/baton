@@ -538,3 +538,29 @@
   - `AGENTS.md` 第 5 节指定的规范文件（升为 `v9.20`）及同步规范文件名的 `AGENTS.md`、`docs/delivery/0.1.json`、`docs/design/exchange-format.md`、`docs/design/import-export.md`、`docs/design/types/tools/ai_instructions.py`、`docs/tests/README.md`
   - `docs/tests/**` 与 `server/src/test/resources/lang/TC-RUN*.json`（`6.0`）
   - `docs/design/`、`server/src/**`、`web/**`（`6.1`–`6.4`）
+
+---
+
+## DEC-20261229-02：v9.20 基线同源同步（TC-RUN-RECON-012/002 与阶段 5 内核对齐）及价值观驱动自主裁决机制
+
+- **日期**：`2026-12-29`
+- **事项**：自动推进在 `6.0` 的 `GEN_PLAN_PROMPT` 阶段（运行目录 `20261221-085539`，`steps/6.0/01-gen-plan-prompt-resume1.out.json`）检出全仓唯一一处既有已注册受保护用例冲突（`TC-RUN-RECON-012` 在 `"用户补充"` 文档上的正常列项提取旧期望出处为 `"原文"`，及 `TC-RUN-RECON-002` 旧标题未含排除 `"暂缺"`）；同时用户要求后续尽量避免非必要暂停，每次遇到多方案取舍时复核工程核心价值观与项目价值观自主裁决推进直至目标达成
+- **用户原话**：
+  > 下面看起来又暂停了，我希望你后续尽量避免这类问题，尽量能够自主的执行下去直到目标达成，每次遇到这类问题 复核我们在工程上的各类价值观以及项目本身的价值观 自主决定推进完成目标【2. 当前步骤与阶段】 (运行目录: /Users/miao/baton-runs/20261221-085539)
+  >   • 当前步骤 : 6.0 — 阶段 6（异常修补与人工交互）测试用例设计与评审  (需求单: REQ-20261229-006, 模式: run)
+  >   • 运行状态 : HALTED_FOR_USER  |  当前阶段: GEN_PLAN_PROMPT (阶段 1（第一阶段）：审查者生成方案调研提示词)
+  >   • 轮次计数 : 方案修订 0/2 轮  |  代码修正 0/2 轮  |  基线 main: 976ad990a90d
+  >   • 停机原因 : [类别 2 · ESCALATE_TO_USER] GEN_PLAN_PROMPT 上报需用户裁决: 步骤 6.0 只读全量模拟核对既有 32 份用例文件（共 2632 条用例，含阶段 5 全部 482 条运行用例）与全部 Java 测试发现：既有已注册受保护用例 `TC-RUN-RECON-012`（位于 `server/src/test/resources/lang/TC-RUN-RECON.json`，能力为已注册进 Java `DefaultCapabilities` 的 `run.execute`）与规范 `v9.20` 第五章第 2 节及 `DEC-20261229-01` 第 2、4 条存在唯一一处硬冲突，若不先在 `main` 裁决处理，将在 `6.0` 或 `6.2` 必然触
+- **结论**：
+  1. **`TC-RUN-RECON-012` / `TC-RUN-RECON-002` 与阶段 5 内核及参考实现的全栈同源对齐（已合入 `02dcd9a`）**：
+     - 对照可信认识论保真与单一真源原则，不设特例分叉：在 `UnitRuntimeService` 与 `docs/tests/tools/reference_unit.py` 的全部 6 处正常提取出处写入点统一按引文所在素材文档来源判定出处种类（文档来源为 `"用户补充"` 时记 `"用户补充"` / `USER_SUPPLEMENT`，为 `"原始数据"` 时记 `"原文"` / `ORIGINAL`）；在 `ReconCoordinator` 与 `reference_unit.py` 的 `还原检查` 字段清单构造处同步排除 `"暂缺"`（`MISSING_TEMP`）字段；
+     - 同步更新 `TC-RUN-RECON-012` 中落在 `src/d2`（`"用户补充"`）上的 `nicknames` 列表项 `r02`、`r03` 期望出处为 `"用户补充"`，并同步更新 `TC-RUN-RECON-002` 标题、`docs/delivery/5.8.json` 与 `docs/tests/README.md` 的三态排除表述（其余 `2631` 条既有受保护用例期望零改动，全仓 `2632/2632` 用例、H2 冒烟与临时库 `@Tag("mysql")` `65/65` 全部通过）。
+  2. **严格收紧 `ESCALATE_USER` 硬阻断边界与落地价值观驱动自主裁决机制（已合入 `2aaef68`）**：
+     - **仅限三类真硬阻断允许判 `ESCALATE_USER`**：① `8080` 正式服务未在线；② `AGENTS.md` 第 5 节指定的规范文件本身存在自相矛盾或真语义缺漏，不修改规范文件就无法合法实现（置 `needs_spec_change = true`）；③ 本步 `allow_paths` 未放行的既有受保护 `TC-*.json` 用例存在与当前规范硬冲突的错误期望，不改该受保护用例必然导致 `VERIFY_SUITE` 死锁失败（置 `needs_product_decision = true`）。
+     - **非硬阻断设计/产品取舍一律按价值观自主裁决，严禁停机等拍板**：凡不触犯上述硬阻断的设计、接口契约、库表列细节、跨步过渡衔接、错误码命名、页面布局与交互细节等存在多种可行做法的取舍，严禁置 `needs_product_decision = true` 或输出 `ESCALATE_USER`；审查者在 `GEN_PLAN_PROMPT` 阶段必须对照**项目价值观**（规范零章设计原则 1–12 条与第六章 AI 调用原则）及**五项工程核心价值观**（① 可靠：有界终止防活锁/死锁；② 可信：三值认识论保真防静默污染与全子树广播串味；③ 显式状态门卫：非法状态不可表达、共用模块公平锁、禁传测试键、必带确认依据防 `409` 并发覆盖、未实现特性前置整单回滚；④ 确定与正交：机械确定性优先、只传参不共享/最小必要/`ai_cache` 局部性、只重新生成不原地涂改、正交复用既有单一机制；⑤ 可维护：单一真源与同构架构延续），自主选定唯一最优方案直接写入 `plan_prompt_markdown` 并输出 `READY`；在 `REVIEW_PLAN`、`GEN_IMPL_PROMPT` 与 `VERIFY_IMPL` 中，方案或实现合规且符合上述价值观即放行，违背规范、`decisions.md` 或上述价值观导致缺陷则直接标 `BLOCKING` 判 `REVISE`。
+     - **`x.0` 共享参考实现回归护栏**：`x.0` 用例设计步扩展共享 `docs/tests/tools/reference_*.py` 时，必须交叉核对全部既有已注册 `TC-*.json` 用例组与 Java 实现，确保既有已注册用例保持 100% 回归兼容（`casecheck` 与 `mvn test` 双绿）。
+- **影响的文件**：
+  - `docs/process/decisions.md`
+  - `server/src/main/java/me/mzj/baton/lang/unit/UnitRuntimeService.java`、`server/src/main/java/me/mzj/baton/lang/unit/ReconCoordinator.java`
+  - `docs/tests/tools/reference_unit.py`、`docs/tests/README.md`、`docs/delivery/5.8.json`、`server/src/test/resources/lang/TC-RUN-RECON.json`
+  - `scripts/auto_pipeline/prompts.py`、`scripts/auto_pipeline/tests/test_core_and_guards.py`、`docs/process/review-checklist.md`、`docs/design/auto-pipeline.md`
