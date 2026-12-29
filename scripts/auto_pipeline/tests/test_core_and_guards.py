@@ -1210,6 +1210,105 @@ class TestAgyRunnerAndSchemaValidation(unittest.TestCase):
         )
         self.assertIn("!RealRepositoryDeliveryTest,!ProgressControllerTests", p_gen_impl)
 
+    def test_values_driven_autonomy_restricts_escalate_user_to_hard_blockers(self):
+        """DEC-20261229-02：仅三类真硬阻断允许 ESCALATE_USER；常规设计/产品取舍按项目价值观与五项工程价值观自主裁决。"""
+        step_info = PlanStepInfo(
+            step_id="6.0",
+            raw_row="| 6.0 | 阶段 6 测试用例设计与评审 | TC-RUN 新增用例通过 | 五、4–16、六 |",
+            what_to_do="阶段 6 测试用例设计与评审",
+            acceptance="TC-RUN 新增用例通过",
+            spec_section="五、4–16、六",
+            case_groups=("TC-RUN",),
+        )
+        p_gen = build_gen_plan_prompt(
+            repo_root=self.repo_root,
+            run_id="20261229-223000",
+            step_slug_val="6.0",
+            spec_rel="docs/spec.md",
+            plan_rel="docs/plan.md",
+            step_info=step_info,
+            allow_paths=("docs/tests/**", "server/src/test/resources/lang/TC-RUN-*.json"),
+            dry_run=False,
+        )
+        self.assertIn("DEC-20261229-02", p_gen)
+        self.assertIn("严禁置 `needs_product_decision=true` 或输出 `ESCALATE_USER`", p_gen)
+        for value_kw in (
+            "可靠（有界终止与无活锁/死锁）",
+            "可信（三值认识论保真与防静默污染）",
+            "显式状态门卫（非法状态不可表达与防并发覆盖）",
+            "确定与正交（机械确定性优先、局部性与单一机制复用）",
+            "可维护（单一真源与同构架构延续）",
+        ):
+            self.assertIn(value_kw, p_gen)
+        self.assertIn("100% 回归兼容", p_gen)
+
+        p_draft = build_draft_plan_prompt(
+            repo_root=self.repo_root,
+            worktree_dir=self.tmp_root,
+            spec_rel="docs/spec.md",
+            plan_rel="docs/plan.md",
+            step_info=step_info,
+            plan_prompt_md="任务正文",
+            plan_round=1,
+            prev_review_md=None,
+            allow_paths=("docs/tests/**",),
+            dry_run=False,
+            run_id="20261229-223000",
+            step_slug_val="6.0",
+        )
+        self.assertIn("100% 回归兼容", p_draft)
+
+        p_rev = build_review_plan_prompt(
+            repo_root=self.repo_root,
+            run_id="20261229-223000",
+            step_slug_val="6.0",
+            spec_rel="docs/spec.md",
+            plan_rel="docs/plan.md",
+            step_info=step_info,
+            plan_prompt_path=self.tmp_root / "01-plan-prompt.md",
+            draft_plan_path=self.tmp_root / "02-plan-r1.md",
+            plan_round=1,
+            allow_paths=("docs/tests/**",),
+            base_main_sha="a" * 64,
+        )
+        self.assertIn("DEC-20261229-02", p_rev)
+        self.assertIn("严禁以“存在另一种可行做法需用户拍板”为由判 `ESCALATE_USER`", p_rev)
+        self.assertNotIn("或存在两种做法都说得通的产品取舍（置 `needs_product_decision=true`），输出 `verdict=\"ESCALATE_USER\"`", p_rev)
+
+        p_gen_impl = build_gen_impl_prompt(
+            repo_root=self.repo_root,
+            run_id="20261229-223000",
+            step_slug_val="6.0",
+            spec_rel="docs/spec.md",
+            plan_rel="docs/plan.md",
+            step_info=step_info,
+            approved_plan_path=self.tmp_root / "02-plan-r1.md",
+            approved_review_path=self.tmp_root / "03-review-plan-r1.md",
+            allow_paths=("docs/tests/**",),
+        )
+        self.assertIn("DEC-20261229-02", p_gen_impl)
+
+        p_verify = build_verify_impl_prompt(
+            repo_root=self.repo_root,
+            verify_wt=self.tmp_root,
+            run_id="20261229-223000",
+            step_slug_val="6.0",
+            spec_rel="docs/spec.md",
+            plan_rel="docs/plan.md",
+            step_info=step_info,
+            base_main_sha="a" * 64,
+            suite_sha="b" * 64,
+            approved_plan_path=self.tmp_root / "02-plan-r1.md",
+            approved_review_path=self.tmp_root / "03-review-plan-r1.md",
+            impl_report_paths=(),
+            suite_summary_path=self.tmp_root / "suite.json",
+            verify_round=0,
+            has_new_migrations=False,
+            allow_paths=("docs/tests/**",),
+        )
+        self.assertIn("DEC-20261229-02", p_verify)
+        self.assertIn("严禁因普通设计/实现取舍判 `ESCALATE_USER`", p_verify)
+
 
 class TestGitGuardsWithLocalBareRemote(unittest.TestCase):
     """在 /tmp/baton-pipeline-test-* 下自建裸仓库作为 origin，逐一测试全部 Git 护栏正反例。"""

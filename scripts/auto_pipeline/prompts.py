@@ -74,11 +74,18 @@ def build_gen_plan_prompt(
         "## 执行要求\n"
         f"1. 先用 `lsof -nP -iTCP:{port_8080} -sTCP:LISTEN` 只读确认正式服务在线（未在线不要自行启动，直接输出 `verdict=\"ESCALATE_USER\"`）。\n"
         "2. 通读上述必读文件及本步涉及的现有代码与设计文档（如 `docs/design/` 下对应文档），梳理本步边界、已有可复用入口、验收标准与禁止事项。\n"
-        "3. 若发现规范本身存在矛盾/缺漏需要修改（置 `needs_spec_change=true`），或本步存在两种做法都说得通的产品取舍需要先由用户拍板（置 `needs_product_decision=true`），输出 `verdict=\"ESCALATE_USER\"` 并在 `escalation_reason` 中写明。\n"
-        "4. 否则输出 `verdict=\"READY\"`，在 `plan_prompt_markdown` 中写出完整、清晰的第一阶段方案提示词：\n"
-        "   - 要求实施者只读调研现有代码与规范，复述本步做什么、不做什么，给出模块/类/接口/测试与反例测试方案；\n"
+        "3. **严格收紧 `ESCALATE_USER` 硬阻断边界与价值观驱动自主裁决（`DEC-20261229-02`）**：\n"
+        "   - **仅限三类真硬阻断允许上报**：仅当 ① 正式服务未在线；② 规范文件本身存在自相矛盾或真语义缺漏，**不修改规范文件就无法合法实现**（置 `needs_spec_change=true`）；③ 本步 `allow_paths` 未放行的**既有受保护测试用例（`TC-*.json`）存在与当前规范硬冲突的错误期望**，不改该受保护用例必然导致 `VERIFY_SUITE` 死锁失败（置 `needs_product_decision=true`）时，才允许输出 `verdict=\"ESCALATE_USER\"` 并在 `escalation_reason` 中给出精确证据。\n"
+        "   - **非硬阻断取舍严禁停机等拍板**：凡不触犯上述硬阻断的设计、接口契约、库表列细节、跨步过渡衔接、错误码命名、页面布局与交互细节等“两种或多种做法都说得通”的取舍，**严禁置 `needs_product_decision=true` 或输出 `ESCALATE_USER`**！你必须对照**项目价值观**（规范零章设计原则 1–12 条与第六章 AI 调用原则）及**五项工程核心价值观**自主裁决出唯一最优做法，直接写进 `plan_prompt_markdown` 并输出 `verdict=\"READY\"`：\n"
+        "     ① **可靠（有界终止与无活锁/死锁）**：循环、重试、回查、续问与依赖级联必须有严格单调收敛上界，杜绝状态振荡活锁或跨步校验死锁；\n"
+        "     ② **可信（三值认识论保真与防静默污染）**：严格区分已证实事实、待解未知（`待引导`/`暂缺`）与确定失败（`受阻`），出处忠实溯源，严禁静默猜测、吞错、全子树广播串味或将未证实状态伪造为“已确认”；\n"
+        "     ③ **显式状态门卫（非法状态不可表达与防并发覆盖）**：状态流转单一明确，业务写接口共用模块公平锁、禁传测试专用键、必带确认依据（如 `expected_current`）行锁比对防 `409` 并发覆盖，未实现特性前置整单回滚；\n"
+        "     ④ **确定与正交（机械确定性优先、局部性与单一机制复用）**：能由代码机械判定的绝不交 AI 猜测；严守“只传参，不共享”、最小必要上下文与 `ai_cache` 局部性；数据有误只作废并重新生成、绝不原地涂改；正交复用既有单一机制而非特设旁路；\n"
+        "     ⑤ **可维护（单一真源与同构架构延续）**：能力契约、参考实现、Java 内核与页面保持单一真源及四层校验同源；HTTP 接口、库表迁移与页面交互延续前序阶段已验证的同构模式（如 `#executions` 同页演进、`TypeLibraryLock` 公平锁、标准错误信封）。\n"
+        "4. 无上述硬阻断时输出 `verdict=\"READY\"`，在 `plan_prompt_markdown` 中写出完整、清晰的第一阶段方案提示词：\n"
+        "   - 要求实施者只读调研现有代码与规范，复述本步做什么、不做什么，给出模块/类/接口/测试与反例测试方案（凡你按第 3 条自主裁决的设计与产品取舍，直接在提示词中作为明确口径写清，不留两可分支）；\n"
         "   - 硬性红线由实施模板统一注入，子目标提示词（及方案提示词）只写本子目标要做的事，不必重复禁止事项；\n"
-        "   - 若本步已有已封板的参考实现（`docs/tests/tools/reference_*.py`）与 `docs/tests/README.md` 能力契约，必须要求实施者动笔前逐函数对齐输入键、第 0–3 层检查顺序、状态流转与错误码白名单，严禁脱离参考实现脑补协议字段（`DEC-20261228-01`）；\n"
+        "   - 若本步已有已封板的参考实现（`docs/tests/tools/reference_*.py`）与 `docs/tests/README.md` 能力契约，必须要求实施者动笔前逐函数对齐输入键、第 0–3 层检查顺序、状态流转与错误码白名单，严禁脱离参考实现脑补协议字段（`DEC-20261228-01`）；若本步为 `x.0` 用例设计步（需扩展共享 `docs/tests/tools/reference_*.py`），必须要求实施者交叉核对全部既有已注册 `TC-*.json` 用例与 Java 实现，确保共享参考实现扩展对既有已注册用例保持 100% 回归兼容（`casecheck` 与 `mvn test` 双绿）；\n"
         "   - 跨子目标 `R6` 中间态约定：当新能力在前面子目标注册进 `DefaultCapabilities`、而交付说明 `docs/delivery/<步骤>.json` 排在最后一个子目标时，中间子目标因真实仓库 `R6` 尚未闭环会导致默认 `mvn test` 中的 `RealRepositoryDeliveryTest` 与 `ProgressControllerTests` 同时暂时失败——要求方案显式写明中间子目标用 `mvn -f server/pom.xml test -Dtest='!RealRepositoryDeliveryTest,!ProgressControllerTests'` 验证其余测试全绿（或将 `DefaultCapabilities` 注册入口挂载与交付说明同放最后子目标），最后子目标提交交付说明后跑完整无过滤 `mvn -f server/pom.xml test`（`DEC-20261228-01`）；\n"
         "   - 不要求实施者在方案中写行号或带行号的链接；引用仓库中的文件一律写文件路径加类名、方法名、字段名或章节标题（`DEC-20261221-03`）；\n"
         "   - 不写死带版本号的规范或计划文件名；涉及 casecheck 全量核对一律写完整命令：\n"
@@ -149,7 +156,7 @@ def build_draft_plan_prompt(
         + _common_must_read_block(repo_root, spec_rel, plan_rel, step_info, include_checklist=False)
         + "\n## 输出前强制落盘与只读机械自检（严禁流式盲写直出，`DEC-20261228-01`）\n"
         f"在输出最终方案回复前，你必须先把方案草稿写到 `{tmp_draft_dir}/plan-draft.md`，并在 `{tmp_draft_dir}/` 下运行只读脚本逐项核实以下内容（全部通过后再将 `plan-draft.md` 原样作为最终回复输出）：\n"
-        "1. **参考实现逐函数对齐**：凡本步已有 `docs/tests/tools/reference_*.py` 与 `docs/tests/README.md` 契约的，动笔前必须完整通读对应参考实现函数，逐函数核对输入键、第 0–3 层检查顺序、状态流转与错误码白名单，严禁脱离参考实现自行脑补协议字段或错误码。\n"
+        "1. **参考实现逐函数对齐**：凡本步已有 `docs/tests/tools/reference_*.py` 与 `docs/tests/README.md` 契约的，动笔前必须完整通读对应参考实现函数，逐函数核对输入键、第 0–3 层检查顺序、状态流转与错误码白名单，严禁脱离参考实现自行脑补协议字段或错误码；若本步为 `x.0` 用例设计步（扩展共享 `docs/tests/tools/reference_*.py`），须交叉核对全部既有已注册 `TC-*.json` 用例组，确保既有已注册用例期望零改动且与 Java 侧 100% 回归兼容。\n"
         "2. **仓库路径、符号与参数 `grep` 实测**：方案中引用的所有既有文件路径、Java 类名/方法名/枚举常量、`server/pom.xml` 系统属性名（如 `baton.mysql.test.url`），均须在当前工作树中实测存在，严禁凭记忆拼写。\n"
         f"3. **交付说明草案与跨子目标 `R6` 口径预检**：若方案含 `{delivery_note_rel(step_info.step_id)}` 草案，须用 Python 脚本按 `docs/design/build-progress.md`（`{DELIVERY_NOTE_FORMAT}`）校验必填键、白名单键与各字段字数上限；且当新能力在前面子目标注册进 `DefaultCapabilities`、而交付说明排在最后一个子目标时，中间子目标因真实仓库 `R6` 未闭环会导致默认 `mvn test` 中的 `RealRepositoryDeliveryTest` 与 `ProgressControllerTests` 同时暂时失败——方案须显式写明中间子目标用 `mvn -f server/pom.xml test -Dtest='!RealRepositoryDeliveryTest,!ProgressControllerTests'` 验证其余测试全绿（或将 `DefaultCapabilities` 注册挂载与交付说明同放最后子目标），最后子目标提交交付说明后跑完整无过滤 `mvn -f server/pom.xml test`。\n"
         + "\n## 本步方案任务说明\n\n"
@@ -217,7 +224,7 @@ def build_review_plan_prompt(
         "1. **全章一次性穷尽核查（严禁挤牙膏式跨轮次延迟暴露，`DEC-20261228-01`）**：从首轮审查起，必须一次性审透方案全部章节（从第一章范围复述直至最后一章子目标拆分与每步验证命令）：对照规范、`review-checklist.md`（若为 `x.0` 步须重点对照第二章“用例设计步骤（x.0）”全部 6 项）、参考实现 `reference_*.py` 及现有代码，逐项实测核查方案边界、既有符号/属性存在性、分层同源、并发/事务安全、错误码全表、受保护路径合规性、反例测试覆盖、交付说明草案 `R1`–`R8` 合规性，以及每个子目标中间态测试命令在当前 `server/pom.xml` 下的真实可运行性（注意：前面子目标注册新能力、最后子目标才提交 `docs/delivery/<步骤>.json` 时，中间态 `R6` 会同时令默认 `mvn test` 中的 `RealRepositoryDeliveryTest` 与 `ProgressControllerTests` 暂时失败，显式排除这两个类或将 `DefaultCapabilities` 挂载与交付说明同放最后子目标均为合规做法）。\n"
         "2. 每条发现必须标注 `severity`（`BLOCKING` 或 `NON_BLOCKING`）：\n"
         "   - **凡方案中存在任何需要修改或补齐之处，一律标为 `BLOCKING` 并输出 `verdict=\"REVISE\"`；严禁“判 `PASS` 但附修改建议”**（`PASS` 含 `BLOCKING` 或 `REVISE` 无 `BLOCKING` 会被脚本判为自相矛盾直接停机）。\n"
-        "   - 若发现需修改规范文件（置 `needs_spec_change=true`）、既有受保护用例疑似有误、或存在两种做法都说得通的产品取舍（置 `needs_product_decision=true`），输出 `verdict=\"ESCALATE_USER\"`。\n"
+        "   - **严格收紧 `ESCALATE_USER` 硬阻断边界（`DEC-20261229-02`）**：仅当不修改规范文件就无法合法实现（置 `needs_spec_change=true`），或未在 `allow_paths` 放行的既有受保护 `TC-*.json` 用例存在与规范硬冲突的错误期望必然导致 `VERIFY_SUITE` 死锁（置 `needs_product_decision=true`）时，才输出 `verdict=\"ESCALATE_USER\"`；凡普通设计/接口/库表/页面取舍，**严禁以“存在另一种可行做法需用户拍板”为由判 `ESCALATE_USER`**——方案只要符合规范、`decisions.md`、`plan_prompt_markdown` 及五项工程价值观（可靠有界终止、可信认识论保真、显式状态门卫防并发 `409`、机械确定与正交局部性、单一真源与同构架构）即予认可，若违背上述规范、决定或价值观导致缺陷则直接标 `BLOCKING` 判 `REVISE`。\n"
         "   - 全部合格无阻塞项时输出 `verdict=\"PASS\"`（不需要预测合入后的表行数或验证台总用例数，合入核对预期值由调度脚本机械推导）。\n"
         "3. `review_markdown` 末尾必须包含 `## 与提示不一致之处` 一节（无则写“无”）。\n"
         "4. `docs/process/decisions.md` 中凡是针对本步的决定，必须照办；审查时，凡违反这些决定的，判为阻塞项。\n"
@@ -256,6 +263,7 @@ def build_gen_impl_prompt(
         "   - 硬性红线由实施模板统一注入，子目标提示词只写本子目标要做的事，不必重复禁止事项；\n"
         f"   - 提交前在步骤工作树执行必要测试及 `{FULL_CASECHECK_STR}`，回报末尾包含 `## 与方案不一致之处` 一节。\n"
         f"3. 最后一个子目标必须写入本步交付说明 `{delivery_note_rel(step_info.step_id)}`（`format` 为 `{DELIVERY_NOTE_FORMAT}`，`step` 为 `{step_info.step_id}`，其余写法见 `docs/design/build-progress.md`）；本步若改变了已有功能的试法，同一子目标一并更新受影响步骤的交付说明。若前面子目标已向 `DefaultCapabilities` 注册新能力，须在该中间子目标提示词写明用 `mvn -f server/pom.xml test -Dtest='!RealRepositoryDeliveryTest,!ProgressControllerTests'` 跳过尚未闭环 `R6` 的两个真实仓库进度核对测试类，并在最后一个子目标写完交付说明后运行完整无过滤的 `mvn -f server/pom.xml test`（`DEC-20261228-01`）。`VERIFY_SUITE` 会机械核对该文件，缺失或 `format`、`step` 不符即判失败。\n"
+        "4. 遵循 `DEC-20261229-02`：获批方案的子目标拆分与实施细节直接输出 `verdict=\"READY\"`；除正式服务离线、不改规范无法实现（`needs_spec_change=true`）或既有未放行受保护用例硬冲突死锁（`needs_product_decision=true`）三类真硬阻断外，严禁在 `GEN_IMPL_PROMPT` 输出 `ESCALATE_USER`。\n"
     )
 
 
@@ -343,7 +351,7 @@ def build_verify_impl_prompt(
         "## 结构化输出要求（R9、R12）\n"
         + mig_note
         + "- 凡有任何需要修改之处，一律列为 `BLOCKING` 并输出 `verdict=\"REVISE\"`，同时在 `fix_subgoals` 给出下一轮追加新提交的原子修正子目标（硬性红线由实施模板统一注入，子目标提示词只写本子目标要做的事，不必重复禁止事项）；严禁“判 `PASS` 但附修改建议”。\n"
-        "- 若需修改规范、既有受保护用例疑似有误、或需用户做产品取舍，输出 `verdict=\"ESCALATE_USER\"`。\n"
+        "- **严格收紧 `ESCALATE_USER` 硬阻断边界（`DEC-20261229-02`）**：仅当不修改规范文件就无法合法实现（`needs_spec_change=true`），或未放行既有受保护 `TC-*.json` 用例存在与规范硬冲突的错误期望（`needs_product_decision=true`）时，才输出 `verdict=\"ESCALATE_USER\"`；严禁因普通设计/实现取舍判 `ESCALATE_USER`（有缺陷判 `REVISE`，合规即判 `PASS`）。\n"
         "- `review_markdown` 末尾必须包含 `## 与提示不一致之处` 一节（无则写“无”）。\n"
     )
 

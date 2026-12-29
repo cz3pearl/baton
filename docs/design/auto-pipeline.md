@@ -254,7 +254,7 @@ if json_schema_path is not None:
 ## 第三步：按 JSON Schema 输出结构化结论（严守 R12 判定口径，不粉饰太平）
 - 每条审查发现必须标明 `severity`：`BLOCKING`（需要修改的问题）或 `NON_BLOCKING`（无需修改本步代码/文档、留作里程碑复盘参考的观察）。
 - **凡有任何需要修改之处，一律标为 `BLOCKING` 并判 `verdict = "REVISE"`；严禁“判 `PASS` 但附修改建议”**（`PASS` 带 `BLOCKING` 或 `REVISE` 无 `BLOCKING` 均会被脚本判为自相矛盾直接停机）。
-- 若发现需要修改规范文件（置 `needs_spec_change = true`）、发现既有受保护测试用例有误需修订、或存在两种做法都说得通的产品取舍（置 `needs_product_decision = true`）：判 `verdict = "ESCALATE_USER"`。
+- **严格收紧 `ESCALATE_USER` 硬阻断边界（`DEC-20261229-02`）**：仅当发现不修改规范文件就无法合法实现（置 `needs_spec_change = true`），或未放行的既有受保护测试用例存在与规范硬冲突的错误期望必然导致 `VERIFY_SUITE` 死锁（置 `needs_product_decision = true`）时，才判 `verdict = "ESCALATE_USER"`；凡不触犯硬阻断的设计、接口、库表、跨步衔接与页面交互取舍，均在 `GEN_PLAN_PROMPT` 按项目价值观（规范零章 1–12 条与第六章原则）及五项工程核心价值观（可靠有界终止、可信认识论保真、显式状态门卫防 `409` 并发覆盖、机械确定与正交局部性、单一真源与同构架构）自主裁决写入方案提示词，严禁因存在多种可行做法而判 `ESCALATE_USER` 停机。
 报告正文末尾必须包含“与提示不一致之处”一节（无则写“无”），所有数字、哈希、进程号必须直接取自当次命令输出。
 ```
 
@@ -264,7 +264,7 @@ if json_schema_path is not None:
   - 绑定工作目录（正式模式 `.worktrees/step-{{STEP_SLUG}}`，试运行 `.worktrees/dryrun-ro`）；
   - 第一步只读执行 `lsof -nP -iTCP:8080 -sTCP:LISTEN` 查看 `8080` 状态（**不执行 `restart.sh`，不调用 `scripts/req-cli.py` 建单或改单**）；
   - 第二步通读必读文件、对应 `reference_*.py` 参考实现（逐函数对齐，禁脑补协议字段）与相关现有代码；
-  - 第三步先在仓库外 `/tmp/baton-draft-{{RUN_ID}}-{{STEP_SLUG}}/plan-draft.md` 落盘方案草稿，输出前强制运行只读机械自检（既有路径/符号/`pom.xml` 属性 `grep` 存在性核对、交付说明草案 `baton-delivery/1` 键与字数脚本预检、跨子目标 `R6` 中间态显式排除 `RealRepositoryDeliveryTest` 与 `ProgressControllerTests`、第 2 版起亲自运行 `diff -u <上一版> plan-draft.md` 逐 hunk 生成 `## 本版改动清单`），自检通过后原样输出完整方案（若发现规范漏洞、既有受保护用例疑似有误、或产品两可取舍，明确列出问题，绝不自行猜测决定）；
+  - 第三步先在仓库外 `/tmp/baton-draft-{{RUN_ID}}-{{STEP_SLUG}}/plan-draft.md` 落盘方案草稿，输出前强制运行只读机械自检（既有路径/符号/`pom.xml` 属性 `grep` 存在性核对、交付说明草案 `baton-delivery/1` 键与字数脚本预检、跨子目标 `R6` 中间态显式排除 `RealRepositoryDeliveryTest` 与 `ProgressControllerTests`、第 2 版起亲自运行 `diff -u <上一版> plan-draft.md` 逐 hunk 生成 `## 本版改动清单`），自检通过后原样输出完整方案（按 `01-plan-prompt.md` 已按价值观确定的口径给出单一明确设计；仅当发现规范自相矛盾或未放行受保护用例硬冲突时如实指出）；
   - 硬性约束：本阶段只出方案，**严禁修改或新建任何仓库工作树文件，严禁 `git commit` 或 `git push`，严禁触碰 `main` 或正式库任何表（含 `requirement` 表），严禁调用浏览器/MCP 工具或留存临时监听进程**；末尾必含“与提示不一致之处”一节。
 - **第二阶段（`IMPLEMENT` / `FIX_LOOP` 单原子子目标）模板核心段落**：
   - 绑定工作目录 `.worktrees/step-{{STEP_SLUG}}`（分支 `step-{{STEP_SLUG}}`）；
