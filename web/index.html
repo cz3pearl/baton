@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Baton · 需求管理与模型调用控制台</title>
   <link rel="icon" href="data:," />
-  <link rel="stylesheet" href="./styles.css?v=20261221-p3" />
+  <link rel="stylesheet" href="./styles.css?v=20261229-509" />
 </head>
 <body>
   <header class="topbar">
@@ -538,7 +538,7 @@
         </section>
       </div>
 
-      <!-- B4–B6 单条执行详情与原样计划快照视图 -->
+      <!-- B4–B6 & B8–B13 单条执行详情、五维运行态查看与原样计划快照视图 -->
       <section class="panel hidden" id="exec-detail-panel">
         <div class="panel-header concept-detail-header" id="exec-detail-header">
           <div class="concept-detail-title-group">
@@ -551,12 +551,152 @@
             </div>
           </div>
           <div class="panel-controls">
+            <button type="button" id="btn-exec-detail-refresh" class="btn btn-sm">刷新运行态</button>
             <button type="button" id="btn-exec-repreview-entry" class="btn btn-sm">以此入口重新预览</button>
             <button type="button" id="btn-exec-detail-void" class="btn btn-sm btn-danger hidden" data-danger="true">作废执行</button>
           </div>
         </div>
         <div id="exec-detail-toast" class="tl-toast-ok hidden"></div>
         <div id="exec-detail-meta-grid" class="exec-meta-grid"></div>
+
+        <!-- 步骤 5.9：运行操作与五维运行态只读查看容器（B8–B13） -->
+        <div id="exec-runtime-section" class="exec-runtime-section">
+          <!-- B8 启动执行与继续执行操作区 -->
+          <div id="exec-action-box" class="exec-runtime-block exec-action-box hidden">
+            <div id="exec-action-error" class="alert hidden"></div>
+
+            <!-- "已就绪" 态启动表单 -->
+            <div id="exec-start-form" class="exec-action-form hidden">
+              <div class="exec-runtime-block-head">
+                <h3 class="concept-section-title">启动执行（录入原始数据素材）</h3>
+                <button type="button" id="btn-exec-add-raw-doc" class="btn btn-sm">+ 添加素材文档</button>
+              </div>
+              <div id="exec-start-unsupported-banner" class="tl-warn-banner hidden"></div>
+              <div id="exec-raw-docs-list" class="exec-raw-docs-list"></div>
+              <div class="exec-action-controls-bar">
+                <label for="exec-start-model-select" class="inline-field-label">调用模型实例</label>
+                <select id="exec-start-model-select" class="filter-select exec-model-select" aria-label="启动执行模型实例"></select>
+                <button type="button" id="btn-exec-start" class="btn btn-primary">启动执行</button>
+              </div>
+            </div>
+
+            <!-- "执行中" 态继续表单 -->
+            <div id="exec-resume-form" class="exec-action-form hidden">
+              <div class="exec-runtime-block-head">
+                <h3 class="concept-section-title">继续执行（从当前中断或暂停处增量恢复）</h3>
+              </div>
+              <div id="exec-running-pause-note" class="exec-running-pause-note"></div>
+              <div class="exec-action-controls-bar">
+                <label for="exec-resume-model-select" class="inline-field-label">调用模型实例</label>
+                <select id="exec-resume-model-select" class="filter-select exec-model-select" aria-label="继续执行模型实例"></select>
+                <button type="button" id="btn-exec-resume" class="btn btn-primary">继续执行</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- B9 素材原文与 1-based Unicode 码点精确高亮区 -->
+          <div id="exec-materials-box" class="exec-runtime-block">
+            <div class="exec-runtime-block-head">
+              <h3 class="concept-section-title">素材原文与 1-based Unicode 码点出处高亮</h3>
+              <div id="exec-highlight-status-bar" class="exec-highlight-status-bar hidden">
+                <span id="exec-highlight-status-text" class="exec-highlight-status-text"></span>
+                <button type="button" id="btn-exec-clear-highlight" class="btn btn-sm" disabled>清除高亮</button>
+              </div>
+            </div>
+            <div id="exec-materials-list" class="exec-materials-list"></div>
+          </div>
+
+          <!-- B10 活跃复合实例树、按值渲染句子与字段明细区 -->
+          <div id="exec-instances-box" class="exec-runtime-block">
+            <div class="exec-runtime-block-head">
+              <h3 class="concept-section-title">活跃复合实例树与按值渲染句子</h3>
+              <div id="exec-instances-controls" class="exec-runtime-controls hidden">
+                <button type="button" id="btn-exec-tree-expand-all" class="btn btn-sm">全部展开</button>
+                <button type="button" id="btn-exec-tree-collapse-all" class="btn btn-sm">全部收起</button>
+              </div>
+            </div>
+            <div id="exec-rendered-root-box" class="exec-rendered-root-box hidden"></div>
+            <div id="exec-instances-tree" class="exec-instances-tree"></div>
+          </div>
+
+          <!-- B11 已作废历史实例与未归属素材片段汇总区 -->
+          <div id="exec-history-unassigned-box" class="exec-runtime-block">
+            <div class="exec-runtime-block-head">
+              <h3 class="concept-section-title">已作废历史实例与未归属素材片段汇总</h3>
+            </div>
+            <div class="exec-history-split">
+              <div class="exec-history-subblock">
+                <h4 class="concept-section-title">已作废历史实例</h4>
+                <div id="exec-voided-instances-wrap" class="exec-voided-instances-wrap"></div>
+              </div>
+              <div class="exec-history-subblock">
+                <h4 class="concept-section-title">未归属素材片段汇总（run_unassigned）</h4>
+                <div id="exec-unassigned-wrap" class="exec-unassigned-wrap">
+                  <div id="exec-unassigned-empty" class="concept-card-box muted-note">无未归属素材片段记录。</div>
+                  <div id="exec-unassigned-table-wrap" class="table-wrap hidden">
+                    <table id="exec-unassigned-table">
+                      <thead>
+                        <tr>
+                          <th>产生实例</th>
+                          <th>序号</th>
+                          <th>素材位置</th>
+                          <th>汇总状态</th>
+                          <th>处理去向详情</th>
+                        </tr>
+                      </thead>
+                      <tbody id="exec-unassigned-tbody"></tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- B12 问题清单区 -->
+          <div id="exec-problems-box" class="exec-runtime-block">
+            <div class="exec-runtime-block-head">
+              <h3 class="concept-section-title">问题清单与因果链</h3>
+              <div class="exec-runtime-controls">
+                <label for="exec-problem-filter" class="inline-field-label">问题筛选</label>
+                <select id="exec-problem-filter" class="filter-select" aria-label="问题状态与结局筛选">
+                  <option value="">全部问题</option>
+                  <option value="OPEN">未结（无结局）</option>
+                  <option value="REDONE">已重做</option>
+                  <option value="已解决（自动）">已解决（自动）</option>
+                  <option value="HAND_TO_USER">转人工（交给用户）</option>
+                  <option value="HAND_TO_DESIGN">交给设计</option>
+                  <option value="暂缺">暂缺</option>
+                  <option value="执行未开始">执行未开始</option>
+                </select>
+              </div>
+            </div>
+            <div id="exec-problems-list" class="exec-problems-list"></div>
+          </div>
+
+          <!-- B13 AI 调用记录区 -->
+          <div id="exec-ai-logs-box" class="exec-runtime-block">
+            <div class="exec-runtime-block-head">
+              <h3 class="concept-section-title">AI 调用记录与缓存统计</h3>
+              <div class="exec-runtime-controls">
+                <label for="exec-ai-status-filter" class="inline-field-label">调用状态</label>
+                <select id="exec-ai-status-filter" class="filter-select" aria-label="AI 调用状态筛选">
+                  <option value="">全部状态</option>
+                  <option value="SUCCESS">SUCCESS（成功）</option>
+                  <option value="FAILED">FAILED（失败）</option>
+                </select>
+                <label for="exec-ai-cache-filter" class="inline-field-label">调用来源</label>
+                <select id="exec-ai-cache-filter" class="filter-select" aria-label="AI 缓存命中筛选">
+                  <option value="">全部来源</option>
+                  <option value="CACHE_HIT">命中缓存</option>
+                  <option value="MODEL_INVOKED">实际调用</option>
+                </select>
+              </div>
+            </div>
+            <div id="exec-ai-summary-bar" class="exec-ai-summary-bar"></div>
+            <div id="exec-ai-logs-list" class="exec-ai-logs-list"></div>
+          </div>
+        </div>
+
         <div id="exec-detail-no-plan-note" class="concept-section concept-card-box muted-note hidden"></div>
         <div id="exec-detail-plan-box" class="exec-plan-view-box hidden"></div>
         <details id="exec-detail-raw-json-details" class="exec-raw-plan-details hidden">
@@ -1564,7 +1704,7 @@
   <script src="./type-library-form-model.js?v=20261215-210"></script>
   <script src="./type-library.js?v=20261218-304"></script>
   <script src="./type-library-designs.js?v=20261216-211"></script>
-  <script src="./executions.js?v=20261218-304"></script>
+  <script src="./executions.js?v=20261229-509"></script>
   <script src="./concepts.js?v=20261215-210"></script>
   <script src="./progress.js?v=20261221-p3"></script>
   <script src="./workbench.js?v=20261221-p3"></script>

@@ -12,8 +12,21 @@
   let allKnownExecutionIds = [];
   let currentPreviewResult = null;
   let currentDetailExecution = null;
+  let currentDetailPlanSnapshot = null;
+  let currentDetailRuntime = null;
+  let aiModelInstances = [];
+  let startRawDocDrafts = [{ source: "原始数据", content: "" }];
+  let activeHighlightPositions = [];
+  const collapsedInstanceIds = new Set();
+  let actionSubmitting = false;
   let pendingVoidContext = null;
   let inFlightRefresh = null;
+
+  const STAGE5_SUPPORTED_VALUE_KINDS = new Set([
+    "内置值类型",
+    "静态复合类型",
+    "引用"
+  ]);
 
   function hasOwn(obj, key) {
     return Boolean(obj) && Object.prototype.hasOwnProperty.call(obj, key);
@@ -1062,6 +1075,7 @@
     try {
       const res = await apiPost("/api/executions/prepare", payload);
       const exec = res && res.execution ? res.execution : null;
+      clearPreviewState();
       await loadExecutionList();
       if (exec && exec.execution_id) {
         await openExecutionDetail(exec.execution_id, { keepToast: true });
@@ -1200,7 +1214,7 @@
     renderExecutionList();
   }
 
-  // ==================== B4–B6 单条执行详情与原样计划快照 ====================
+  // ==================== B4–B6 & B8–B13 单条执行详情、五维运行态查看与原样计划快照 ====================
 
   function showMainView() {
     currentView = "main";
@@ -1218,8 +1232,1614 @@
     if (detailEl) detailEl.classList.remove("hidden");
   }
 
-  function renderDetailView(exec, planSnapshot) {
+  function instanceStatusBadgeHtml(status) {
+    if (status === "已完成") {
+      return `<span class="badge badge-ok">已完成</span>`;
+    }
+    if (status === "处理中") {
+      return `<span class="badge badge-warn">处理中</span>`;
+    }
+    return `<span class="badge badge-off">${esc(status || "-")}</span>`;
+  }
+
+  function fieldStatusBadgeHtml(status) {
+    if (status === "已确认") {
+      return `<span class="badge badge-ok">已确认</span>`;
+    }
+    if (status === "待引导") {
+      return `<span class="badge badge-warn">待引导</span>`;
+    }
+    if (status === "受阻") {
+      return `<span class="badge badge-danger">受阻</span>`;
+    }
+    if (status === "暂缺") {
+      return `<span class="badge badge-info">暂缺</span>`;
+    }
+    if (status === "待处理") {
+      return `<span class="badge badge-off">待处理</span>`;
+    }
+    return `<span class="badge badge-off">${esc(status || "-")}</span>`;
+  }
+
+  function unassignedStatusBadgeHtml(status) {
+    if (status === "已消去") {
+      return `<span class="badge badge-ok">已消去</span>`;
+    }
+    if (status === "已上报") {
+      return `<span class="badge badge-warn">已上报</span>`;
+    }
+    if (status === "待汇总") {
+      return `<span class="badge badge-info">待汇总</span>`;
+    }
+    return `<span class="badge badge-off">${esc(status || "-")}</span>`;
+  }
+
+  function problemOutcomeBadgeHtml(outcome) {
+    if (!outcome) {
+      return `<span class="badge badge-warn">未结</span>`;
+    }
+    if (outcome.startsWith("已解决")) {
+      return `<span class="badge badge-ok">${esc(outcome)}</span>`;
+    }
+    if (outcome === "执行未开始") {
+      return `<span class="badge badge-danger">${esc(outcome)}</span>`;
+    }
+    if (outcome === "暂缺") {
+      return `<span class="badge badge-info">${esc(outcome)}</span>`;
+    }
+    return `<span class="badge badge-warn">${esc(outcome)}</span>`;
+  }
+
+  function renderMaterialPosChipHtml(posStr, labelSuffix) {
+    if (!posStr) return "";
+    const isActive = activeHighlightPositions.includes(posStr);
+    const activeCls = isActive ? " active" : "";
+    const suffix = labelSuffix ? `（${esc(labelSuffix)}）` : "";
+    return `<button type="button" class="btn btn-sm exec-pos-chip mono${activeCls}" data-material-pos="${esc(posStr)}">${esc(posStr)}${suffix}</button>`;
+  }
+
+  function renderRuntimeDefPosHtml(atText) {
+    if (!atText) return `<span class="muted-note">-</span>`;
+    const hashIdx = atText.indexOf("#");
+    const baseType = hashIdx >= 0 ? atText.slice(0, hashIdx) : atText;
+    if (
+      isKnownJumpableType(baseType) ||
+      baseType.startsWith("def/core/") ||
+      /^def\/.+@\d+$/.test(baseType)
+    ) {
+      if (hashIdx < 0) {
+        return buildTypeJumpBtnHtml(baseType, null);
+      }
+      const memberPart = atText.slice(hashIdx);
+      return `${buildTypeJumpBtnHtml(baseType, null)} <code class="mono">${esc(memberPart)}</code>`;
+    }
+    return `<code class="mono">${esc(atText)}</code>`;
+  }
+
+  async function loadAiModelInstances() {
+    try {
+      const data = await apiGet("/api/ai/instances");
+      if (Array.isArray(data)) {
+        aiModelInstances = data;
+      } else if (data && Array.isArray(data.instances)) {
+        aiModelInstances = data.instances;
+      } else {
+        aiModelInstances = [];
+      }
+    } catch (_) {
+      aiModelInstances = [];
+    }
+  }
+
+  function populateModelSelectElement(selectEl, preserveCurrent) {
+    if (!selectEl) return;
+    const prevVal = preserveCurrent ? selectEl.value : "";
+    const defaultAvail = aiModelInstances.find(
+      (m) => Boolean(m && m.isDefault) && Boolean(m && m.available)
+    );
+    const readyList = aiModelInstances.filter(
+      (m) => Boolean(m && m.available) && Boolean(m && m.enabled)
+    );
+
+    const options = [];
+    if (defaultAvail) {
+      options.push(
+        `<option value="">系统默认可用模型：${esc(defaultAvail.name)}（${esc(defaultAvail.instanceKey)} · ${esc(defaultAvail.modelId)}）</option>`
+      );
+    } else {
+      options.push(
+        `<option value="">（系统默认模型 — 当前未配置可用默认实例）</option>`
+      );
+    }
+    for (const inst of readyList) {
+      const defTag = inst.isDefault ? " [默认]" : "";
+      const provLabel = inst.providerType || inst.providerName || "-";
+      options.push(
+        `<option value="${esc(inst.instanceKey)}">${esc(inst.name)}（${esc(inst.instanceKey)} · ${esc(provLabel)} / ${esc(inst.modelId)}）${defTag}</option>`
+      );
+    }
+    selectEl.innerHTML = options.join("");
+    if (prevVal && readyList.some((m) => m.instanceKey === prevVal)) {
+      selectEl.value = prevVal;
+    } else {
+      selectEl.value = "";
+    }
+  }
+
+  function evaluatePlanStartSupport(planSnapshot) {
+    if (!planSnapshot || !planSnapshot.plan) {
+      return {
+        supported: false,
+        reason: "当前执行未保存可用的执行计划快照（PLAN_NOT_FOUND），无法直接启动执行。"
+      };
+    }
+    const plan = planSnapshot.plan;
+    const dynamicSlots = Array.isArray(plan.dynamic_slots) ? plan.dynamic_slots : [];
+    const typePlans = Array.isArray(plan.type_plans) ? plan.type_plans : [];
+
+    let unsupportedFieldDesc = "";
+    for (const tp of typePlans) {
+      const fields = Array.isArray(tp.fields) ? tp.fields : [];
+      for (const f of fields) {
+        if (!STAGE5_SUPPORTED_VALUE_KINDS.has(f.value_kind)) {
+          unsupportedFieldDesc = `${tp.type}#${f.identifier}（${f.value_kind}）`;
+          break;
+        }
+      }
+      if (unsupportedFieldDesc) break;
+    }
+
+    if (dynamicSlots.length > 0 || unsupportedFieldDesc) {
+      const detail =
+        dynamicSlots.length > 0
+          ? `含动态类型定义槽位 ${dynamicSlots.length} 个`
+          : `含非静态字段 ${unsupportedFieldDesc}`;
+      return {
+        supported: false,
+        reason: `当前执行计划${detail}（阶段 7 动态类型能力暂未实现），阶段 5 暂不支持直接启动执行（DYNAMIC_TYPE_NOT_SUPPORTED）。`
+      };
+    }
+
+    const entryTp =
+      typePlans.find((tp) => tp.type === plan.entry_type) || typePlans[0] || null;
+    const entryParams = entryTp && Array.isArray(entryTp.params) ? entryTp.params : [];
+    if (entryParams.length > 0) {
+      const paramList = entryParams.map((p) => "$" + p.identifier).join("、");
+      return {
+        supported: false,
+        reason: `入口类型 ${plan.entry_type} 声明了未绑定的依据参数（${paramList}），需在阶段 8 执行链中绑定上游输出后运行，当前暂不支持单环节直接启动（ENTRY_PARAMS_UNBOUND）。`
+      };
+    }
+
+    return { supported: true, reason: "" };
+  }
+
+  function syncStartControlsState() {
+    const startBtn = document.getElementById("btn-exec-start");
+    const addDocBtn = document.getElementById("btn-exec-add-raw-doc");
+    const modelSelect = document.getElementById("exec-start-model-select");
+    const unsupportedBanner = document.getElementById("exec-start-unsupported-banner");
+    if (!startBtn) return;
+
+    const support = evaluatePlanStartSupport(currentDetailPlanSnapshot);
+    if (unsupportedBanner) {
+      if (!support.supported) {
+        unsupportedBanner.textContent = support.reason;
+        unsupportedBanner.classList.remove("hidden");
+      } else {
+        unsupportedBanner.textContent = "";
+        unsupportedBanner.classList.add("hidden");
+      }
+    }
+
+    const disableInputs = actionSubmitting || !support.supported;
+    if (addDocBtn) addDocBtn.disabled = disableInputs;
+    if (modelSelect) modelSelect.disabled = disableInputs;
+
+    document
+      .querySelectorAll(
+        "#exec-raw-docs-list select.exec-raw-doc-source, #exec-raw-docs-list textarea.exec-raw-doc-textarea, #exec-raw-docs-list button[data-action='remove-raw-doc']"
+      )
+      .forEach((el) => {
+        el.disabled = disableInputs;
+      });
+
+    const allDocsValid =
+      startRawDocDrafts.length > 0 &&
+      startRawDocDrafts.every(
+        (d) =>
+          typeof d.content === "string" &&
+          d.content.trim().length > 0 &&
+          !d.content.includes("\u0000")
+      );
+    startBtn.disabled = disableInputs || !allDocsValid;
+  }
+
+  function renderStartRawDocsList() {
+    const listEl = document.getElementById("exec-raw-docs-list");
+    if (!listEl) return;
+    if (!Array.isArray(startRawDocDrafts) || startRawDocDrafts.length === 0) {
+      startRawDocDrafts = [{ source: "原始数据", content: "" }];
+    }
+    const canRemove = startRawDocDrafts.length >= 2;
+
+    listEl.innerHTML = startRawDocDrafts
+      .map((item, idx) => {
+        const cpLen = Array.from(item.content || "").length;
+        const removeBtnHtml = canRemove
+          ? `<button type="button" class="btn btn-sm" data-action="remove-raw-doc" data-doc-idx="${idx}">移除文档</button>`
+          : "";
+        const isSupp = item.source === "用户补充";
+        return `
+          <div class="exec-raw-doc-item" data-raw-doc-item="${idx}">
+            <div class="exec-raw-doc-item-head">
+              <div class="exec-raw-doc-item-meta">
+                <strong class="mono">src/d${idx + 1}</strong>
+                <label class="inline-field-label">来源</label>
+                <select class="filter-select exec-raw-doc-source" data-doc-idx="${idx}" aria-label="素材文档 ${idx + 1} 来源">
+                  <option value="原始数据"${!isSupp ? " selected" : ""}>原始数据</option>
+                  <option value="用户补充"${isSupp ? " selected" : ""}>用户补充</option>
+                </select>
+                <span class="badge badge-off mono" data-doc-cp-count="${idx}">Unicode 码点：${cpLen} 字符</span>
+              </div>
+              <div>${removeBtnHtml}</div>
+            </div>
+            <textarea class="mono exec-raw-doc-textarea" data-doc-idx="${idx}" rows="3" placeholder="输入第 ${idx + 1} 份原始数据素材正文...">${esc(item.content || "")}</textarea>
+          </div>
+        `;
+      })
+      .join("");
+    syncStartControlsState();
+  }
+
+  function buildRunningPauseNoteText(runtime) {
+    const instances = Array.isArray(runtime && runtime.instances) ? runtime.instances : [];
+    const activeInsts = instances.filter((i) => !i.voided);
+    const logs = Array.isArray(runtime && runtime.ai_call_logs) ? runtime.ai_call_logs : [];
+    const lastLog = logs.length > 0 ? logs[logs.length - 1] : null;
+    const lastFailed = Boolean(lastLog && lastLog.status === "FAILED");
+
+    let hasPendingField = false;
+    let hasGuidedOrBlockedField = false;
+    for (const inst of activeInsts) {
+      const fields = Array.isArray(inst.fields) ? inst.fields : [];
+      for (const f of fields) {
+        if (f.status === "待处理") {
+          hasPendingField = true;
+        } else if (f.status === "待引导" || f.status === "受阻") {
+          hasGuidedOrBlockedField = true;
+        }
+      }
+    }
+
+    if (lastFailed || hasPendingField || activeInsts.length === 0) {
+      return "当前执行存在待处理字段或前次模型调用失败中断记录，选择可用模型点击“继续执行”即可从中断处复用缓存增量恢复推进。";
+    }
+    if (hasGuidedOrBlockedField) {
+      return "当前执行停在“待引导 / 受阻”暂停态（等待阶段 6 人工引导介入补充回答）；也可点击“继续执行”核对当前暂停状态。";
+    }
+    return "当前执行处于“执行中”状态，可选择可用模型点击“继续执行”增量推进。";
+  }
+
+  function renderActionBox(exec, planSnapshot, runtime, options = {}) {
+    const actionBox = document.getElementById("exec-action-box");
+    const startForm = document.getElementById("exec-start-form");
+    const resumeForm = document.getElementById("exec-resume-form");
+    const pauseNote = document.getElementById("exec-running-pause-note");
+    const resumeBtn = document.getElementById("btn-exec-resume");
+    const startModelSelect = document.getElementById("exec-start-model-select");
+    const resumeModelSelect = document.getElementById("exec-resume-model-select");
+    const errEl = document.getElementById("exec-action-error");
+    if (!actionBox || !startForm || !resumeForm) return;
+
+    if (!options.keepActionError) {
+      setBoxAlert("exec-action-error", "");
+    }
+    const hasActionError = Boolean(errEl && !errEl.classList.contains("hidden"));
+
+    if (exec.status === "已就绪") {
+      actionBox.classList.remove("hidden");
+      startForm.classList.remove("hidden");
+      resumeForm.classList.add("hidden");
+      populateModelSelectElement(startModelSelect, Boolean(options.preserveFormInputs));
+      renderStartRawDocsList();
+    } else if (exec.status === "执行中") {
+      actionBox.classList.remove("hidden");
+      startForm.classList.add("hidden");
+      resumeForm.classList.remove("hidden");
+      populateModelSelectElement(resumeModelSelect, Boolean(options.preserveFormInputs));
+      if (pauseNote) {
+        pauseNote.textContent = buildRunningPauseNoteText(runtime);
+      }
+      if (resumeModelSelect) {
+        resumeModelSelect.disabled = actionSubmitting;
+      }
+      if (resumeBtn) {
+        resumeBtn.disabled = actionSubmitting;
+      }
+    } else {
+      startForm.classList.add("hidden");
+      resumeForm.classList.add("hidden");
+      actionBox.classList.toggle("hidden", !hasActionError);
+    }
+  }
+
+  // ==================== B9 素材原文与 1-based Unicode 码点精确高亮 ====================
+
+  function buildUnicodeHighlightedDocHtml(docObj, activePositions) {
+    const docId = docObj.doc || "";
+    const content = typeof docObj.content === "string" ? docObj.content : "";
+    const codePoints = Array.from(content);
+    const totalCp = codePoints.length;
+
+    const rawIntervals = [];
+    if (totalCp > 0 && Array.isArray(activePositions)) {
+      for (const rawPos of activePositions) {
+        if (!rawPos || typeof rawPos !== "string") continue;
+        if (rawPos === docId) {
+          rawIntervals.push([1, totalCp]);
+        } else if (rawPos.startsWith(docId + "/")) {
+          const rangePart = rawPos.slice(docId.length + 1);
+          const m = /^(\d+)~(\d+)$/.exec(rangePart);
+          if (m) {
+            let s = Number(m[1]);
+            let e = Number(m[2]);
+            if (s <= totalCp && e >= 1 && s <= e) {
+              s = Math.max(1, s);
+              e = Math.min(totalCp, e);
+              rawIntervals.push([s, e]);
+            }
+          }
+        }
+      }
+    }
+
+    if (rawIntervals.length === 0) {
+      return esc(content);
+    }
+
+    rawIntervals.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    // 严格仅合并实际重叠区间（nextStart <= curEnd），相邻不重叠区间（nextStart === curEnd + 1）保持独立分段
+    const merged = [];
+    for (const [s, e] of rawIntervals) {
+      if (merged.length === 0) {
+        merged.push([s, e]);
+      } else {
+        const last = merged[merged.length - 1];
+        if (s <= last[1]) {
+          last[1] = Math.max(last[1], e);
+        } else {
+          merged.push([s, e]);
+        }
+      }
+    }
+
+    let cursor = 1;
+    const htmlParts = [];
+    for (const [s, e] of merged) {
+      if (cursor < s) {
+        htmlParts.push(esc(codePoints.slice(cursor - 1, s - 1).join("")));
+      }
+      const markedText = codePoints.slice(s - 1, e).join("");
+      htmlParts.push(
+        `<mark class="exec-source-mark" data-range="${s}~${e}">${esc(markedText)}</mark>`
+      );
+      cursor = e + 1;
+    }
+    if (cursor <= totalCp) {
+      htmlParts.push(esc(codePoints.slice(cursor - 1).join("")));
+    }
+    return htmlParts.join("");
+  }
+
+  function renderMaterialsBox(runtime) {
+    const statusBar = document.getElementById("exec-highlight-status-bar");
+    const statusText = document.getElementById("exec-highlight-status-text");
+    const clearBtn = document.getElementById("btn-exec-clear-highlight");
+    const listEl = document.getElementById("exec-materials-list");
+    if (!listEl) return;
+
+    const docs = Array.isArray(runtime && runtime.material_docs) ? runtime.material_docs : [];
+    if (docs.length === 0) {
+      if (statusBar) statusBar.classList.add("hidden");
+      listEl.innerHTML = `<div class="concept-card-box muted-note">尚未登记任何素材文档。</div>`;
+      return;
+    }
+
+    if (statusBar) statusBar.classList.remove("hidden");
+    const hasHighlight = activeHighlightPositions.length > 0;
+    if (statusText) {
+      statusText.textContent = hasHighlight
+        ? `当前高亮位置：${activeHighlightPositions.join("，")}`
+        : "点击下方实例、字段、问题或未归属记录中的素材位置芯片以按 Unicode 码点高亮原文";
+    }
+    if (clearBtn) {
+      clearBtn.disabled = !hasHighlight;
+    }
+
+    const sortedDocs = [...docs].sort((a, b) => Number(a.doc_no) - Number(b.doc_no));
+    listEl.innerHTML = sortedDocs
+      .map((doc) => {
+        const srcBadgeCls = doc.source === "用户补充" ? "badge-info" : "badge-off";
+        const replacesHtml = doc.replaces_doc
+          ? `<span class="badge badge-warn mono">替换自 ${esc(doc.replaces_doc)}</span>`
+          : "";
+        const replacedByHtml = doc.replaced_by
+          ? `<span class="badge badge-off mono">已被 ${esc(doc.replaced_by)} 替换</span>`
+          : "";
+        const bodyHtml = buildUnicodeHighlightedDocHtml(doc, activeHighlightPositions);
+
+        return `
+          <div class="exec-material-doc-card" data-doc="${esc(doc.doc)}">
+            <div class="exec-material-doc-head">
+              <div class="exec-material-doc-meta">
+                <code class="req-code mono">${esc(doc.doc)}</code>
+                <span class="badge ${srcBadgeCls}">${esc(doc.source)}</span>
+                <span class="badge badge-off mono">${esc(doc.char_count)} 字符（Unicode 码点）</span>
+                ${replacesHtml}
+                ${replacedByHtml}
+                <span class="muted-note mono">登记于 ${esc(fmtStoredTime(doc.created_at))}</span>
+              </div>
+              <div>
+                ${renderMaterialPosChipHtml(doc.doc, "整篇高亮")}
+              </div>
+            </div>
+            <pre class="exec-material-content mono" data-doc-content="${esc(doc.doc)}">${bodyHtml}</pre>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  function syncActiveMaterialChipClasses() {
+    const activeSet = new Set(activeHighlightPositions);
+    document
+      .querySelectorAll("#exec-runtime-section button.exec-pos-chip[data-material-pos]")
+      .forEach((btn) => {
+        const pos = btn.getAttribute("data-material-pos") || "";
+        btn.classList.toggle("active", activeSet.has(pos));
+      });
+  }
+
+  function activateMaterialHighlight(positions, shouldScroll = true) {
+    const clean = Array.isArray(positions)
+      ? positions.filter((p) => typeof p === "string" && p.length > 0)
+      : [];
+    activeHighlightPositions = Array.from(new Set(clean));
+    renderMaterialsBox(currentDetailRuntime);
+    syncActiveMaterialChipClasses();
+    if (shouldScroll && activeHighlightPositions.length > 0) {
+      const firstMark = document.querySelector("#exec-materials-box mark.exec-source-mark");
+      if (firstMark) {
+        firstMark.scrollIntoView({ behavior: "instant", block: "nearest" });
+      }
+    }
+  }
+
+  // ==================== B10 & B11 活跃实例树、已作废历史实例与未归属片段汇总 ====================
+
+  function buildProblemsByPositionMap(runtime) {
+    const map = new Map();
+    const problems = Array.isArray(runtime && runtime.problems) ? runtime.problems : [];
+    for (const p of problems) {
+      if (!p || !p.position) continue;
+      if (!map.has(p.position)) {
+        map.set(p.position, []);
+      }
+      map.get(p.position).push(p);
+    }
+    return map;
+  }
+
+  function renderExtractionResultEntryHtml(er, isListItem, problemsByPos) {
+    if (!er) return `<span class="muted-note">-</span>`;
+    const parts = [];
+
+    if (isListItem) {
+      parts.push(
+        `<span class="badge badge-off mono">#${esc(er.item_seq)}</span>`,
+        `<code class="mono">${esc(er.item_id)}</code>`,
+        `<span class="muted-note mono">(${esc(er.item_position)})</span>`,
+        fieldStatusBadgeHtml(er.status)
+      );
+      if (hasOwn(er, "blocked_by_problem") && er.blocked_by_problem) {
+        parts.push(
+          `<span>受阻于 <button type="button" class="link-jump-btn" data-jump-problem="${esc(er.blocked_by_problem)}"><span class="mono">${esc(er.blocked_by_problem)}</span></button></span>`
+        );
+      }
+      const itemProbs =
+        er.item_position && problemsByPos.has(er.item_position)
+          ? problemsByPos.get(er.item_position)
+          : [];
+      for (const ip of itemProbs) {
+        if (ip.problem_id !== er.blocked_by_problem) {
+          parts.push(
+            `<span>关联问题 <button type="button" class="link-jump-btn" data-jump-problem="${esc(ip.problem_id)}"><span class="mono">${esc(ip.problem_id)}</span></button></span>`
+          );
+        }
+      }
+      if (hasOwn(er, "provided_by") || hasOwn(er, "provide_when")) {
+        parts.push(
+          `<span class="muted-note">（提供人：${esc(er.provided_by || "-")}，提供时机：${esc(er.provide_when || "-")}）</span>`
+        );
+      }
+    }
+
+    if (er.value_kind === "字面量" || hasOwn(er, "value")) {
+      parts.push(`<code class="mono exec-literal-val">${esc(er.value)}</code>`);
+    } else if (
+      er.value_kind === "复合实例" ||
+      er.value_kind === "定义数据" ||
+      hasOwn(er, "child_instance_id")
+    ) {
+      parts.push(
+        `<span>子实例：<button type="button" class="link-jump-btn" data-jump-instance-id="${esc(er.child_instance_id)}"><span class="mono">${esc(er.child_instance_id)}</span></button></span>`
+      );
+    } else if (er.value_kind === "引用" || hasOwn(er, "ref_target_id")) {
+      const refLabel = er.ref_position
+        ? `${er.ref_position}（${er.ref_target_id}）`
+        : er.ref_target_id;
+      parts.push(
+        `<span>引用目标：<button type="button" class="link-jump-btn" data-jump-ref-target="${esc(er.ref_target_id)}" data-jump-instance-pos="${esc(er.ref_position || "")}"><span class="mono">${esc(refLabel)}</span></button></span>`
+      );
+    }
+
+    const src = er.source || {};
+    if (src.kind) {
+      parts.push(`<span class="badge badge-off">出处：${esc(src.kind)}</span>`);
+    }
+    const srcMats = Array.isArray(src.materials) ? src.materials : [];
+    for (const mp of srcMats) {
+      parts.push(renderMaterialPosChipHtml(mp, null));
+    }
+    const basisList = Array.isArray(src.basis_positions) ? src.basis_positions : [];
+    for (const bp of basisList) {
+      parts.push(
+        `<span>依据：<button type="button" class="link-jump-btn" data-jump-instance-pos="${esc(bp)}"><span class="mono">${esc(bp)}</span></button></span>`
+      );
+    }
+
+    return `<div class="exec-extraction-entry">${parts.join(" ")}</div>`;
+  }
+
+  function renderInstanceFieldsTableHtml(inst, typeMetaMap, problemsByPos) {
+    const tm = typeMetaMap && inst.type ? typeMetaMap[inst.type] : null;
+    const fieldsMeta = tm && tm.fields ? tm.fields : {};
+    const fields = Array.isArray(inst.fields) ? inst.fields : [];
+
+    const rowsHtml = fields
+      .map((f, idx) => {
+        const fm = fieldsMeta[f.field] || null;
+        const fieldChineseName = fm && fm.name ? fm.name : f.field;
+        const fieldPos = `${inst.position}/${f.field}`;
+
+        const statusParts = [fieldStatusBadgeHtml(f.status)];
+        if (hasOwn(f, "blocked_by_problem") && f.blocked_by_problem) {
+          statusParts.push(
+            `<div class="item-sub">受阻于：<button type="button" class="link-jump-btn" data-jump-problem="${esc(f.blocked_by_problem)}"><span class="mono">${esc(f.blocked_by_problem)}</span></button></div>`
+          );
+        }
+        const directFieldProbs = problemsByPos.get(fieldPos) || [];
+        for (const fp of directFieldProbs) {
+          if (fp.problem_id !== f.blocked_by_problem) {
+            statusParts.push(
+              `<div class="item-sub">关联问题：<button type="button" class="link-jump-btn" data-jump-problem="${esc(fp.problem_id)}"><span class="mono">${esc(fp.problem_id)}</span></button></div>`
+            );
+          }
+        }
+        if (hasOwn(f, "provided_by") || hasOwn(f, "provide_when")) {
+          statusParts.push(
+            `<div class="item-sub">提供人：${esc(f.provided_by || "-")} · 时机：${esc(f.provide_when || "-")}</div>`
+          );
+        }
+
+        let valueCellHtml;
+        if (f.quantity === "列表") {
+          const items = Array.isArray(f.items) ? f.items : [];
+          if (items.length === 0) {
+            valueCellHtml =
+              f.status === "已确认"
+                ? `<span class="muted-note">已确认空列表（0 项）</span>`
+                : `<span class="muted-note">暂无已落地列表项（0 项）</span>`;
+          } else {
+            valueCellHtml = `<ul class="exec-field-items-list">${items
+              .map(
+                (it) =>
+                  `<li class="exec-field-item-row" data-item-id="${esc(it.item_id)}" data-item-pos="${esc(it.item_position)}">${renderExtractionResultEntryHtml(it, true, problemsByPos)}</li>`
+              )
+              .join("")}</ul>`;
+          }
+        } else if (hasOwn(f, "result") && f.result) {
+          valueCellHtml = renderExtractionResultEntryHtml(f.result, false, problemsByPos);
+        } else if (f.status === "已确认") {
+          valueCellHtml = `<span class="muted-note">已确认无值（空）</span>`;
+        } else {
+          valueCellHtml = `<span class="muted-note">尚未产出提取值</span>`;
+        }
+
+        return `
+          <tr data-field-ident="${esc(f.field)}" data-field-pos="${esc(fieldPos)}">
+            <td class="mono">${idx + 1}</td>
+            <td>
+              <div><strong>${esc(fieldChineseName)}</strong> <code class="mono">#${esc(f.field)}</code></div>
+            </td>
+            <td>${esc(f.quantity)}</td>
+            <td>${statusParts.join("")}</td>
+            <td>${valueCellHtml}</td>
+          </tr>
+        `;
+      })
+      .join("");
+
+    return `
+      <div class="table-wrap">
+        <table class="exec-inst-fields-table">
+          <thead>
+            <tr>
+              <th>S4</th>
+              <th>字段（名称 / 标识符）</th>
+              <th>数量</th>
+              <th>字段状态与问题</th>
+              <th>提取值与出处明细</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  function collectOrderedActiveChildren(parentInst, activeById, childrenByParentId) {
+    const ordered = [];
+    const seen = new Set();
+    const fields = Array.isArray(parentInst.fields) ? parentInst.fields : [];
+    for (const f of fields) {
+      if (f.result && f.result.child_instance_id && activeById.has(f.result.child_instance_id)) {
+        const cid = f.result.child_instance_id;
+        if (!seen.has(cid)) {
+          seen.add(cid);
+          ordered.push(activeById.get(cid));
+        }
+      }
+      if (Array.isArray(f.items)) {
+        for (const it of f.items) {
+          if (it.child_instance_id && activeById.has(it.child_instance_id)) {
+            const cid = it.child_instance_id;
+            if (!seen.has(cid)) {
+              seen.add(cid);
+              ordered.push(activeById.get(cid));
+            }
+          }
+        }
+      }
+    }
+    const extra = childrenByParentId.get(parentInst.instance_id) || [];
+    for (const child of extra) {
+      if (!seen.has(child.instance_id)) {
+        seen.add(child.instance_id);
+        ordered.push(child);
+      }
+    }
+    return ordered;
+  }
+
+  function renderActiveInstanceSubtreeHtml(
+    inst,
+    activeById,
+    childrenByParentId,
+    typeMetaMap,
+    problemsByPos,
+    visitedIds
+  ) {
+    if (!inst || visitedIds.has(inst.instance_id)) return "";
+    visitedIds.add(inst.instance_id);
+
+    const isCollapsed = collapsedInstanceIds.has(inst.instance_id);
+    const tm = typeMetaMap && inst.type ? typeMetaMap[inst.type] : null;
+    const typeName = tm && tm.name ? tm.name : null;
+    const mats = Array.isArray(inst.materials) ? inst.materials : [];
+    const matsHtml = mats
+      .map((m) => renderMaterialPosChipHtml(m.position, m.source))
+      .join(" ");
+
+    const instProbs = problemsByPos.get(inst.position) || [];
+    const instProbsHtml = instProbs
+      .map(
+        (p) =>
+          `<button type="button" class="link-jump-btn" data-jump-problem="${esc(p.problem_id)}">问题 <span class="mono">${esc(p.problem_id)}</span></button>`
+      )
+      .join(" ");
+
+    const children = collectOrderedActiveChildren(inst, activeById, childrenByParentId);
+    const childrenHtml =
+      children.length > 0
+        ? `<div class="exec-inst-children">${children
+            .map((child) =>
+              renderActiveInstanceSubtreeHtml(
+                child,
+                activeById,
+                childrenByParentId,
+                typeMetaMap,
+                problemsByPos,
+                visitedIds
+              )
+            )
+            .join("")}</div>`
+        : "";
+
+    return `
+      <div class="exec-inst-node" data-instance-id="${esc(inst.instance_id)}" data-instance-pos="${esc(inst.position)}">
+        <div class="exec-inst-node-head">
+          <div class="exec-inst-node-title">
+            <button type="button" class="btn btn-sm exec-inst-toggle-btn" data-action="toggle-inst-node" data-instance-id="${esc(inst.instance_id)}">${isCollapsed ? "▸ 展开" : "▾ 收起"}</button>
+            <code class="req-code mono">${esc(inst.instance_id)}</code>
+            <code class="mono">${esc(inst.position)}</code>
+            ${buildTypeJumpBtnHtml(inst.type, typeName)}
+            ${instanceStatusBadgeHtml(inst.status)}
+            ${instProbsHtml}
+          </div>
+          <div class="exec-inst-node-mats">
+            ${matsHtml}
+          </div>
+        </div>
+        <div class="exec-inst-node-body${isCollapsed ? " hidden" : ""}">
+          <div class="exec-inst-sentence">${esc(inst.rendered_sentence || "")}</div>
+          ${renderInstanceFieldsTableHtml(inst, typeMetaMap, problemsByPos)}
+          ${childrenHtml}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderInstancesBox(runtime) {
+    const controlsEl = document.getElementById("exec-instances-controls");
+    const rootBox = document.getElementById("exec-rendered-root-box");
+    const treeEl = document.getElementById("exec-instances-tree");
+    if (!treeEl) return;
+
+    const activeRootId = runtime && runtime.active_root_instance_id ? runtime.active_root_instance_id : null;
+    const allInsts = Array.isArray(runtime && runtime.instances) ? runtime.instances : [];
+    const activeInsts = allInsts.filter((i) => !i.voided);
+
+    if (!activeRootId || activeInsts.length === 0) {
+      if (controlsEl) controlsEl.classList.add("hidden");
+      if (rootBox) {
+        rootBox.classList.add("hidden");
+        rootBox.innerHTML = "";
+      }
+      treeEl.innerHTML = `<div class="concept-card-box muted-note">当前尚无活跃复合实例（执行启动后在此展示实例树与按值渲染句子）。</div>`;
+      return;
+    }
+
+    if (controlsEl) controlsEl.classList.remove("hidden");
+    if (rootBox) {
+      rootBox.innerHTML = `
+        <div class="exec-rendered-root-label">存活根实例（<code class="mono">${esc(activeRootId)}</code>）单源按值渲染完整句子</div>
+        <div class="exec-rendered-root-text">${esc(runtime.rendered_root || "")}</div>
+      `;
+      rootBox.classList.remove("hidden");
+    }
+
+    const activeById = new Map();
+    const childrenByParentId = new Map();
+    for (const inst of activeInsts) {
+      activeById.set(inst.instance_id, inst);
+      if (inst.parent_instance_id) {
+        if (!childrenByParentId.has(inst.parent_instance_id)) {
+          childrenByParentId.set(inst.parent_instance_id, []);
+        }
+        childrenByParentId.get(inst.parent_instance_id).push(inst);
+      }
+    }
+
+    const typeMetaMap = (runtime && runtime.type_metadata) || {};
+    const problemsByPos = buildProblemsByPositionMap(runtime);
+    const visited = new Set();
+    const rootInst = activeById.get(activeRootId) || activeInsts[0];
+    const parts = [
+      renderActiveInstanceSubtreeHtml(
+        rootInst,
+        activeById,
+        childrenByParentId,
+        typeMetaMap,
+        problemsByPos,
+        visited
+      )
+    ];
+    for (const inst of activeInsts) {
+      if (!visited.has(inst.instance_id)) {
+        parts.push(
+          renderActiveInstanceSubtreeHtml(
+            inst,
+            activeById,
+            childrenByParentId,
+            typeMetaMap,
+            problemsByPos,
+            visited
+          )
+        );
+      }
+    }
+    treeEl.innerHTML = parts.join("");
+  }
+
+  function renderHistoryAndUnassignedBox(runtime) {
+    const voidedWrap = document.getElementById("exec-voided-instances-wrap");
+    const unassignedEmpty = document.getElementById("exec-unassigned-empty");
+    const unassignedTableWrap = document.getElementById("exec-unassigned-table-wrap");
+    const unassignedTbody = document.getElementById("exec-unassigned-tbody");
+
+    const allInsts = Array.isArray(runtime && runtime.instances) ? runtime.instances : [];
+    const voidedInsts = allInsts.filter((i) => i.voided === true);
+    const typeMetaMap = (runtime && runtime.type_metadata) || {};
+    const problemsByPos = buildProblemsByPositionMap(runtime);
+
+    if (voidedWrap) {
+      if (voidedInsts.length === 0) {
+        voidedWrap.innerHTML = `<div class="concept-card-box muted-note">无已作废历史实例。</div>`;
+      } else {
+        voidedWrap.innerHTML = voidedInsts
+          .map((inst) => {
+            const tm = typeMetaMap[inst.type] || null;
+            const typeName = tm && tm.name ? tm.name : null;
+            const mats = Array.isArray(inst.materials) ? inst.materials : [];
+            const matsHtml = mats
+              .map((m) => renderMaterialPosChipHtml(m.position, m.source))
+              .join(" ");
+            const voidedByHtml = inst.voided_by
+              ? `<span>取代实例：<button type="button" class="link-jump-btn" data-jump-instance-id="${esc(inst.voided_by)}"><span class="mono">${esc(inst.voided_by)}</span></button></span>`
+              : "";
+
+            return `
+              <details class="exec-voided-inst-card" data-voided-instance-id="${esc(inst.instance_id)}" data-instance-pos="${esc(inst.position)}">
+                <summary class="exec-voided-inst-summary" data-clickable="true">
+                  <div class="exec-inline-chips">
+                    <code class="mono"><strong>${esc(inst.instance_id)}</strong></code>
+                    <code class="mono">${esc(inst.position)}</code>
+                    <span class="badge badge-danger">已作废</span>
+                    <span class="badge badge-off">原状态：${esc(inst.status)}</span>
+                    <span>原因：${esc(inst.void_reason || "-")}</span>
+                  </div>
+                  <div class="exec-inline-chips">
+                    ${voidedByHtml}
+                  </div>
+                </summary>
+                <div class="exec-voided-inst-body">
+                  <div class="exec-inline-chips">
+                    <span>类型：${buildTypeJumpBtnHtml(inst.type, typeName)}</span>
+                    ${matsHtml}
+                  </div>
+                  <div class="exec-inst-sentence">${esc(inst.rendered_sentence || "")}</div>
+                  ${renderInstanceFieldsTableHtml(inst, typeMetaMap, problemsByPos)}
+                </div>
+              </details>
+            `;
+          })
+          .join("");
+      }
+    }
+
+    const unassignedList = Array.isArray(runtime && runtime.unassigned) ? runtime.unassigned : [];
+    if (unassignedList.length === 0) {
+      if (unassignedEmpty) unassignedEmpty.classList.remove("hidden");
+      if (unassignedTableWrap) unassignedTableWrap.classList.add("hidden");
+      if (unassignedTbody) unassignedTbody.innerHTML = "";
+    } else {
+      if (unassignedEmpty) unassignedEmpty.classList.add("hidden");
+      if (unassignedTableWrap) unassignedTableWrap.classList.remove("hidden");
+      if (unassignedTbody) {
+        unassignedTbody.innerHTML = unassignedList
+          .map((u) => {
+            let detailHtml = `<span class="muted-note">等待向上层汇总</span>`;
+            if (u.status === "已消去" || u.eliminated) {
+              detailHtml = `由上层实例 <button type="button" class="link-jump-btn" data-jump-instance-id="${esc(u.eliminated_by_instance_id)}"><span class="mono">${esc(u.eliminated_by_instance_id)}</span></button> 字段 <code class="mono">#${esc(u.eliminated_by_field)}</code> 覆盖消去`;
+            } else if (u.status === "已上报" || hasOwn(u, "reported_problem_id")) {
+              detailHtml = `已上报为问题 <button type="button" class="link-jump-btn" data-jump-problem="${esc(u.reported_problem_id)}"><span class="mono">${esc(u.reported_problem_id)}</span></button>`;
+            }
+            return `
+              <tr data-unassigned-instance="${esc(u.instance_id)}" data-unassigned-seq="${esc(u.seq)}">
+                <td><button type="button" class="link-jump-btn" data-jump-instance-id="${esc(u.instance_id)}"><span class="mono">${esc(u.instance_id)}</span></button></td>
+                <td class="mono">${esc(u.seq)}</td>
+                <td>${renderMaterialPosChipHtml(u.position, null)}</td>
+                <td>${unassignedStatusBadgeHtml(u.status)}</td>
+                <td>${detailHtml}</td>
+              </tr>
+            `;
+          })
+          .join("");
+      }
+    }
+  }
+
+  // ==================== B12 问题清单与双向因果链 ====================
+
+  function matchesProblemFilter(prob, filterVal, derivedChildrenByCause) {
+    if (!filterVal) return true;
+    const outcome = hasOwn(prob, "outcome") ? prob.outcome : "";
+    const handTo = hasOwn(prob, "hand_to") ? prob.hand_to : "";
+    if (filterVal === "OPEN") {
+      return !outcome;
+    }
+    if (filterVal === "REDONE") {
+      const hasRegenStep =
+        Array.isArray(prob.steps) &&
+        prob.steps.some(
+          (st) =>
+            (st.action || "").includes("重新生成") || (st.action || "").includes("重新")
+        );
+      return hasRegenStep || derivedChildrenByCause.has(prob.problem_id);
+    }
+    if (filterVal === "HAND_TO_USER") {
+      return handTo === "用户";
+    }
+    if (filterVal === "HAND_TO_DESIGN") {
+      return handTo === "设计" || outcome === "已交给设计";
+    }
+    return outcome === filterVal;
+  }
+
+  function renderProblemsBox(runtime) {
+    const listEl = document.getElementById("exec-problems-list");
+    const filterEl = document.getElementById("exec-problem-filter");
+    if (!listEl) return;
+
+    const problems = Array.isArray(runtime && runtime.problems) ? runtime.problems : [];
+    if (problems.length === 0) {
+      listEl.innerHTML = `<div class="concept-card-box muted-note">当前执行无问题记录。</div>`;
+      return;
+    }
+
+    const derivedChildrenByCause = new Map();
+    for (const p of problems) {
+      if (p && p.cause_problem_id) {
+        if (!derivedChildrenByCause.has(p.cause_problem_id)) {
+          derivedChildrenByCause.set(p.cause_problem_id, []);
+        }
+        derivedChildrenByCause.get(p.cause_problem_id).push(p.problem_id);
+      }
+    }
+
+    const filterVal = filterEl ? filterEl.value : "";
+    const filtered = problems.filter((p) =>
+      matchesProblemFilter(p, filterVal, derivedChildrenByCause)
+    );
+
+    if (filtered.length === 0) {
+      listEl.innerHTML = `<div class="concept-card-box muted-note">当前筛选条件下没有匹配的问题记录（共 ${problems.length} 条问题）。</div>`;
+      return;
+    }
+
+    listEl.innerHTML = filtered
+      .map((p) => {
+        const posHtml =
+          p.position_kind === "定义位置" || (p.position && p.position.startsWith("def/"))
+            ? renderRuntimeDefPosHtml(p.position)
+            : `<button type="button" class="link-jump-btn" data-jump-instance-pos="${esc(p.position)}"><span class="mono">${esc(p.position)}</span></button>`;
+
+        const handToBadge = hasOwn(p, "hand_to")
+          ? `<span class="badge badge-info">交向：${esc(p.hand_to)}</span>`
+          : "";
+        const outcomeBadge = problemOutcomeBadgeHtml(hasOwn(p, "outcome") ? p.outcome : null);
+
+        const candList = Array.isArray(p.candidate_sources) ? p.candidate_sources : [];
+        const candHtml =
+          candList.length > 0
+            ? `<div class="exec-problem-row"><span class="muted-note">候选项出处：</span><div class="exec-inline-chips">${candList
+                .map((mp) => renderMaterialPosChipHtml(mp, null))
+                .join(" ")}</div></div>`
+            : "";
+
+        const fa = p.found_at || {};
+        let foundAtHtml;
+        if (fa.kind === "校验") {
+          const chkTextPart = fa.check_text ? ` · <code class="mono">${esc(fa.check_text)}</code>` : "";
+          foundAtHtml = `校验定义：${renderRuntimeDefPosHtml(fa.position)}${chkTextPart}`;
+        } else {
+          foundAtHtml = `核验环节：<strong>${esc(fa.name || "-")}</strong>`;
+        }
+
+        const jg = p.judgment || {};
+        let judgmentHtml;
+        if (jg.kind === "系统计算") {
+          judgmentHtml = `系统表达式：<code class="mono">${esc(jg.expression)}</code> → 求值结果：<span class="badge badge-warn">${esc(jg.result)}</span>`;
+        } else {
+          const evList = Array.isArray(jg.evidence) ? jg.evidence : [];
+          const evChips =
+            evList.length > 0
+              ? ` · 证据出处：${evList.map((ev) => renderMaterialPosChipHtml(ev, null)).join(" ")}`
+              : "";
+          judgmentHtml = `判断结论：<span class="badge badge-info">${esc(jg.conclusion)}</span> · 理由：${esc(jg.reason)}${evChips}`;
+        }
+
+        const causalBtns = [];
+        if (p.cause_problem_id) {
+          causalBtns.push(
+            `<button type="button" class="btn btn-sm exec-causal-btn" data-jump-problem="${esc(p.cause_problem_id)}">起因问题：<span class="mono">${esc(p.cause_problem_id)}</span></button>`
+          );
+        }
+        const derivedIds = derivedChildrenByCause.get(p.problem_id) || [];
+        for (const cid of derivedIds) {
+          causalBtns.push(
+            `<button type="button" class="btn btn-sm exec-causal-btn" data-jump-problem="${esc(cid)}">衍生问题：<span class="mono">${esc(cid)}</span></button>`
+          );
+        }
+        const causalRowHtml =
+          causalBtns.length > 0
+            ? `<div class="exec-problem-row"><span class="muted-note">重新生成因果链：</span><div class="exec-inline-chips">${causalBtns.join(" ")}</div></div>`
+            : "";
+
+        const steps = Array.isArray(p.steps) ? p.steps : [];
+        let stepsHtml;
+        if (steps.length === 0) {
+          stepsHtml = `<div class="muted-note">尚无处理经过步骤（steps: []）</div>`;
+        } else {
+          const stepRows = steps
+            .map(
+              (st) => `
+                <tr>
+                  <td class="mono">${esc(st.step_no)}</td>
+                  <td>${esc(st.action)}</td>
+                  <td>${esc(st.result)}</td>
+                </tr>
+              `
+            )
+            .join("");
+          stepsHtml = `
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>步骤</th>
+                    <th>处理动作（action）</th>
+                    <th>处理结果（result）</th>
+                  </tr>
+                </thead>
+                <tbody>${stepRows}</tbody>
+              </table>
+            </div>
+          `;
+        }
+
+        return `
+          <div class="exec-problem-card" data-problem-id="${esc(p.problem_id)}">
+            <div class="exec-problem-head">
+              <div class="exec-problem-head-left">
+                <code class="req-code mono">${esc(p.problem_id)}</code>
+                <span class="badge badge-warn">${esc(p.kind)}</span>
+                <span class="badge badge-off">${esc(p.position_kind)}</span>
+                ${posHtml}
+              </div>
+              <div class="exec-problem-head-right">
+                ${handToBadge}
+                ${outcomeBadge}
+              </div>
+            </div>
+            ${candHtml}
+            <div class="exec-problem-row"><span class="muted-note">发现于：</span><span>${foundAtHtml}</span></div>
+            <div class="exec-problem-row"><span class="muted-note">计算 / 判断：</span><span>${judgmentHtml}</span></div>
+            ${causalRowHtml}
+            <div>${stepsHtml}</div>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  // ==================== B13 AI 调用记录与缓存统计 ====================
+
+  function renderAiLogsBox(runtime) {
+    const summaryEl = document.getElementById("exec-ai-summary-bar");
+    const listEl = document.getElementById("exec-ai-logs-list");
+    const statusFilterEl = document.getElementById("exec-ai-status-filter");
+    const cacheFilterEl = document.getElementById("exec-ai-cache-filter");
+    if (!summaryEl || !listEl) return;
+
+    const sum = (runtime && runtime.ai_call_summary) || {
+      total_calls: 0,
+      cache_hit_calls: 0,
+      model_invoked_calls: 0,
+      succeeded_calls: 0,
+      failed_calls: 0
+    };
+
+    summaryEl.innerHTML = `
+      <span class="badge badge-info">总调用：${esc(sum.total_calls)}</span>
+      <span class="badge badge-ok">命中缓存：${esc(sum.cache_hit_calls)}</span>
+      <span class="badge badge-off">实际调模型：${esc(sum.model_invoked_calls)}</span>
+      <span class="badge badge-ok">成功：${esc(sum.succeeded_calls)}</span>
+      <span class="badge ${Number(sum.failed_calls) > 0 ? "badge-danger" : "badge-off"}">失败：${esc(sum.failed_calls)}</span>
+    `;
+
+    const logs = Array.isArray(runtime && runtime.ai_call_logs) ? runtime.ai_call_logs : [];
+    if (logs.length === 0) {
+      listEl.innerHTML = `<div class="concept-card-box muted-note">尚无 AI 调用记录。</div>`;
+      return;
+    }
+
+    const statusVal = statusFilterEl ? statusFilterEl.value : "";
+    const cacheVal = cacheFilterEl ? cacheFilterEl.value : "";
+    const filtered = logs.filter((log) => {
+      if (statusVal && log.status !== statusVal) return false;
+      if (cacheVal === "CACHE_HIT" && !log.cache_hit) return false;
+      if (cacheVal === "MODEL_INVOKED" && log.cache_hit) return false;
+      return true;
+    });
+
+    if (filtered.length === 0) {
+      listEl.innerHTML = `<div class="concept-card-box muted-note">当前筛选条件下没有匹配的 AI 调用记录（共 ${logs.length} 条记录）。</div>`;
+      return;
+    }
+
+    listEl.innerHTML = filtered
+      .map((log) => {
+        const isFailed = log.status === "FAILED";
+        const statusBadge = isFailed
+          ? `<span class="badge badge-danger">FAILED</span>`
+          : `<span class="badge badge-ok">SUCCESS</span>`;
+        const cacheBadge = log.cache_hit
+          ? `<span class="badge badge-info">命中缓存</span>`
+          : `<span class="badge badge-off">实际调用</span>`;
+        const kindBadge = log.call_kind
+          ? `<span class="badge badge-off">${esc(log.call_kind)}</span>`
+          : "";
+        const verBadge = log.prompt_version
+          ? `<span class="badge badge-off mono">${esc(log.prompt_version)}</span>`
+          : "";
+        const modelInfo = [
+          log.instance_key || "-",
+          log.provider_type ? `(${log.provider_type}${log.model_id ? " / " + log.model_id : ""})` : ""
+        ]
+          .filter(Boolean)
+          .join(" ");
+
+        const posHtml = log.instance_position
+          ? `<span>关联实例位置：<button type="button" class="link-jump-btn" data-jump-instance-pos="${esc(log.instance_position)}"><span class="mono">${esc(log.instance_position)}</span></button></span>`
+          : "";
+        const fpHtml = log.fingerprint
+          ? `<span>指纹：<code class="mono">${esc(log.fingerprint)}</code></span>`
+          : "";
+
+        const errBlockHtml =
+          hasOwn(log, "error_message") && log.error_message
+            ? `<div class="req-block call-log-error">
+                 <div class="req-block-label">失败原因（error_message）</div>
+                 <div class="req-block-text mono">${esc(log.error_message)}</div>
+               </div>`
+            : "";
+        const replyBlockHtml = hasOwn(log, "reply")
+          ? `<div class="req-block req-block-spec">
+               <div class="req-block-label">模型原始回复（reply）</div>
+               <pre class="mono exec-ai-pre">${esc(log.reply)}</pre>
+             </div>`
+          : `<div class="req-block">
+               <div class="req-block-label">模型原始回复（reply）</div>
+               <div class="muted-note">（本次调用无回复正文）</div>
+             </div>`;
+
+        return `
+          <div class="exec-ai-log-card" data-ai-seq="${esc(log.seq)}" data-ai-status="${esc(log.status)}" data-ai-cache-hit="${log.cache_hit ? "true" : "false"}">
+            <div class="exec-ai-log-head">
+              <div class="exec-ai-log-head-left">
+                <code class="req-code mono">#${esc(log.seq)}</code>
+                ${kindBadge}
+                ${verBadge}
+                <span class="mono">${esc(modelInfo)}</span>
+                ${cacheBadge}
+                ${statusBadge}
+              </div>
+              <div class="exec-ai-log-head-right">
+                <span class="badge badge-off mono">${esc(log.duration_ms)} ms</span>
+                <span class="muted-note mono">${esc(fmtStoredTime(log.created_at))}</span>
+              </div>
+            </div>
+            <div class="exec-ai-log-meta-row">
+              ${posHtml}
+              ${fpHtml}
+            </div>
+            <details class="exec-ai-log-details"${isFailed ? " open" : ""}>
+              <summary data-clickable="true">查看提示词与回复全文</summary>
+              ${errBlockHtml}
+              <div class="req-block">
+                <div class="req-block-label">完整提示词（prompt）</div>
+                <pre class="mono exec-ai-pre">${esc(log.prompt || "")}</pre>
+              </div>
+              ${replyBlockHtml}
+            </details>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  function renderRuntimeSection(exec, planSnapshot, runtime, options = {}) {
+    renderActionBox(exec, planSnapshot, runtime, options);
+    renderMaterialsBox(runtime);
+    renderInstancesBox(runtime);
+    renderHistoryAndUnassignedBox(runtime);
+    renderProblemsBox(runtime);
+    renderAiLogsBox(runtime);
+    syncActiveMaterialChipClasses();
+  }
+
+  // ==================== 跨区块定位联动 ====================
+
+  function clearJumpTargetHighlights() {
+    document
+      .querySelectorAll("#exec-detail-panel .exec-jump-target-highlight")
+      .forEach((el) => el.classList.remove("exec-jump-target-highlight"));
+  }
+
+  function expandActiveAncestorChain(targetInstanceId) {
+    const instances = Array.isArray(currentDetailRuntime && currentDetailRuntime.instances)
+      ? currentDetailRuntime.instances
+      : [];
+    const byId = new Map();
+    for (const inst of instances) {
+      byId.set(inst.instance_id, inst);
+    }
+    let cur = byId.get(targetInstanceId);
+    let changed = false;
+    const guard = new Set();
+    while (cur && !guard.has(cur.instance_id)) {
+      guard.add(cur.instance_id);
+      if (collapsedInstanceIds.has(cur.instance_id)) {
+        collapsedInstanceIds.delete(cur.instance_id);
+        changed = true;
+      }
+      cur = cur.parent_instance_id ? byId.get(cur.parent_instance_id) : null;
+    }
+    if (changed) {
+      renderInstancesBox(currentDetailRuntime);
+      syncActiveMaterialChipClasses();
+    }
+  }
+
+  function findElementByAttr(containerSelector, itemSelector, attrName, attrVal) {
+    const root = document.querySelector(containerSelector);
+    if (!root) return null;
+    const list = root.querySelectorAll(itemSelector);
+    for (const el of list) {
+      if (el.getAttribute(attrName) === attrVal) {
+        return el;
+      }
+    }
+    return null;
+  }
+
+  function jumpToInstanceById(targetId, optionalFieldIdent, optionalItemId) {
+    if (!targetId || !currentDetailRuntime) return;
+    const instances = Array.isArray(currentDetailRuntime.instances)
+      ? currentDetailRuntime.instances
+      : [];
+    const targetInst = instances.find((i) => i.instance_id === targetId) || null;
+
+    if (targetInst && !targetInst.voided) {
+      expandActiveAncestorChain(targetInst.instance_id);
+      clearJumpTargetHighlights();
+      const nodeEl = findElementByAttr(
+        "#exec-instances-tree",
+        ".exec-inst-node",
+        "data-instance-id",
+        targetInst.instance_id
+      );
+      if (!nodeEl) return;
+      nodeEl.classList.add("exec-jump-target-highlight");
+      let scrollEl = nodeEl;
+      if (optionalItemId) {
+        const itemEl = Array.from(nodeEl.querySelectorAll("[data-item-id]")).find(
+          (el) => el.getAttribute("data-item-id") === optionalItemId
+        );
+        if (itemEl) {
+          itemEl.classList.add("exec-jump-target-highlight");
+          scrollEl = itemEl;
+        }
+      } else if (optionalFieldIdent) {
+        const rowEl = Array.from(nodeEl.querySelectorAll("tr[data-field-ident]")).find(
+          (el) => el.getAttribute("data-field-ident") === optionalFieldIdent
+        );
+        if (rowEl) {
+          rowEl.classList.add("exec-jump-target-highlight");
+          scrollEl = rowEl;
+        }
+      }
+      scrollEl.scrollIntoView({ behavior: "instant", block: "nearest" });
+      return;
+    }
+
+    if (targetInst && targetInst.voided) {
+      clearJumpTargetHighlights();
+      const voidedCard = findElementByAttr(
+        "#exec-voided-instances-wrap",
+        ".exec-voided-inst-card",
+        "data-voided-instance-id",
+        targetInst.instance_id
+      );
+      if (!voidedCard) return;
+      voidedCard.open = true;
+      voidedCard.classList.add("exec-jump-target-highlight");
+      let scrollEl = voidedCard;
+      if (optionalFieldIdent) {
+        const rowEl = Array.from(voidedCard.querySelectorAll("tr[data-field-ident]")).find(
+          (el) => el.getAttribute("data-field-ident") === optionalFieldIdent
+        );
+        if (rowEl) {
+          rowEl.classList.add("exec-jump-target-highlight");
+          scrollEl = rowEl;
+        }
+      }
+      scrollEl.scrollIntoView({ behavior: "instant", block: "nearest" });
+      return;
+    }
+
+    // 目标可能是值/引用列表项的叶子 item_id
+    for (const inst of instances) {
+      const fields = Array.isArray(inst.fields) ? inst.fields : [];
+      for (const f of fields) {
+        const items = Array.isArray(f.items) ? f.items : [];
+        for (const it of items) {
+          if (it.item_id === targetId) {
+            if (it.child_instance_id) {
+              jumpToInstanceById(it.child_instance_id, null, null);
+            } else {
+              jumpToInstanceById(inst.instance_id, f.field, it.item_id);
+            }
+            return;
+          }
+        }
+      }
+    }
+  }
+
+  function jumpToInstanceByPosition(posStr) {
+    if (!posStr || !currentDetailRuntime) return;
+    const instances = Array.isArray(currentDetailRuntime.instances)
+      ? currentDetailRuntime.instances
+      : [];
+
+    // 1) 精确匹配复合实例 position（优先活跃实例）
+    const exactActive = instances.find((i) => !i.voided && i.position === posStr);
+    if (exactActive) {
+      jumpToInstanceById(exactActive.instance_id, null, null);
+      return;
+    }
+    const exactVoided = instances.find((i) => i.voided && i.position === posStr);
+    if (exactVoided) {
+      jumpToInstanceById(exactVoided.instance_id, null, null);
+      return;
+    }
+
+    // 2) 精确匹配列表项 item_position 或字段级 position
+    const orderedInsts = [
+      ...instances.filter((i) => !i.voided),
+      ...instances.filter((i) => i.voided)
+    ];
+    for (const inst of orderedInsts) {
+      const fields = Array.isArray(inst.fields) ? inst.fields : [];
+      for (const f of fields) {
+        if (`${inst.position}/${f.field}` === posStr) {
+          jumpToInstanceById(inst.instance_id, f.field, null);
+          return;
+        }
+        const items = Array.isArray(f.items) ? f.items : [];
+        for (const it of items) {
+          if (it.item_position === posStr) {
+            if (it.child_instance_id) {
+              jumpToInstanceById(it.child_instance_id, null, null);
+            } else {
+              jumpToInstanceById(inst.instance_id, f.field, it.item_id);
+            }
+            return;
+          }
+        }
+      }
+    }
+
+    // 3) 最长前缀回退匹配到所属复合实例
+    let bestMatch = null;
+    for (const inst of orderedInsts) {
+      if (inst.position && posStr.startsWith(inst.position + "/")) {
+        if (!bestMatch || inst.position.length > bestMatch.position.length) {
+          bestMatch = inst;
+        }
+      }
+    }
+    if (bestMatch) {
+      const rest = posStr.slice(bestMatch.position.length + 1);
+      const firstSeg = rest.split("/")[0].split("[")[0];
+      jumpToInstanceById(bestMatch.instance_id, firstSeg || null, null);
+    }
+  }
+
+  function jumpToProblemById(problemId) {
+    if (!problemId || !currentDetailRuntime) return;
+    const filterEl = document.getElementById("exec-problem-filter");
+    let cardEl = findElementByAttr(
+      "#exec-problems-list",
+      ".exec-problem-card",
+      "data-problem-id",
+      problemId
+    );
+    if (!cardEl && filterEl && filterEl.value !== "") {
+      filterEl.value = "";
+      renderProblemsBox(currentDetailRuntime);
+      syncActiveMaterialChipClasses();
+      cardEl = findElementByAttr(
+        "#exec-problems-list",
+        ".exec-problem-card",
+        "data-problem-id",
+        problemId
+      );
+    }
+    if (!cardEl) return;
+    clearJumpTargetHighlights();
+    cardEl.classList.add("exec-jump-target-highlight");
+    cardEl.scrollIntoView({ behavior: "instant", block: "nearest" });
+  }
+
+  // ==================== B8 启动执行与继续执行提交及 502 自动刷新留痕 ====================
+
+  async function refreshRuntimeAfterNon2xx(executionId, errorMsg) {
+    hideAllExecToasts();
+    try {
+      const [detailData, runtimeData] = await Promise.all([
+        apiGet("/api/executions/detail?execution_id=" + encodeURIComponent(executionId)),
+        apiGet("/api/executions/runtime?execution_id=" + encodeURIComponent(executionId)),
+        loadExecutionList()
+      ]);
+      const freshExec =
+        (runtimeData && runtimeData.execution) ||
+        (detailData && detailData.execution) ||
+        currentDetailExecution;
+      if (freshExec) {
+        renderDetailView(freshExec, currentDetailPlanSnapshot, runtimeData, {
+          keepActionError: true,
+          preserveFormInputs: true
+        });
+      }
+    } catch (_) {
+      // 保留主错误横幅
+    }
+    hideAllExecToasts();
+    setBoxAlert("exec-action-error", errorMsg);
+  }
+
+  async function runStartExecution() {
+    if (actionSubmitting || !currentDetailExecution) return;
+    if (currentDetailExecution.status !== "已就绪") return;
+    const support = evaluatePlanStartSupport(currentDetailPlanSnapshot);
+    if (!support.supported) {
+      syncStartControlsState();
+      return;
+    }
+
+    const rawDocsPayload = startRawDocDrafts.map((d) => ({
+      source: d.source === "用户补充" ? "用户补充" : "原始数据",
+      content: d.content || ""
+    }));
+    if (
+      rawDocsPayload.length === 0 ||
+      rawDocsPayload.some((d) => d.content.trim().length === 0 || d.content.includes("\u0000"))
+    ) {
+      syncStartControlsState();
+      return;
+    }
+
+    const modelSelect = document.getElementById("exec-start-model-select");
+    const selectedModel = modelSelect ? modelSelect.value.trim() : "";
+    const targetId = currentDetailExecution.execution_id;
+
+    const payload = {
+      execution_id: targetId,
+      expected_current: {
+        stage: currentDetailExecution.stage,
+        entry_type: currentDetailExecution.entry_type,
+        status: currentDetailExecution.status
+      },
+      raw_docs: rawDocsPayload
+    };
+    if (selectedModel.length > 0) {
+      payload.model_instance = selectedModel;
+    }
+
+    showGlobalError("");
+    hideAllExecToasts();
+    setBoxAlert("exec-action-error", "");
+    actionSubmitting = true;
+    syncStartControlsState();
+
+    try {
+      const runtimeResp = await apiPost("/api/executions/start", payload);
+      actionSubmitting = false;
+      activeHighlightPositions = [];
+      collapsedInstanceIds.clear();
+      const updatedExec =
+        (runtimeResp && runtimeResp.execution) || currentDetailExecution;
+      renderDetailView(updatedExec, currentDetailPlanSnapshot, runtimeResp);
+      await loadExecutionList();
+
+      if (updatedExec.status === "已结束") {
+        showExecToast(
+          "exec-detail-toast",
+          `已启动执行 ${updatedExec.execution_id} 并完成运行（状态：${updatedExec.status}，结局：${updatedExec.outcome}）。`
+        );
+      } else if (updatedExec.status === "执行中") {
+        const probCount = Array.isArray(runtimeResp && runtimeResp.problems)
+          ? runtimeResp.problems.length
+          : 0;
+        showExecToast(
+          "exec-detail-toast",
+          `已启动执行 ${updatedExec.execution_id}，当前停在“${updatedExec.status}”暂停态（问题 ${probCount} 条）。`
+        );
+      }
+    } catch (err) {
+      actionSubmitting = false;
+      await refreshRuntimeAfterNon2xx(targetId, err.message);
+    }
+  }
+
+  async function runResumeExecution() {
+    if (actionSubmitting || !currentDetailExecution) return;
+    if (currentDetailExecution.status !== "执行中") return;
+
+    const modelSelect = document.getElementById("exec-resume-model-select");
+    const selectedModel = modelSelect ? modelSelect.value.trim() : "";
+    const targetId = currentDetailExecution.execution_id;
+
+    const payload = {
+      execution_id: targetId,
+      expected_current: {
+        stage: currentDetailExecution.stage,
+        entry_type: currentDetailExecution.entry_type,
+        status: currentDetailExecution.status
+      }
+    };
+    if (selectedModel.length > 0) {
+      payload.model_instance = selectedModel;
+    }
+
+    showGlobalError("");
+    hideAllExecToasts();
+    setBoxAlert("exec-action-error", "");
+    actionSubmitting = true;
+    const resumeBtn = document.getElementById("btn-exec-resume");
+    if (resumeBtn) resumeBtn.disabled = true;
+    if (modelSelect) modelSelect.disabled = true;
+
+    try {
+      const runtimeResp = await apiPost("/api/executions/resume", payload);
+      actionSubmitting = false;
+      activeHighlightPositions = [];
+      collapsedInstanceIds.clear();
+      const updatedExec =
+        (runtimeResp && runtimeResp.execution) || currentDetailExecution;
+      renderDetailView(updatedExec, currentDetailPlanSnapshot, runtimeResp);
+      await loadExecutionList();
+
+      if (updatedExec.status === "已结束") {
+        showExecToast(
+          "exec-detail-toast",
+          `已继续执行 ${updatedExec.execution_id} 并完成运行（状态：${updatedExec.status}，结局：${updatedExec.outcome}）。`
+        );
+      } else if (updatedExec.status === "执行中") {
+        const probCount = Array.isArray(runtimeResp && runtimeResp.problems)
+          ? runtimeResp.problems.length
+          : 0;
+        showExecToast(
+          "exec-detail-toast",
+          `已继续执行 ${updatedExec.execution_id}，当前仍处于“${updatedExec.status}”暂停态（问题 ${probCount} 条）。`
+        );
+      }
+    } catch (err) {
+      actionSubmitting = false;
+      await refreshRuntimeAfterNon2xx(targetId, err.message);
+    }
+  }
+
+  function renderDetailView(exec, planSnapshot, runtimeSnapshot, options = {}) {
     currentDetailExecution = exec;
+    currentDetailPlanSnapshot = planSnapshot || null;
+    currentDetailRuntime = runtimeSnapshot || null;
+
     const titleEl = document.getElementById("exec-detail-title");
     const badgesEl = document.getElementById("exec-detail-badges");
     const voidBtn = document.getElementById("btn-exec-detail-void");
@@ -1247,9 +2867,18 @@
       ? `<button type="button" class="link-jump-btn" data-action="open-superseded-exec" data-exec-id="${esc(exec.superseded_by)}"><span class="mono">${esc(exec.superseded_by)}</span></button>`
       : `<span class="muted-note">-</span>`;
 
+    const activeRootId =
+      currentDetailRuntime && currentDetailRuntime.active_root_instance_id
+        ? currentDetailRuntime.active_root_instance_id
+        : null;
+    const regeneratedRootSubHtml =
+      activeRootId && activeRootId !== exec.root_instance_id
+        ? `<div class="item-sub">当前存活根实例：<button type="button" class="link-jump-btn" data-jump-instance-id="${esc(activeRootId)}"><span class="mono">${esc(activeRootId)}</span></button> <span class="muted-note mono">（inst/${esc(exec.stage)}[${esc(activeRootId)}]）</span></div>`
+        : "";
+
     const metaItems = [
       `<div class="exec-meta-item"><span class="exec-meta-label">执行标识（execution_id）</span><span class="exec-meta-val mono">${esc(exec.execution_id)}</span></div>`,
-      `<div class="exec-meta-item"><span class="exec-meta-label">根实例标识与规范位置</span><span class="exec-meta-val"><code class="mono">${esc(exec.root_instance_id)}</code> <span class="muted-note mono">（inst/${esc(exec.stage)}[${esc(exec.root_instance_id)}]）</span></span></div>`,
+      `<div class="exec-meta-item"><span class="exec-meta-label">根实例标识与规范位置</span><span class="exec-meta-val"><code class="mono">${esc(exec.root_instance_id)}</code> <span class="muted-note mono">（inst/${esc(exec.stage)}[${esc(exec.root_instance_id)}]）</span>${regeneratedRootSubHtml}</span></div>`,
       `<div class="exec-meta-item"><span class="exec-meta-label">环节标识（stage）</span><span class="exec-meta-val mono">${esc(exec.stage)}</span></div>`,
       `<div class="exec-meta-item"><span class="exec-meta-label">入口类型版本（entry_type）</span><span class="exec-meta-val">${buildTypeJumpBtnHtml(exec.entry_type, exec.entry_type_name)}</span></div>`,
       `<div class="exec-meta-item"><span class="exec-meta-label">运行状态（status）</span><span class="exec-meta-val">${execStatusBadgeHtml(exec.status)}</span></div>`,
@@ -1271,6 +2900,8 @@
     if (metaGrid) {
       metaGrid.innerHTML = metaItems.join("");
     }
+
+    renderRuntimeSection(exec, planSnapshot, currentDetailRuntime, options);
 
     if (!exec.has_plan || !planSnapshot) {
       if (noPlanNote) {
@@ -1311,14 +2942,35 @@
     if (!options.keepToast) {
       hideAllExecToasts();
     }
-    const detailData = await apiGet(
-      "/api/executions/detail?execution_id=" + encodeURIComponent(executionId)
-    );
-    const exec = detailData && detailData.execution ? detailData.execution : null;
+
+    const isSameExecution =
+      Boolean(currentDetailExecution) &&
+      currentDetailExecution.execution_id === executionId;
+    if (!isSameExecution || !options.preserveFormInputs) {
+      startRawDocDrafts = [{ source: "原始数据", content: "" }];
+      activeHighlightPositions = [];
+      collapsedInstanceIds.clear();
+      const probFilter = document.getElementById("exec-problem-filter");
+      const aiStatusFilter = document.getElementById("exec-ai-status-filter");
+      const aiCacheFilter = document.getElementById("exec-ai-cache-filter");
+      if (probFilter) probFilter.value = "";
+      if (aiStatusFilter) aiStatusFilter.value = "";
+      if (aiCacheFilter) aiCacheFilter.value = "";
+    }
+
+    const [detailData, runtimeData] = await Promise.all([
+      apiGet("/api/executions/detail?execution_id=" + encodeURIComponent(executionId)),
+      apiGet("/api/executions/runtime?execution_id=" + encodeURIComponent(executionId)),
+      loadAiModelInstances()
+    ]);
+    const exec =
+      (detailData && detailData.execution) ||
+      (runtimeData && runtimeData.execution) ||
+      null;
     if (!exec) return;
 
     if (!exec.has_plan) {
-      renderDetailView(exec, null);
+      renderDetailView(exec, null, runtimeData);
       showDetailView();
       return;
     }
@@ -1326,8 +2978,11 @@
     const planData = await apiGet(
       "/api/executions/plan?execution_id=" + encodeURIComponent(executionId)
     );
-    const freshExec = (planData && planData.execution) || exec;
-    renderDetailView(freshExec, planData);
+    const freshExec =
+      (runtimeData && runtimeData.execution) ||
+      (planData && planData.execution) ||
+      exec;
+    renderDetailView(freshExec, planData, runtimeData);
     showDetailView();
   }
 
@@ -1748,6 +3403,7 @@
     }
 
     const backBtn = document.getElementById("btn-exec-back");
+    const detailRefreshBtn = document.getElementById("btn-exec-detail-refresh");
     const repreviewBtn = document.getElementById("btn-exec-repreview-entry");
     const detailVoidBtn = document.getElementById("btn-exec-detail-void");
 
@@ -1756,6 +3412,16 @@
         hideAllExecToasts();
         showMainView();
         loadExecutionList().catch((err) => showGlobalError("刷新执行列表失败：" + err.message));
+      });
+    }
+    if (detailRefreshBtn) {
+      detailRefreshBtn.addEventListener("click", () => {
+        if (!currentDetailExecution || !currentDetailExecution.execution_id) return;
+        hideAllExecToasts();
+        setBoxAlert("exec-action-error", "");
+        openExecutionDetail(currentDetailExecution.execution_id, {
+          preserveFormInputs: true
+        }).catch((err) => showGlobalError("刷新执行运行态失败：" + err.message));
       });
     }
     if (repreviewBtn) {
@@ -1772,6 +3438,106 @@
         openVoidModalForExecution(currentDetailExecution.execution_id, "detail").catch((err) =>
           showGlobalError("加载执行当前状态失败：" + err.message)
         );
+      });
+    }
+
+    const addRawDocBtn = document.getElementById("btn-exec-add-raw-doc");
+    const rawDocsListEl = document.getElementById("exec-raw-docs-list");
+    const startExecBtn = document.getElementById("btn-exec-start");
+    const resumeExecBtn = document.getElementById("btn-exec-resume");
+    const clearHighlightBtn = document.getElementById("btn-exec-clear-highlight");
+    const expandAllTreeBtn = document.getElementById("btn-exec-tree-expand-all");
+    const collapseAllTreeBtn = document.getElementById("btn-exec-tree-collapse-all");
+    const problemFilterEl = document.getElementById("exec-problem-filter");
+    const aiStatusFilterEl = document.getElementById("exec-ai-status-filter");
+    const aiCacheFilterEl = document.getElementById("exec-ai-cache-filter");
+
+    if (addRawDocBtn) {
+      addRawDocBtn.addEventListener("click", () => {
+        startRawDocDrafts.push({ source: "原始数据", content: "" });
+        renderStartRawDocsList();
+      });
+    }
+    if (rawDocsListEl) {
+      rawDocsListEl.addEventListener("input", (e) => {
+        const ta = e.target.closest("textarea.exec-raw-doc-textarea");
+        if (!ta) return;
+        const idx = Number(ta.getAttribute("data-doc-idx"));
+        if (!Number.isInteger(idx) || idx < 0 || idx >= startRawDocDrafts.length) return;
+        startRawDocDrafts[idx].content = ta.value;
+        const cpBadge = rawDocsListEl.querySelector(`[data-doc-cp-count="${idx}"]`);
+        if (cpBadge) {
+          cpBadge.textContent = `Unicode 码点：${Array.from(ta.value).length} 字符`;
+        }
+        syncStartControlsState();
+      });
+      rawDocsListEl.addEventListener("change", (e) => {
+        const sel = e.target.closest("select.exec-raw-doc-source");
+        if (!sel) return;
+        const idx = Number(sel.getAttribute("data-doc-idx"));
+        if (!Number.isInteger(idx) || idx < 0 || idx >= startRawDocDrafts.length) return;
+        startRawDocDrafts[idx].source = sel.value === "用户补充" ? "用户补充" : "原始数据";
+      });
+      rawDocsListEl.addEventListener("click", (e) => {
+        const rmBtn = e.target.closest("button[data-action='remove-raw-doc']");
+        if (!rmBtn) return;
+        const idx = Number(rmBtn.getAttribute("data-doc-idx"));
+        if (!Number.isInteger(idx) || idx < 0 || idx >= startRawDocDrafts.length) return;
+        if (startRawDocDrafts.length <= 1) return;
+        startRawDocDrafts.splice(idx, 1);
+        renderStartRawDocsList();
+      });
+    }
+    if (startExecBtn) {
+      startExecBtn.addEventListener("click", () => {
+        runStartExecution();
+      });
+    }
+    if (resumeExecBtn) {
+      resumeExecBtn.addEventListener("click", () => {
+        runResumeExecution();
+      });
+    }
+    if (clearHighlightBtn) {
+      clearHighlightBtn.addEventListener("click", () => {
+        activateMaterialHighlight([], false);
+      });
+    }
+    if (expandAllTreeBtn) {
+      expandAllTreeBtn.addEventListener("click", () => {
+        collapsedInstanceIds.clear();
+        renderInstancesBox(currentDetailRuntime);
+        syncActiveMaterialChipClasses();
+      });
+    }
+    if (collapseAllTreeBtn) {
+      collapseAllTreeBtn.addEventListener("click", () => {
+        const insts = Array.isArray(currentDetailRuntime && currentDetailRuntime.instances)
+          ? currentDetailRuntime.instances
+          : [];
+        for (const inst of insts) {
+          if (!inst.voided) {
+            collapsedInstanceIds.add(inst.instance_id);
+          }
+        }
+        renderInstancesBox(currentDetailRuntime);
+        syncActiveMaterialChipClasses();
+      });
+    }
+    if (problemFilterEl) {
+      problemFilterEl.addEventListener("change", () => {
+        renderProblemsBox(currentDetailRuntime);
+        syncActiveMaterialChipClasses();
+      });
+    }
+    if (aiStatusFilterEl) {
+      aiStatusFilterEl.addEventListener("change", () => {
+        renderAiLogsBox(currentDetailRuntime);
+      });
+    }
+    if (aiCacheFilterEl) {
+      aiCacheFilterEl.addEventListener("change", () => {
+        renderAiLogsBox(currentDetailRuntime);
       });
     }
 
@@ -1792,6 +3558,66 @@
           openExecutionDetail(supId).catch((err) =>
             showGlobalError("加载取代执行详情失败：" + err.message)
           );
+          return;
+        }
+        const matChip = e.target.closest("button.exec-pos-chip[data-material-pos]");
+        if (matChip) {
+          e.preventDefault();
+          e.stopPropagation();
+          const pos = matChip.getAttribute("data-material-pos");
+          if (pos) {
+            activateMaterialHighlight([pos], true);
+          }
+          return;
+        }
+        const toggleInstBtn = e.target.closest("button[data-action='toggle-inst-node']");
+        if (toggleInstBtn) {
+          e.preventDefault();
+          e.stopPropagation();
+          const instId = toggleInstBtn.getAttribute("data-instance-id");
+          if (instId) {
+            if (collapsedInstanceIds.has(instId)) {
+              collapsedInstanceIds.delete(instId);
+            } else {
+              collapsedInstanceIds.add(instId);
+            }
+            renderInstancesBox(currentDetailRuntime);
+            syncActiveMaterialChipClasses();
+          }
+          return;
+        }
+        const jumpProblemBtn = e.target.closest("button[data-jump-problem]");
+        if (jumpProblemBtn) {
+          e.preventDefault();
+          e.stopPropagation();
+          jumpToProblemById(jumpProblemBtn.getAttribute("data-jump-problem"));
+          return;
+        }
+        const jumpRefBtn = e.target.closest("button[data-jump-ref-target]");
+        if (jumpRefBtn) {
+          e.preventDefault();
+          e.stopPropagation();
+          const refId = jumpRefBtn.getAttribute("data-jump-ref-target");
+          const refPos = jumpRefBtn.getAttribute("data-jump-instance-pos");
+          if (refId) {
+            jumpToInstanceById(refId, null, null);
+          } else if (refPos) {
+            jumpToInstanceByPosition(refPos);
+          }
+          return;
+        }
+        const jumpInstIdBtn = e.target.closest("button[data-jump-instance-id]");
+        if (jumpInstIdBtn) {
+          e.preventDefault();
+          e.stopPropagation();
+          jumpToInstanceById(jumpInstIdBtn.getAttribute("data-jump-instance-id"), null, null);
+          return;
+        }
+        const jumpInstPosBtn = e.target.closest("button[data-jump-instance-pos]");
+        if (jumpInstPosBtn) {
+          e.preventDefault();
+          e.stopPropagation();
+          jumpToInstanceByPosition(jumpInstPosBtn.getAttribute("data-jump-instance-pos"));
         }
       });
     }

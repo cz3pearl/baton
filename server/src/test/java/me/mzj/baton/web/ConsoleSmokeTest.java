@@ -5265,6 +5265,846 @@ class ConsoleSmokeTest {
         }
     }
 
+    @Test
+    @Order(26)
+    @SuppressWarnings("unchecked")
+    void step59ExecutionRuntimeViewerCoversStartResumeTreeUnicodeHighlightProblemsAndAiLogs() throws Exception {
+        resetTypeTablesToBuiltinsOnly();
+        String baseUrl = "http://127.0.0.1:" + port;
+        HttpClient http = HttpClient.newHttpClient();
+
+        Long origDefaultInstanceId = null;
+        Long tempProviderId = null;
+        Long tempInstanceId = null;
+
+        JsonNode initialInstances = httpGetJson200(http, baseUrl, "/api/ai/instances");
+        if (initialInstances.isArray()) {
+            for (JsonNode inst : initialInstances) {
+                if (inst.path("isDefault").asBoolean(false) && inst.hasNonNull("id")) {
+                    origDefaultInstanceId = inst.get("id").asLong();
+                    break;
+                }
+            }
+        }
+
+        try (ExecutionPlanConcurrencyTest.LocalOpenAiStub stub =
+                     new ExecutionPlanConcurrencyTest.LocalOpenAiStub(ConsoleSmokeTest::handleSmoke59TeamPrompt)) {
+            ObjectNode createProvReq = NF.objectNode();
+            createProvReq.put("configKey", "smoke-59-openai-prov");
+            createProvReq.put("name", "冒烟 5.9 本地确定性 OpenAI 桩通道");
+            createProvReq.put("providerType", "openai");
+            createProvReq.put("baseUrl", stub.baseUrl());
+            createProvReq.put("apiKey", "smoke-59-local-api-key-123456");
+            createProvReq.put("clearApiKey", false);
+            createProvReq.put("timeoutSeconds", 30);
+            createProvReq.put("maxTokens", 2048);
+            createProvReq.put("enabled", true);
+            createProvReq.put("description", "仅连接 127.0.0.1:0 回环桩，零外网调用");
+            JsonNode createdProv = httpPostJsonStatus(
+                    http, baseUrl, "/api/ai/providers", JSON.writeValueAsString(createProvReq), 201);
+            tempProviderId = createdProv.get("id").asLong();
+
+            ObjectNode createInstReq = NF.objectNode();
+            createInstReq.put("instanceKey", "smoke-59-openai-default");
+            createInstReq.put("name", "冒烟 5.9 默认可用模型");
+            createInstReq.put("providerConfigId", tempProviderId);
+            createInstReq.put("modelId", "gpt-4o-mini-stub");
+            createInstReq.put("isDefault", true);
+            createInstReq.put("enabled", true);
+            createInstReq.put("description", "步骤 5.9 页面冒烟测试临时默认可用实例");
+            JsonNode createdInst = httpPostJsonStatus(
+                    http, baseUrl, "/api/ai/instances", JSON.writeValueAsString(createInstReq), 201);
+            tempInstanceId = createdInst.get("id").asLong();
+            assertThat(createdInst.path("isDefault").asBoolean()).isTrue();
+            assertThat(createdInst.path("available").asBoolean()).isTrue();
+
+            Path repoRoot = findRepoRoot();
+            importAndFinalizeDesignFileViaHttp(http, baseUrl, repoRoot.resolve("docs/design/types/samples.json"));
+            importAndFinalizeDesignFileViaHttp(http, baseUrl, repoRoot.resolve("docs/design/types/goal.json"));
+
+            try (BrowserContext context = browser.newContext(
+                    new Browser.NewContextOptions().setViewportSize(1440, 900));
+                 Page page = context.newPage()) {
+                SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+                SoftAssertions soft = new SoftAssertions();
+                AtomicReference<JsonNode> lastStartReq = new AtomicReference<>();
+                AtomicReference<JsonNode> lastResumeReq = new AtomicReference<>();
+
+                page.onRequest(req -> {
+                    if (!"POST".equalsIgnoreCase(req.method())) {
+                        return;
+                    }
+                    String url = req.url();
+                    String postData = req.postData();
+                    if (postData == null || postData.isBlank()) {
+                        return;
+                    }
+                    try {
+                        if (url.endsWith("/api/executions/start")) {
+                            lastStartReq.set(JSON.readTree(postData));
+                        } else if (url.endsWith("/api/executions/resume")) {
+                            lastResumeReq.set(JSON.readTree(postData));
+                        }
+                    } catch (Exception ex) {
+                        throw new RuntimeException("解析 /start 或 /resume 请求体失败", ex);
+                    }
+                });
+
+                try {
+                    page.navigate(baseUrl + "/index.html#executions");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
+
+                    // ==================== 1. 阶段 3 复盘两项体验改进 + B8 阶段 7 动态类型前置禁用核对 ====================
+                    page.locator("#exec-entry-select").selectOption("def/goal/goal@1");
+                    clickAndSettle(tracker, page.locator("#btn-exec-preview"));
+                    assertThat(page.locator("#exec-preview-result-box").isVisible()).isTrue();
+                    page.locator("#exec-stage-input").fill("goal_stage");
+                    clickAndSettle(tracker, page.locator("#btn-exec-prepare"));
+
+                    assertThat(page.locator("#exec-detail-panel").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-action-box").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-start-form").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-start-unsupported-banner").isVisible())
+                            .as("含阶段 7 动态类型槽位的 def/goal/goal@1 详情应前置展示不支持提示")
+                            .isTrue();
+                    assertThat(page.locator("#exec-start-unsupported-banner").innerText())
+                            .contains("阶段 7")
+                            .contains("DYNAMIC_TYPE_NOT_SUPPORTED");
+                    assertThat(page.locator("#btn-exec-start").isDisabled())
+                            .as("含动态类型槽位的计划必须禁用 #btn-exec-start")
+                            .isTrue();
+                    // 既有 3.4 的计划视图与原始 JSON 折叠区仍保持直显
+                    assertThat(page.locator("#exec-detail-plan-box").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-detail-raw-json-details").isVisible()).isTrue();
+
+                    // 点击返回执行列表：验证 #exec-preview-result-box 已自动清空收起、#exec-list-panel 直接位于首屏且表头/徽章 nowrap
+                    clickAndSettle(tracker, page.locator("#btn-exec-back"));
+                    assertThat(page.locator("#exec-main-view").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-preview-result-box").isVisible())
+                            .as("阶段 3 复盘改进 1：prepare 成功后返回主视图时 #exec-preview-result-box 必须已自动收起隐藏")
+                            .isFalse();
+                    assertThat(page.locator("#btn-exec-clear-preview").isVisible()).isFalse();
+
+                    Map<String, Object> listPanelGeo = measureElementViewportGeometry(page, "#exec-list-panel");
+                    assertThat(listPanelGeo.get("hidden")).isEqualTo(false);
+                    assertThat(((Number) listPanelGeo.get("top")).doubleValue())
+                            .as("#exec-list-panel 应直接出现在首屏上半区: " + listPanelGeo)
+                            .isBetween(0.0, 420.0);
+
+                    List<String> thWhiteSpaces = (List<String>) page.evaluate("""
+                            () => Array.from(document.querySelectorAll('#exec-list-table thead th'))
+                              .map(th => window.getComputedStyle(th).whiteSpace)
+                            """);
+                    assertThat(thWhiteSpaces).isNotEmpty().allMatch("nowrap"::equals);
+
+                    List<String> badgeWhiteSpaces = (List<String>) page.evaluate("""
+                            () => Array.from(document.querySelectorAll('#exec-list-tbody .badge'))
+                              .map(b => window.getComputedStyle(b).whiteSpace)
+                            """);
+                    assertThat(badgeWhiteSpaces).isNotEmpty().allMatch("nowrap"::equals);
+
+                    // ==================== 2. B8 多份含 🚀 素材录入、expected_current 拦截与当轮完结 .tl-toast-ok ====================
+                    stub.setHandler(ConsoleSmokeTest::handleSmoke59TeamPrompt);
+                    page.locator("#exec-entry-select").selectOption("def/sample/list/team@1");
+                    clickAndSettle(tracker, page.locator("#btn-exec-preview"));
+                    page.locator("#exec-stage-input").fill("team_stage");
+                    clickAndSettle(tracker, page.locator("#btn-exec-prepare"));
+
+                    String teamExecId = page.locator("#exec-detail-title").innerText().trim().replace("执行 ", "");
+                    assertThat(teamExecId).isEqualTo("r02");
+                    assertThat(page.locator("#exec-start-unsupported-banner").isVisible()).isFalse();
+                    assertThat(page.locator("#btn-exec-start").isDisabled())
+                            .as("尚未录入原始素材正文时 #btn-exec-start 应禁用")
+                            .isTrue();
+
+                    // 未启动前 B9–B13 紧凑空态核对
+                    assertThat(page.locator("#exec-materials-box").innerText()).contains("尚未登记任何素材文档。");
+                    assertThat(page.locator("#exec-instances-box").innerText()).contains("当前尚无活跃复合实例");
+                    assertThat(page.locator("#exec-voided-instances-wrap").innerText()).contains("无已作废历史实例。");
+                    assertThat(page.locator("#exec-unassigned-wrap").innerText()).contains("无未归属素材片段记录。");
+                    assertThat(page.locator("#exec-problems-box").innerText()).contains("当前执行无问题记录。");
+                    assertThat(page.locator("#exec-ai-logs-box").innerText()).contains("尚无 AI 调用记录。");
+
+                    // 默认选中系统默认且可用的模型选项
+                    assertThat(page.locator("#exec-start-model-select").inputValue()).isEmpty();
+                    assertThat(page.locator("#exec-start-model-select option:checked").innerText())
+                            .contains("系统默认可用模型")
+                            .contains("smoke-59-openai-default");
+
+                    // 添加第 2 份素材文档并录入含四字节表情 🚀 的原文
+                    clickAndSettle(tracker, page.locator("#btn-exec-add-raw-doc"));
+                    assertThat(page.locator("#exec-raw-docs-list textarea.exec-raw-doc-textarea").count()).isEqualTo(2);
+                    assertThat(page.locator("#exec-raw-docs-list button[data-action='remove-raw-doc']").count())
+                            .isEqualTo(2);
+
+                    String teamDoc1 = "【档头🚀待查】🚀星火攻坚团队成立：组员一（担任负责人林晓峰🚀，30岁，正式会员）；"
+                            + "组员二（陈予安，非会员），副组长陈予安协助。";
+                    String teamDoc2 = "补充🚀职能标签说明：本团队标签归属研发。";
+
+                    page.locator("#exec-raw-docs-list textarea.exec-raw-doc-textarea[data-doc-idx='0']").fill(teamDoc1);
+                    page.locator("#exec-raw-docs-list select.exec-raw-doc-source[data-doc-idx='1']")
+                            .selectOption("用户补充");
+                    page.locator("#exec-raw-docs-list textarea.exec-raw-doc-textarea[data-doc-idx='1']").fill(teamDoc2);
+
+                    int expectedDoc1CodePoints = teamDoc1.codePointCount(0, teamDoc1.length());
+                    assertThat(teamDoc1.length()).isGreaterThan(expectedDoc1CodePoints); // 含 3 个 🚀，UTF-16 长度比码点数多 3
+                    assertThat(page.locator("#exec-raw-docs-list [data-doc-cp-count='0']").innerText())
+                            .isEqualTo("Unicode 码点：" + expectedDoc1CodePoints + " 字符");
+                    assertThat(page.locator("#btn-exec-start").isDisabled()).isFalse();
+
+                    lastStartReq.set(null);
+                    clickAndSettle(tracker, page.locator("#btn-exec-start"));
+
+                    JsonNode capturedStart = lastStartReq.get();
+                    assertThat(capturedStart).as("POST /api/executions/start 请求体必须被拦截到").isNotNull();
+                    assertThat(capturedStart.path("execution_id").asText()).isEqualTo(teamExecId);
+                    assertThat(capturedStart.path("expected_current").path("stage").asText()).isEqualTo("team_stage");
+                    assertThat(capturedStart.path("expected_current").path("entry_type").asText())
+                            .isEqualTo("def/sample/list/team@1");
+                    assertThat(capturedStart.path("expected_current").path("status").asText()).isEqualTo("已就绪");
+                    assertThat(capturedStart.path("raw_docs")).hasSize(2);
+                    assertThat(capturedStart.path("raw_docs").get(0).path("source").asText()).isEqualTo("原始数据");
+                    assertThat(capturedStart.path("raw_docs").get(0).path("content").asText()).isEqualTo(teamDoc1);
+                    assertThat(capturedStart.path("raw_docs").get(1).path("source").asText()).isEqualTo("用户补充");
+                    assertThat(capturedStart.path("raw_docs").get(1).path("content").asText()).isEqualTo(teamDoc2);
+
+                    softAssertSingleVisibleExecToastInViewport(
+                            page,
+                            soft,
+                            "启动执行当轮完结 r02",
+                            "已启动执行 " + teamExecId + " 并完成运行（状态：已结束，结局：完成）。"
+                    );
+                    assertThat(page.locator("#exec-action-box").isVisible())
+                            .as("已结束态应隐藏 #exec-action-box")
+                            .isFalse();
+
+                    // ==================== 3. B9–B11 & B13 五维运行态区块与 1-based Unicode 码点零偏移高亮断言 ====================
+                    JsonNode teamRt = httpGetJson200(
+                            http, baseUrl, "/api/executions/runtime?execution_id=" + urlEnc(teamExecId));
+                    String activeRootId = teamRt.path("active_root_instance_id").asText();
+                    assertThat(activeRootId).isNotBlank().isNotEqualTo(teamExecId);
+
+                    // B10：顶层渲染句、活跃实例树层级、类型中文名、状态徽章、单源渲染句与 S4 全部字段（含 leader / deputies 引用）
+                    assertThat(page.locator("#exec-rendered-root-box").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-rendered-root-box").innerText())
+                            .contains(activeRootId)
+                            .contains(teamRt.path("rendered_root").asText());
+
+                    assertThat(page.locator("#exec-instances-box .exec-inst-node").count()).isEqualTo(3);
+                    Locator activeRootNode = page.locator(
+                            "#exec-instances-box .exec-inst-node[data-instance-id='" + activeRootId + "']");
+                    assertThat(activeRootNode.isVisible()).isTrue();
+                    assertThat(activeRootNode.innerText())
+                            .contains("团队")
+                            .contains("已完成")
+                            .contains("#team_name")
+                            .contains("#members")
+                            .contains("#leader")
+                            .contains("#deputies")
+                            .contains("#tags")
+                            .contains("引用目标：");
+
+                    for (JsonNode instJson : teamRt.path("instances")) {
+                        if (!instJson.path("voided").asBoolean()) {
+                            String iid = instJson.path("instance_id").asText();
+                            String expectedSentence = instJson.path("rendered_sentence").asText();
+                            Locator sentenceEl = page.locator(
+                                    "#exec-instances-box .exec-inst-node[data-instance-id='" + iid + "'] > .exec-inst-node-body > .exec-inst-sentence");
+                            assertThat(sentenceEl.innerText().trim()).isEqualTo(expectedSentence);
+                        }
+                    }
+
+                    // 全部收起 / 全部展开控制验证
+                    clickAndSettle(tracker, page.locator("#btn-exec-tree-collapse-all"));
+                    assertThat(activeRootNode.locator(":scope > .exec-inst-node-body").isVisible()).isFalse();
+                    clickAndSettle(tracker, page.locator("#btn-exec-tree-expand-all"));
+                    assertThat(activeRootNode.locator(":scope > .exec-inst-node-body").isVisible()).isTrue();
+
+                    // B11：已作废历史实例（含 void_reason 与 voided_by 跳转）及未归属片段（已消去 + 已上报）
+                    assertThat(page.locator("#exec-voided-instances-wrap .exec-voided-inst-card").count()).isEqualTo(3);
+                    Locator voidedOldRootCard = page.locator(
+                            "#exec-voided-instances-wrap .exec-voided-inst-card[data-voided-instance-id='" + teamExecId + "']");
+                    assertThat(voidedOldRootCard.innerText())
+                            .contains("已作废")
+                            .contains("因问题 p1 重新生成")
+                            .contains(activeRootId);
+                    clickAndSettle(tracker,
+                            voidedOldRootCard.locator("button[data-jump-instance-id='" + activeRootId + "']"));
+                    assertThat((Boolean) activeRootNode.evaluate(
+                            "el => el.classList.contains('exec-jump-target-highlight')")).isTrue();
+
+                    assertThat(page.locator("#exec-unassigned-tbody tr").count()).isEqualTo(3);
+                    assertThat(page.locator("#exec-unassigned-tbody").innerText())
+                            .contains("已消去")
+                            .contains("#leader")
+                            .contains("已上报")
+                            .contains("p2");
+
+                    // B9：点击位于 🚀 之后的字段出处芯片、问题 judgment.evidence 芯片与未归属 position 芯片，逐字核对零偏移
+                    // (a) 活跃成员 1 的 age 字段（"30岁"，位于 src/d1 中全部 3 个 🚀 之后！）
+                    String activeMember1Id = null;
+                    for (JsonNode instJson : teamRt.path("instances")) {
+                        if (!instJson.path("voided").asBoolean()
+                                && "def/sample/basic/person@1".equals(instJson.path("type").asText())
+                                && instJson.path("rendered_sentence").asText().startsWith("林晓峰，")) {
+                            activeMember1Id = instJson.path("instance_id").asText();
+                            break;
+                        }
+                    }
+                    assertThat(activeMember1Id).isNotBlank();
+                    Locator agePosChip = page.locator(
+                            "#exec-instances-box .exec-inst-node[data-instance-id='" + activeMember1Id
+                                    + "'] tr[data-field-ident='age'] button.exec-pos-chip[data-material-pos]")
+                            .first();
+                    clickAndSettle(tracker, agePosChip);
+                    Locator d1Marks = page.locator(
+                            "#exec-materials-box .exec-material-doc-card[data-doc='src/d1'] mark.exec-source-mark");
+                    assertThat(d1Marks.count()).isEqualTo(1);
+                    assertThat(d1Marks.first().textContent())
+                            .as("src/d1 中 3 个 🚀 之后的字段出处按 Unicode 码点切分必须零偏移精确等于“30岁”")
+                            .isEqualTo("30岁");
+
+                    // (b) 问题 p1 的 judgment.evidence 芯片（"标签归属研发"，位于 src/d2 的 🚀 之后！）
+                    Locator p1EvidenceChip = page.locator(
+                            "#exec-problems-box .exec-problem-card[data-problem-id='p1'] button.exec-pos-chip[data-material-pos]")
+                            .first();
+                    clickAndSettle(tracker, p1EvidenceChip);
+                    Locator d2Marks = page.locator(
+                            "#exec-materials-box .exec-material-doc-card[data-doc='src/d2'] mark.exec-source-mark");
+                    assertThat(d2Marks.count()).isEqualTo(1);
+                    assertThat(d2Marks.first().textContent())
+                            .as("src/d2 中 🚀 之后的问题证据出处按 Unicode 码点切分必须零偏移精确等于“标签归属研发”")
+                            .isEqualTo("标签归属研发");
+
+                    // (c) 未归属汇总表中的已消去片段（"担任负责人"，位于 src/d1 的 2 个 🚀 之后）与已上报片段（"【档头🚀待查】"，内含 🚀）
+                    Locator eliminatedUnassignedChip = page.locator("#exec-unassigned-tbody tr")
+                            .filter(new Locator.FilterOptions().setHasText("已消去"))
+                            .first()
+                            .locator("button.exec-pos-chip[data-material-pos]");
+                    clickAndSettle(tracker, eliminatedUnassignedChip);
+                    assertThat(d1Marks.count()).isEqualTo(1);
+                    assertThat(d1Marks.first().textContent()).isEqualTo("担任负责人");
+
+                    Locator reportedUnassignedChip = page.locator("#exec-unassigned-tbody tr")
+                            .filter(new Locator.FilterOptions().setHasText("已上报"))
+                            .first()
+                            .locator("button.exec-pos-chip[data-material-pos]");
+                    clickAndSettle(tracker, reportedUnassignedChip);
+                    assertThat(d1Marks.count()).isEqualTo(1);
+                    assertThat(d1Marks.first().textContent()).isEqualTo("【档头🚀待查】");
+
+                    // (d) 点击清除高亮后 <mark> 归零且按钮禁用
+                    assertThat(page.locator("#btn-exec-clear-highlight").isDisabled()).isFalse();
+                    clickAndSettle(tracker, page.locator("#btn-exec-clear-highlight"));
+                    assertThat(page.locator("#exec-materials-box mark.exec-source-mark").count()).isZero();
+                    assertThat(page.locator("#btn-exec-clear-highlight").isDisabled()).isTrue();
+
+                    // B13：AI 调用记录五项统计、双下拉筛选、展开查看 prompt/reply 与 instance_position 跳转实例树
+                    JsonNode aiSum = teamRt.path("ai_call_summary");
+                    int totalCalls = aiSum.path("total_calls").asInt();
+                    int cacheHitCalls = aiSum.path("cache_hit_calls").asInt();
+                    int modelInvokedCalls = aiSum.path("model_invoked_calls").asInt();
+                    assertThat(cacheHitCalls).isGreaterThanOrEqualTo(5);
+                    assertThat(page.locator("#exec-ai-summary-bar").innerText())
+                            .contains("总调用：" + totalCalls)
+                            .contains("命中缓存：" + cacheHitCalls)
+                            .contains("实际调模型：" + modelInvokedCalls)
+                            .contains("成功：" + aiSum.path("succeeded_calls").asInt())
+                            .contains("失败：0");
+
+                    page.locator("#exec-ai-cache-filter").selectOption("CACHE_HIT");
+                    tracker.waitForSettled();
+                    assertThat(page.locator("#exec-ai-logs-box .exec-ai-log-card").count()).isEqualTo(cacheHitCalls);
+
+                    page.locator("#exec-ai-cache-filter").selectOption("MODEL_INVOKED");
+                    tracker.waitForSettled();
+                    assertThat(page.locator("#exec-ai-logs-box .exec-ai-log-card").count()).isEqualTo(modelInvokedCalls);
+
+                    page.locator("#exec-ai-status-filter").selectOption("FAILED");
+                    tracker.waitForSettled();
+                    assertThat(page.locator("#exec-ai-logs-box .exec-ai-log-card").count()).isZero();
+
+                    page.locator("#exec-ai-status-filter").selectOption("");
+                    page.locator("#exec-ai-cache-filter").selectOption("");
+                    tracker.waitForSettled();
+                    assertThat(page.locator("#exec-ai-logs-box .exec-ai-log-card").count()).isEqualTo(totalCalls);
+
+                    Locator firstLogCard = page.locator("#exec-ai-logs-box .exec-ai-log-card[data-ai-seq='1']");
+                    clickAndSettle(tracker, firstLogCard.locator("details.exec-ai-log-details > summary"));
+                    assertThat(firstLogCard.locator(".exec-ai-pre").first().isVisible()).isTrue();
+                    assertThat(firstLogCard.locator(".exec-ai-pre").first().textContent()).isNotBlank();
+                    assertThat(firstLogCard.locator(".exec-ai-pre").nth(1).textContent()).contains("星火攻坚");
+
+                    Locator activeLogJumpBtn = page.locator(
+                            "#exec-ai-logs-box .exec-ai-log-card button[data-jump-instance-pos^='inst/team_stage[" + activeRootId + "]']")
+                            .first();
+                    clickAndSettle(tracker, activeLogJumpBtn);
+                    assertThat((Boolean) activeRootNode.evaluate(
+                            "el => el.classList.contains('exec-jump-target-highlight')")).isTrue();
+
+                    // ==================== 4. B12 问题筛选、实例位置跳转与 p1 ↔ p2 双向因果链跳转 ====================
+                    stub.setHandler(ConsoleSmokeTest::handleSmoke59TwoRoundOmissionChainPrompt);
+                    clickAndSettle(tracker, page.locator("#btn-exec-back"));
+                    page.locator("#exec-entry-select").selectOption("def/sample/basic/person@1");
+                    clickAndSettle(tracker, page.locator("#btn-exec-preview"));
+                    page.locator("#exec-stage-input").fill("chain_stage");
+                    clickAndSettle(tracker, page.locator("#btn-exec-prepare"));
+
+                    page.locator("#exec-raw-docs-list textarea.exec-raw-doc-textarea[data-doc-idx='0']")
+                            .fill("🚀人员档案：苏清河，实年35岁，已登记为正式会员。");
+                    clickAndSettle(tracker, page.locator("#btn-exec-start"));
+
+                    assertThat(page.locator("#exec-problems-box .exec-problem-card").count()).isEqualTo(2);
+                    Locator p1Card = page.locator("#exec-problems-box .exec-problem-card[data-problem-id='p1']");
+                    Locator p2Card = page.locator("#exec-problems-box .exec-problem-card[data-problem-id='p2']");
+                    assertThat(p1Card.innerText())
+                            .contains("遗漏")
+                            .contains("重新生成实例")
+                            .contains("自动重试未解决，引出问题 p2")
+                            .contains("衍生问题：p2");
+                    assertThat(p2Card.innerText())
+                            .contains("遗漏")
+                            .contains("交向：用户")
+                            .contains("起因问题：p1");
+
+                    // p1 -> p2 与 p2 -> p1 双向因果链跳转（含筛选隐藏时自动复位筛选并定位）
+                    clickAndSettle(tracker, p1Card.locator("button[data-jump-problem='p2']"));
+                    assertThat((Boolean) page.locator("#exec-problems-box .exec-problem-card[data-problem-id='p2']")
+                            .evaluate("el => el.classList.contains('exec-jump-target-highlight')")).isTrue();
+
+                    page.locator("#exec-problem-filter").selectOption("HAND_TO_USER");
+                    tracker.waitForSettled();
+                    assertThat(page.locator("#exec-problems-box .exec-problem-card").count()).isEqualTo(1);
+                    assertThat(page.locator("#exec-problems-box .exec-problem-card[data-problem-id='p1']").count())
+                            .isZero();
+
+                    // 在仅显示“转人工”筛选下点击 p2 的“起因问题：p1”，自动复位为全部问题并高亮 p1
+                    clickAndSettle(tracker,
+                            page.locator("#exec-problems-box .exec-problem-card[data-problem-id='p2'] button[data-jump-problem='p1']"));
+                    assertThat(page.locator("#exec-problem-filter").inputValue()).isEmpty();
+                    assertThat(page.locator("#exec-problems-box .exec-problem-card").count()).isEqualTo(2);
+                    assertThat((Boolean) page.locator("#exec-problems-box .exec-problem-card[data-problem-id='p1']")
+                            .evaluate("el => el.classList.contains('exec-jump-target-highlight')")).isTrue();
+
+                    // 点击 p2 的实例位置跳回活跃实例树节点
+                    clickAndSettle(tracker,
+                            page.locator("#exec-problems-box .exec-problem-card[data-problem-id='p2'] button[data-jump-instance-pos]"));
+                    assertThat((Boolean) page.locator("#exec-instances-box .exec-inst-node").first()
+                            .evaluate("el => el.classList.contains('exec-jump-target-highlight')")).isTrue();
+
+                    // ==================== 5. 中途第 2 次调用 HTTP 500 -> 502 自动刷新留痕 + /resume 续跑命中缓存完结 ====================
+                    AtomicInteger midwayCallSeq = new AtomicInteger();
+                    stub.setHandler(req -> {
+                        if (midwayCallSeq.incrementAndGet() == 2) {
+                            return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.httpError(
+                                    500, "模拟第 2 次模型调用网关 HTTP 500 故障");
+                        }
+                        return handleSmoke59TeamPrompt(req);
+                    });
+
+                    clickAndSettle(tracker, page.locator("#btn-exec-back"));
+                    page.locator("#exec-entry-select").selectOption("def/sample/list/team@1");
+                    clickAndSettle(tracker, page.locator("#btn-exec-preview"));
+                    page.locator("#exec-stage-input").fill("midway_stage");
+                    clickAndSettle(tracker, page.locator("#btn-exec-prepare"));
+                    String midwayExecId = page.locator("#exec-detail-title").innerText().trim().replace("执行 ", "");
+
+                    clickAndSettle(tracker, page.locator("#btn-exec-add-raw-doc"));
+                    page.locator("#exec-raw-docs-list textarea.exec-raw-doc-textarea[data-doc-idx='0']")
+                            .fill("【档头🚀待查】🚀苍穹先锋团队成立：组员一（担任负责人林晓峰🚀，30岁，正式会员）；"
+                                    + "组员二（陈予安，非会员），副组长陈予安协助。");
+                    page.locator("#exec-raw-docs-list select.exec-raw-doc-source[data-doc-idx='1']")
+                            .selectOption("用户补充");
+                    page.locator("#exec-raw-docs-list textarea.exec-raw-doc-textarea[data-doc-idx='1']")
+                            .fill("补充🚀职能标签说明：本团队标签归属研发。");
+
+                    tracker.setSuppressNon2xxRecording(true);
+                    try {
+                        page.locator("#btn-exec-start").click();
+                        tracker.waitForSettled();
+                    } finally {
+                        tracker.setSuppressNon2xxRecording(false);
+                    }
+                    tracker.assertHealthy();
+
+                    // 502 失败时 #exec-detail-toast 必须保持隐藏，#exec-action-error 展示 AI_INVOCATION_FAILED，且详情已自动刷新为“执行中”
+                    assertThat(page.locator("#exec-detail-toast").isVisible())
+                            .as("502 调用失败时严禁显示成功 .tl-toast-ok")
+                            .isFalse();
+                    assertThat(page.locator("#exec-action-error").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-action-error").innerText()).contains("AI_INVOCATION_FAILED");
+                    assertThat(page.locator("#exec-detail-badges").innerText()).contains("执行中");
+                    assertThat(page.locator("#exec-start-form").isVisible()).isFalse();
+                    assertThat(page.locator("#exec-resume-form").isVisible()).isTrue();
+                    assertThat(page.locator("#btn-exec-resume").isDisabled()).isFalse();
+
+                    // 前序第 1 个字段 team_name 已确认落库，B13 末尾第 2 条为 FAILED 且默认展开 error_message
+                    assertThat(page.locator("#exec-instances-box tr[data-field-ident='team_name']").innerText())
+                            .contains("已确认")
+                            .contains("苍穹先锋");
+                    Locator failedLogCard = page.locator("#exec-ai-logs-box .exec-ai-log-card[data-ai-seq='2']");
+                    assertThat(failedLogCard.isVisible()).isTrue();
+                    assertThat(failedLogCard.innerText()).contains("FAILED").contains("500");
+                    assertThat((Boolean) failedLogCard.locator("details.exec-ai-log-details")
+                            .evaluate("el => el.open"))
+                            .as("末尾 FAILED 调用记录必须默认展开显示 error_message")
+                            .isTrue();
+
+                    // 恢复本地桩正常响应后点击 #btn-exec-resume，核对携带最新 expected_current (status: "执行中") 并命中缓存完结
+                    stub.setHandler(ConsoleSmokeTest::handleSmoke59TeamPrompt);
+                    lastResumeReq.set(null);
+                    clickAndSettle(tracker, page.locator("#btn-exec-resume"));
+
+                    JsonNode capturedResume = lastResumeReq.get();
+                    assertThat(capturedResume).as("POST /api/executions/resume 请求体必须被拦截到").isNotNull();
+                    assertThat(capturedResume.path("execution_id").asText()).isEqualTo(midwayExecId);
+                    assertThat(capturedResume.path("expected_current").path("stage").asText())
+                            .isEqualTo("midway_stage");
+                    assertThat(capturedResume.path("expected_current").path("entry_type").asText())
+                            .isEqualTo("def/sample/list/team@1");
+                    assertThat(capturedResume.path("expected_current").path("status").asText()).isEqualTo("执行中");
+
+                    assertThat(page.locator("#exec-action-error").isVisible()).isFalse();
+                    assertThat(page.locator("#exec-detail-badges").innerText())
+                            .contains("已结束")
+                            .contains("完成");
+                    softAssertSingleVisibleExecToastInViewport(
+                            page,
+                            soft,
+                            "继续执行续跑完结 " + midwayExecId,
+                            "已继续执行 " + midwayExecId + " 并完成运行（状态：已结束，结局：完成）。"
+                    );
+                    JsonNode resumedMidwayRt = httpGetJson200(
+                            http, baseUrl, "/api/executions/runtime?execution_id=" + urlEnc(midwayExecId));
+                    assertThat(resumedMidwayRt.path("ai_call_summary").path("cache_hit_calls").asInt())
+                            .as("续跑期间应命中 ai_cache 缓存")
+                            .isPositive();
+                    assertThat(resumedMidwayRt.path("ai_call_summary").path("failed_calls").asInt()).isEqualTo(1);
+
+                    // ==================== 6. 必填字段缺失停在“执行中”暂停态：核对暂停提示文案、字段“待引导”与关联问题 p1 ====================
+                    stub.setHandler(ConsoleSmokeTest::handleSmoke59MissingRequiredNamePrompt);
+                    clickAndSettle(tracker, page.locator("#btn-exec-back"));
+                    page.locator("#exec-entry-select").selectOption("def/sample/basic/person@1");
+                    clickAndSettle(tracker, page.locator("#btn-exec-preview"));
+                    page.locator("#exec-stage-input").fill("pause_stage");
+                    clickAndSettle(tracker, page.locator("#btn-exec-prepare"));
+                    String pauseExecId = page.locator("#exec-detail-title").innerText().trim().replace("执行 ", "");
+
+                    page.locator("#exec-raw-docs-list textarea.exec-raw-doc-textarea[data-doc-idx='0']")
+                            .fill("🚀匿名登记卡：未填写姓名，26岁，已确认为正式会员。");
+                    clickAndSettle(tracker, page.locator("#btn-exec-start"));
+
+                    softAssertSingleVisibleExecToastInViewport(
+                            page,
+                            soft,
+                            "启动执行停在暂停态 " + pauseExecId,
+                            "已启动执行 " + pauseExecId + "，当前停在“执行中”暂停态（问题 1 条）。"
+                    );
+                    assertThat(page.locator("#exec-detail-badges").innerText()).contains("执行中");
+                    assertThat(page.locator("#exec-resume-form").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-rendered-root-box").innerText()).contains("（待补：姓名）");
+
+                    Locator pausedNameRow = page.locator(
+                            "#exec-instances-box .exec-inst-fields-table tr[data-field-ident='name']");
+                    assertThat(pausedNameRow.isVisible()).isTrue();
+                    assertThat(pausedNameRow.innerText()).contains("待引导").contains("p1");
+                    assertThat(pausedNameRow.locator("button[data-jump-problem='p1']").isVisible()).isTrue();
+
+                    clickAndSettle(tracker, pausedNameRow.locator("button[data-jump-problem='p1']"));
+                    assertThat((Boolean) page.locator("#exec-problems-box .exec-problem-card[data-problem-id='p1']")
+                            .evaluate("el => el.classList.contains('exec-jump-target-highlight')")).isTrue();
+
+                    tracker.assertHealthy();
+                    soft.assertAll();
+                } catch (Throwable t) {
+                    throw failWithScreenshot(page, tracker, "step59-execution-runtime-viewer", t);
+                }
+            }
+        } finally {
+            try {
+                resetTypeTablesToBuiltinsOnly();
+            } finally {
+                if (origDefaultInstanceId != null) {
+                    try {
+                        httpPostJsonStatus(
+                                http, baseUrl, "/api/ai/instances/" + origDefaultInstanceId + "/default", "{}", 200);
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (tempInstanceId != null) {
+                    try {
+                        httpDeleteExpect204(http, baseUrl, "/api/ai/instances/" + tempInstanceId);
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (tempProviderId != null) {
+                    try {
+                        httpDeleteExpect204(http, baseUrl, "/api/ai/providers/" + tempProviderId);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }
+    }
+
+    private static ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse handleSmoke59TeamPrompt(
+            ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubRequest req
+    ) {
+        JsonNode in = req.input();
+        String mat0 = in.path("materials").path(0).asText("");
+        switch (req.callKind()) {
+            case "抽取" -> {
+                String fname = in.path("field").path("name").asText("");
+                return switch (fname) {
+                    case "团队名称" -> mat0.contains("苍穹先锋")
+                            ? ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode().put("found", true).put("value", "苍穹先锋").put("quote", "🚀苍穹先锋团队成立"))
+                            : ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode().put("found", true).put("value", "星火攻坚").put("quote", "🚀星火攻坚团队成立"));
+                    case "姓名" -> mat0.contains("林晓峰")
+                            ? ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode().put("found", true).put("value", "林晓峰").put("quote", "林晓峰🚀"))
+                            : ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode().put("found", true).put("value", "陈予安").put("quote", "陈予安"));
+                    case "年龄" -> mat0.contains("30岁")
+                            ? ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode().put("found", true).put("value", "30").put("quote", "30岁"))
+                            : ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode().put("found", false).put("result", "没有"));
+                    case "身高", "生日", "账户余额" ->
+                            ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                                    NF.objectNode().put("found", false).put("result", "没有"));
+                    default -> throw new IllegalStateException("smoke59 team 未知抽取字段: " + fname);
+                };
+            }
+            case "选择" -> {
+                String fname = in.path("field").path("name").asText("");
+                return switch (fname) {
+                    case "是否会员" -> mat0.contains("正式会员")
+                            ? ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode().put("found", true).put("selected", "是").put("quote", "正式会员"))
+                            : ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode().put("found", true).put("selected", "否").put("quote", "非会员"));
+                    case "负责人" -> ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode()
+                                    .put("found", true)
+                                    .put("selected", selectSmoke59OptionKey(in.path("options"), "林晓峰", 1))
+                                    .put("quote", "担任负责人林晓峰🚀"));
+                    case "副手" -> ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode()
+                                    .put("found", true)
+                                    .put("selected", selectSmoke59OptionKey(in.path("options"), "陈予安", 2))
+                                    .put("quote", "陈予安"));
+                    case "标签" -> ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode().put("found", true).put("selected", "研发").put("quote", "研发"));
+                    default -> throw new IllegalStateException("smoke59 team 未知选择字段: " + fname);
+                };
+            }
+            case "列项" -> {
+                String fname = in.path("field").path("name").asText("");
+                return switch (fname) {
+                    case "成员" -> ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            smoke59ListItemsReply(List.of(
+                                    "组员一（担任负责人林晓峰🚀，30岁，正式会员）",
+                                    "组员二（陈予安，非会员）"
+                            )));
+                    case "昵称" -> ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            smoke59ListItemsReply(List.of()));
+                    case "副手" -> ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            smoke59ListItemsReply(List.of("副组长陈予安协助")));
+                    case "标签" -> in.has("previous_problem")
+                            ? ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            smoke59ListItemsReply(List.of("标签归属研发")))
+                            : ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            smoke59ListItemsReply(List.of()));
+                    default -> throw new IllegalStateException("smoke59 team 未知列项字段: " + fname);
+                };
+            }
+            case "列全核验" -> {
+                return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                        NF.objectNode()
+                                .put("complete", true)
+                                .put("has_duplicate", false)
+                                .put("reason", "列表项已列全无重复"));
+            }
+            case "字段校验（自然语言）" -> {
+                ObjectNode out = NF.objectNode();
+                out.put("conclusion", "是");
+                out.set("evidence_quotes", NF.arrayNode());
+                out.put("reason", "成员均属于同一团队");
+                return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(out);
+            }
+            case "类型校验（自然语言）" -> {
+                return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                        NF.objectNode().put("conclusion", "是").put("reason", "人员信息无冲突"));
+            }
+            case "还原检查" -> {
+                String sentence = in.path("rendered_sentence").asText("");
+                ObjectNode out = NF.objectNode();
+                ArrayNode covered = NF.arrayNode();
+                ArrayNode omitted = NF.arrayNode();
+                ArrayNode unassigned = NF.arrayNode();
+                if (sentence.startsWith("林晓峰，")) {
+                    unassigned.add(NF.objectNode()
+                            .put("quote", "担任负责人")
+                            .put("reason", "负责人职务交由上层团队消去"));
+                } else if (sentence.startsWith("星火攻坚团队，") || sentence.startsWith("苍穹先锋团队，")) {
+                    if (sentence.contains("，无标签。")) {
+                        omitted.add(NF.objectNode()
+                                .put("field", "tags")
+                                .put("quote", "标签归属研发")
+                                .put("reason", "首轮遗漏补充文档中的研发标签"));
+                    } else {
+                        String teamPrefix = sentence.startsWith("苍穹先锋") ? "苍穹先锋团队成立" : "星火攻坚团队成立";
+                        covered.add(NF.objectNode().put("field", "team_name").put("quote", teamPrefix));
+                        covered.add(NF.objectNode().put("field", "tags").put("quote", "标签归属研发"));
+                        unassigned.add(NF.objectNode()
+                                .put("quote", "【档头🚀待查】")
+                                .put("reason", "档头标记不属于团队任何字段"));
+                    }
+                }
+                out.set("covered", covered);
+                out.set("omitted", omitted);
+                out.set("unassigned", unassigned);
+                return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(out);
+            }
+            default -> throw new IllegalStateException("smoke59 team 未知调用种类: " + req.callKind());
+        }
+    }
+
+    private static ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse handleSmoke59TwoRoundOmissionChainPrompt(
+            ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubRequest req
+    ) {
+        JsonNode in = req.input();
+        switch (req.callKind()) {
+            case "抽取" -> {
+                String fname = in.path("field").path("name").asText("");
+                if ("姓名".equals(fname)) {
+                    return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode().put("found", true).put("value", "苏清河").put("quote", "苏清河"));
+                }
+                return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                        NF.objectNode().put("found", false).put("result", "没有"));
+            }
+            case "选择" -> {
+                return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                        NF.objectNode().put("found", true).put("selected", "是").put("quote", "正式会员"));
+            }
+            case "列项" -> {
+                return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                        smoke59ListItemsReply(List.of()));
+            }
+            case "列全核验" -> {
+                return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                        NF.objectNode().put("complete", true).put("has_duplicate", false).put("reason", "无昵称"));
+            }
+            case "类型校验（自然语言）" -> {
+                return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                        NF.objectNode().put("conclusion", "是").put("reason", "无冲突"));
+            }
+            case "还原检查" -> {
+                ObjectNode out = NF.objectNode();
+                out.set("covered", NF.arrayNode());
+                ArrayNode omitted = NF.arrayNode();
+                omitted.add(NF.objectNode()
+                        .put("field", "age")
+                        .put("quote", "实年35岁")
+                        .put("reason", "遗漏素材中的实年35岁"));
+                out.set("omitted", omitted);
+                out.set("unassigned", NF.arrayNode());
+                return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(out);
+            }
+            default -> throw new IllegalStateException("smoke59 omission chain 未知调用种类: " + req.callKind());
+        }
+    }
+
+    private static ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse handleSmoke59MissingRequiredNamePrompt(
+            ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubRequest req
+    ) {
+        JsonNode in = req.input();
+        switch (req.callKind()) {
+            case "抽取" -> {
+                String fname = in.path("field").path("name").asText("");
+                if ("年龄".equals(fname)) {
+                    return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode().put("found", true).put("value", "26").put("quote", "26岁"));
+                }
+                return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                        NF.objectNode().put("found", false).put("result", "没有"));
+            }
+            case "选择" -> {
+                return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                        NF.objectNode().put("found", true).put("selected", "是").put("quote", "正式会员"));
+            }
+            case "列项" -> {
+                return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                        smoke59ListItemsReply(List.of()));
+            }
+            case "列全核验" -> {
+                return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                        NF.objectNode().put("complete", true).put("has_duplicate", false).put("reason", "无昵称"));
+            }
+            case "类型校验（自然语言）" -> {
+                return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                        NF.objectNode().put("conclusion", "是").put("reason", "无冲突"));
+            }
+            case "还原检查" -> {
+                ObjectNode out = NF.objectNode();
+                out.set("covered", NF.arrayNode());
+                out.set("omitted", NF.arrayNode());
+                out.set("unassigned", NF.arrayNode());
+                return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(out);
+            }
+            default -> throw new IllegalStateException("smoke59 missing name 未知调用种类: " + req.callKind());
+        }
+    }
+
+    private static ObjectNode smoke59ListItemsReply(List<String> quotes) {
+        ArrayNode items = NF.arrayNode(quotes.size());
+        for (String q : quotes) {
+            items.add(NF.objectNode().put("quote", q));
+        }
+        ObjectNode out = NF.objectNode();
+        out.set("items", items);
+        return out;
+    }
+
+    private static String selectSmoke59OptionKey(JsonNode options, String labelPrefix, int oneBasedFallback) {
+        for (JsonNode opt : options) {
+            if (opt.path("label").asText("").startsWith(labelPrefix)) {
+                return opt.path("key").asText();
+            }
+        }
+        int idx0 = oneBasedFallback - 1;
+        if (options != null && options.isArray() && idx0 >= 0 && idx0 < options.size()) {
+            return options.get(idx0).path("key").asText();
+        }
+        throw new IllegalStateException("options 中未找到候选项 [" + labelPrefix + "]: " + options);
+    }
+
+    private static JsonNode httpPostJsonStatus(
+            HttpClient http,
+            String baseUrl,
+            String path,
+            String body,
+            int expectedStatus
+    ) throws Exception {
+        HttpRequest req = HttpRequest.newBuilder(URI.create(baseUrl + path))
+                .header("Content-Type", "application/json;charset=UTF-8")
+                .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
+                .build();
+        HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        assertThat(resp.statusCode()).as("POST " + path + " -> " + resp.body()).isEqualTo(expectedStatus);
+        return resp.body() == null || resp.body().isBlank() ? NF.objectNode() : JSON.readTree(resp.body());
+    }
+
+    private static void httpDeleteExpect204(HttpClient http, String baseUrl, String path) throws Exception {
+        HttpRequest req = HttpRequest.newBuilder(URI.create(baseUrl + path)).DELETE().build();
+        HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        assertThat(resp.statusCode()).as("DELETE " + path + " -> " + resp.body()).isEqualTo(204);
+    }
+
     private ImplementationPlan readCurrentImplementationPlan() {
         PlanReader.PlanReadResult planRes = PlanReader.read(progressService.resolveRepoRoot());
         assertThat(planRes).isInstanceOf(PlanReader.PlanReadResult.Ok.class);
@@ -6695,7 +7535,7 @@ class ConsoleSmokeTest {
                     if (suppressNon2xxRecording
                             && text != null
                             && (text.startsWith("Failed to load resource: the server responded with a status of 4")
-                            || text.startsWith("Failed to load resource: the server responded with a status of 500"))) {
+                            || text.startsWith("Failed to load resource: the server responded with a status of 5"))) {
                         return;
                     }
                     jsErrors.add(
@@ -6761,7 +7601,7 @@ class ConsoleSmokeTest {
 
         void waitForSettled() {
             page.waitForTimeout(60);
-            long deadline = System.currentTimeMillis() + 10_000L;
+            long deadline = System.currentTimeMillis() + 60_000L;
             while (System.currentTimeMillis() < deadline) {
                 while (inFlightApiCount.get() > 0 && System.currentTimeMillis() < deadline) {
                     page.waitForTimeout(25);

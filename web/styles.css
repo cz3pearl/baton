@@ -2448,6 +2448,474 @@ details.wb-json-node-highlight > summary.wb-json-tree-summary {
   margin: 10px 0 12px;
 }
 
+/* ---------- 执行查看页：阶段 3 复盘窄列不折行与五维运行态区块 B8–B13 (Plan 5.9) ---------- */
+
+#tab-executions table th,
+#tab-executions .badge,
+.exec-badge,
+#exec-list-table td:nth-child(4),
+#exec-list-table td:nth-child(5),
+#exec-list-table td:nth-child(6),
+#exec-list-table td:nth-child(7),
+#exec-list-table td:nth-child(8),
+.exec-problems-table td:nth-child(1),
+.exec-problems-table td:nth-child(2),
+.exec-problems-table td:nth-child(5),
+.exec-problems-table td:nth-child(6) {
+  white-space: nowrap;
+}
+
+.exec-runtime-section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin: 14px 0 16px;
+}
+
+.exec-runtime-block {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 14px 16px;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.exec-action-box {
+  border-color: #bfdbfe;
+  background: #f8fbff;
+}
+
+.exec-runtime-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.exec-runtime-block-head .concept-section-title {
+  margin-bottom: 0;
+}
+
+.exec-runtime-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.exec-action-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.exec-raw-docs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.exec-raw-doc-item {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #ffffff;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.exec-raw-doc-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.exec-raw-doc-item-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.exec-raw-doc-textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  resize: vertical;
+  min-height: 68px;
+  line-height: 1.55;
+}
+
+.exec-action-controls-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.exec-model-select {
+  min-width: 280px;
+  max-width: 520px;
+}
+
+.exec-running-pause-note {
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #92400e;
+  border-radius: 6px;
+  padding: 8px 12px;
+  font-size: 13px;
+}
+
+.exec-highlight-status-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.exec-highlight-status-text {
+  font-size: 12.5px;
+  color: var(--body);
+}
+
+.exec-materials-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.exec-material-doc-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #f8fafc;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.exec-material-doc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.exec-material-doc-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.exec-material-content {
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.65;
+  font-size: 13.5px;
+  color: var(--text);
+  margin: 0;
+}
+
+mark.exec-source-mark {
+  background: #fef08a;
+  color: #713f12;
+  padding: 1px 2px;
+  border-radius: 3px;
+  box-shadow: 0 0 0 1px #eab308;
+  font-weight: 600;
+}
+
+.exec-pos-chip {
+  padding: 2px 8px;
+  font-size: 12px;
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  color: var(--info-text);
+  white-space: nowrap;
+}
+
+.exec-pos-chip:hover {
+  background: #dbeafe;
+  border-color: #93c5fd;
+}
+
+.exec-pos-chip.active {
+  background: #fef08a;
+  border-color: #eab308;
+  color: #713f12;
+  font-weight: 600;
+}
+
+.exec-rendered-root-box {
+  border: 1px solid #bbf7d0;
+  background: #f0fdf4;
+  border-radius: 8px;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.exec-rendered-root-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ok-text);
+}
+
+.exec-rendered-root-text {
+  font-size: 14px;
+  color: var(--text);
+  line-height: 1.6;
+  word-break: break-word;
+}
+
+.exec-instances-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.exec-inst-node {
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #ffffff;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.exec-inst-node-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.exec-inst-node-title,
+.exec-inst-node-mats {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.exec-inst-node-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.exec-inst-sentence {
+  background: #f8fafc;
+  border-left: 3px solid var(--primary);
+  border-radius: 6px;
+  padding: 8px 12px;
+  font-size: 13.5px;
+  color: var(--text);
+  line-height: 1.6;
+  word-break: break-word;
+}
+
+.exec-inst-children {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-left: 16px;
+  margin-left: 4px;
+  border-left: 2px solid #bfdbfe;
+}
+
+.exec-field-items-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.exec-field-item-row,
+.exec-extraction-entry {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.exec-literal-val {
+  background: #f1f5f9;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  color: var(--text);
+}
+
+.exec-history-split {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.exec-history-subblock {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.exec-voided-instances-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.exec-voided-inst-card {
+  border: 1px solid #fecaca;
+  border-radius: 8px;
+  background: #fffafa;
+  overflow: hidden;
+}
+
+.exec-voided-inst-summary {
+  cursor: pointer;
+  padding: 9px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  user-select: none;
+}
+
+.exec-voided-inst-card[open] > .exec-voided-inst-summary {
+  border-bottom: 1px solid #fecaca;
+}
+
+.exec-voided-inst-body {
+  padding: 10px 12px;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.exec-problems-list,
+.exec-ai-logs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.exec-problem-card,
+.exec-ai-log-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fcfdff;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.exec-problem-head,
+.exec-ai-log-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.exec-problem-head-left,
+.exec-problem-head-right,
+.exec-ai-log-head-left,
+.exec-ai-log-head-right,
+.exec-inline-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.exec-problem-row,
+.exec-ai-log-meta-row {
+  font-size: 13px;
+  color: var(--body);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.exec-causal-btn {
+  background: #fffbeb;
+  border-color: #fcd34d;
+  color: #92400e;
+  font-weight: 600;
+}
+
+.exec-causal-btn:hover {
+  background: #fef3c7;
+}
+
+.exec-ai-summary-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+
+.exec-ai-log-details {
+  border-top: 1px dashed var(--border);
+  padding-top: 8px;
+}
+
+.exec-ai-log-details > summary {
+  cursor: pointer;
+  color: var(--primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  user-select: none;
+}
+
+.exec-ai-log-details[open] > summary {
+  margin-bottom: 8px;
+}
+
+.exec-ai-pre {
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 260px;
+  overflow: auto;
+  margin-top: 4px;
+}
+
+.exec-jump-target-highlight {
+  outline: 2px solid #eab308;
+  background: #fefce8 !important;
+}
+
 /* ---------- 构建进度页签 (Build Progress, Plan P.3) & 验证台反向标注 B6 ---------- */
 
 .prog-overview-view,
