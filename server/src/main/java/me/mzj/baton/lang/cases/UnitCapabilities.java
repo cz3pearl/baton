@@ -24,6 +24,7 @@ import me.mzj.baton.lang.run.state.RunStateExporter;
 import me.mzj.baton.lang.run.state.RunStateSeeder;
 import me.mzj.baton.lang.unit.CompositeFieldResult;
 import me.mzj.baton.lang.unit.GuideQuestionResult;
+import me.mzj.baton.lang.unit.ImpactScopeResult;
 import me.mzj.baton.lang.unit.ListFieldResult;
 import me.mzj.baton.lang.unit.LookupResult;
 import me.mzj.baton.lang.unit.ReconstructResult;
@@ -68,6 +69,7 @@ public final class UnitCapabilities {
     public static final String RECONSTRUCT = UnitErrorCode.CAP_RECONSTRUCT;
     public static final String LOOKUP = UnitErrorCode.CAP_LOOKUP;
     public static final String GUIDE_QUESTION = UnitErrorCode.CAP_GUIDE_QUESTION;
+    public static final String IMPACT_SCOPE = UnitErrorCode.CAP_IMPACT_SCOPE;
 
     /** 附件名：{@code {"before": 状态快照, "after": 状态快照}}。 */
     public static final String STATE_ATTACHMENT = UnitStateExpectation.STATE_ATTACHMENT;
@@ -81,6 +83,7 @@ public final class UnitCapabilities {
     public static final String RUN_RECON_GROUP = "TC-RUN-RECON";
     public static final String RUN_LOOKUP_GROUP = "TC-RUN-LOOKUP";
     public static final String RUN_GUIDE_GROUP = "TC-RUN-GUIDE";
+    public static final String RUN_IMPACT_GROUP = "TC-RUN-IMPACT";
 
     private static final JsonNodeFactory NF = JsonNodeFactory.instance;
 
@@ -117,7 +120,7 @@ public final class UnitCapabilities {
                 "单值（必填/可选）静态复合字段定位出处、传参与下层递归推进运行单元",
                 InputFormat.JSON,
                 "见 docs/tests/README.md 三、9（{\"instance\": …, \"child_instance\"?: …, \"child_args\"?: […], \"deferred_checks\": […], \"problems\": […]}，或 FORMAT_* / INSTANCE_ID_INVALID / IDENTIFIER_INVALID / PARAM_BINDING_INVALID / FAKE_AI_SCRIPT_INVALID / INSTANCE_NOT_FOUND / INSTANCE_IMMUTABLE / FIELD_NOT_DECLARED / FIELD_KIND_MISMATCH / FIELD_NOT_PENDING / DEPENDENCY_NOT_READY / INSTANCE_MATERIAL_EMPTY / MODEL_INSTANCE_NOT_FOUND / MODEL_INSTANCE_DISABLED / FAKE_AI_NO_MATCH / AI_INVOCATION_FAILED / AI_OUTPUT_INVALID / STORAGE_CONFLICT）",
-                List.of(RUN_COMP_GROUP),
+                List.of(RUN_COMP_GROUP, RUN_IMPACT_GROUP),
                 compositeFieldHandler,
                 null,
                 null,
@@ -132,7 +135,7 @@ public final class UnitCapabilities {
                 "列表字段（值列表、引用列表、静态复合列表）列项、列全核验、重新列项与一次性落地运行单元",
                 InputFormat.JSON,
                 "见 docs/tests/README.md 三、9（{\"instance\": …, \"child_instances\"?: […], \"deferred_checks\": […], \"problems\": […]}，或 FORMAT_* / INSTANCE_ID_INVALID / IDENTIFIER_INVALID / PARAM_BINDING_INVALID / FAKE_AI_SCRIPT_INVALID / INSTANCE_NOT_FOUND / INSTANCE_IMMUTABLE / FIELD_NOT_DECLARED / FIELD_KIND_MISMATCH / FIELD_NOT_PENDING / DEPENDENCY_NOT_READY / INSTANCE_MATERIAL_EMPTY / MODEL_INSTANCE_NOT_FOUND / MODEL_INSTANCE_DISABLED / FAKE_AI_NO_MATCH / AI_INVOCATION_FAILED / AI_OUTPUT_INVALID / STORAGE_CONFLICT）",
-                List.of(RUN_LIST_GROUP),
+                List.of(RUN_LIST_GROUP, RUN_IMPACT_GROUP),
                 listFieldHandler,
                 null,
                 null,
@@ -243,6 +246,21 @@ public final class UnitCapabilities {
                 null,
                 null,
                 GuideStateExpectation.forCapability(GUIDE_QUESTION)
+        ));
+
+        CapabilityHandler impactScopeHandler = (input, ctx) -> runGuideStateful(IMPACT_SCOPE, input, ctx, provider);
+        builder.register(new RegisteredCapability(
+                CapabilityLayer.RUNTIME_UNIT,
+                IMPACT_SCOPE,
+                "人工补充回答影响范围判定与注解落表运行单元",
+                InputFormat.JSON,
+                "见 docs/tests/README.md 三、10（{\"annotation\": …, \"propagate\": …, \"regen_start_instance_id\": …, \"regen_start_position\": …}，或 FORMAT_* / INSTANCE_ID_INVALID / PROBLEM_ID_INVALID / IDENTIFIER_INVALID / MATERIAL_POSITION_INVALID / FAKE_AI_SCRIPT_INVALID / INSTANCE_NOT_FOUND / INSTANCE_IMMUTABLE / PROBLEM_NOT_FOUND / PROBLEM_NOT_AWAITING_GUIDE / FIELD_NOT_DECLARED / MATERIAL_DOC_NOT_FOUND / MODEL_INSTANCE_NOT_FOUND / MODEL_INSTANCE_DISABLED / FAKE_AI_NO_MATCH / AI_INVOCATION_FAILED / AI_OUTPUT_INVALID / STORAGE_CONFLICT）",
+                List.of(RUN_IMPACT_GROUP),
+                impactScopeHandler,
+                null,
+                null,
+                null,
+                GuideStateExpectation.forCapability(IMPACT_SCOPE)
         ));
     }
 
@@ -460,6 +478,10 @@ public final class UnitCapabilities {
             if (GUIDE_QUESTION.equals(capability)) {
                 GuideQuestionResult result = service.guideQuestionFromJson(body, hasState);
                 return ok(GuideStateExporter.toGuideQuestionResultJson(result));
+            }
+            if (IMPACT_SCOPE.equals(capability)) {
+                ImpactScopeResult result = service.impactScopeFromJson(body, hasState);
+                return ok(result.toJson());
             }
             throw new IllegalStateException("未知的第 7 层运行单元能力: " + capability);
         } catch (UnitException ex) {

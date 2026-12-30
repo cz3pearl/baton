@@ -6,8 +6,9 @@ import java.util.Set;
 
 /**
  * 第 8 层执行能力（步骤 5.1 骨架能力 {@code run.start_skeleton}、{@code run.resume_skeleton}、{@code run.get_state}，
- * 以及步骤 5.8 阶段 5 闭环能力 {@code run.execute}、{@code run.resume}）共用的错误码枚举与按能力严格隔离的白名单守卫
- * （{@code docs/tests/README.md} 三、9）。
+ * 步骤 5.8 阶段 5 闭环能力 {@code run.execute}、{@code run.resume}，以及步骤 6.2–6.3 人工引导回答能力
+ * {@code run.answer_local}、{@code run.mark_missing_temp}、{@code run.answer_with_impact}）共用的错误码枚举与
+ * 按能力严格隔离的白名单守卫（{@code docs/tests/README.md} 三、9–10）。
  */
 public enum RunErrorCode {
     FORMAT_STRUCTURE_INVALID,
@@ -47,6 +48,7 @@ public enum RunErrorCode {
     public static final String CAP_RESUME = "run.resume";
     public static final String CAP_ANSWER_LOCAL = "run.answer_local";
     public static final String CAP_MARK_MISSING_TEMP = "run.mark_missing_temp";
+    public static final String CAP_ANSWER_WITH_IMPACT = "run.answer_with_impact";
 
     /**
      * 调用期 AI 三类已留痕失败错误码（外层单连接事务须提交已写入的失败 {@code ai_call_log} 及前序合法执行轨迹）。
@@ -196,6 +198,33 @@ public enum RunErrorCode {
             STORAGE_CONFLICT
     ));
 
+    /** {@code run.answer_with_impact} 允许返回的全部 23 项错误码白名单（与 {@code run.answer_local} 同构）。 */
+    public static final Set<RunErrorCode> ANSWER_WITH_IMPACT_ALLOWED = Collections.unmodifiableSet(EnumSet.of(
+            FORMAT_STRUCTURE_INVALID,
+            FORMAT_KEY_UNKNOWN,
+            FORMAT_KEY_MISSING,
+            EXECUTION_ID_INVALID,
+            PROBLEM_ID_INVALID,
+            IDENTIFIER_INVALID,
+            MATERIAL_CONTENT_EMPTY,
+            FORMAT_VALUE_INVALID,
+            FAKE_AI_SCRIPT_INVALID,
+            EXECUTION_NOT_FOUND,
+            PLAN_NOT_FOUND,
+            EXECUTION_STATE_INVALID,
+            ROOT_INSTANCE_NOT_FOUND,
+            NO_GUIDANCE_PENDING,
+            PROBLEM_NOT_FOUND,
+            PROBLEM_NOT_AWAITING_GUIDE,
+            FIELD_NOT_DECLARED,
+            MODEL_INSTANCE_NOT_FOUND,
+            MODEL_INSTANCE_DISABLED,
+            FAKE_AI_NO_MATCH,
+            AI_INVOCATION_FAILED,
+            AI_OUTPUT_INVALID,
+            STORAGE_CONFLICT
+    ));
+
     public boolean isInvocationAiError() {
         return INVOCATION_AI_ERRORS.contains(this);
     }
@@ -215,6 +244,7 @@ public enum RunErrorCode {
             case CAP_RESUME -> RESUME_ALLOWED;
             case CAP_ANSWER_LOCAL -> ANSWER_LOCAL_ALLOWED;
             case CAP_MARK_MISSING_TEMP -> MARK_MISSING_TEMP_ALLOWED;
+            case CAP_ANSWER_WITH_IMPACT -> ANSWER_WITH_IMPACT_ALLOWED;
             default -> throw new IllegalStateException("未列入第 8 层白名单的能力名: " + capabilityName);
         };
     }

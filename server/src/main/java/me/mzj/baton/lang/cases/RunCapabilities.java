@@ -74,6 +74,7 @@ public final class RunCapabilities {
     public static final String RESUME = RunErrorCode.CAP_RESUME;
     public static final String ANSWER_LOCAL = RunErrorCode.CAP_ANSWER_LOCAL;
     public static final String MARK_MISSING_TEMP = RunErrorCode.CAP_MARK_MISSING_TEMP;
+    public static final String ANSWER_WITH_IMPACT = RunErrorCode.CAP_ANSWER_WITH_IMPACT;
 
     /** 附件名：{@code {"before": 状态快照, "after": 状态快照}}。 */
     public static final String STATE_ATTACHMENT = RunStateExpectation.STATE_ATTACHMENT;
@@ -82,6 +83,7 @@ public final class RunCapabilities {
     public static final String RUN_RECON_GROUP = "TC-RUN-RECON";
     public static final String RUN_LOOKUP_GROUP = "TC-RUN-LOOKUP";
     public static final String RUN_GUIDE_GROUP = "TC-RUN-GUIDE";
+    public static final String RUN_IMPACT_GROUP = "TC-RUN-IMPACT";
 
     private static final JsonNodeFactory NF = JsonNodeFactory.instance;
 
@@ -172,6 +174,14 @@ public final class RunCapabilities {
                 "给不出时将待引导问题整单记为暂缺并执行全树依赖级联",
                 List.of(RUN_GUIDE_GROUP),
                 "见 docs/tests/README.md 三、10（{\"execution\": …, \"problem\": …, \"missing_fields\": […], \"deferred_checks\": […], \"root_instance_id\": …, \"rendered_root\": …, \"instances\": […], \"problems\": […], \"unassigned\": […], \"annotations\": […]}，或 FORMAT_* / EXECUTION_ID_INVALID / PROBLEM_ID_INVALID / FAKE_AI_SCRIPT_INVALID / EXECUTION_NOT_FOUND / PLAN_NOT_FOUND / EXECUTION_STATE_INVALID / ROOT_INSTANCE_NOT_FOUND / NO_GUIDANCE_PENDING / PROBLEM_NOT_FOUND / PROBLEM_NOT_AWAITING_GUIDE / MODEL_INSTANCE_NOT_FOUND / MODEL_INSTANCE_DISABLED / FAKE_AI_NO_MATCH / AI_INVOCATION_FAILED / AI_OUTPUT_INVALID / STORAGE_CONFLICT）"
+        );
+        registerGuideStateful(
+                builder,
+                provider,
+                ANSWER_WITH_IMPACT,
+                "用户补充回答登记素材与影响范围判定注解并从判定起点向下重新生成",
+                List.of(RUN_IMPACT_GROUP),
+                "见 docs/tests/README.md 三、10（{\"execution\": …, \"annotation\": …, \"root_instance_id\": …, \"rendered_root\": …, \"instances\": […], \"problems\": […], \"unassigned\": […], \"annotations\": […]}，或 FORMAT_* / EXECUTION_ID_INVALID / PROBLEM_ID_INVALID / IDENTIFIER_INVALID / MATERIAL_CONTENT_EMPTY / FAKE_AI_SCRIPT_INVALID / EXECUTION_NOT_FOUND / PLAN_NOT_FOUND / EXECUTION_STATE_INVALID / ROOT_INSTANCE_NOT_FOUND / NO_GUIDANCE_PENDING / PROBLEM_NOT_FOUND / PROBLEM_NOT_AWAITING_GUIDE / FIELD_NOT_DECLARED / MODEL_INSTANCE_NOT_FOUND / MODEL_INSTANCE_DISABLED / FAKE_AI_NO_MATCH / AI_INVOCATION_FAILED / AI_OUTPUT_INVALID / STORAGE_CONFLICT）"
         );
     }
 
@@ -402,6 +412,7 @@ public final class RunCapabilities {
         try {
             return switch (capability) {
                 case ANSWER_LOCAL -> executeRunAnswerLocal(body, hasState, service);
+                case ANSWER_WITH_IMPACT -> executeRunAnswerWithImpact(body, hasState, service);
                 case MARK_MISSING_TEMP -> executeRunMarkMissingTemp(body, hasState, service);
                 default -> throw new IllegalStateException("未知的第 8 层第 D 级能力: " + capability);
             };
@@ -410,11 +421,19 @@ public final class RunCapabilities {
         }
     }
 
-    private static JsonNode executeRunAnswerLocal(
-            ObjectNode body,
-            boolean hasState,
-            RunRuntimeService service
+    private record ParsedAnswerBody(
+            String executionId,
+            String problemId,
+            String askingField,
+            String questionText,
+            String answerText,
+            String modelInstance,
+            String promptVersion,
+            FakeAiScript fakeAiScript
     ) {
+    }
+
+    private static ParsedAnswerBody parseAnswerBodyLayer1And2(ObjectNode body, boolean hasState) {
         // 第 1 层
         checkStandardBodyLayer1(
                 body,
@@ -436,7 +455,7 @@ public final class RunCapabilities {
         String promptVersion = parsePromptVersionLayer2(body.get("prompt_version"));
         FakeAiScript fakeAiScript = parseFakeAiLayer2(body.get("fake_ai"));
 
-        AnswerRunResult result = service.answerLocal(
+        return new ParsedAnswerBody(
                 executionId,
                 problemId,
                 askingField,
@@ -445,6 +464,43 @@ public final class RunCapabilities {
                 modelInstance,
                 promptVersion,
                 fakeAiScript
+        );
+    }
+
+    private static JsonNode executeRunAnswerLocal(
+            ObjectNode body,
+            boolean hasState,
+            RunRuntimeService service
+    ) {
+        ParsedAnswerBody parsed = parseAnswerBodyLayer1And2(body, hasState);
+        AnswerRunResult result = service.answerLocal(
+                parsed.executionId(),
+                parsed.problemId(),
+                parsed.askingField(),
+                parsed.questionText(),
+                parsed.answerText(),
+                parsed.modelInstance(),
+                parsed.promptVersion(),
+                parsed.fakeAiScript()
+        );
+        return okPayload(GuideStateExporter.toAnswerRunResultJson(result));
+    }
+
+    private static JsonNode executeRunAnswerWithImpact(
+            ObjectNode body,
+            boolean hasState,
+            RunRuntimeService service
+    ) {
+        ParsedAnswerBody parsed = parseAnswerBodyLayer1And2(body, hasState);
+        AnswerRunResult result = service.answerWithImpact(
+                parsed.executionId(),
+                parsed.problemId(),
+                parsed.askingField(),
+                parsed.questionText(),
+                parsed.answerText(),
+                parsed.modelInstance(),
+                parsed.promptVersion(),
+                parsed.fakeAiScript()
         );
         return okPayload(GuideStateExporter.toAnswerRunResultJson(result));
     }

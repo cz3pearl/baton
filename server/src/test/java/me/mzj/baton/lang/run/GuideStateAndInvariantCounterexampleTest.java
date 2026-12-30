@@ -166,6 +166,20 @@ class GuideStateAndInvariantCounterexampleTest {
             }
         }
 
+        assertThat(RunErrorCode.allowedForCapability(RunErrorCode.CAP_ANSWER_WITH_IMPACT))
+                .hasSize(23)
+                .isEqualTo(exactAnswerLocal23);
+        for (RunErrorCode code : RunErrorCode.values()) {
+            if (exactAnswerLocal23.contains(code)) {
+                assertThat(RunErrorCode.requireAllowed(RunErrorCode.CAP_ANSWER_WITH_IMPACT, code)).isSameAs(code);
+            } else {
+                assertThatThrownBy(() -> RunErrorCode.requireAllowed(RunErrorCode.CAP_ANSWER_WITH_IMPACT, code))
+                        .isInstanceOf(IllegalStateException.class);
+            }
+        }
+        assertThatThrownBy(() -> RunErrorCode.requireAllowed(RunErrorCode.CAP_ANSWER_WITH_IMPACT, null))
+                .isInstanceOf(IllegalStateException.class);
+
         Set<RunErrorCode> exactMarkMissingTemp20 = EnumSet.of(
                 RunErrorCode.FORMAT_STRUCTURE_INVALID,
                 RunErrorCode.FORMAT_KEY_UNKNOWN,
@@ -695,6 +709,178 @@ class GuideStateAndInvariantCounterexampleTest {
                 noPropBase.before(),
                 noPropBase.after(),
                 "未回滚至 before"
+        );
+    }
+
+    // =========================================================================
+    // 6. GuideStateExpectation 针对第 8 层 run.answer_with_impact 的单点篡改反例核验
+    // =========================================================================
+
+    @Test
+    void guideStateExpectationDetectsSinglePointTamperingForRunAnswerWithImpact() throws Exception {
+        assertThat(GuideStateExpectation.forCapability(RunErrorCode.CAP_ANSWER_WITH_IMPACT).expectedAttachmentKey())
+                .isEqualTo("run.state");
+
+        CaseRunner runner = CaseRunner.createDefault();
+        CaseBaseline noPropBase = captureImpactCaseBaseline(runner, "TC-RUN-IMPACT-025", "run.state");
+        CaseBaseline propBase = captureImpactCaseBaseline(runner, "TC-RUN-IMPACT-026", "run.state");
+        CaseBaseline aiErrBase = captureImpactCaseBaseline(runner, "TC-RUN-IMPACT-075", "run.state");
+
+        assertThat(GuideStateExpectation.verify(
+                RunErrorCode.CAP_ANSWER_WITH_IMPACT,
+                noPropBase.input(),
+                noPropBase.response(),
+                noPropBase.before(),
+                noPropBase.after()
+        )).isEmpty();
+        assertThat(GuideStateExpectation.verify(
+                RunErrorCode.CAP_ANSWER_WITH_IMPACT,
+                propBase.input(),
+                propBase.response(),
+                propBase.before(),
+                propBase.after()
+        )).isEmpty();
+        assertThat(GuideStateExpectation.verify(
+                RunErrorCode.CAP_ANSWER_WITH_IMPACT,
+                aiErrBase.input(),
+                aiErrBase.response(),
+                aiErrBase.before(),
+                aiErrBase.after()
+        )).isEmpty();
+
+        // 1. 残留已作废宿主悬空未结用户问题（删去 p2 的 outcome 并把执行退回 '执行中'，触发不变量 8 拦截）
+        ObjectNode danglingProbAfter = propBase.after().deepCopy();
+        ((ObjectNode) danglingProbAfter.withArray("executions").get(0))
+                .put("status", "执行中")
+                .remove("outcome");
+        for (JsonNode p : danglingProbAfter.withArray("problems")) {
+            if ("p2".equals(p.path("problem_id").textValue())) {
+                ((ObjectNode) p).remove("outcome");
+            }
+        }
+        ObjectNode danglingProbResp = propBase.response().deepCopy();
+        ((ObjectNode) danglingProbResp.with("ok").with("execution"))
+                .put("status", "执行中")
+                .remove("outcome");
+        danglingProbResp.with("ok").set("problems", danglingProbAfter.get("problems").deepCopy());
+        assertMismatchContains(
+                RunErrorCode.CAP_ANSWER_WITH_IMPACT,
+                propBase.input(),
+                danglingProbResp,
+                propBase.before(),
+                danglingProbAfter,
+                "不变量 8"
+        );
+
+        // 2. 调用期 AI 错误（AI_OUTPUT_INVALID）但未回滚 after.annotations（写入了脏注解）
+        ObjectNode unrolledAiErrAfter = aiErrBase.after().deepCopy();
+        unrolledAiErrAfter.withArray("annotations")
+                .add(noPropBase.after().withArray("annotations").get(0).deepCopy());
+        assertMismatchContains(
+                RunErrorCode.CAP_ANSWER_WITH_IMPACT,
+                aiErrBase.input(),
+                aiErrBase.response(),
+                aiErrBase.before(),
+                unrolledAiErrAfter,
+                "annotations"
+        );
+
+        // 3. 非调用期前置错误（NO_GUIDANCE_PENDING）但 after 未回滚至 before
+        ObjectNode nonAiErrResp = NF.objectNode().put("error", "NO_GUIDANCE_PENDING");
+        assertMismatchContains(
+                RunErrorCode.CAP_ANSWER_WITH_IMPACT,
+                noPropBase.input(),
+                nonAiErrResp,
+                noPropBase.before(),
+                noPropBase.after(),
+                "不变量 2"
+        );
+
+        // 4. run.answer_with_impact 新增注解非法使用 DEFAULT_LOCAL 状态（仅允许 NO_PROPAGATE 或 PROPAGATED）
+        ObjectNode illegalDefaultLocalAfter = noPropBase.after().deepCopy();
+        ObjectNode ann0 = (ObjectNode) illegalDefaultLocalAfter.withArray("annotations").get(0);
+        ann0.put("impact_status", "DEFAULT_LOCAL");
+        ann0.remove("impact_reason");
+        ObjectNode illegalDefaultLocalResp = noPropBase.response().deepCopy();
+        illegalDefaultLocalResp.with("ok").set("annotation", ann0.deepCopy());
+        illegalDefaultLocalResp.with("ok")
+                .set("annotations", illegalDefaultLocalAfter.get("annotations").deepCopy());
+        assertMismatchContains(
+                RunErrorCode.CAP_ANSWER_WITH_IMPACT,
+                noPropBase.input(),
+                illegalDefaultLocalResp,
+                noPropBase.before(),
+                illegalDefaultLocalAfter,
+                "run.answer_with_impact"
+        );
+
+        // 5. run.answer_with_impact 新增注解缺失 regen_start_instance_id / new_start_instance_id
+        ObjectNode missingRegenPairAfter = propBase.after().deepCopy();
+        ObjectNode propAnn0 = (ObjectNode) missingRegenPairAfter.withArray("annotations").get(0);
+        propAnn0.remove("regen_start_instance_id");
+        propAnn0.remove("new_start_instance_id");
+        ObjectNode missingRegenPairResp = propBase.response().deepCopy();
+        missingRegenPairResp.with("ok").set("annotation", propAnn0.deepCopy());
+        missingRegenPairResp.with("ok")
+                .set("annotations", missingRegenPairAfter.get("annotations").deepCopy());
+        assertMismatchContains(
+                RunErrorCode.CAP_ANSWER_WITH_IMPACT,
+                propBase.input(),
+                missingRegenPairResp,
+                propBase.before(),
+                missingRegenPairAfter,
+                "不变量 9"
+        );
+
+        // 6. run.answer_with_impact 成功返回 ok 固定 8 键顺序被篡改
+        ObjectNode origOk = (ObjectNode) propBase.response().get("ok");
+        ObjectNode wrongOrderOk = NF.objectNode();
+        wrongOrderOk.set("annotation", origOk.get("annotation").deepCopy());
+        wrongOrderOk.set("execution", origOk.get("execution").deepCopy());
+        wrongOrderOk.put("root_instance_id", origOk.get("root_instance_id").textValue());
+        wrongOrderOk.put("rendered_root", origOk.get("rendered_root").textValue());
+        wrongOrderOk.set("instances", origOk.get("instances").deepCopy());
+        wrongOrderOk.set("problems", origOk.get("problems").deepCopy());
+        wrongOrderOk.set("unassigned", origOk.get("unassigned").deepCopy());
+        wrongOrderOk.set("annotations", origOk.get("annotations").deepCopy());
+        ObjectNode wrongOrderResp = NF.objectNode();
+        wrongOrderResp.set("ok", wrongOrderOk);
+        assertMismatchContains(
+                RunErrorCode.CAP_ANSWER_WITH_IMPACT,
+                propBase.input(),
+                wrongOrderResp,
+                propBase.before(),
+                propBase.after(),
+                "ok 顶层固定键序"
+        );
+    }
+
+    private static CaseBaseline captureImpactCaseBaseline(
+            CaseRunner runner,
+            String caseId,
+            String attachmentKey
+    ) throws Exception {
+        CaseGroupFile.CaseItem item;
+        try (InputStream in = GuideStateAndInvariantCounterexampleTest.class
+                .getResourceAsStream("/lang/TC-RUN-IMPACT.json")) {
+            assertThat(in).isNotNull();
+            CaseGroupFile group = CaseFileReader.read(in);
+            item = group.cases().stream()
+                    .filter(c -> caseId.equals(c.id()))
+                    .findFirst()
+                    .orElseThrow(() -> new IllegalArgumentException("未找到用例: " + caseId));
+        }
+        CaseRunner.CaseRunResult res = runner.runCase(item);
+        assertThat(res.passed()).as("基线用例 " + caseId + " 必须先通过: " + res.failureReason()).isTrue();
+        CallContext ctx = runner.registry().newCallContext();
+        JsonNode actual = ctx.call(item.capability(), item.input());
+        JsonNode states = ctx.attachments().get(attachmentKey);
+        assertThat(states).isNotNull();
+        return new CaseBaseline(
+                (ObjectNode) item.input().deepCopy(),
+                (ObjectNode) actual.deepCopy(),
+                (ObjectNode) states.get("before").deepCopy(),
+                (ObjectNode) states.get("after").deepCopy()
         );
     }
 

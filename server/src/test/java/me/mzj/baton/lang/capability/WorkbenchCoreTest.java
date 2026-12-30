@@ -74,6 +74,7 @@ class WorkbenchCoreTest {
                 "TC-AI",
                 "TC-RUN-LOOKUP",
                 "TC-RUN-GUIDE",
+                "TC-RUN-IMPACT",
                 "TC-RUN-VAL",
                 "TC-RUN-COMP",
                 "TC-RUN-LIST",
@@ -83,7 +84,7 @@ class WorkbenchCoreTest {
                 "TC-RUN-RECON",
                 "TC-RUN-EXEC"
         );
-        assertThat(reg.registeredCaseGroups()).hasSize(34);
+        assertThat(reg.registeredCaseGroups()).hasSize(35);
         assertThat(reg.all())
                 .extracting(RegisteredCapability::name)
                 .containsExactly(
@@ -155,15 +156,17 @@ class WorkbenchCoreTest {
                         "unit.reconstruct",
                         "unit.lookup",
                         "unit.guide_question",
+                        "unit.impact_scope",
                         "run.start_skeleton",
                         "run.resume_skeleton",
                         "run.get_state",
                         "run.execute",
                         "run.resume",
                         "run.answer_local",
-                        "run.mark_missing_temp"
+                        "run.mark_missing_temp",
+                        "run.answer_with_impact"
                 );
-        assertThat(reg.all()).hasSize(75);
+        assertThat(reg.all()).hasSize(77);
 
         // 核对第 6 层（运行原子）src.locate_quote 与三个 ai.* 能力的分层归属与元数据
         RegisteredCapability srcLocCap = reg.getRequired("src.locate_quote");
@@ -182,14 +185,16 @@ class WorkbenchCoreTest {
             RegisteredCapability aiCap = reg.getRequired(aiCapName);
             assertThat(aiCap.layer()).isEqualTo(CapabilityLayer.RUNTIME_ATOM);
             assertThat(aiCap.inputFormat()).isEqualTo(InputFormat.JSON);
-            assertThat(aiCap.caseGroups()).containsExactly("TC-AI", "TC-RUN-LOOKUP", "TC-RUN-GUIDE");
+            assertThat(aiCap.caseGroups()).containsExactly(
+                    "TC-AI", "TC-RUN-LOOKUP", "TC-RUN-GUIDE", "TC-RUN-IMPACT"
+            );
             assertThat(aiCap.postStateVerifier()).isNotNull();
         }
         assertThat(reg.byLayer(CapabilityLayer.RUNTIME_ATOM))
                 .extracting(RegisteredCapability::name)
                 .endsWith("ai.validate_script", "ai.call", "ai.call_sequence");
 
-        // 核对第 7 层（运行单元）unit.value_field、unit.composite_field、unit.list_field、unit.ref_field 能力的分层归属与元数据
+        // 核对第 7 层（运行单元）11 个 unit.* 能力的分层归属与元数据
         RegisteredCapability valFieldCap = reg.getRequired("unit.value_field");
         assertThat(valFieldCap.layer()).isEqualTo(CapabilityLayer.RUNTIME_UNIT);
         assertThat(valFieldCap.inputFormat()).isEqualTo(InputFormat.JSON);
@@ -199,16 +204,20 @@ class WorkbenchCoreTest {
         RegisteredCapability compFieldCap = reg.getRequired("unit.composite_field");
         assertThat(compFieldCap.layer()).isEqualTo(CapabilityLayer.RUNTIME_UNIT);
         assertThat(compFieldCap.inputFormat()).isEqualTo(InputFormat.JSON);
-        assertThat(compFieldCap.caseGroups()).containsExactly("TC-RUN-COMP");
+        assertThat(compFieldCap.caseGroups()).containsExactly("TC-RUN-COMP", "TC-RUN-IMPACT");
         assertThat(compFieldCap.postStateVerifier()).isNotNull();
 
-        for (String listRefCapName : List.of("unit.list_field", "unit.ref_field")) {
-            RegisteredCapability lrCap = reg.getRequired(listRefCapName);
-            assertThat(lrCap.layer()).isEqualTo(CapabilityLayer.RUNTIME_UNIT);
-            assertThat(lrCap.inputFormat()).isEqualTo(InputFormat.JSON);
-            assertThat(lrCap.caseGroups()).containsExactly("TC-RUN-LIST");
-            assertThat(lrCap.postStateVerifier()).isNotNull();
-        }
+        RegisteredCapability listFieldCap = reg.getRequired("unit.list_field");
+        assertThat(listFieldCap.layer()).isEqualTo(CapabilityLayer.RUNTIME_UNIT);
+        assertThat(listFieldCap.inputFormat()).isEqualTo(InputFormat.JSON);
+        assertThat(listFieldCap.caseGroups()).containsExactly("TC-RUN-LIST", "TC-RUN-IMPACT");
+        assertThat(listFieldCap.postStateVerifier()).isNotNull();
+
+        RegisteredCapability refFieldCap = reg.getRequired("unit.ref_field");
+        assertThat(refFieldCap.layer()).isEqualTo(CapabilityLayer.RUNTIME_UNIT);
+        assertThat(refFieldCap.inputFormat()).isEqualTo(InputFormat.JSON);
+        assertThat(refFieldCap.caseGroups()).containsExactly("TC-RUN-LIST");
+        assertThat(refFieldCap.postStateVerifier()).isNotNull();
 
         RegisteredCapability typeCheckCap = reg.getRequired("unit.type_check");
         assertThat(typeCheckCap.layer()).isEqualTo(CapabilityLayer.RUNTIME_UNIT);
@@ -246,8 +255,14 @@ class WorkbenchCoreTest {
         assertThat(guideQuestionCap.caseGroups()).containsExactly("TC-RUN-GUIDE");
         assertThat(guideQuestionCap.postStateVerifier()).isNotNull();
 
+        RegisteredCapability impactScopeCap = reg.getRequired("unit.impact_scope");
+        assertThat(impactScopeCap.layer()).isEqualTo(CapabilityLayer.RUNTIME_UNIT);
+        assertThat(impactScopeCap.inputFormat()).isEqualTo(InputFormat.JSON);
+        assertThat(impactScopeCap.caseGroups()).containsExactly("TC-RUN-IMPACT");
+        assertThat(impactScopeCap.postStateVerifier()).isNotNull();
+
         assertThat(reg.byLayer(CapabilityLayer.RUNTIME_UNIT))
-                .hasSize(10)
+                .hasSize(11)
                 .extracting(RegisteredCapability::name)
                 .containsExactly(
                         "unit.value_field",
@@ -259,10 +274,11 @@ class WorkbenchCoreTest {
                         "unit.render",
                         "unit.reconstruct",
                         "unit.lookup",
-                        "unit.guide_question"
+                        "unit.guide_question",
+                        "unit.impact_scope"
                 );
 
-        // 核对第 8 层（实例与环节）七个 run.* 能力的分层归属与元数据
+        // 核对第 8 层（实例与环节）八个 run.* 能力的分层归属与元数据
         for (String runCapName : List.of("run.start_skeleton", "run.resume_skeleton", "run.get_state")) {
             RegisteredCapability runCap = reg.getRequired(runCapName);
             assertThat(runCap.layer()).isEqualTo(CapabilityLayer.INSTANCE_AND_STAGE);
@@ -284,8 +300,14 @@ class WorkbenchCoreTest {
             assertThat(guideRunCap.caseGroups()).containsExactly("TC-RUN-GUIDE");
             assertThat(guideRunCap.postStateVerifier()).isNotNull();
         }
+        RegisteredCapability answerWithImpactCap = reg.getRequired("run.answer_with_impact");
+        assertThat(answerWithImpactCap.layer()).isEqualTo(CapabilityLayer.INSTANCE_AND_STAGE);
+        assertThat(answerWithImpactCap.inputFormat()).isEqualTo(InputFormat.JSON);
+        assertThat(answerWithImpactCap.caseGroups()).containsExactly("TC-RUN-IMPACT");
+        assertThat(answerWithImpactCap.postStateVerifier()).isNotNull();
+
         assertThat(reg.byLayer(CapabilityLayer.INSTANCE_AND_STAGE))
-                .hasSize(7)
+                .hasSize(8)
                 .extracting(RegisteredCapability::name)
                 .containsExactly(
                         "run.start_skeleton",
@@ -294,7 +316,8 @@ class WorkbenchCoreTest {
                         "run.execute",
                         "run.resume",
                         "run.answer_local",
-                        "run.mark_missing_temp"
+                        "run.mark_missing_temp",
+                        "run.answer_with_impact"
                 );
 
         // 验证台同源按组与根节点全量回归运行 0 失败断言
@@ -375,9 +398,15 @@ class WorkbenchCoreTest {
         assertThat(runGuideGroupRun.failedCases()).isZero();
         assertThat(runGuideGroupRun.failures()).isEmpty();
 
+        RunNodeResponse runImpactGroupRun = wbService.runNode("group:TC-RUN-IMPACT");
+        assertThat(runImpactGroupRun.totalCases()).isEqualTo(77);
+        assertThat(runImpactGroupRun.passedCases()).isEqualTo(77);
+        assertThat(runImpactGroupRun.failedCases()).isZero();
+        assertThat(runImpactGroupRun.failures()).isEmpty();
+
         RunNodeResponse rootRun = wbService.runNode("root");
-        assertThat(rootRun.totalCases()).isEqualTo(2783);
-        assertThat(rootRun.passedCases()).isEqualTo(2783);
+        assertThat(rootRun.totalCases()).isEqualTo(2860);
+        assertThat(rootRun.passedCases()).isEqualTo(2860);
         assertThat(rootRun.failedCases()).isZero();
         assertThat(rootRun.failures()).isEmpty();
 

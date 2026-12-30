@@ -14,9 +14,11 @@ import me.mzj.baton.lang.inst.FieldStatus;
 import me.mzj.baton.lang.inst.InstErrorCode;
 import me.mzj.baton.lang.inst.InstException;
 import me.mzj.baton.lang.inst.InstRuntimeService;
+import me.mzj.baton.lang.inst.InstanceMaterialEntry;
 import me.mzj.baton.lang.inst.InstanceMaterialSource;
 import me.mzj.baton.lang.inst.InstanceNodeKind;
 import me.mzj.baton.lang.inst.InstanceSnapshot;
+import me.mzj.baton.lang.inst.InstanceStatus;
 import me.mzj.baton.lang.lex.InstancePosition;
 import me.mzj.baton.lang.lex.LexChars;
 import me.mzj.baton.lang.lex.LexErrorCode;
@@ -63,6 +65,7 @@ import me.mzj.baton.lang.unit.UnassignedRowSnapshot;
 import me.mzj.baton.lang.unit.UnitErrorCode;
 import me.mzj.baton.lang.unit.UnitException;
 import me.mzj.baton.lang.unit.UnitRuntimeService;
+import me.mzj.baton.lang.unit.UnitRuntimeService.ImpactScopeAiOutcome;
 import me.mzj.baton.lang.unit.UnitValueCodec;
 import me.mzj.baton.lang.unit.UnitValueCodec.BracePath;
 import me.mzj.baton.lang.unit.UnitValueCodec.ExprReferencedHeads;
@@ -727,6 +730,109 @@ public final class RunRuntimeService {
         }
     }
 
+    // ==================== 步骤 6.3 补充回答影响范围判定与终点向下重新生成入口 ====================
+
+    /**
+     * 提交用户补充回答、登记 {@code "用户补充"} 文档、执行影响范围判定并从判定起点（提问实例或本环节传递终点祖先）
+     * 向下重新生成、落表 {@code NO_PROPAGATE} 或 {@code PROPAGATED} 人工注解并按结构槽位结算被作废子树未结问题
+     * （假 AI 脚本驱动，对应 {@code run.answer_with_impact}）。
+     */
+    public AnswerRunResult answerWithImpact(
+            String executionId,
+            String problemId,
+            String askingField,
+            String questionText,
+            String answerText,
+            String modelInstance,
+            String promptVersion,
+            FakeAiScript fakeAiScript
+    ) {
+        try {
+            // 第 2 层：① execution_id -> ② problem_id -> ③ asking_field & 配对 -> ④ question_text -> ⑤ answer_text -> ⑥ model/prompt -> ⑦ fake_ai
+            requireExecutionIdLexical(executionId);
+            if (problemId != null) {
+                requireProblemIdLexical(problemId);
+            }
+            if (askingField != null) {
+                requireIdentifierLexical(askingField);
+                if (problemId == null) {
+                    throw new RunException(
+                            RunErrorCode.FORMAT_VALUE_INVALID,
+                            "未指定 problem_id 时禁止单传 asking_field"
+                    );
+                }
+            }
+            validateQuestionTextLayer2(questionText);
+            validateAnswerTextLayer2(answerText);
+            String effectiveMi = validateModelInstanceLayer2(modelInstance);
+            String effectivePv = validatePromptVersionLayer2(promptVersion);
+            if (fakeAiScript == null) {
+                throw new RunException(RunErrorCode.FAKE_AI_SCRIPT_INVALID, "fakeAiScript 不能为空");
+            }
+            return executeAnswerWithImpactStage5(
+                    executionId,
+                    problemId,
+                    askingField,
+                    questionText,
+                    answerText,
+                    effectiveMi,
+                    effectivePv,
+                    new FakeAiScriptEngine(fakeAiScript)
+            );
+        } catch (RunException ex) {
+            RunErrorCode.requireAllowed(RunErrorCode.CAP_ANSWER_WITH_IMPACT, ex.errorCode());
+            throw ex;
+        }
+    }
+
+    /**
+     * 编程式 {@code run.answer_with_impact} 入口（支持注入任意 {@link AiInvocationBackend}）。
+     */
+    public AnswerRunResult answerWithImpactWithBackend(
+            String executionId,
+            String problemId,
+            String askingField,
+            String questionText,
+            String answerText,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) {
+        Objects.requireNonNull(backend, "backend");
+        try {
+            requireExecutionIdLexical(executionId);
+            if (problemId != null) {
+                requireProblemIdLexical(problemId);
+            }
+            if (askingField != null) {
+                requireIdentifierLexical(askingField);
+                if (problemId == null) {
+                    throw new RunException(
+                            RunErrorCode.FORMAT_VALUE_INVALID,
+                            "未指定 problem_id 时禁止单传 asking_field"
+                    );
+                }
+            }
+            validateQuestionTextLayer2(questionText);
+            validateAnswerTextLayer2(answerText);
+            String effectiveMi = validateModelInstanceLayer2(modelInstance);
+            String effectivePv = validatePromptVersionLayer2(promptVersion);
+            return executeAnswerWithImpactStage5(
+                    executionId,
+                    problemId,
+                    askingField,
+                    questionText,
+                    answerText,
+                    effectiveMi,
+                    effectivePv,
+                    backend
+            );
+        } catch (RunException ex) {
+            RunErrorCode.requireAllowed(RunErrorCode.CAP_ANSWER_WITH_IMPACT, ex.errorCode());
+            throw ex;
+        }
+    }
+
     // ==================== 步骤 5.9 单连接三阶段守卫与同连接结果读取入口 ====================
 
     /**
@@ -963,37 +1069,15 @@ public final class RunRuntimeService {
                     "guard.resolveModelProvider 返回了 null"
             );
 
-            List<DanglingVoidedUserProblem> danglingVoidedProblems =
-                    findDanglingVoidedUserProblemsBeforeResume(ctx);
-            int prevProbCount = ctx.queryProblems().size();
-
-            Stage5ExecutionEngine engine = new Stage5ExecutionEngine(
+            RunExecuteResult execResult = runResumeEngineAndSettleDanglingVoidedProblems(
+                    conn,
+                    lockedExecRowId,
                     ctx,
-                    unitService,
                     resolvedProvider.instanceKey(),
                     effectivePv,
                     resolvedProvider,
-                    backend,
-                    true
+                    backend
             );
-            RunExecuteResult execResult = engine.runToCompletionOrPause();
-
-            if (!danglingVoidedProblems.isEmpty()) {
-                settleDanglingVoidedUserProblemsAfterResume(ctx, danglingVoidedProblems, prevProbCount);
-                engine.finalizeExecutionCompletionIfDone();
-                InstanceSnapshot latestRoot = Objects.requireNonNull(
-                        ctx.findActiveRootInstance(),
-                        "继续执行完成后未找到存活根实例: " + executionId
-                );
-                execResult = new RunExecuteResult(
-                        ctx.execution(),
-                        latestRoot.instanceId(),
-                        InstanceSentenceRenderer.renderCompositeInstance(ctx, latestRoot.instanceId()),
-                        ctx.queryAllCompositesOrdered(),
-                        ctx.queryProblems(),
-                        RunUnassignedRepository.querySnapshotsOfExecutionOrdered(conn, lockedExecRowId)
-                );
-            }
             return resultReader.read(conn, lockedExecRowId, execResult);
         });
     }
@@ -1094,6 +1178,68 @@ public final class RunRuntimeService {
                     "guard.resolveModelProvider 返回了 null"
             );
             AnswerRunResult answerResult = runAnswerLocalCoreOnLockedConnection(
+                    conn,
+                    lockedExecRowId,
+                    ctx,
+                    resolvedTarget,
+                    questionText,
+                    answerText,
+                    resolvedProvider.instanceKey(),
+                    effectivePv,
+                    resolvedProvider,
+                    backend
+            );
+            return resultReader.read(conn, lockedExecRowId, answerResult);
+        });
+    }
+
+    /**
+     * 在单条显式写事务 {@link Connection} 上嵌入三阶段守卫执行用户补充回答影响范围判定与从判定起点向下重新生成，
+     * 并在提交前通过 {@code resultReader} 同连接读取运行态快照（供步骤 6.3–6.4 业务 HTTP {@code POST /api/executions/answer} 复用）。
+     */
+    public <T> T executeAnswerWithImpactStage5WithGuard(
+            String executionId,
+            String problemId,
+            String askingField,
+            String questionText,
+            String answerText,
+            String promptVersion,
+            Stage5LockedGuard guard,
+            AiInvocationBackend backend,
+            LockedOutcomeReader<AnswerRunResult, T> resultReader
+    ) {
+        Objects.requireNonNull(guard, "guard");
+        Objects.requireNonNull(backend, "backend");
+        Objects.requireNonNull(resultReader, "resultReader");
+        requireExecutionIdLexical(executionId);
+        if (problemId != null) {
+            requireProblemIdLexical(problemId);
+        }
+        if (askingField != null) {
+            requireIdentifierLexical(askingField);
+            if (problemId == null) {
+                throw new RunException(
+                        RunErrorCode.FORMAT_VALUE_INVALID,
+                        "未指定 problem_id 时禁止单传 asking_field"
+                );
+            }
+        }
+        validateQuestionTextLayer2(questionText);
+        validateAnswerTextLayer2(answerText);
+        String effectivePv = validatePromptVersionLayer2(promptVersion);
+
+        return runInSingleStage5TransactionWithResult(executionId, (conn, lockedExecRowId, lockedMeta) -> {
+            ExecutionScheduleContext ctx = prepareRunningStage5ContextWithGuard(
+                    conn, lockedExecRowId, lockedMeta, executionId, guard
+            );
+            ResolvedAnswerTarget resolvedTarget = resolveAnswerTargetLayer3(
+                    conn, lockedExecRowId, ctx, problemId, askingField
+            );
+            ResolvedModelProvider resolvedProvider = Objects.requireNonNull(
+                    guard.resolveModelProvider(conn),
+                    "guard.resolveModelProvider 返回了 null"
+            );
+            AnswerRunResult answerResult = runAnswerWithImpactCoreOnLockedConnection(
                     conn,
                     lockedExecRowId,
                     ctx,
@@ -1351,17 +1497,59 @@ public final class RunRuntimeService {
             // 第 3 层 ⑤：核对模型实例存在且已启用
             ResolvedModelProvider resolvedProvider = resolveEnabledModelOrThrowLayer3(conn, modelInstance);
 
-            Stage5ExecutionEngine engine = new Stage5ExecutionEngine(
+            return runResumeEngineAndSettleDanglingVoidedProblems(
+                    conn,
+                    lockedExecRowId,
                     ctx,
-                    unitService,
                     modelInstance,
                     promptVersion,
                     resolvedProvider,
-                    backend,
-                    true
+                    backend
             );
-            return engine.runToCompletionOrPause();
         });
+    }
+
+    private RunExecuteResult runResumeEngineAndSettleDanglingVoidedProblems(
+            Connection conn,
+            long lockedExecRowId,
+            ExecutionScheduleContext ctx,
+            String modelInstance,
+            String promptVersion,
+            ResolvedModelProvider resolvedProvider,
+            AiInvocationBackend backend
+    ) throws SQLException {
+        List<DanglingVoidedUserProblem> danglingVoidedProblems =
+                findDanglingVoidedUserProblemsBeforeResume(ctx);
+        int prevProbCount = ctx.queryProblems().size();
+
+        Stage5ExecutionEngine engine = new Stage5ExecutionEngine(
+                ctx,
+                unitService,
+                modelInstance,
+                promptVersion,
+                resolvedProvider,
+                backend,
+                true
+        );
+        RunExecuteResult execResult = engine.runToCompletionOrPause();
+
+        if (!danglingVoidedProblems.isEmpty()) {
+            settleDanglingVoidedUserProblemsAfterResume(ctx, danglingVoidedProblems, prevProbCount);
+            engine.finalizeExecutionCompletionIfDone();
+            InstanceSnapshot latestRoot = Objects.requireNonNull(
+                    ctx.findActiveRootInstance(),
+                    "继续执行完成后未找到存活根实例: " + ctx.executionId()
+            );
+            execResult = new RunExecuteResult(
+                    ctx.execution(),
+                    latestRoot.instanceId(),
+                    InstanceSentenceRenderer.renderCompositeInstance(ctx, latestRoot.instanceId()),
+                    ctx.queryAllCompositesOrdered(),
+                    ctx.queryProblems(),
+                    RunUnassignedRepository.querySnapshotsOfExecutionOrdered(conn, lockedExecRowId)
+            );
+        }
+        return execResult;
     }
 
     private AnswerRunResult executeAnswerLocalStage5(
@@ -1383,6 +1571,39 @@ public final class RunRuntimeService {
             );
             ResolvedModelProvider resolvedProvider = resolveEnabledModelOrThrowLayer3(conn, modelInstance);
             return runAnswerLocalCoreOnLockedConnection(
+                    conn,
+                    lockedExecRowId,
+                    ctx,
+                    resolvedTarget,
+                    questionText,
+                    answerText,
+                    modelInstance,
+                    promptVersion,
+                    resolvedProvider,
+                    backend
+            );
+        });
+    }
+
+    private AnswerRunResult executeAnswerWithImpactStage5(
+            String executionId,
+            String explicitProblemId,
+            String explicitAskingField,
+            String questionText,
+            String answerText,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) {
+        return runInSingleStage5TransactionWithResult(executionId, (conn, lockedExecRowId, lockedMeta) -> {
+            ExecutionScheduleContext ctx = prepareRunningStage5ContextWithoutGuard(
+                    conn, lockedExecRowId, lockedMeta, executionId
+            );
+            ResolvedAnswerTarget resolvedTarget = resolveAnswerTargetLayer3(
+                    conn, lockedExecRowId, ctx, explicitProblemId, explicitAskingField
+            );
+            ResolvedModelProvider resolvedProvider = resolveEnabledModelOrThrowLayer3(conn, modelInstance);
+            return runAnswerWithImpactCoreOnLockedConnection(
                     conn,
                     lockedExecRowId,
                     ctx,
@@ -1719,6 +1940,193 @@ public final class RunRuntimeService {
                 unassignedOut,
                 annotationsOut
         );
+    }
+
+    private AnswerRunResult runAnswerWithImpactCoreOnLockedConnection(
+            Connection conn,
+            long lockedExecRowId,
+            ExecutionScheduleContext ctx,
+            ResolvedAnswerTarget target,
+            String questionText,
+            String answerText,
+            String modelInstance,
+            String promptVersion,
+            ResolvedModelProvider resolvedProvider,
+            AiInvocationBackend backend
+    ) throws SQLException {
+        String executionId = ctx.executionId();
+        ProblemSnapshot pOrig = target.problem();
+        InstanceSnapshot askingInst = target.askingInstance();
+        String chosenAf = target.askingField();
+
+        // 1. 记录推进前作废集合、问题总数与活跃待引导问题列表
+        Set<String> preVoidedIds = new HashSet<>();
+        for (InstanceSnapshot snap : ctx.queryAllCompositesOrdered()) {
+            if (snap.voided()) {
+                preVoidedIds.add(snap.instanceId());
+            }
+        }
+        int prevProbCount = ctx.queryProblems().size();
+        List<AwaitingGuideProblemInfo> preGuideInfos = GuideTargetSelector.listActiveAwaitingGuideProblems(ctx);
+
+        // 2. 登记 "用户补充" 新素材文档并追加至提问实例
+        MaterialDocRecord registeredDoc = registerRawDocOnConnection(
+                conn,
+                lockedExecRowId,
+                executionId,
+                RawDocInput.of(MaterialSourceKind.USER_SUPPLEMENT.label(), answerText)
+        );
+        String answerDocPos = registeredDoc.doc();
+        ctx.appendMaterialOnConnection(
+                askingInst.instanceId(),
+                answerDocPos,
+                InstanceMaterialSource.USER_SUPPLEMENT.label()
+        );
+
+        // 3. 同源调用 "影响范围判定"（在 [answerDocPos] 单文档内唯一定位依据；调用期 AI 错误提交已登记文档、素材追加与 FAILED 日志，注解零新增）
+        InstanceSnapshot askingAfterDoc = Objects.requireNonNull(ctx.findComposite(askingInst.instanceId()));
+        ImpactScopeAiOutcome impactAi = unitService.invokeImpactScopeAiOnConnection(
+                ctx,
+                askingAfterDoc,
+                answerDocPos,
+                answerText,
+                questionText,
+                modelInstance,
+                promptVersion,
+                resolvedProvider,
+                backend
+        );
+
+        // 4. 确定重新生成起点（propagate=true 时若终点祖先已 COMPLETED 先回退 PROCESSING 并将补充文档并入终点素材）
+        final InstanceSnapshot regenStartInst;
+        final String voidReason;
+        final AnnotationImpactStatus impactStatus;
+        final InstanceSnapshot targetInst;
+        if (impactAi.propagate()) {
+            InstanceSnapshot rawTarget = Objects.requireNonNull(impactAi.targetInstance());
+            InstanceSnapshot latestTarget = Objects.requireNonNull(ctx.findComposite(rawTarget.instanceId()));
+            if (latestTarget.status() == InstanceStatus.COMPLETED) {
+                ctx.reopenCompletedInstanceToProcessingOnConnection(latestTarget.instanceId());
+                latestTarget = Objects.requireNonNull(ctx.findComposite(latestTarget.instanceId()));
+            }
+            if (!containsMaterialPosition(latestTarget, answerDocPos)) {
+                ctx.appendMaterialOnConnection(
+                        latestTarget.instanceId(),
+                        answerDocPos,
+                        InstanceMaterialSource.USER_SUPPLEMENT.label()
+                );
+                latestTarget = Objects.requireNonNull(ctx.findComposite(latestTarget.instanceId()));
+            }
+            targetInst = latestTarget;
+            regenStartInst = latestTarget;
+            voidReason = "影响范围判定向上传递触发终点祖先重新生成";
+            impactStatus = AnnotationImpactStatus.PROPAGATED;
+        } else {
+            targetInst = null;
+            regenStartInst = askingAfterDoc;
+            voidReason = "用户补充回答触发本实例重新生成";
+            impactStatus = AnnotationImpactStatus.NO_PROPAGATE;
+        }
+
+        // 5. 初始化增量恢复引擎，从判定起点重新生成并推进两阶段收敛
+        Stage5ExecutionEngine engine = new Stage5ExecutionEngine(
+                ctx,
+                unitService,
+                modelInstance,
+                promptVersion,
+                resolvedProvider,
+                backend,
+                true
+        );
+        engine.seedPreExecutedChecksForResume();
+
+        InstanceSnapshot newStartInst = engine.regenerateInstanceForEngine(
+                regenStartInst,
+                voidReason,
+                null,
+                null
+        );
+        engine.runPhase1ToFixedPoint();
+        engine.runPhase2ReconstructAndComplete();
+
+        // 6. 两阶段收敛后落表 NO_PROPAGATE 或 PROPAGATED 人工注解（填入新旧起点实例 ID）
+        long askingInstRowId = queryCompositeInstanceRowId(conn, lockedExecRowId, askingInst.instanceId());
+        long regenStartRowId = impactStatus == AnnotationImpactStatus.PROPAGATED
+                ? queryCompositeInstanceRowId(conn, lockedExecRowId, regenStartInst.instanceId())
+                : askingInstRowId;
+        long newStartRowId = queryCompositeInstanceRowId(conn, lockedExecRowId, newStartInst.instanceId());
+        long problemRowId = queryProblemRowId(conn, lockedExecRowId, pOrig.problemNo());
+        long materialDocRowId = queryMaterialDocRowId(conn, lockedExecRowId, registeredDoc.docNo());
+
+        Long targetRowId = impactStatus == AnnotationImpactStatus.PROPAGATED ? regenStartRowId : null;
+        String targetIdent = impactStatus == AnnotationImpactStatus.PROPAGATED ? targetInst.instanceId() : null;
+        String targetPosition = impactStatus == AnnotationImpactStatus.PROPAGATED ? targetInst.position() : null;
+        List<String> evidencePositions = impactStatus == AnnotationImpactStatus.PROPAGATED
+                ? impactAi.evidencePositions()
+                : null;
+
+        AnnotationRowSnapshot annSnap = RunAnnotationRepository.insertOnConnection(
+                conn,
+                lockedExecRowId,
+                executionId,
+                askingInstRowId,
+                askingInst.instanceId(),
+                askingInst.position(),
+                chosenAf,
+                problemRowId,
+                pOrig.problemId(),
+                materialDocRowId,
+                answerDocPos,
+                questionText,
+                impactStatus,
+                targetRowId,
+                targetIdent,
+                targetPosition,
+                evidencePositions,
+                impactAi.reason(),
+                regenStartRowId,
+                regenStartInst.instanceId(),
+                newStartRowId,
+                newStartInst.instanceId()
+        );
+
+        // 7. 按从根向下的结构槽位路径一对一结算被作废子树内全部原未结待引导用户问题，并二次复核执行完成态
+        settleVoidedSubtreeUserProblems(ctx, pOrig, preGuideInfos, preVoidedIds, prevProbCount);
+        engine.finalizeExecutionCompletionIfDone();
+
+        InstanceSnapshot activeRoot = Objects.requireNonNull(
+                ctx.findActiveRootInstance(),
+                "执行收敛后未找到存活根实例: " + executionId
+        );
+        String renderedRoot = InstanceSentenceRenderer.renderCompositeInstance(ctx, activeRoot.instanceId());
+        List<InstanceSnapshot> instancesOut = ctx.queryAllCompositesOrdered();
+        List<ProblemSnapshot> problemsOut = ctx.queryProblems();
+        List<UnassignedRowSnapshot> unassignedOut = RunUnassignedRepository.querySnapshotsOfExecutionOrdered(
+                conn, lockedExecRowId
+        );
+        List<AnnotationRowSnapshot> annotationsOut = RunAnnotationRepository.querySnapshotsOfExecutionOrdered(
+                conn, lockedExecRowId
+        );
+
+        return new AnswerRunResult(
+                ctx.execution(),
+                annSnap,
+                activeRoot.instanceId(),
+                renderedRoot,
+                instancesOut,
+                problemsOut,
+                unassignedOut,
+                annotationsOut
+        );
+    }
+
+    private static boolean containsMaterialPosition(InstanceSnapshot inst, String position) {
+        for (InstanceMaterialEntry entry : inst.materials()) {
+            if (position.equals(entry.position())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private MarkMissingTempResult runMarkMissingTempCoreOnLockedConnection(

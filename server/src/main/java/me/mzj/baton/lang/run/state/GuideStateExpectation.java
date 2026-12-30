@@ -34,7 +34,8 @@ import java.util.Set;
 
 /**
  * 步骤 6.2–6.3 第 D 级运行态（{@code unit.guide_question}、{@code unit.impact_scope}、
- * {@code run.answer_local}、{@code run.mark_missing_temp}）后状态 11 项强不变量与响应规范键序核验器
+ * {@code run.answer_local}、{@code run.mark_missing_temp}、{@code run.answer_with_impact}）
+ * 后状态 11 项强不变量与响应规范键序核验器
  * （实现 {@link PostStateVerifier}，严格对齐 {@code docs/tests/README.md} 第三节第 9/10 小节及
  * {@code reference_unit.py#verify_stage5_invariants}、{@code reference_run.py#verify_post_state}）。
  */
@@ -231,6 +232,7 @@ public final class GuideStateExpectation implements PostStateVerifier {
                 || UnitErrorCode.CAP_IMPACT_SCOPE.equals(capability)) {
             isLayer8 = false;
         } else if (RunErrorCode.CAP_ANSWER_LOCAL.equals(capability)
+                || RunErrorCode.CAP_ANSWER_WITH_IMPACT.equals(capability)
                 || RunErrorCode.CAP_MARK_MISSING_TEMP.equals(capability)) {
             isLayer8 = true;
         } else {
@@ -581,7 +583,8 @@ public final class GuideStateExpectation implements PostStateVerifier {
                     ));
                 }
             } else if (UnitErrorCode.CAP_IMPACT_SCOPE.equals(capability)
-                    || RunErrorCode.CAP_ANSWER_LOCAL.equals(capability)) {
+                    || RunErrorCode.CAP_ANSWER_LOCAL.equals(capability)
+                    || RunErrorCode.CAP_ANSWER_WITH_IMPACT.equals(capability)) {
                 if (aAnns.size() != bAnns.size() + 1) {
                     return Optional.of(new Mismatch(
                             "不变量 3 违反：" + capability + " 成功返回应恰好新增 1 条人工注解（before="
@@ -1306,8 +1309,11 @@ public final class GuideStateExpectation implements PostStateVerifier {
             ));
         }
 
+        boolean isAnswerCapability = RunErrorCode.CAP_ANSWER_LOCAL.equals(capability)
+                || RunErrorCode.CAP_ANSWER_WITH_IMPACT.equals(capability);
+
         // 不变量 9：顶层固定键序
-        List<String> expectedOkKeys = RunErrorCode.CAP_ANSWER_LOCAL.equals(capability)
+        List<String> expectedOkKeys = isAnswerCapability
                 ? RUN_ANSWER_LOCAL_OK_KEYS
                 : RUN_MARK_MISSING_TEMP_OK_KEYS;
         List<String> actualOkKeys = RunStateExpectation.actualFieldNames(ok);
@@ -1378,7 +1384,7 @@ public final class GuideStateExpectation implements PostStateVerifier {
             String pid = RunStateExpectation.textOrNull(p, "problem_id");
             if (!p.has("outcome") && !supPids.contains(pid)) {
                 hasUnresolvedProb = true;
-                if (RunErrorCode.CAP_ANSWER_LOCAL.equals(capability)
+                if (isAnswerCapability
                         && "用户".equals(RunStateExpectation.textOrNull(p, "hand_to"))) {
                     String pPos = RunStateExpectation.textOrNull(p, "position");
                     boolean onActive = false;
@@ -1538,16 +1544,45 @@ public final class GuideStateExpectation implements PostStateVerifier {
             return unaSliceErr;
         }
 
-        if (RunErrorCode.CAP_ANSWER_LOCAL.equals(capability)) {
+        if (isAnswerCapability) {
             if (expAnns.isEmpty()
                     || !RunStateExpectation.equalsValueAndKeyOrder(
                             expAnns.get(expAnns.size() - 1), ok.get("annotation")
                     )) {
                 return Optional.of(new Mismatch(
-                        "不变量 9 违反：run.answer_local 的 ok.annotation 与末尾新增注解不一致",
+                        "不变量 9 违反：" + capability + " 的 ok.annotation 与末尾新增注解不一致",
                         before,
                         after
                 ));
+            }
+            JsonNode lastAnn = expAnns.get(expAnns.size() - 1);
+            if (!lastAnn.has("regen_start_instance_id") || !lastAnn.has("new_start_instance_id")) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：" + capability + " 新增注解必须同时携带 regen_start_instance_id 与 new_start_instance_id",
+                        before,
+                        after
+                ));
+            }
+            String lastImpactStatus = RunStateExpectation.textOrNull(lastAnn, "impact_status");
+            if (RunErrorCode.CAP_ANSWER_LOCAL.equals(capability)) {
+                if (!AnnotationImpactStatus.DEFAULT_LOCAL.code().equals(lastImpactStatus)) {
+                    return Optional.of(new Mismatch(
+                            "不变量 9 违反：run.answer_local 新增注解 impact_status 须为 DEFAULT_LOCAL，实际为 "
+                                    + lastImpactStatus,
+                            before,
+                            after
+                    ));
+                }
+            } else {
+                if (!AnnotationImpactStatus.NO_PROPAGATE.code().equals(lastImpactStatus)
+                        && !AnnotationImpactStatus.PROPAGATED.code().equals(lastImpactStatus)) {
+                    return Optional.of(new Mismatch(
+                            "不变量 9 违反：run.answer_with_impact 新增注解 impact_status 须为 NO_PROPAGATE 或 PROPAGATED，实际为 "
+                                    + lastImpactStatus,
+                            before,
+                            after
+                    ));
+                }
             }
         } else {
             JsonNode okProb = ok.get("problem");

@@ -7,11 +7,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import me.mzj.baton.lang.ai.AiInvocationBackend;
 import me.mzj.baton.lang.ai.AiInvocationBackend.BackendReply;
 import me.mzj.baton.lang.capability.CallContext;
-import me.mzj.baton.lang.capability.CapabilityHandler;
 import me.mzj.baton.lang.capability.CapabilityInputException;
-import me.mzj.baton.lang.capability.CapabilityLayer;
 import me.mzj.baton.lang.capability.CapabilityRegistry;
-import me.mzj.baton.lang.capability.InputFormat;
 import me.mzj.baton.lang.capability.RegisteredCapability;
 import me.mzj.baton.lang.cases.CaseFileReader;
 import me.mzj.baton.lang.cases.CaseGroupFile;
@@ -19,19 +16,16 @@ import me.mzj.baton.lang.cases.CaseRunner;
 import me.mzj.baton.lang.cases.DbCapabilities.SandboxSession;
 import me.mzj.baton.lang.cases.H2SandboxDatabase;
 import me.mzj.baton.lang.cases.UnitCapabilities;
-import me.mzj.baton.lang.db.DbAccessException;
 import me.mzj.baton.lang.inst.FieldStateSnapshot;
 import me.mzj.baton.lang.inst.FieldStatus;
 import me.mzj.baton.lang.inst.ValueKind;
 import me.mzj.baton.lang.inst.ValueSourceKind;
-import me.mzj.baton.lang.library.state.StateRejectedException;
 import me.mzj.baton.lang.model.CanonicalJsonPrinter;
 import me.mzj.baton.lang.run.state.GuideStateExpectation;
 import me.mzj.baton.lang.run.state.GuideStateExporter;
 import me.mzj.baton.lang.run.state.GuideStateSeeder;
 import me.mzj.baton.lang.run.state.RunStateExpectation;
 import me.mzj.baton.lang.unit.AnnotationRowSnapshot.AnnotationImpactStatus;
-import me.mzj.baton.lang.unit.state.UnitStateExpectation;
 import me.mzj.baton.lang.unit.state.UnitStateExporter;
 import me.mzj.baton.lang.unit.state.UnitStateSeeder;
 import org.junit.jupiter.api.Test;
@@ -750,84 +744,7 @@ class UnitImpactScopeRuntimeTest {
     private static CapabilityRegistry buildLocalLayer7Registry() {
         CapabilityRegistry.Builder builder = CapabilityRegistry.builder();
         UnitCapabilities.registerAll(builder, H2SandboxDatabase::open);
-
-        CapabilityHandler impactScopeHandler = (input, ctx) ->
-                LocalImpactScopeSandboxAdapter.execute(input, ctx);
-        builder.register(new RegisteredCapability(
-                CapabilityLayer.RUNTIME_UNIT,
-                UnitErrorCode.CAP_IMPACT_SCOPE,
-                "人工补充回答影响范围判定与注解落表运行单元（子目标 2/4 局部沙盒验证）",
-                InputFormat.JSON,
-                "{\"annotation\": …, \"propagate\": …, \"regen_start_instance_id\": …, \"regen_start_position\": …}",
-                List.of("TC-RUN-IMPACT"),
-                impactScopeHandler,
-                null,
-                null,
-                null,
-                GuideStateExpectation.forCapability(UnitErrorCode.CAP_IMPACT_SCOPE)
-        ));
         return builder.build();
-    }
-
-    private static final class LocalImpactScopeSandboxAdapter {
-
-        private LocalImpactScopeSandboxAdapter() {
-        }
-
-        static JsonNode execute(JsonNode input, CallContext ctx) {
-            if (input == null || !input.isObject()) {
-                ObjectNode empty = GuideStateExporter.emptyState();
-                attachUnitStates(ctx, empty, empty.deepCopy());
-                return errorJson(UnitErrorCode.FORMAT_STRUCTURE_INVALID);
-            }
-
-            boolean hasState = input.has("state");
-            JsonNode stateNode = input.get("state");
-            ObjectNode body = ((ObjectNode) input).deepCopy();
-            body.remove("state");
-
-            try (SandboxSession session = H2SandboxDatabase.open(true)) {
-                DataSource ds = session.dataSource();
-                ObjectNode before;
-                try {
-                    before = GuideStateSeeder.seed(ds, stateNode, hasState, UnitErrorCode.CAP_IMPACT_SCOPE);
-                } catch (StateRejectedException ex) {
-                    throw new CapabilityInputException("前置 state 不合规: " + ex.getMessage(), ex);
-                }
-
-                JsonNode response;
-                try {
-                    ImpactScopeResult result = new UnitRuntimeService(ds).impactScopeFromJson(body, hasState);
-                    ObjectNode okRoot = NF.objectNode();
-                    okRoot.set("ok", result.toJson());
-                    response = okRoot;
-                } catch (UnitException ex) {
-                    response = errorJson(ex.errorCode());
-                } catch (StateRejectedException ex) {
-                    throw new CapabilityInputException("前置 state 运行态不合规: " + ex.getMessage(), ex);
-                }
-
-                ObjectNode after = GuideStateExporter.read(ds);
-                attachUnitStates(ctx, before, after);
-                return response;
-            } catch (SQLException ex) {
-                throw new DbAccessException("关闭或准备沙盒数据库失败: " + ex.getMessage(), ex);
-            }
-        }
-
-        private static ObjectNode errorJson(UnitErrorCode code) {
-            UnitErrorCode.requireAllowed(UnitErrorCode.CAP_IMPACT_SCOPE, code);
-            ObjectNode root = NF.objectNode();
-            root.put("error", code.name());
-            return root;
-        }
-
-        private static void attachUnitStates(CallContext ctx, ObjectNode before, ObjectNode after) {
-            ObjectNode attachment = NF.objectNode();
-            attachment.set("before", before);
-            attachment.set("after", after);
-            ctx.attach(UnitStateExpectation.STATE_ATTACHMENT, attachment);
-        }
     }
 
     private static FieldStateSnapshot findField(me.mzj.baton.lang.inst.InstanceSnapshot inst, String fieldIdent) {
