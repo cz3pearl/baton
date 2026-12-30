@@ -504,6 +504,37 @@ public final class SrcRuntimeService {
         );
     }
 
+    /**
+     * 在既有事务连接上按 {@code scope} 顺序执行原文引文全量机械扫描，按 {@code (docNo, absStart, absEnd)} 保序去重返回全部命中位置
+     *（与 {@link #locateQuoteOnConnection(Connection, long, String, List, String)} 共用底层码点扫描器；0 处命中抛
+     * {@link SrcErrorCode#QUOTE_NOT_FOUND}，多处命中原样返回供回查核验 ① 判定“不唯一”）。
+     */
+    public List<QuoteLocationResult> locateAllQuotesOnConnection(
+            Connection conn,
+            long executionRowId,
+            String executionId,
+            List<String> scope,
+            String quote
+    ) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        ValidatedLocateQuoteInput parsed = validateLocateQuoteLayer2(executionId, scope, quote);
+
+        if (executionId.length() > RunIdentAllocator.MAX_IDENT_LENGTH) {
+            throw new SrcException(SrcErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + executionId);
+        }
+        String actualIdent = findExecutionIdentById(conn, executionRowId);
+        if (actualIdent == null || !actualIdent.equals(executionId)) {
+            throw new SrcException(SrcErrorCode.EXECUTION_NOT_FOUND, "未找到执行记录: " + executionId);
+        }
+        return executeLocateAllQuotesOnConnection(
+                conn,
+                executionRowId,
+                parsed.parsedScope(),
+                quote,
+                parsed.quoteCodePoints()
+        );
+    }
+
     private record ValidatedLocateQuoteInput(
             List<MaterialPosition> parsedScope,
             int[] quoteCodePoints
@@ -537,6 +568,29 @@ public final class SrcRuntimeService {
     }
 
     private static QuoteLocationResult executeLocateQuoteOnConnection(
+            Connection conn,
+            long executionRowId,
+            List<MaterialPosition> parsedScope,
+            String quote,
+            int[] quoteCodePoints
+    ) throws SQLException {
+        List<QuoteLocationResult> results = executeLocateAllQuotesOnConnection(
+                conn,
+                executionRowId,
+                parsedScope,
+                quote,
+                quoteCodePoints
+        );
+        if (results.size() >= 2) {
+            throw new SrcException(
+                    SrcErrorCode.QUOTE_AMBIGUOUS,
+                    "原文引文在给定素材范围内命中多处 (" + results.size() + " 处)，位置不唯一"
+            );
+        }
+        return results.get(0);
+    }
+
+    private static List<QuoteLocationResult> executeLocateAllQuotesOnConnection(
             Connection conn,
             long executionRowId,
             List<MaterialPosition> parsedScope,
@@ -585,17 +639,14 @@ public final class SrcRuntimeService {
         if (hits.isEmpty()) {
             throw new SrcException(SrcErrorCode.QUOTE_NOT_FOUND, "在给定素材范围内未找到原文引文");
         }
-        if (hits.size() >= 2) {
-            throw new SrcException(
-                    SrcErrorCode.QUOTE_AMBIGUOUS,
-                    "原文引文在给定素材范围内命中多处 (" + hits.size() + " 处)，位置不唯一"
-            );
-        }
 
-        AbsoluteHit uniqueHit = hits.iterator().next();
-        String docLabel = "src/d" + uniqueHit.docNo();
-        String posLabel = docLabel + "/" + uniqueHit.absStart() + "~" + uniqueHit.absEnd();
-        return new QuoteLocationResult(posLabel, docLabel, uniqueHit.absStart(), uniqueHit.absEnd(), quote);
+        List<QuoteLocationResult> results = new ArrayList<>(hits.size());
+        for (AbsoluteHit hit : hits) {
+            String docLabel = "src/d" + hit.docNo();
+            String posLabel = docLabel + "/" + hit.absStart() + "~" + hit.absEnd();
+            results.add(new QuoteLocationResult(posLabel, docLabel, hit.absStart(), hit.absEnd(), quote));
+        }
+        return List.copyOf(results);
     }
 
     public static int parseWholeDocNo(String text) {

@@ -390,6 +390,49 @@ public final class InstRuntimeService {
     // =========================================================================
 
     public InstanceSnapshot appendMaterial(String instanceId, String position, String sourceLabel) {
+        ValidatedAppendMaterialInput parsed = validateAppendMaterialLayer2(instanceId, position, sourceLabel);
+
+        TargetImmutableHeader header = precheckCompositeTargetReadOnly(instanceId);
+
+        return JdbcTransactions.write(dataSource, conn -> {
+            // 写事务首条 SQL 直接排他锁定所属 run_execution
+            ExecutionHeader exec = lockExecutionById(conn, header.executionRowId());
+            return executeAppendMaterialLocked(conn, exec, header.instanceRowId(), instanceId, parsed);
+        });
+    }
+
+    /**
+     * 在已按主键排他锁定所属 {@code run_execution} 的同一写事务连接上为目标复合实例追加一段素材
+     *（与 {@link #appendMaterial(String, String, String)} 共用锁序与校验逻辑，可见同事务刚新建尚未提交的实例）。
+     */
+    public InstanceSnapshot appendMaterialOnConnection(
+            Connection conn,
+            long lockedExecutionRowId,
+            String instanceId,
+            String position,
+            String sourceLabel
+    ) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        ValidatedAppendMaterialInput parsed = validateAppendMaterialLayer2(instanceId, position, sourceLabel);
+        ResolvedCompositeOnConnection resolved = resolveCompositeTargetOnConnection(
+                conn, lockedExecutionRowId, instanceId
+        );
+        return executeAppendMaterialLocked(
+                conn, resolved.exec(), resolved.instanceRowId(), instanceId, parsed
+        );
+    }
+
+    private record ValidatedAppendMaterialInput(
+            MaterialPosition parsedPosition,
+            InstanceMaterialSource source
+    ) {
+    }
+
+    private static ValidatedAppendMaterialInput validateAppendMaterialLayer2(
+            String instanceId,
+            String position,
+            String sourceLabel
+    ) {
         // 第 2 层：① instance_id -> ② position -> ③ source
         requireInstanceIdLexical(instanceId);
         MaterialPosition mp = parseSingleMaterialPosition(position);
@@ -399,31 +442,34 @@ public final class InstRuntimeService {
                         InstErrorCode.FORMAT_VALUE_INVALID,
                         "追加实例素材的来源仅允许 '回查并入' 或 '用户补充': " + sourceLabel
                 ));
+        return new ValidatedAppendMaterialInput(mp, source);
+    }
 
-        TargetImmutableHeader header = precheckCompositeTargetReadOnly(instanceId);
+    private static InstanceSnapshot executeAppendMaterialLocked(
+            Connection conn,
+            ExecutionHeader exec,
+            long targetInstanceRowId,
+            String instanceId,
+            ValidatedAppendMaterialInput parsed
+    ) throws SQLException {
+        JdbcTypeCatalog catalog = JdbcTypeCatalog.onConnection(conn).withoutDrafts();
 
-        return JdbcTransactions.write(dataSource, conn -> {
-            // 写事务首条 SQL 直接排他锁定所属 run_execution
-            ExecutionHeader exec = lockExecutionById(conn, header.executionRowId());
-            JdbcTypeCatalog catalog = JdbcTypeCatalog.onConnection(conn).withoutDrafts();
+        InstanceRow inst = loadSingleInstanceForUpdate(conn, targetInstanceRowId);
+        if (inst == null || inst.nodeKind != InstanceNodeKind.COMPOSITE) {
+            throw new InstException(InstErrorCode.INSTANCE_NOT_FOUND, "未找到目标复合实例: " + instanceId);
+        }
+        if (inst.status == InstanceStatus.COMPLETED || inst.voided) {
+            throw new InstException(InstErrorCode.INSTANCE_IMMUTABLE, "已完成或已作废的实例不能追加素材: " + instanceId);
+        }
 
-            InstanceRow inst = loadSingleInstanceForUpdate(conn, header.instanceRowId());
-            if (inst == null || inst.nodeKind != InstanceNodeKind.COMPOSITE) {
-                throw new InstException(InstErrorCode.INSTANCE_NOT_FOUND, "未找到目标复合实例: " + instanceId);
-            }
-            if (inst.status == InstanceStatus.COMPLETED || inst.voided) {
-                throw new InstException(InstErrorCode.INSTANCE_IMMUTABLE, "已完成或已作废的实例不能追加素材: " + instanceId);
-            }
+        Map<Integer, MaterialDocMeta> docMap = loadMaterialDocsOfExecution(conn, exec.rowId());
+        ResolvedMaterialSlice slice = resolveSingleMaterialInExecution(parsed.parsedPosition(), docMap);
 
-            Map<Integer, MaterialDocMeta> docMap = loadMaterialDocsOfExecution(conn, exec.rowId());
-            ResolvedMaterialSlice slice = resolveSingleMaterialInExecution(mp, docMap);
+        int nextSeq = queryMaxInstanceMaterialSeqLockingByPk(conn, inst.rowId) + 1;
+        insertSingleInstanceMaterial(conn, inst.rowId, nextSeq, slice, parsed.source());
 
-            int nextSeq = queryMaxInstanceMaterialSeqLockingByPk(conn, inst.rowId) + 1;
-            insertSingleInstanceMaterial(conn, inst.rowId, nextSeq, slice, source);
-
-            ExecutionRuntimeContext ctx = loadExecutionRuntimeContext(conn, catalog, exec);
-            return buildCompositeSnapshot(ctx, ctx.instancesById.get(inst.rowId));
-        });
+        ExecutionRuntimeContext ctx = loadExecutionRuntimeContext(conn, catalog, exec);
+        return buildCompositeSnapshot(ctx, ctx.instancesById.get(inst.rowId));
     }
 
     // =========================================================================

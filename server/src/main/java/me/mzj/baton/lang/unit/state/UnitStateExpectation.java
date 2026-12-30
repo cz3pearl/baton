@@ -80,6 +80,21 @@ public final class UnitStateExpectation implements PostStateVerifier {
             "problems"
     );
 
+    private static final List<String> LOOKUP_OK_KEYS = List.of(
+            "instance",
+            "resolution",
+            "deferred_checks",
+            "problems"
+    );
+
+    private static final Set<String> LOOKUP_RESOLUTIONS = Set.of(
+            "原文",
+            "用户补充",
+            "原文（回查）",
+            "推断",
+            "待引导"
+    );
+
     private static final List<String> COMPOSITE_FIELD_NO_CHILD_OK_KEYS = List.of(
             "instance",
             "deferred_checks",
@@ -440,7 +455,8 @@ public final class UnitStateExpectation implements PostStateVerifier {
                 && !UnitErrorCode.CAP_LIST_FIELD.equals(capability)
                 && !UnitErrorCode.CAP_REF_FIELD.equals(capability)
                 && !UnitErrorCode.CAP_TYPE_CHECK.equals(capability)
-                && !UnitErrorCode.CAP_REGENERATE.equals(capability)) {
+                && !UnitErrorCode.CAP_REGENERATE.equals(capability)
+                && !UnitErrorCode.CAP_LOOKUP.equals(capability)) {
             return Optional.of(new Mismatch("后状态核对尚未支持: " + capability, before, after));
         }
 
@@ -630,6 +646,15 @@ public final class UnitStateExpectation implements PostStateVerifier {
                         after
                 ));
             }
+        } else if (UnitErrorCode.CAP_LOOKUP.equals(capability)) {
+            if (!LOOKUP_OK_KEYS.equals(okKeys)) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：" + capability + " 的 ok 顶层固定键序须为 "
+                                + LOOKUP_OK_KEYS + "，实际为 " + okKeys,
+                        before,
+                        after
+                ));
+            }
         } else {
             if (!LIST_FIELD_NO_CHILDREN_OK_KEYS.equals(okKeys)
                     && !LIST_FIELD_WITH_CHILDREN_OK_KEYS.equals(okKeys)) {
@@ -721,6 +746,18 @@ public final class UnitStateExpectation implements PostStateVerifier {
             );
             if (tcSpecificErr.isPresent()) {
                 return tcSpecificErr;
+            }
+        } else if (UnitErrorCode.CAP_LOOKUP.equals(capability)) {
+            Optional<Mismatch> lkSpecificErr = verifyLookupSpecificInvariant9(
+                    input,
+                    ok,
+                    okInst,
+                    okInstId,
+                    before,
+                    after
+            );
+            if (lkSpecificErr.isPresent()) {
+                return lkSpecificErr;
             }
         }
 
@@ -1707,6 +1744,193 @@ public final class UnitStateExpectation implements PostStateVerifier {
                         ));
                     }
                 }
+            }
+        }
+
+        return Optional.empty();
+    }
+
+    private static Optional<Mismatch> verifyLookupSpecificInvariant9(
+            JsonNode input,
+            JsonNode ok,
+            JsonNode okInst,
+            String okInstId,
+            JsonNode before,
+            JsonNode after
+    ) {
+        if (after.get("instances").size() != before.get("instances").size()
+                || after.get("allocated_ids").size() != before.get("allocated_ids").size()) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：unit.lookup 查找链单元严禁创建新实例且严禁消耗 allocated_ids",
+                    before,
+                    after
+            ));
+        }
+
+        String resolution = RunStateExpectation.textOrNull(ok, "resolution");
+        if (resolution == null || !LOOKUP_RESOLUTIONS.contains(resolution)) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：unit.lookup 的 ok.resolution 必须属于 " + LOOKUP_RESOLUTIONS
+                            + "，实际为 " + ok.get("resolution"),
+                    before,
+                    after
+            ));
+        }
+
+        JsonNode beforeInstances = before.get("instances");
+        JsonNode afterInstances = after.get("instances");
+        JsonNode beforeTargetInst = null;
+        for (int i = 0; i < beforeInstances.size(); i++) {
+            JsonNode bInst = beforeInstances.get(i);
+            JsonNode aInst = afterInstances.get(i);
+            String bId = RunStateExpectation.textOrNull(bInst, "instance_id");
+            if (Objects.equals(okInstId, bId)) {
+                beforeTargetInst = bInst;
+            } else if (!RunStateExpectation.equalsValueAndKeyOrder(bInst, aInst)) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：unit.lookup 意外修改了非目标实例: " + bId,
+                        before,
+                        after
+                ));
+            }
+        }
+        if (beforeTargetInst == null) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：before.instances 中未找到目标实例: " + okInstId,
+                    before,
+                    after
+            ));
+        }
+
+        JsonNode bMats = beforeTargetInst.get("materials");
+        JsonNode aMats = okInst.get("materials");
+        if (bMats == null || aMats == null || !bMats.isArray() || !aMats.isArray() || aMats.size() < bMats.size()) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：unit.lookup 目标实例 materials 前缀丢失",
+                    before,
+                    after
+            ));
+        }
+        for (int i = 0; i < bMats.size(); i++) {
+            if (!RunStateExpectation.equalsValueAndKeyOrder(bMats.get(i), aMats.get(i))) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：unit.lookup 篡改了目标实例既有 materials[" + i + "]",
+                        before,
+                        after
+                ));
+            }
+        }
+        if (!"原文（回查）".equals(resolution) && aMats.size() != bMats.size()) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：非 '原文（回查）' 结案时目标实例 materials 不得新增条目",
+                    before,
+                    after
+            ));
+        }
+        if (aMats.size() > bMats.size() + 1) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：单次 unit.lookup 最多只能向目标实例追加 1 条 '回查并入' 素材",
+                    before,
+                    after
+            ));
+        }
+        for (int i = bMats.size(); i < aMats.size(); i++) {
+            JsonNode appended = aMats.get(i);
+            if (!"回查并入".equals(RunStateExpectation.textOrNull(appended, "source"))) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：unit.lookup 追加的实例素材来源须为 '回查并入'，实际为 " + appended,
+                        before,
+                        after
+                ));
+            }
+        }
+
+        String inputField = (input != null && input.isObject())
+                ? RunStateExpectation.textOrNull(input, "field")
+                : null;
+        if (inputField == null) {
+            return Optional.of(new Mismatch("不变量 9 违反：unit.lookup 请求缺少合法 field", before, after));
+        }
+
+        JsonNode bFields = beforeTargetInst.get("fields");
+        JsonNode aFields = okInst.get("fields");
+        if (bFields == null || aFields == null || bFields.size() != aFields.size()) {
+            return Optional.of(new Mismatch("不变量 9 违反：目标实例 fields 数组长度异常", before, after));
+        }
+        JsonNode targetFieldSnap = null;
+        for (int i = 0; i < aFields.size(); i++) {
+            JsonNode bf = bFields.get(i);
+            JsonNode af = aFields.get(i);
+            String fName = RunStateExpectation.textOrNull(af, "field");
+            if (Objects.equals(inputField, fName)) {
+                targetFieldSnap = af;
+            } else if (!RunStateExpectation.equalsValueAndKeyOrder(bf, af)) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：unit.lookup 意外修改了非目标字段: " + fName,
+                        before,
+                        after
+                ));
+            }
+        }
+        if (targetFieldSnap == null) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：ok.instance.fields 中未找到目标字段: " + inputField,
+                    before,
+                    after
+            ));
+        }
+
+        String fStatus = RunStateExpectation.textOrNull(targetFieldSnap, "status");
+        if ("待引导".equals(resolution)) {
+            if (!"待引导".equals(fStatus) || targetFieldSnap.has("result")) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：resolution='待引导' 时目标字段须处于 '待引导' 且不含 result",
+                        before,
+                        after
+                ));
+            }
+            JsonNode defChecks = ok.get("deferred_checks");
+            if (defChecks != null && defChecks.isArray() && !defChecks.isEmpty()) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：resolution='待引导' 时 ok.deferred_checks 必须为空数组",
+                        before,
+                        after
+                ));
+            }
+        } else {
+            if (!"已确认".equals(fStatus)
+                    || !targetFieldSnap.has("result")
+                    || !targetFieldSnap.get("result").isObject()) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：resolution='" + resolution + "' 时目标字段须处于 '已确认' 且携带 result",
+                        before,
+                        after
+                ));
+            }
+            JsonNode src = targetFieldSnap.get("result").get("source");
+            String srcKind = src != null ? RunStateExpectation.textOrNull(src, "kind") : null;
+            if (!Objects.equals(resolution, srcKind)) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：ok.resolution (" + resolution
+                                + ") 与目标字段 result.source.kind (" + srcKind + ") 不一致",
+                        before,
+                        after
+                ));
+            }
+            if ("推断".equals(resolution)) {
+                if (!src.has("basis_positions") || !src.get("basis_positions").isArray()) {
+                    return Optional.of(new Mismatch(
+                            "不变量 9 违反：resolution='推断' 时 result.source 必须包含 basis_positions 数组",
+                            before,
+                            after
+                    ));
+                }
+            } else if (src.has("basis_positions")) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：resolution='" + resolution + "' 时 result.source 不得包含 basis_positions",
+                        before,
+                        after
+                ));
             }
         }
 

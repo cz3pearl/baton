@@ -96,7 +96,8 @@ public final class ReconCoordinator {
             AiCallKind.EXTRACT.label(),
             AiCallKind.SELECT.label(),
             AiCallKind.LOCATE_SOURCE.label(),
-            AiCallKind.LIST_ITEMS.label()
+            AiCallKind.LIST_ITEMS.label(),
+            AiCallKind.INFER.label()
     );
 
     private static final String SELECT_EXEC_LOGS_FOR_TERMINAL_CHECK_SQL = """

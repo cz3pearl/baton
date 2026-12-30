@@ -32,6 +32,8 @@ import me.mzj.baton.lang.inst.InstException;
 import me.mzj.baton.lang.inst.InstRuntimeService;
 import me.mzj.baton.lang.inst.InstRuntimeService.RegeneratedStartInstance;
 import me.mzj.baton.lang.inst.InstanceMaterialEntry;
+import me.mzj.baton.lang.inst.InstanceMaterialSource;
+import me.mzj.baton.lang.inst.InstanceNodeKind;
 import me.mzj.baton.lang.inst.InstanceSnapshot;
 import me.mzj.baton.lang.inst.InstanceStatus;
 import me.mzj.baton.lang.inst.PutFieldInput;
@@ -42,6 +44,7 @@ import me.mzj.baton.lang.inst.ValueSourceKind;
 import me.mzj.baton.lang.lex.LexChars;
 import me.mzj.baton.lang.lex.LiteralKind;
 import me.mzj.baton.lang.lex.LiteralValue;
+import me.mzj.baton.lang.lex.MaterialPosition;
 import me.mzj.baton.lang.lex.StaticTypeRef;
 import me.mzj.baton.lang.library.state.StateRejectedException;
 import me.mzj.baton.lang.link.DependencyTreeResolver;
@@ -53,11 +56,13 @@ import me.mzj.baton.lang.link.LinkException;
 import me.mzj.baton.lang.link.LinkRuntimeService;
 import me.mzj.baton.lang.link.LinkRuntimeService.ExecutionMetadataRow;
 import me.mzj.baton.lang.link.LinkRuntimeService.StoredPlanSnapshotRow;
+import me.mzj.baton.lang.model.ArgumentDef;
 import me.mzj.baton.lang.model.BuiltinTypes;
 import me.mzj.baton.lang.model.CheckDef;
 import me.mzj.baton.lang.model.CompositeTypeDef;
 import me.mzj.baton.lang.model.FieldDef;
 import me.mzj.baton.lang.model.ListSpec;
+import me.mzj.baton.lang.model.ParamDef;
 import me.mzj.baton.lang.model.Quantity;
 import me.mzj.baton.lang.model.RefTarget;
 import me.mzj.baton.lang.model.ValueTypeEntry;
@@ -79,6 +84,7 @@ import me.mzj.baton.lang.run.DependencyPredicates.ComputedChildArguments;
 import me.mzj.baton.lang.run.DependencyPredicates.ParamBindingException;
 import me.mzj.baton.lang.run.ExecutionScheduleContext;
 import me.mzj.baton.lang.run.ExecutionScheduleContext.ChasedActiveItem;
+import me.mzj.baton.lang.run.ExecutionScheduleContext.LandedListItem;
 import me.mzj.baton.lang.run.InstanceRenderContext;
 import me.mzj.baton.lang.run.InstanceSentenceRenderer;
 import me.mzj.baton.lang.run.PlanSnapshotIndex;
@@ -98,6 +104,7 @@ import me.mzj.baton.lang.syntax.ExprNode;
 import me.mzj.baton.lang.syntax.ExpressionParser;
 import me.mzj.baton.lang.syntax.SyntaxFormatter;
 import me.mzj.baton.lang.syntax.ValueNode;
+import me.mzj.baton.lang.syntax.ValueParser;
 import me.mzj.baton.lang.unit.RegenerateResult.RegeneratedFieldEntry;
 import me.mzj.baton.lang.unit.UnitValueCodec.BracePath;
 import me.mzj.baton.lang.unit.UnitValueCodec.ExprReferencedHeads;
@@ -248,6 +255,20 @@ public final class UnitRuntimeService {
             "instance_id",
             "bubble_unassigned",
             "root_params",
+            "model_instance",
+            "prompt_version",
+            "fake_ai"
+    );
+
+    private static final List<String> LOOKUP_REQUIRED_KEYS = List.of(
+            "instance_id",
+            "field",
+            "fake_ai"
+    );
+    private static final Set<String> LOOKUP_ALLOWED_KEYS = Set.of(
+            "instance_id",
+            "field",
+            "params",
             "model_instance",
             "prompt_version",
             "fake_ai"
@@ -1195,6 +1216,74 @@ public final class UnitRuntimeService {
         );
     }
 
+    /**
+     * 验证台 {@code unit.lookup} JSON 入口（假 AI 脚本驱动，输入为剥离顶层 {@code state} 后的请求体对象）。
+     */
+    public LookupResult lookupFromJson(JsonNode rawBody, boolean hasState) {
+        try {
+            if (rawBody == null || !rawBody.isObject()) {
+                throw UnitException.precheck(
+                        UnitErrorCode.FORMAT_STRUCTURE_INVALID,
+                        "unit.lookup 顶层输入必须是 JSON 对象"
+                );
+            }
+            ObjectNode body = (ObjectNode) rawBody;
+            checkBodyLayer1(body, LOOKUP_REQUIRED_KEYS, LOOKUP_ALLOWED_KEYS, hasState);
+
+            // 第 2 层：① instance_id -> ② field -> ③ params -> ④ model_instance / prompt_version -> ⑤ fake_ai
+            String instanceId = requireInstanceIdLex(body.get("instance_id"));
+            String fieldIdent = requireIdentifierLex(body.get("field"));
+            ObjectNode paramsObj = validateOptionalParamsLayer2(body);
+            String modelInstance = validateModelInstanceLayer2(body.get("model_instance"));
+            String promptVersion = validatePromptVersionLayer2(body.get("prompt_version"));
+            FakeAiScript script = validateFakeAiLayer2(body.get("fake_ai"));
+
+            return executeLookupSingleTx(
+                    instanceId,
+                    fieldIdent,
+                    paramsObj,
+                    modelInstance,
+                    promptVersion,
+                    new FakeAiScriptEngine(script)
+            );
+        } catch (UnitException ex) {
+            UnitErrorCode.requireAllowed(UnitErrorCode.CAP_LOOKUP, ex.errorCode());
+            throw ex;
+        }
+    }
+
+    /**
+     * 编程式 {@code unit.lookup} 入口（支持注入 {@code RealModelInvocationBackend} 或任意 {@link AiInvocationBackend}）。
+     */
+    public LookupResult lookup(
+            String instanceId,
+            String field,
+            Map<String, JsonNode> rawParams,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) {
+        Objects.requireNonNull(backend, "backend");
+        try {
+            validateProgrammaticInstanceAndFieldLex(instanceId, field);
+            ObjectNode paramsObj = validateProgrammaticParamsLayer2(rawParams);
+            String effectiveMi = validateProgrammaticModelInstance(modelInstance);
+            String effectivePv = validateProgrammaticPromptVersion(promptVersion);
+
+            return executeLookupSingleTx(
+                    instanceId,
+                    field,
+                    paramsObj,
+                    effectiveMi,
+                    effectivePv,
+                    backend
+            );
+        } catch (UnitException ex) {
+            UnitErrorCode.requireAllowed(UnitErrorCode.CAP_LOOKUP, ex.errorCode());
+            throw ex;
+        }
+    }
+
     private ValueSourceKind resolveNormalExtractSourceKind(ExecutionScheduleContext ctx, List<String> materialPositions)
             throws SQLException {
         for (String mp : materialPositions) {
@@ -1249,6 +1338,55 @@ public final class UnitRuntimeService {
                 initialPrevProblem,
                 allowAutoRetry,
                 causeProblemForNoRetry
+        );
+    }
+
+    /**
+     * 单值必填内置值字段与单值必填引用字段完整三步查找链（本实例抽取/选择 -> 逐层祖先回查 -> 单次推断与推断核验）结果记录。
+     */
+    public record LookupChainOutcome(
+            String resolution,
+            List<DeferredCheckEntry> deferredChecks
+    ) {
+        public LookupChainOutcome {
+            Objects.requireNonNull(resolution, "resolution");
+            if (!LookupResult.ALLOWED_RESOLUTIONS.contains(resolution)) {
+                throw new IllegalArgumentException("非法查找链 resolution: " + resolution);
+            }
+            deferredChecks = List.copyOf(Objects.requireNonNull(deferredChecks, "deferredChecks"));
+        }
+    }
+
+    /**
+     * 同连接推进单值必填内置值字段或单值必填引用字段完整三步查找链（供第 7 层 {@code unit.lookup} 与第 8 层引擎同源复用）。
+     */
+    public LookupChainOutcome runLookupChainOnConnection(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot initialInst,
+            CompositeTypeDef typeDef,
+            TypePlanEntry typePlan,
+            Map<String, BoundParam> boundParams,
+            FieldDef fieldDef,
+            FieldPlanEntry fieldPlan,
+            String modelInstance,
+            String promptVersion,
+            ResolvedModelProvider provider,
+            AiInvocationBackend backend,
+            ProblemSnapshot initialPrevProblem
+    ) throws SQLException {
+        return runLookupChainCore(
+                ctx,
+                initialInst,
+                typeDef,
+                typePlan,
+                boundParams,
+                fieldDef,
+                fieldPlan,
+                modelInstance,
+                promptVersion,
+                provider,
+                backend,
+                initialPrevProblem
         );
     }
 
@@ -2629,6 +2767,283 @@ public final class UnitRuntimeService {
         return new RefFieldResult(finalInst, deferredChecks, newProblems);
     }
 
+    private LookupResult executeLookupSingleTx(
+            String instanceId,
+            String fieldIdent,
+            ObjectNode rawParamsObj,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) {
+        return runInSingleUnitTransaction(
+                UnitErrorCode.CAP_LOOKUP,
+                instanceId,
+                (conn, lockedExecRowId, lockedMeta) -> executeLookupOnLockedConnection(
+                        conn,
+                        lockedExecRowId,
+                        lockedMeta,
+                        instanceId,
+                        fieldIdent,
+                        rawParamsObj,
+                        modelInstance,
+                        promptVersion,
+                        backend
+                )
+        );
+    }
+
+    private LookupResult executeLookupOnLockedConnection(
+            Connection conn,
+            long lockedExecRowId,
+            ExecutionMetadataRow lockedMeta,
+            String instanceId,
+            String fieldIdent,
+            ObjectNode rawParamsObj,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) throws SQLException {
+        LockedHostContext host = prepareLockedHostAndBindParamsForLookupLayer3(
+                conn,
+                lockedExecRowId,
+                lockedMeta,
+                instanceId,
+                rawParamsObj
+        );
+        ExecutionScheduleContext ctx = host.ctx();
+        InstanceSnapshot inst = host.inst();
+        CompositeTypeDef typeDef = host.typeDef();
+        TypePlanEntry typePlan = host.typePlan();
+        Map<String, BoundParam> boundParams = host.boundParams();
+
+        // 第 3 层 ⑤：字段在宿主复合类型中已声明
+        FieldDef fieldDef = findDeclaredField(typeDef, fieldIdent);
+        if (fieldDef == null) {
+            throw UnitException.precheck(
+                    UnitErrorCode.FIELD_NOT_DECLARED,
+                    "类型 " + inst.type() + " 未声明字段: " + fieldIdent
+            );
+        }
+
+        // 第 3 层 ⑥：字段必须为单值必填（Quantity.REQUIRED）内置值类型或引用字段（严格优先于 ⑦–⑩）
+        FieldPlanEntry fieldPlan = typePlan.field(fieldIdent);
+        if (fieldPlan == null) {
+            throw new StateRejectedException("执行计划类型 " + inst.type() + " 缺少字段条目: " + fieldIdent);
+        }
+        if (fieldDef.quantity() != Quantity.REQUIRED
+                || (!"内置值类型".equals(fieldPlan.valueKind()) && !"引用".equals(fieldPlan.valueKind()))) {
+            throw UnitException.precheck(
+                    UnitErrorCode.FIELD_KIND_MISMATCH,
+                    "unit.lookup 仅支持单值必填内置值类型或单值必填引用字段: " + fieldIdent
+            );
+        }
+
+        // 第 3 层 ⑦：字段当前状态必须为 "待处理"（严格优先于 DEPENDENCY_NOT_READY）
+        FieldStateSnapshot fieldState = UnitValueCodec.findFieldState(inst, fieldIdent);
+        if (fieldState == null || fieldState.status() != FieldStatus.PENDING) {
+            throw UnitException.precheck(
+                    UnitErrorCode.FIELD_NOT_PENDING,
+                    "目标字段当前不处于待处理状态: " + fieldIdent
+            );
+        }
+
+        // 第 3 层 ⑧：字段入边依赖与传参来源均已完结解锁（严格优先于 INSTANCE_MATERIAL_EMPTY）
+        if (!DependencyPredicates.areFieldDependenciesReady(ctx, inst, typePlan, fieldIdent, boundParams)) {
+            throw UnitException.precheck(
+                    UnitErrorCode.DEPENDENCY_NOT_READY,
+                    "目标字段的入边依赖或被引用列表尚未完结解锁: " + fieldIdent
+            );
+        }
+
+        // 第 3 层 ⑨：宿主实例已绑定素材非空
+        if (inst.materials().isEmpty()) {
+            throw UnitException.precheck(
+                    UnitErrorCode.INSTANCE_MATERIAL_EMPTY,
+                    "目标实例尚未绑定任何素材片段: " + instanceId
+            );
+        }
+
+        // 第 3 层 ⑩：模型实例存在且已启用
+        ResolvedModelProvider resolvedProvider = resolveEnabledModelOrThrowLayer3(conn, modelInstance);
+
+        int prevProblemCount = ctx.queryProblems().size();
+
+        LookupChainOutcome outcome = runLookupChainCore(
+                ctx,
+                inst,
+                typeDef,
+                typePlan,
+                boundParams,
+                fieldDef,
+                fieldPlan,
+                modelInstance,
+                promptVersion,
+                resolvedProvider,
+                backend,
+                null
+        );
+
+        InstanceSnapshot finalInst = Objects.requireNonNull(ctx.findComposite(instanceId));
+        List<ProblemSnapshot> allProblems = ctx.queryProblems();
+        List<ProblemSnapshot> newProblems = List.copyOf(allProblems.subList(prevProblemCount, allProblems.size()));
+        return new LookupResult(finalInst, outcome.resolution(), outcome.deferredChecks(), newProblems);
+    }
+
+    private LockedHostContext prepareLockedHostAndBindParamsForLookupLayer3(
+            Connection conn,
+            long lockedExecutionRowId,
+            ExecutionMetadataRow lockedMeta,
+            String instanceId,
+            ObjectNode rawParamsObj
+    ) throws SQLException {
+        long executionRowId = findExecutionRowIdOfCompositeOrThrow(conn, instanceId);
+        if (executionRowId != lockedExecutionRowId) {
+            throw UnitException.precheck(
+                    UnitErrorCode.INSTANCE_NOT_FOUND,
+                    "未找到复合实例: " + instanceId
+            );
+        }
+        ExecutionRecord execRecord = lockedMeta.record();
+
+        // 第 3 层 ①–③：实例存在且为复合实例 -> 可变性核对（G4） -> R6 内置类型拦截
+        List<InstanceSnapshot> initialComposites =
+                InstRuntimeService.queryCompositeSnapshotsOfExecutionOrdered(conn, executionRowId);
+        InstanceSnapshot targetInitial = null;
+        for (InstanceSnapshot snap : initialComposites) {
+            if (instanceId.equals(snap.instanceId())) {
+                targetInitial = snap;
+                break;
+            }
+        }
+        if (targetInitial == null) {
+            throw UnitException.precheck(
+                    UnitErrorCode.INSTANCE_NOT_FOUND,
+                    "未找到复合实例: " + instanceId
+            );
+        }
+        if (targetInitial.status() == InstanceStatus.COMPLETED || targetInitial.voided()) {
+            throw UnitException.precheck(
+                    UnitErrorCode.INSTANCE_IMMUTABLE,
+                    "已完成或已作废实例不可修改 (G4): " + instanceId
+            );
+        }
+        if (InstRuntimeService.R6_BUILTIN_COMPOSITES.contains(targetInitial.type())) {
+            throw UnitException.precheck(
+                    UnitErrorCode.FORMAT_VALUE_INVALID,
+                    "内置定义部件复合实例不接受运行单元调用: " + targetInitial.type()
+            );
+        }
+
+        PlanSnapshotIndex planIndex = loadOrDerivePlanOnConnection(conn, execRecord);
+        ExecutionScheduleContext ctx = new ExecutionScheduleContext(
+                conn,
+                executionRowId,
+                execRecord,
+                planIndex,
+                srcService,
+                instService,
+                probService
+        );
+
+        InstanceSnapshot inst = Objects.requireNonNull(ctx.findComposite(instanceId));
+        CompositeTypeDef typeDef = ctx.requireCompositeTypeDef(inst.type());
+        TypePlanEntry typePlan = planIndex.typePlan(inst.type());
+        if (typePlan == null) {
+            throw new StateRejectedException("执行计划中未包含实例类型条目: " + inst.type());
+        }
+
+        // 第 3 层 ④：显式提供 params 或目标为根实例时直接绑定；省略 params 且目标为非根子实例时尝试沿活跃祖先链自动推导传参
+        Map<String, BoundParam> boundParams = null;
+        if (rawParamsObj != null || inst.parentInstanceId() == null) {
+            try {
+                boundParams = DependencyPredicates.validateAndBindParamsLayer3(ctx, typeDef, typePlan, rawParamsObj);
+            } catch (ParamBindingException ex) {
+                throw UnitException.precheck(UnitErrorCode.PARAM_BINDING_INVALID, ex.getMessage(), ex);
+            }
+        } else {
+            boundParams = tryAutoDeriveLookupChildParamsAlongActiveAncestors(ctx, planIndex, inst);
+            if (boundParams == null) {
+                try {
+                    boundParams = DependencyPredicates.validateAndBindParamsLayer3(ctx, typeDef, typePlan, null);
+                } catch (ParamBindingException ex) {
+                    throw UnitException.precheck(UnitErrorCode.PARAM_BINDING_INVALID, ex.getMessage(), ex);
+                }
+            }
+        }
+
+        return new LockedHostContext(ctx, inst, typeDef, typePlan, boundParams);
+    }
+
+    private static Map<String, BoundParam> tryAutoDeriveLookupChildParamsAlongActiveAncestors(
+            ExecutionScheduleContext ctx,
+            PlanSnapshotIndex planIndex,
+            InstanceSnapshot inst
+    ) {
+        try {
+            List<InstanceSnapshot> chainAnc = new ArrayList<>();
+            Set<String> seenIds = new HashSet<>();
+            InstanceSnapshot curA = inst;
+            while (curA != null && seenIds.add(curA.instanceId())) {
+                chainAnc.add(curA);
+                String pidA = curA.parentInstanceId();
+                curA = pidA != null ? ctx.findComposite(pidA) : null;
+            }
+            Collections.reverse(chainAnc);
+
+            InstanceSnapshot rootA = chainAnc.get(0);
+            if (rootA.voided()
+                    || rootA.parentInstanceId() != null
+                    || InstRuntimeService.R6_BUILTIN_COMPOSITES.contains(rootA.type())) {
+                return null;
+            }
+            TypePlanEntry rootTp = planIndex.typePlan(rootA.type());
+            if (rootTp == null) {
+                return null;
+            }
+            CompositeTypeDef rootDef = ctx.requireCompositeTypeDef(rootA.type());
+            Map<String, BoundParam> curBound = DependencyPredicates.validateAndBindParamsLayer3(
+                    ctx,
+                    rootDef,
+                    rootTp,
+                    null
+            );
+
+            for (int aIdx = 0; aIdx < chainAnc.size() - 1; aIdx++) {
+                InstanceSnapshot pa = chainAnc.get(aIdx);
+                InstanceSnapshot ca = chainAnc.get(aIdx + 1);
+                if (pa.voided()
+                        || InstRuntimeService.R6_BUILTIN_COMPOSITES.contains(pa.type())
+                        || ca.parentField() == null) {
+                    return null;
+                }
+                TypePlanEntry paTp = planIndex.typePlan(pa.type());
+                TypePlanEntry caTp = planIndex.typePlan(ca.type());
+                if (paTp == null || caTp == null) {
+                    return null;
+                }
+                if (!DependencyPredicates.areFieldDependenciesReady(ctx, pa, paTp, ca.parentField(), curBound)) {
+                    return null;
+                }
+                CompositeTypeDef paDef = ctx.requireCompositeTypeDef(pa.type());
+                FieldDef pfDef = findDeclaredField(paDef, ca.parentField());
+                if (pfDef == null) {
+                    return null;
+                }
+                curBound = DependencyPredicates.computeChildArguments(
+                        ctx,
+                        pa,
+                        paDef,
+                        curBound,
+                        pfDef,
+                        caTp
+                ).boundParams();
+            }
+            return curBound;
+        } catch (ParamBindingException ex) {
+            return null;
+        }
+    }
+
     private TypeCheckResult executeTypeCheckSingleTx(
             String instanceId,
             ObjectNode rawParamsObj,
@@ -3655,6 +4070,1281 @@ public final class UnitRuntimeService {
         }
 
         return FieldChecksOutcome.ok(List.copyOf(deferred));
+    }
+
+    // =========================================================================
+    // 3b. 单值必填内置值字段 / 单值必填引用字段完整三段查找链（6.1 unit.lookup）核心执行逻辑
+    // =========================================================================
+
+    private record LookupGenCallInput(
+            String callKindLabel,
+            ObjectNode input
+    ) {
+    }
+
+    private record LookbackPrimaryAiOutcome(
+            JsonNode output,
+            List<String> matchedPositions
+    ) {
+    }
+
+    private record InferAiOutcome(
+            JsonNode output,
+            List<String> evidencePositions
+    ) {
+    }
+
+    private record DocInterval(
+            int docNo,
+            int start,
+            int end
+    ) {
+    }
+
+    private LookupChainOutcome runLookupChainCore(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot initialInst,
+            CompositeTypeDef typeDef,
+            TypePlanEntry typePlan,
+            Map<String, BoundParam> boundParams,
+            FieldDef fieldDef,
+            FieldPlanEntry fieldPlan,
+            String modelInstance,
+            String promptVersion,
+            ResolvedModelProvider provider,
+            AiInvocationBackend backend,
+            ProblemSnapshot initialPrevProblem
+    ) throws SQLException {
+        InstanceSnapshot inst = Objects.requireNonNull(ctx.findComposite(initialInst.instanceId()));
+        String fid = fieldDef.identifier().value();
+        String fname = fieldDef.name();
+        boolean isRef = (fieldDef.refTarget() != null);
+        String fillMode = fieldPlan.fillMode();
+        boolean isSelectMode = "选择".equals(fillMode);
+        String retryAction = isSelectMode ? "重新选择" : "重新抽取";
+        String fieldPos = inst.position() + "/" + fid;
+        Map<String, FieldDef> fDefMap = indexDeclaredFields(typeDef);
+
+        // 被引用目标列表已确认但为 0 项空列表时：零 AI 调用记 "缺失" 直接交用户（不回查、不推断）
+        List<RefCandidate> refCandidates = null;
+        if (isRef) {
+            refCandidates = getRefTargetCandidates(ctx, inst, fieldDef, boundParams);
+            if (refCandidates.isEmpty()) {
+                ProblemSnapshot pMiss = ctx.recordProblemOnConnection(new RecordProblemInput(
+                        ctx.executionId(),
+                        ProblemKind.MISSING.label(),
+                        fieldPos,
+                        null,
+                        FoundAtInput.ofVerification("抽取查找"),
+                        JudgmentInput.ofJudgment(
+                                "未找到",
+                                null,
+                                "被引用目标列表为空，无法填写必填引用字段" + fname
+                        ),
+                        null
+                ));
+                handProblemDirectlyToUser(
+                        ctx,
+                        pMiss.problemId(),
+                        "本实例素材未找到内容，转交用户引导补充",
+                        List.of(fieldPos)
+                );
+                return new LookupChainOutcome("待引导", List.of());
+            }
+        }
+
+        // ---------- 第 1 步：本实例素材提取 / 选择（最多 2 轮） ----------
+        ProblemSnapshot prevProbSnap = initialPrevProblem;
+        ProblemSnapshot p1ForRetry = null;
+        ProblemSnapshot pCur = null;
+
+        for (int attempt = 0; attempt < 2; attempt++) {
+            boolean isRetryRound = (attempt == 1);
+            inst = Objects.requireNonNull(ctx.findComposite(inst.instanceId()));
+            List<String> matPositions = extractInstanceMaterialPositions(inst);
+            List<String> matTexts = readMaterialSliceTexts(ctx, matPositions);
+
+            LookupGenCallInput genCall = buildLookupGenInputOnMaterials(
+                    ctx,
+                    inst,
+                    typeDef,
+                    typePlan,
+                    boundParams,
+                    fieldDef,
+                    isRef,
+                    isSelectMode,
+                    refCandidates,
+                    matTexts,
+                    prevProbSnap
+            );
+            PrimaryAiOutcome primaryAi = invokePrimaryFieldAi(
+                    ctx,
+                    inst,
+                    genCall.callKindLabel(),
+                    fid,
+                    genCall.input(),
+                    matPositions,
+                    modelInstance,
+                    promptVersion,
+                    provider,
+                    backend
+            );
+            JsonNode aiOut = primaryAi.output();
+
+            if (!aiOut.get("found").booleanValue()) {
+                pCur = ctx.recordProblemOnConnection(new RecordProblemInput(
+                        ctx.executionId(),
+                        ProblemKind.MISSING.label(),
+                        fieldPos,
+                        null,
+                        FoundAtInput.ofVerification("抽取查找"),
+                        JudgmentInput.ofJudgment(
+                                "未找到",
+                                null,
+                                "本实例素材中未找到字段" + fname + "的内容"
+                        ),
+                        isRetryRound && p1ForRetry != null ? p1ForRetry.problemId() : null
+                ));
+                if (isRetryRound && p1ForRetry != null) {
+                    ctx.appendProblemStepOnConnection(
+                            p1ForRetry.problemId(),
+                            retryAction,
+                            "自动重试未解决，引出问题 " + pCur.problemId()
+                    );
+                }
+                break;
+            }
+
+            String locatedPos = Objects.requireNonNull(primaryAi.locatedPos(), "found==true 时必须有定位出处");
+            String quoteText = aiOut.get("quote").textValue();
+            String candValOrRefId = extractLookupCandidateValOrRefId(aiOut, isRef, isSelectMode, refCandidates);
+
+            FieldChecksOutcome checkOutcome = validateLookupCandidateValue(
+                    ctx,
+                    inst,
+                    typeDef,
+                    typePlan,
+                    boundParams,
+                    fieldDef,
+                    isRef,
+                    candValOrRefId,
+                    quoteText,
+                    List.of(locatedPos),
+                    matPositions,
+                    modelInstance,
+                    promptVersion,
+                    provider,
+                    backend
+            );
+            if (checkOutcome.passed()) {
+                List<String> locatedMats = List.of(locatedPos);
+                ValueSourceKind srcKind = resolveNormalExtractSourceKind(ctx, locatedMats);
+                writeLookupConfirmedValue(
+                        ctx,
+                        inst.instanceId(),
+                        fid,
+                        isRef,
+                        candValOrRefId,
+                        new SourceInput(srcKind, null, locatedMats)
+                );
+                if (p1ForRetry != null) {
+                    ctx.appendProblemStepOnConnection(p1ForRetry.problemId(), retryAction, "自动重试通过");
+                    ctx.resolveProblemOnConnection(new ResolveProblemInput(
+                            ctx.executionId(),
+                            p1ForRetry.problemId(),
+                            "自动解决",
+                            null,
+                            null,
+                            null
+                    ));
+                }
+                return new LookupChainOutcome(srcKind.label(), checkOutcome.deferredChecks());
+            }
+
+            CheckFailureInfo failInfo = checkOutcome.failureInfo();
+            ProblemSnapshot prob = ctx.recordProblemOnConnection(new RecordProblemInput(
+                    ctx.executionId(),
+                    ProblemKind.UNCLEAR.label(),
+                    fieldPos,
+                    null,
+                    failInfo.foundAt(),
+                    failInfo.judgment(),
+                    isRetryRound && p1ForRetry != null ? p1ForRetry.problemId() : null
+            ));
+            if (!isRetryRound && failInfo.noRetryRelTime()) {
+                handProblemDirectlyToUser(
+                        ctx,
+                        prob.problemId(),
+                        "相对时间先后无法确定，不自动重试，直接请用户确认",
+                        List.of(fieldPos)
+                );
+                return new LookupChainOutcome("待引导", List.of());
+            }
+            if (!isRetryRound) {
+                p1ForRetry = prob;
+                prevProbSnap = prob;
+                continue;
+            }
+            finalizeRetryFailureChain(ctx, p1ForRetry.problemId(), retryAction, prob, List.of(fieldPos));
+            return new LookupChainOutcome("待引导", List.of());
+        }
+
+        Objects.requireNonNull(pCur, "pCur");
+
+        // ---------- 第 2 步：沿活跃祖先链自近向远逐层回查 ----------
+        inst = Objects.requireNonNull(ctx.findComposite(inst.instanceId()));
+        List<InstanceSnapshot> chainUp = new ArrayList<>();
+        Set<String> seenChainIds = new HashSet<>();
+        chainUp.add(inst);
+        seenChainIds.add(inst.instanceId());
+        String curPid = inst.parentInstanceId();
+        while (curPid != null) {
+            InstanceSnapshot pRow = ctx.findComposite(curPid);
+            if (pRow == null
+                    || pRow.voided()
+                    || InstRuntimeService.R6_BUILTIN_COMPOSITES.contains(pRow.type())
+                    || !seenChainIds.add(pRow.instanceId())) {
+                break;
+            }
+            chainUp.add(pRow);
+            curPid = pRow.parentInstanceId();
+        }
+
+        for (int ancDepth = 1; ancDepth < chainUp.size(); ancDepth++) {
+            inst = Objects.requireNonNull(ctx.findComposite(inst.instanceId()));
+            InstanceSnapshot anc = Objects.requireNonNull(ctx.findComposite(chainUp.get(ancDepth).instanceId()));
+            String ancPos = anc.position();
+            List<String> ancMatPositions = extractInstanceMaterialPositions(anc);
+
+            // 微契约 ①：祖先无素材时跳过该层 AI 调用直接继续向上
+            if (ancMatPositions.isEmpty()) {
+                ctx.appendProblemStepOnConnection(
+                        pCur.problemId(),
+                        "回查",
+                        "祖先实例 " + ancPos + " 无素材，跳过该层回查"
+                );
+                continue;
+            }
+
+            List<String> ancMatTexts = readMaterialSliceTexts(ctx, ancMatPositions);
+            LookupGenCallInput lkCall = buildLookupGenInputOnMaterials(
+                    ctx,
+                    inst,
+                    typeDef,
+                    typePlan,
+                    boundParams,
+                    fieldDef,
+                    isRef,
+                    isSelectMode,
+                    refCandidates,
+                    ancMatTexts,
+                    null
+            );
+            LookbackPrimaryAiOutcome lkAi = invokeLookbackPrimaryFieldAi(
+                    ctx,
+                    inst,
+                    lkCall.callKindLabel(),
+                    fid,
+                    lkCall.input(),
+                    ancMatPositions,
+                    modelInstance,
+                    promptVersion,
+                    provider,
+                    backend
+            );
+            JsonNode lkOut = lkAi.output();
+
+            if (!lkOut.get("found").booleanValue()) {
+                ctx.appendProblemStepOnConnection(
+                        pCur.problemId(),
+                        "回查",
+                        "在祖先实例 " + ancPos + " 素材中未找到"
+                );
+                continue;
+            }
+
+            List<String> matchedPositions = lkAi.matchedPositions();
+            String candQuote = lkOut.get("quote").textValue();
+
+            // 回查核验 ①：唯一（机械）
+            if (matchedPositions.size() >= 2) {
+                ProblemSnapshot pNext = ctx.recordProblemOnConnection(new RecordProblemInput(
+                        ctx.executionId(),
+                        ProblemKind.SOURCE_INVALID.label(),
+                        fieldPos,
+                        null,
+                        FoundAtInput.ofVerification("回查核验"),
+                        JudgmentInput.ofJudgment(
+                                "不唯一",
+                                matchedPositions,
+                                "回查引文在祖先实例 " + ancPos + " 素材中出现多处，无法唯一定位"
+                        ),
+                        pCur.problemId()
+                ));
+                ctx.appendProblemStepOnConnection(
+                        pCur.problemId(),
+                        "回查",
+                        "在祖先实例 " + ancPos + " 回查引文不唯一，引出问题 " + pNext.problemId()
+                );
+                pCur = pNext;
+                continue;
+            }
+
+            String candPos = matchedPositions.get(0);
+            DocInterval candIv = matPosToDocInterval(ctx, candPos);
+
+            // 回查核验 ②：向下路径复合列表兄弟项闭区间未占用（机械）
+            List<InstanceSnapshot> downPath = new ArrayList<>(ancDepth + 1);
+            for (int d = ancDepth; d >= 0; d--) {
+                downPath.add(Objects.requireNonNull(ctx.findComposite(chainUp.get(d).instanceId())));
+            }
+            List<DocInterval> occupiedIvs = collectOccupiedSiblingIntervalsOnPath(ctx, downPath);
+            boolean isOccupied = false;
+            for (DocInterval occ : occupiedIvs) {
+                if (occ.docNo() == candIv.docNo()
+                        && Math.max(candIv.start(), occ.start()) <= Math.min(candIv.end(), occ.end())) {
+                    isOccupied = true;
+                    break;
+                }
+            }
+            if (isOccupied) {
+                ProblemSnapshot pNext = ctx.recordProblemOnConnection(new RecordProblemInput(
+                        ctx.executionId(),
+                        ProblemKind.SOURCE_INVALID.label(),
+                        fieldPos,
+                        null,
+                        FoundAtInput.ofVerification("回查核验"),
+                        JudgmentInput.ofJudgment(
+                                "已被占用",
+                                List.of(candPos),
+                                "回查出处在祖先实例 " + ancPos + " 下已被兄弟列表项占用"
+                        ),
+                        pCur.problemId()
+                ));
+                ctx.appendProblemStepOnConnection(
+                        pCur.problemId(),
+                        "回查",
+                        "在祖先实例 " + ancPos + " 回查出处已被兄弟项占用，引出问题 " + pNext.problemId()
+                );
+                pCur = pNext;
+                continue;
+            }
+
+            // 回查核验 ③：归属（AI，微契约 ②）
+            ArrayNode filledFields = NF.arrayNode();
+            for (String ofid : typePlan.fieldOrder()) {
+                if (DependencyPredicates.isFieldValueReady(ctx, inst, ofid)) {
+                    ObjectNode ffObj = NF.objectNode();
+                    ffObj.put("name", Objects.requireNonNull(fDefMap.get(ofid)).name());
+                    ffObj.set("value", UnitValueCodec.encodeInstanceFieldForAi(ctx, inst, ofid));
+                    filledFields.add(ffObj);
+                }
+            }
+
+            InstanceSnapshot nearestListChild = null;
+            for (int d = 0; d < ancDepth; d++) {
+                InstanceSnapshot candNode = Objects.requireNonNull(ctx.findComposite(chainUp.get(d).instanceId()));
+                if (candNode.itemSeq() != null) {
+                    nearestListChild = candNode;
+                    break;
+                }
+            }
+            ArrayNode siblingItems = NF.arrayNode();
+            if (nearestListChild != null) {
+                InstanceSnapshot listParent = ctx.findComposite(nearestListChild.parentInstanceId());
+                FieldStateSnapshot pfState = listParent != null
+                        ? UnitValueCodec.findFieldState(listParent, nearestListChild.parentField())
+                        : null;
+                if (pfState != null && pfState.quantity() == Quantity.LIST) {
+                    for (ExtractionResultSnapshot it : pfState.items()) {
+                        if (it.valueKind() != ValueKind.COMPOSITE
+                                || Objects.equals(it.childInstanceId(), nearestListChild.instanceId())) {
+                            continue;
+                        }
+                        InstanceSnapshot sibInst = ctx.findComposite(it.childInstanceId());
+                        if (sibInst == null || sibInst.voided()) {
+                            continue;
+                        }
+                        CompositeTypeDef sibDef = ctx.requireCompositeTypeDef(sibInst.type());
+                        TypePlanEntry sibTp = Objects.requireNonNull(ctx.planIndex().typePlan(sibInst.type()));
+                        Map<String, FieldDef> sibFMap = indexDeclaredFields(sibDef);
+                        ArrayNode sibFields = NF.arrayNode();
+                        for (String sfid : sibTp.fieldOrder()) {
+                            if (DependencyPredicates.isFieldValueReady(ctx, sibInst, sfid)) {
+                                ObjectNode sfObj = NF.objectNode();
+                                sfObj.put("name", Objects.requireNonNull(sibFMap.get(sfid)).name());
+                                sfObj.set("value", UnitValueCodec.encodeInstanceFieldForAi(ctx, sibInst, sfid));
+                                sibFields.add(sfObj);
+                            }
+                        }
+                        ObjectNode sibItemObj = NF.objectNode();
+                        sibItemObj.set("fields", sibFields);
+                        siblingItems.add(sibItemObj);
+                    }
+                }
+            }
+
+            ObjectNode attrInput = NF.objectNode();
+            attrInput.set("filled_fields", filledFields);
+            attrInput.put("candidate_quote", candQuote);
+            attrInput.set("sibling_items", siblingItems);
+
+            AiCallResult attrCall = invokeAiOnConnection(
+                    ctx,
+                    AiCallKind.VERIFY_LOOKBACK_ATTRIBUTION.label(),
+                    requireValidLogInstancePosition(inst, fid),
+                    attrInput,
+                    modelInstance,
+                    promptVersion,
+                    provider,
+                    backend,
+                    null
+            );
+            JsonNode attrOut = attrCall.output();
+            if ("否".equals(attrOut.get("conclusion").textValue())) {
+                ProblemSnapshot pNext = ctx.recordProblemOnConnection(new RecordProblemInput(
+                        ctx.executionId(),
+                        ProblemKind.SOURCE_INVALID.label(),
+                        fieldPos,
+                        null,
+                        FoundAtInput.ofVerification("回查核验"),
+                        JudgmentInput.ofJudgment(
+                                "归属不符",
+                                List.of(candPos),
+                                attrOut.get("reason").textValue()
+                        ),
+                        pCur.problemId()
+                ));
+                ctx.appendProblemStepOnConnection(
+                        pCur.problemId(),
+                        "回查",
+                        "在祖先实例 " + ancPos + " 回查归属核验未通过，引出问题 " + pNext.problemId()
+                );
+                pCur = pNext;
+                continue;
+            }
+
+            // 三项回查核验通过 -> 字面量类型检查与即时字段校验（微契约 ④ 前半）
+            String candValOrRefId = extractLookupCandidateValOrRefId(lkOut, isRef, isSelectMode, refCandidates);
+            List<String> curInstMatPositions = extractInstanceMaterialPositions(inst);
+            List<String> unionNlScopeRaw = new ArrayList<>(curInstMatPositions.size() + 1);
+            unionNlScopeRaw.addAll(curInstMatPositions);
+            unionNlScopeRaw.add(candPos);
+            List<String> unionNlScope = dedupPreserveOrder(unionNlScopeRaw);
+
+            FieldChecksOutcome lkCheckOutcome = validateLookupCandidateValue(
+                    ctx,
+                    inst,
+                    typeDef,
+                    typePlan,
+                    boundParams,
+                    fieldDef,
+                    isRef,
+                    candValOrRefId,
+                    candQuote,
+                    List.of(candPos),
+                    unionNlScope,
+                    modelInstance,
+                    promptVersion,
+                    provider,
+                    backend
+            );
+            if (!lkCheckOutcome.passed()) {
+                CheckFailureInfo failInfo = lkCheckOutcome.failureInfo();
+                ProblemSnapshot pNext = ctx.recordProblemOnConnection(new RecordProblemInput(
+                        ctx.executionId(),
+                        ProblemKind.UNCLEAR.label(),
+                        fieldPos,
+                        null,
+                        failInfo.foundAt(),
+                        failInfo.judgment(),
+                        pCur.problemId()
+                ));
+                ctx.appendProblemStepOnConnection(
+                        pCur.problemId(),
+                        "回查",
+                        "在祖先实例 " + ancPos + " 回查内容未通过类型或字段校验，引出问题 " + pNext.problemId()
+                );
+                pCur = pNext;
+                continue;
+            }
+
+            // 回查采纳：幂等并入 "回查并入" 素材、落库 "原文（回查）"、自动解决 pCur 并上报 "派发不足"
+            inst = Objects.requireNonNull(ctx.findComposite(inst.instanceId()));
+            if (!extractInstanceMaterialPositions(inst).contains(candPos)) {
+                ctx.appendMaterialOnConnection(
+                        inst.instanceId(),
+                        candPos,
+                        InstanceMaterialSource.LOOKBACK.label()
+                );
+            }
+            writeLookupConfirmedValue(
+                    ctx,
+                    inst.instanceId(),
+                    fid,
+                    isRef,
+                    candValOrRefId,
+                    new SourceInput(ValueSourceKind.LOOKBACK, null, List.of(candPos))
+            );
+            ctx.appendProblemStepOnConnection(
+                    pCur.problemId(),
+                    "回查",
+                    "在祖先实例 " + ancPos + " 回查并通过核验，已并入素材采用"
+            );
+            ctx.resolveProblemOnConnection(new ResolveProblemInput(
+                    ctx.executionId(),
+                    pCur.problemId(),
+                    "自动解决",
+                    null,
+                    null,
+                    null
+            ));
+            ctx.recordProblemOnConnection(new RecordProblemInput(
+                    ctx.executionId(),
+                    ProblemKind.UNDER_DISPATCHED.label(),
+                    fieldPos,
+                    null,
+                    FoundAtInput.ofVerification("回查核验"),
+                    JudgmentInput.ofJudgment(
+                            "派发不足",
+                            List.of(candPos),
+                            "本实例所需素材留在祖先实例 " + ancPos + " 未向下派发"
+                    ),
+                    pCur.problemId()
+            ));
+            return new LookupChainOutcome(ValueSourceKind.LOOKBACK.label(), lkCheckOutcome.deferredChecks());
+        }
+
+        // ---------- 第 3 步：单次推断与推断核验（微契约 ③ 与 ④ 后半） ----------
+        inst = Objects.requireNonNull(ctx.findComposite(inst.instanceId()));
+        ArrayNode infParams = UnitValueCodec.buildParamsForExtract(ctx, typeDef, boundParams);
+        ArrayNode infPriors = NF.arrayNode();
+        for (String ofid : typePlan.fieldOrder()) {
+            if (!ofid.equals(fid) && DependencyPredicates.isFieldValueReady(ctx, inst, ofid)) {
+                ObjectNode pfObj = NF.objectNode();
+                pfObj.put("name", Objects.requireNonNull(fDefMap.get(ofid)).name());
+                pfObj.set("value", UnitValueCodec.encodeInstanceFieldForAi(ctx, inst, ofid));
+                infPriors.add(pfObj);
+            }
+        }
+
+        Map<String, JsonNode> encodedByName = new LinkedHashMap<>();
+        for (JsonNode pNode : infParams) {
+            encodedByName.put(pNode.get("name").textValue(), pNode.get("value"));
+        }
+        for (JsonNode pfNode : infPriors) {
+            encodedByName.put(pfNode.get("name").textValue(), pfNode.get("value"));
+        }
+
+        List<String> instMatPositions = extractInstanceMaterialPositions(inst);
+        List<String> instMatTexts = readMaterialSliceTexts(ctx, instMatPositions);
+        ObjectNode infInput = NF.objectNode();
+        infInput.set("materials", toTextArrayNode(instMatTexts));
+        if (isSelectMode) {
+            ObjectNode fieldObj = NF.objectNode();
+            fieldObj.put("name", fname);
+            if (fieldDef.description() != null) {
+                fieldObj.put("description", fieldDef.description());
+            }
+            infInput.set("field", fieldObj);
+            infInput.set("options", isRef ? buildRefSelectOptions(refCandidates) : buildValueSelectOptions(fieldDef));
+        } else {
+            ObjectNode fieldObj = NF.objectNode();
+            fieldObj.put("name", fname);
+            if (fieldDef.description() != null) {
+                fieldObj.put("description", fieldDef.description());
+            }
+            ObjectNode typeObj = NF.objectNode();
+            typeObj.put("base", fieldDef.type().format());
+            fieldObj.set("type", typeObj);
+            infInput.set("field", fieldObj);
+        }
+        infInput.set("params", infParams);
+        infInput.set("prior_fields", infPriors);
+
+        InferAiOutcome infAi = invokeInferFieldAi(
+                ctx,
+                inst,
+                fid,
+                infInput,
+                instMatPositions,
+                modelInstance,
+                promptVersion,
+                provider,
+                backend
+        );
+        JsonNode infOut = infAi.output();
+        if (!infOut.get("found").booleanValue()) {
+            ctx.appendProblemStepOnConnection(
+                    pCur.problemId(),
+                    "推断",
+                    "本实例现有素材与字段无法推断出该字段的值"
+            );
+            ctx.appendProblemStepOnConnection(
+                    pCur.problemId(),
+                    "交给用户",
+                    "回查与推断均未找到内容，转交用户引导补充"
+            );
+            ctx.resolveProblemOnConnection(new ResolveProblemInput(
+                    ctx.executionId(),
+                    pCur.problemId(),
+                    "交给用户",
+                    List.of(fieldPos),
+                    null,
+                    null
+            ));
+            return new LookupChainOutcome("待引导", List.of());
+        }
+
+        List<String> evPositions = infAi.evidencePositions();
+        String candValOrRefId = extractLookupCandidateValOrRefId(infOut, isRef, isSelectMode, refCandidates);
+        String inferredValueForVerify = isRef
+                ? refCandidates.get(Integer.parseInt(infOut.get("selected").textValue()) - 1).label()
+                : candValOrRefId;
+
+        JsonNode rawBasisFields = infOut.get("basis_fields");
+        ArrayNode verifyBfs = NF.arrayNode(rawBasisFields.size());
+        List<String> basisFieldNames = new ArrayList<>(rawBasisFields.size());
+        for (JsonNode bfNode : rawBasisFields) {
+            String bname = bfNode.textValue();
+            basisFieldNames.add(bname);
+            ObjectNode bfObj = NF.objectNode();
+            bfObj.put("name", bname);
+            bfObj.set("value", Objects.requireNonNull(encodedByName.get(bname)).deepCopy());
+            verifyBfs.add(bfObj);
+        }
+
+        ObjectNode vinfFieldObj = NF.objectNode();
+        vinfFieldObj.put("name", fname);
+        if (fieldDef.description() != null) {
+            vinfFieldObj.put("description", fieldDef.description());
+        }
+        ObjectNode vinfInput = NF.objectNode();
+        vinfInput.set("field", vinfFieldObj);
+        vinfInput.put("inferred_value", inferredValueForVerify);
+        vinfInput.set("basis_fields", verifyBfs);
+        vinfInput.set("evidence_quotes", infOut.get("evidence_quotes").deepCopy());
+        vinfInput.put("reasoning", infOut.get("reasoning").textValue());
+
+        AiCallResult vinfCall = invokeAiOnConnection(
+                ctx,
+                AiCallKind.VERIFY_INFERENCE.label(),
+                requireValidLogInstancePosition(inst, fid),
+                vinfInput,
+                modelInstance,
+                promptVersion,
+                provider,
+                backend,
+                null
+        );
+        JsonNode vinfOut = vinfCall.output();
+        if ("否".equals(vinfOut.get("conclusion").textValue())) {
+            ProblemSnapshot pNext = ctx.recordProblemOnConnection(new RecordProblemInput(
+                    ctx.executionId(),
+                    ProblemKind.SOURCE_INVALID.label(),
+                    fieldPos,
+                    null,
+                    FoundAtInput.ofVerification("推断核验"),
+                    JudgmentInput.ofJudgment(
+                            "推断不成立",
+                            evPositions,
+                            vinfOut.get("reason").textValue()
+                    ),
+                    pCur.problemId()
+            ));
+            ctx.appendProblemStepOnConnection(
+                    pCur.problemId(),
+                    "推断",
+                    "推断未通过核验，引出问题 " + pNext.problemId()
+            );
+            handProblemDirectlyToUser(
+                    ctx,
+                    pNext.problemId(),
+                    "推断结果未通过核验，转交用户引导补充",
+                    List.of(fieldPos)
+            );
+            return new LookupChainOutcome("待引导", List.of());
+        }
+
+        // 推断核验通过 -> 字面量类型检查与即时字段校验（不做二次推断）
+        String firstEvidenceQuote = infOut.get("evidence_quotes").get(0).textValue();
+        FieldChecksOutcome infCheckOutcome = validateLookupCandidateValue(
+                ctx,
+                inst,
+                typeDef,
+                typePlan,
+                boundParams,
+                fieldDef,
+                isRef,
+                candValOrRefId,
+                firstEvidenceQuote,
+                evPositions,
+                instMatPositions,
+                modelInstance,
+                promptVersion,
+                provider,
+                backend
+        );
+        if (!infCheckOutcome.passed()) {
+            CheckFailureInfo failInfo = infCheckOutcome.failureInfo();
+            ProblemSnapshot pNext = ctx.recordProblemOnConnection(new RecordProblemInput(
+                    ctx.executionId(),
+                    ProblemKind.UNCLEAR.label(),
+                    fieldPos,
+                    null,
+                    failInfo.foundAt(),
+                    failInfo.judgment(),
+                    pCur.problemId()
+            ));
+            ctx.appendProblemStepOnConnection(
+                    pCur.problemId(),
+                    "推断",
+                    "推断值未通过类型或字段校验，引出问题 " + pNext.problemId()
+            );
+            String stepMsg = failInfo.noRetryRelTime()
+                    ? "相对时间先后无法确定，不自动重试，直接请用户确认"
+                    : "推断值未通过类型或字段校验，不二次推断，转交用户引导";
+            handProblemDirectlyToUser(ctx, pNext.problemId(), stepMsg, List.of(fieldPos));
+            return new LookupChainOutcome("待引导", List.of());
+        }
+
+        List<String> basisPositions = resolveInferenceBasisPositions(
+                ctx,
+                inst,
+                typeDef,
+                boundParams,
+                basisFieldNames
+        );
+        writeLookupConfirmedValue(
+                ctx,
+                inst.instanceId(),
+                fid,
+                isRef,
+                candValOrRefId,
+                new SourceInput(ValueSourceKind.INFERENCE, basisPositions, evPositions)
+        );
+        ctx.appendProblemStepOnConnection(
+                pCur.problemId(),
+                "推断",
+                "推断并通过核验，已采用推断值"
+        );
+        ctx.resolveProblemOnConnection(new ResolveProblemInput(
+                ctx.executionId(),
+                pCur.problemId(),
+                "自动解决",
+                null,
+                null,
+                null
+        ));
+        return new LookupChainOutcome(ValueSourceKind.INFERENCE.label(), infCheckOutcome.deferredChecks());
+    }
+
+    private static List<String> extractInstanceMaterialPositions(InstanceSnapshot inst) {
+        List<String> positions = new ArrayList<>(inst.materials().size());
+        for (InstanceMaterialEntry m : inst.materials()) {
+            positions.add(m.position());
+        }
+        return positions;
+    }
+
+    private List<String> readMaterialSliceTexts(
+            ExecutionScheduleContext ctx,
+            List<String> materialPositions
+    ) throws SQLException {
+        List<String> texts = new ArrayList<>(materialPositions.size());
+        for (String pos : materialPositions) {
+            MaterialReadResult slice = srcService.readDocOnConnection(
+                    ctx.connection(),
+                    ctx.executionRowId(),
+                    ctx.executionId(),
+                    pos
+            );
+            texts.add(slice.text());
+        }
+        return texts;
+    }
+
+    private static LookupGenCallInput buildLookupGenInputOnMaterials(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot inst,
+            CompositeTypeDef typeDef,
+            TypePlanEntry typePlan,
+            Map<String, BoundParam> boundParams,
+            FieldDef fieldDef,
+            boolean isRef,
+            boolean isSelectMode,
+            List<RefCandidate> refCandidates,
+            List<String> materialTexts,
+            ProblemSnapshot prevProb
+    ) {
+        String fid = fieldDef.identifier().value();
+        String fname = fieldDef.name();
+        ObjectNode aiInput = NF.objectNode();
+        aiInput.set("materials", toTextArrayNode(materialTexts));
+        String callKindLabel;
+        if (isSelectMode) {
+            ObjectNode fieldObj = NF.objectNode();
+            fieldObj.put("name", fname);
+            if (fieldDef.description() != null) {
+                fieldObj.put("description", fieldDef.description());
+            }
+            aiInput.set("field", fieldObj);
+            aiInput.set("options", isRef ? buildRefSelectOptions(refCandidates) : buildValueSelectOptions(fieldDef));
+            callKindLabel = AiCallKind.SELECT.label();
+        } else {
+            ObjectNode fieldObj = NF.objectNode();
+            fieldObj.put("name", fname);
+            if (fieldDef.description() != null) {
+                fieldObj.put("description", fieldDef.description());
+            }
+            ObjectNode typeObj = NF.objectNode();
+            typeObj.put("base", fieldDef.type().format());
+            fieldObj.set("type", typeObj);
+            aiInput.set("field", fieldObj);
+            aiInput.set("params", UnitValueCodec.buildParamsForExtract(ctx, typeDef, boundParams));
+            aiInput.set(
+                    "prior_fields",
+                    UnitValueCodec.buildPriorFieldsForExtract(ctx, inst, typeDef, typePlan, fid)
+            );
+            callKindLabel = AiCallKind.EXTRACT.label();
+        }
+        if (prevProb != null) {
+            aiInput.set("previous_problem", UnitValueCodec.projectPreviousProblem(prevProb));
+        }
+        return new LookupGenCallInput(callKindLabel, aiInput);
+    }
+
+    private static String extractLookupCandidateValOrRefId(
+            JsonNode genOut,
+            boolean isRef,
+            boolean isSelectMode,
+            List<RefCandidate> refCandidates
+    ) {
+        if (isRef) {
+            int selIdx = Integer.parseInt(genOut.get("selected").textValue());
+            return refCandidates.get(selIdx - 1).itemId();
+        }
+        if (isSelectMode) {
+            return genOut.get("selected").textValue();
+        }
+        return genOut.get("value").textValue();
+    }
+
+    private FieldChecksOutcome validateLookupCandidateValue(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot inst,
+            CompositeTypeDef typeDef,
+            TypePlanEntry typePlan,
+            Map<String, BoundParam> boundParams,
+            FieldDef fieldDef,
+            boolean isRef,
+            String candValOrRefId,
+            String candQuote,
+            List<String> evidenceForTypeErr,
+            List<String> nlScopePositions,
+            String modelInstance,
+            String promptVersion,
+            ResolvedModelProvider provider,
+            AiInvocationBackend backend
+    ) throws SQLException {
+        if (!isRef && !InstRuntimeService.isBuiltinLiteralValueValid(
+                fieldDef.type().format(),
+                candValOrRefId,
+                false
+        )) {
+            return FieldChecksOutcome.fail(new CheckFailureInfo(
+                    FoundAtInput.ofVerification("类型检查"),
+                    JudgmentInput.ofJudgment(
+                            "类型不符",
+                            List.copyOf(evidenceForTypeErr),
+                            "提取内容不符合目标值类型的规范字面量写法"
+                    ),
+                    false
+            ));
+        }
+        return evaluateSingleValueOrRefFieldChecks(
+                ctx,
+                inst,
+                typeDef,
+                typePlan,
+                boundParams,
+                fieldDef,
+                isRef,
+                candValOrRefId,
+                candQuote,
+                nlScopePositions,
+                modelInstance,
+                promptVersion,
+                provider,
+                backend
+        );
+    }
+
+    private static void writeLookupConfirmedValue(
+            ExecutionScheduleContext ctx,
+            String instanceId,
+            String fieldIdent,
+            boolean isRef,
+            String candValOrRefId,
+            SourceInput sourceInput
+    ) {
+        ExtractionInput extractionInput = isRef
+                ? new ExtractionInput(
+                        ValueKind.REF,
+                        null,
+                        null,
+                        candValOrRefId,
+                        sourceInput,
+                        FieldStatus.CONFIRMED,
+                        null,
+                        null
+                )
+                : new ExtractionInput(
+                        ValueKind.LITERAL,
+                        candValOrRefId,
+                        null,
+                        null,
+                        sourceInput,
+                        FieldStatus.CONFIRMED,
+                        null,
+                        null
+                );
+        ctx.putFieldOnConnection(new PutFieldInput(
+                instanceId,
+                fieldIdent,
+                FieldStatus.CONFIRMED,
+                null,
+                null,
+                true,
+                extractionInput,
+                false,
+                null
+        ));
+    }
+
+    private LookbackPrimaryAiOutcome invokeLookbackPrimaryFieldAi(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot inst,
+            String callKindLabel,
+            String fieldIdent,
+            ObjectNode rawInput,
+            List<String> scopePositions,
+            String modelInstance,
+            String promptVersion,
+            ResolvedModelProvider provider,
+            AiInvocationBackend backend
+    ) throws SQLException {
+        String logInstancePosition = requireValidLogInstancePosition(inst, fieldIdent);
+        List<String> matchedHolder = new ArrayList<>();
+        AiOutputPostValidator postValidator = canonOut -> {
+            matchedHolder.clear();
+            if (canonOut.get("found").booleanValue()) {
+                matchedHolder.addAll(locateAllQuotesOrThrowAiInvalid(
+                        ctx,
+                        scopePositions,
+                        canonOut.get("quote").textValue()
+                ));
+            }
+        };
+        AiCallResult callResult = invokeAiOnConnection(
+                ctx,
+                callKindLabel,
+                logInstancePosition,
+                rawInput,
+                modelInstance,
+                promptVersion,
+                provider,
+                backend,
+                postValidator
+        );
+        return new LookbackPrimaryAiOutcome(callResult.output(), List.copyOf(matchedHolder));
+    }
+
+    private List<String> locateAllQuotesOrThrowAiInvalid(
+            ExecutionScheduleContext ctx,
+            List<String> scopePositions,
+            String quote
+    ) {
+        try {
+            List<QuoteLocationResult> locs = srcService.locateAllQuotesOnConnection(
+                    ctx.connection(),
+                    ctx.executionRowId(),
+                    ctx.executionId(),
+                    scopePositions,
+                    quote
+            );
+            List<String> positions = new ArrayList<>(locs.size());
+            for (QuoteLocationResult loc : locs) {
+                positions.add(loc.position());
+            }
+            return List.copyOf(positions);
+        } catch (SrcException ex) {
+            if (ex.code() == SrcErrorCode.QUOTE_NOT_FOUND || ex.code() == SrcErrorCode.QUOTE_INVALID) {
+                throw new AiException(
+                        AiErrorCode.AI_OUTPUT_INVALID,
+                        "AI 回查输出引文未能在祖先实例素材范围内定位 (" + ex.code() + "): " + ex.getMessage(),
+                        ex
+                );
+            }
+            throw ex;
+        } catch (SQLException sqlEx) {
+            throw ExecutionScheduleContext.translateSqlException(sqlEx);
+        }
+    }
+
+    private InferAiOutcome invokeInferFieldAi(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot inst,
+            String fieldIdent,
+            ObjectNode rawInput,
+            List<String> scopePositions,
+            String modelInstance,
+            String promptVersion,
+            ResolvedModelProvider provider,
+            AiInvocationBackend backend
+    ) throws SQLException {
+        String logInstancePosition = requireValidLogInstancePosition(inst, fieldIdent);
+        List<String> evidencePositions = new ArrayList<>();
+        AiOutputPostValidator postValidator = canonOut -> {
+            evidencePositions.clear();
+            if (canonOut.get("found").booleanValue()) {
+                List<String> rawEv = new ArrayList<>();
+                for (JsonNode qtNode : canonOut.get("evidence_quotes")) {
+                    rawEv.add(locateUniqueQuoteOrThrowAiInvalid(
+                            ctx,
+                            scopePositions,
+                            qtNode.textValue()
+                    ));
+                }
+                evidencePositions.addAll(dedupPreserveOrder(rawEv));
+            }
+        };
+        AiCallResult callResult = invokeAiOnConnection(
+                ctx,
+                AiCallKind.INFER.label(),
+                logInstancePosition,
+                rawInput,
+                modelInstance,
+                promptVersion,
+                provider,
+                backend,
+                postValidator
+        );
+        return new InferAiOutcome(callResult.output(), List.copyOf(evidencePositions));
+    }
+
+    private DocInterval matPosToDocInterval(
+            ExecutionScheduleContext ctx,
+            String posStr
+    ) throws SQLException {
+        MaterialPosition mp = MaterialPosition.parse(posStr);
+        if (mp.hasRange()) {
+            return new DocInterval(mp.doc(), mp.start(), mp.end());
+        }
+        MaterialReadResult docRead = srcService.readDocOnConnection(
+                ctx.connection(),
+                ctx.executionRowId(),
+                ctx.executionId(),
+                mp.format()
+        );
+        return new DocInterval(mp.doc(), 1, docRead.charCount());
+    }
+
+    private List<DocInterval> collectOccupiedSiblingIntervalsOnPath(
+            ExecutionScheduleContext ctx,
+            List<InstanceSnapshot> downPath
+    ) throws SQLException {
+        List<DocInterval> occupied = new ArrayList<>();
+        for (int idx = 0; idx < downPath.size() - 1; idx++) {
+            InstanceSnapshot pNode = downPath.get(idx);
+            InstanceSnapshot cNode = downPath.get(idx + 1);
+            FieldStateSnapshot pfRec = UnitValueCodec.findFieldState(pNode, cNode.parentField());
+            if (pfRec == null || pfRec.quantity() != Quantity.LIST) {
+                continue;
+            }
+            for (ExtractionResultSnapshot it : pfRec.items()) {
+                if (Objects.equals(it.childInstanceId(), cNode.instanceId())
+                        || Objects.equals(it.itemId(), cNode.instanceId())) {
+                    continue;
+                }
+                for (String mpStr : it.source().materials()) {
+                    occupied.add(matPosToDocInterval(ctx, mpStr));
+                }
+                if (it.valueKind() == ValueKind.COMPOSITE) {
+                    InstanceSnapshot sibInst = ctx.findComposite(it.childInstanceId());
+                    if (sibInst != null && !sibInst.voided()) {
+                        for (InstanceMaterialEntry m : sibInst.materials()) {
+                            occupied.add(matPosToDocInterval(ctx, m.position()));
+                        }
+                    }
+                }
+            }
+        }
+        return occupied;
+    }
+
+    private static List<String> resolveInferenceBasisPositions(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot inst,
+            CompositeTypeDef typeDef,
+            Map<String, BoundParam> boundParams,
+            List<String> basisFieldNames
+    ) {
+        String instPos = inst.position();
+        Map<String, String> fieldByName = new LinkedHashMap<>(typeDef.fields().size());
+        for (FieldDef fDef : typeDef.fields()) {
+            fieldByName.put(fDef.name(), fDef.identifier().value());
+        }
+        Map<String, String> paramByName = new LinkedHashMap<>(typeDef.params().size());
+        for (ParamDef pDef : typeDef.params()) {
+            paramByName.put(pDef.name(), pDef.identifier().value());
+        }
+
+        List<String> positions = new ArrayList<>();
+        for (String bname : basisFieldNames) {
+            if (fieldByName.containsKey(bname)) {
+                positions.add(instPos + "/" + fieldByName.get(bname));
+            } else if (paramByName.containsKey(bname)) {
+                String pid = paramByName.get(bname);
+                positions.addAll(traceParamBasisPositions(ctx, inst, pid, boundParams, List.of()));
+            }
+        }
+        return dedupPreserveOrder(positions);
+    }
+
+    private static List<String> traceParamBasisPositions(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot curInst,
+            String curPid,
+            Map<String, BoundParam> boundParamsOrNull,
+            List<String> tailSegs
+    ) {
+        if (curInst.parentInstanceId() != null) {
+            InstanceSnapshot pInst = ctx.findComposite(curInst.parentInstanceId());
+            if (pInst != null
+                    && !pInst.voided()
+                    && !InstRuntimeService.R6_BUILTIN_COMPOSITES.contains(pInst.type())) {
+                CompositeTypeDef pDef = ctx.requireCompositeTypeDef(pInst.type());
+                FieldDef pfDef = findDeclaredField(pDef, curInst.parentField());
+                if (pfDef != null) {
+                    String argExpr = null;
+                    for (ArgumentDef argDef : pfDef.arguments()) {
+                        if (curPid.equals(argDef.param().value())) {
+                            argExpr = argDef.value();
+                            break;
+                        }
+                    }
+                    if (argExpr != null) {
+                        ValueNode ast = ValueParser.parseArgValue(argExpr);
+                        if (ast instanceof ValueNode.LiteralNode || ast instanceof ValueNode.TypeValue) {
+                            return List.of();
+                        }
+                        ValueNode.NameValue nameVal = (ValueNode.NameValue) ast;
+                        List<String> segs = new ArrayList<>(nameVal.segments().size() + tailSegs.size());
+                        segs.addAll(nameVal.segments());
+                        segs.addAll(tailSegs);
+                        String head = segs.get(0);
+                        if (head.startsWith("$")) {
+                            return traceParamBasisPositions(
+                                    ctx,
+                                    pInst,
+                                    head.substring(1),
+                                    null,
+                                    segs.subList(1, segs.size())
+                            );
+                        }
+                        String pos = walkInstSegsToFieldPosition(ctx, pInst, segs);
+                        return pos != null ? List.of(pos) : List.of();
+                    }
+                }
+            }
+        }
+
+        if (boundParamsOrNull == null || !boundParamsOrNull.containsKey(curPid)) {
+            return List.of();
+        }
+        BoundParam bp = boundParamsOrNull.get(curPid);
+        if (BoundParam.PASSING_BY_REF.equals(bp.passingMode())) {
+            if (!tailSegs.isEmpty()) {
+                return List.of();
+            }
+            List<String> out = new ArrayList<>(bp.itemIds().size());
+            for (String iid : bp.itemIds()) {
+                LandedListItem landed = ctx.findActiveListItem(iid);
+                if (landed != null) {
+                    out.add(landed.extraction().itemPosition());
+                }
+            }
+            return out;
+        }
+
+        BoundParam.ValData vd = bp.valData();
+        if (vd instanceof BoundParam.ValData.InstCompVal instComp) {
+            InstanceSnapshot cInst = ctx.findComposite(instComp.instanceId());
+            if (cInst == null || cInst.voided()) {
+                return List.of();
+            }
+            if (tailSegs.isEmpty()) {
+                return List.of(cInst.position());
+            }
+            String pos = walkInstSegsToFieldPosition(ctx, cInst, tailSegs);
+            return pos != null ? List.of(pos) : List.of();
+        }
+        if (vd instanceof BoundParam.ValData.CompListVal compList && tailSegs.isEmpty()) {
+            List<String> out = new ArrayList<>(compList.items().size());
+            for (BoundParam.ValData x : compList.items()) {
+                if (x instanceof BoundParam.ValData.InstCompVal instComp) {
+                    InstanceSnapshot cInst = ctx.findComposite(instComp.instanceId());
+                    if (cInst != null && !cInst.voided()) {
+                        out.add(cInst.position());
+                    }
+                }
+            }
+            return out;
+        }
+        return List.of();
+    }
+
+    private static String walkInstSegsToFieldPosition(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot startInst,
+            List<String> segs
+    ) {
+        if (segs == null || segs.isEmpty()) {
+            return null;
+        }
+        InstanceSnapshot cur = startInst;
+        for (int i = 0; i < segs.size() - 1; i++) {
+            if (cur == null || cur.nodeKind() != InstanceNodeKind.COMPOSITE || cur.voided()) {
+                return null;
+            }
+            FieldStateSnapshot fs = UnitValueCodec.findFieldState(cur, segs.get(i));
+            ExtractionResultSnapshot er = fs != null ? fs.result() : null;
+            if (er == null) {
+                return null;
+            }
+            ValueKind vk = er.valueKind();
+            if (vk == ValueKind.COMPOSITE || vk == ValueKind.DEF_DATA) {
+                cur = ctx.findComposite(er.childInstanceId());
+            } else if (vk == ValueKind.REF) {
+                ChasedActiveItem chased = ctx.chaseActiveListItem(er.refTargetId());
+                cur = (chased != null && chased.isComposite()) ? chased.compositeChild() : null;
+            } else {
+                return null;
+            }
+        }
+        if (cur == null || cur.nodeKind() != InstanceNodeKind.COMPOSITE || cur.voided()) {
+            return null;
+        }
+        String lastF = segs.get(segs.size() - 1);
+        if (UnitValueCodec.findFieldState(cur, lastF) == null) {
+            return null;
+        }
+        return cur.position() + "/" + lastF;
+    }
+
+    private static List<String> dedupPreserveOrder(List<String> items) {
+        return List.copyOf(new LinkedHashSet<>(items));
     }
 
     // =========================================================================

@@ -47,6 +47,7 @@ public enum UnitErrorCode {
     public static final String CAP_REGENERATE = "unit.regenerate";
     public static final String CAP_RENDER = "unit.render";
     public static final String CAP_RECONSTRUCT = "unit.reconstruct";
+    public static final String CAP_LOOKUP = "unit.lookup";
 
     /**
      * 调用期 AI 三类已留痕失败错误码（外层单连接事务须提交已写入的失败 {@code ai_call_log} 及前序轮次留痕）。
@@ -238,6 +239,32 @@ public enum UnitErrorCode {
             )
     );
 
+    private static final Set<UnitErrorCode> LOOKUP_ALLOWED = Collections.unmodifiableSet(
+            EnumSet.of(
+                    FORMAT_STRUCTURE_INVALID,
+                    FORMAT_KEY_UNKNOWN,
+                    FORMAT_KEY_MISSING,
+                    FORMAT_VALUE_INVALID,
+                    INSTANCE_ID_INVALID,
+                    IDENTIFIER_INVALID,
+                    PARAM_BINDING_INVALID,
+                    FAKE_AI_SCRIPT_INVALID,
+                    INSTANCE_NOT_FOUND,
+                    INSTANCE_IMMUTABLE,
+                    FIELD_NOT_DECLARED,
+                    FIELD_KIND_MISMATCH,
+                    FIELD_NOT_PENDING,
+                    DEPENDENCY_NOT_READY,
+                    INSTANCE_MATERIAL_EMPTY,
+                    MODEL_INSTANCE_NOT_FOUND,
+                    MODEL_INSTANCE_DISABLED,
+                    FAKE_AI_NO_MATCH,
+                    AI_INVOCATION_FAILED,
+                    AI_OUTPUT_INVALID,
+                    STORAGE_CONFLICT
+            )
+    );
+
     public boolean isInvocationAiError() {
         return INVOCATION_AI_ERRORS.contains(this);
     }
@@ -267,6 +294,9 @@ public enum UnitErrorCode {
         }
         if (CAP_RECONSTRUCT.equals(capability)) {
             return RECONSTRUCT_ALLOWED;
+        }
+        if (CAP_LOOKUP.equals(capability)) {
+            return LOOKUP_ALLOWED;
         }
         throw new IllegalArgumentException("未知的第 7 层运行单元能力: " + capability);
     }

@@ -279,6 +279,22 @@ public final class ExecutionScheduleContext implements InstanceRenderContext {
         }
     }
 
+    public InstanceSnapshot appendMaterialOnConnection(String instanceId, String position, String sourceLabel) {
+        try {
+            InstanceSnapshot updated = instService.appendMaterialOnConnection(
+                    connection,
+                    executionRowId,
+                    instanceId,
+                    position,
+                    sourceLabel
+            );
+            invalidateInstancesCache();
+            return updated;
+        } catch (SQLException ex) {
+            throw translateSqlException(ex);
+        }
+    }
+
     public InstanceSnapshot completeInstanceOnConnection(String instanceId) {
         try {
             InstanceSnapshot completed = instService.completeOnConnection(connection, executionRowId, instanceId);

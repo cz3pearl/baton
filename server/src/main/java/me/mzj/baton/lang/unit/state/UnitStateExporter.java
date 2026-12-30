@@ -13,6 +13,7 @@ import me.mzj.baton.lang.run.DependencyPredicates;
 import me.mzj.baton.lang.unit.CompositeFieldResult;
 import me.mzj.baton.lang.unit.DeferredCheckEntry;
 import me.mzj.baton.lang.unit.ListFieldResult;
+import me.mzj.baton.lang.unit.LookupResult;
 import me.mzj.baton.lang.unit.RefFieldResult;
 import me.mzj.baton.lang.unit.RegenerateResult;
 import me.mzj.baton.lang.unit.RenderResult;
@@ -169,6 +170,26 @@ public final class UnitStateExporter {
         Objects.requireNonNull(result, "result");
         ObjectNode out = NF.objectNode();
         out.set("instance", InstStateExporter.toInstanceJson(result.instance()));
+
+        ArrayNode defArr = NF.arrayNode(result.deferredChecks().size());
+        for (DeferredCheckEntry entry : result.deferredChecks()) {
+            defArr.add(toDeferredCheckJson(entry));
+        }
+        out.set("deferred_checks", defArr);
+
+        ArrayNode probArr = NF.arrayNode(result.problems().size());
+        for (ProblemSnapshot prob : result.problems()) {
+            probArr.add(ProbStateExporter.toProblemJson(prob));
+        }
+        out.set("problems", probArr);
+        return out;
+    }
+
+    public static ObjectNode toLookupResultJson(LookupResult result) {
+        Objects.requireNonNull(result, "result");
+        ObjectNode out = NF.objectNode();
+        out.set("instance", InstStateExporter.toInstanceJson(result.instance()));
+        out.put("resolution", result.resolution());
 
         ArrayNode defArr = NF.arrayNode(result.deferredChecks().size());
         for (DeferredCheckEntry entry : result.deferredChecks()) {
