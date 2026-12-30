@@ -6,12 +6,15 @@ import java.util.Objects;
 import java.util.Optional;
 
 /**
- * 按 {@link AiCallKind} 注册和查找具体 AI 调用契约的注册表（计划 4.5、5.2、5.3、5.4、5.5、5.6）：
+ * 按 {@link AiCallKind} 注册和查找具体 AI 调用契约的注册表（计划 4.5、5.2、5.3、5.4、5.5、5.6、6.1）：
  * <ul>
  *   <li>{@link #withDefaultContracts()} 返回不可变的默认单例，按枚举顺序预注册 {@link ExtractCallContract}（{@code "抽取"}）、
  *       {@link SelectCallContract}（{@code "选择"}）、{@link LocateSourceCallContract}（{@code "定位出处"}）、
- *       {@link ListItemsCallContract}（{@code "列项"}）、{@link FieldCheckNlCallContract}（{@code "字段校验（自然语言）"}）、
+ *       {@link ListItemsCallContract}（{@code "列项"}）、{@link InferCallContract}（{@code "推断"}）、
+ *       {@link FieldCheckNlCallContract}（{@code "字段校验（自然语言）"}）、
  *       {@link TypeCheckNlCallContract}（{@code "类型校验（自然语言）"}）、
+ *       {@link VerifyInferenceCallContract}（{@code "推断核验"}）、
+ *       {@link VerifyLookbackAttributionCallContract}（{@code "回查核验（归属）"}）、
  *       {@link VerifyListCompletenessCallContract}（{@code "列全核验"}）与
  *       {@link VerifyReconstructionCallContract}（{@code "还原检查"}）；</li>
  *   <li>{@link #createMutable()} 与 {@link #createMutableWithDefaults()} 创建独立可变注册表，供后续步骤扩展具体调用及单测注入扩展契约。</li>
@@ -49,8 +52,11 @@ public final class AiCallContractRegistry {
                 .register(SelectCallContract.INSTANCE)
                 .register(LocateSourceCallContract.INSTANCE)
                 .register(ListItemsCallContract.INSTANCE)
+                .register(InferCallContract.INSTANCE)
                 .register(FieldCheckNlCallContract.INSTANCE)
                 .register(TypeCheckNlCallContract.INSTANCE)
+                .register(VerifyInferenceCallContract.INSTANCE)
+                .register(VerifyLookbackAttributionCallContract.INSTANCE)
                 .register(VerifyListCompletenessCallContract.INSTANCE)
                 .register(VerifyReconstructionCallContract.INSTANCE);
     }

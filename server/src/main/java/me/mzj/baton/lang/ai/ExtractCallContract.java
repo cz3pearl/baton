@@ -235,7 +235,7 @@ public final class ExtractCallContract implements AiCallContract {
         return AiCacheFingerprints.stripExtractInputInstanceIds(canonicalInput);
     }
 
-    private static ObjectNode validateAndCanonicalizeField(JsonNode fld) {
+    static ObjectNode validateAndCanonicalizeField(JsonNode fld) {
         if (fld == null || !fld.isObject() || !hasExactKeys(fld, FIELD_EXACT_KEYS)) {
             throw invalidInput("field 必须是键集合精确为 {name, description, type} 的 JSON 对象");
         }

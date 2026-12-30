@@ -497,6 +497,90 @@ public class AiRuntimeTest {
                 .doesNotContain(PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)
                 .contains(CanonicalJsonPrinter.printCompactJsonNode(canonVerifyReconIn));
 
+        // 校验步骤 6.1 新增的 infer/v1.txt、verify_inference/v1.txt 与 verify_lookback_attribution/v1.txt 类路径模板加载、头标、唯一占位符与渲染
+        String inferTemplateV1 = PromptTemplateLoader.loadTemplate(AiCallKind.INFER, "v1");
+        assertThat(inferTemplateV1)
+                .startsWith("[baton-prompt/v1] 推断")
+                .doesNotContain("\0")
+                .contains("\"found\"")
+                .contains("\"basis_fields\"")
+                .contains("\"evidence_quotes\"")
+                .contains("\"reasoning\"")
+                .contains("\"没有\"");
+        assertThat(countOccurrences(inferTemplateV1, PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)).isEqualTo(1);
+        JsonNode canonInferIn = InferCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "materials": ["评审会定于2026-06-10当日闭会。"],
+                  "field": {
+                    "name": "结束",
+                    "description": "结束时间",
+                    "type": { "base": "def/core/time_point" }
+                  },
+                  "params": [],
+                  "prior_fields": [{ "name": "开始", "value": "2026-06-10" }]
+                }
+                """));
+        String renderedInferPrompt = PromptTemplateLoader.renderPrompt(AiCallKind.INFER, "v1", canonInferIn);
+        assertThat(renderedInferPrompt)
+                .startsWith("[baton-prompt/v1] 推断")
+                .doesNotContain("\0")
+                .doesNotContain(PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)
+                .contains(CanonicalJsonPrinter.printCompactJsonNode(canonInferIn));
+
+        String verifyInferTemplateV1 = PromptTemplateLoader.loadTemplate(AiCallKind.VERIFY_INFERENCE, "v1");
+        assertThat(verifyInferTemplateV1)
+                .startsWith("[baton-prompt/v1] 推断核验")
+                .doesNotContain("\0")
+                .contains("\"conclusion\"")
+                .contains("\"reason\"");
+        assertThat(countOccurrences(verifyInferTemplateV1, PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)).isEqualTo(1);
+        JsonNode canonVerifyInferIn = VerifyInferenceCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "field": { "name": "结束", "description": "结束时间" },
+                  "inferred_value": "2026-06-10",
+                  "basis_fields": [{ "name": "开始", "value": "2026-06-10" }],
+                  "evidence_quotes": ["当日闭会"],
+                  "reasoning": "当日闭会即同一天结束"
+                }
+                """));
+        String renderedVerifyInferPrompt = PromptTemplateLoader.renderPrompt(
+                AiCallKind.VERIFY_INFERENCE,
+                "v1",
+                canonVerifyInferIn
+        );
+        assertThat(renderedVerifyInferPrompt)
+                .startsWith("[baton-prompt/v1] 推断核验")
+                .doesNotContain("\0")
+                .doesNotContain(PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)
+                .contains(CanonicalJsonPrinter.printCompactJsonNode(canonVerifyInferIn));
+
+        String verifyLookbackTemplateV1 =
+                PromptTemplateLoader.loadTemplate(AiCallKind.VERIFY_LOOKBACK_ATTRIBUTION, "v1");
+        assertThat(verifyLookbackTemplateV1)
+                .startsWith("[baton-prompt/v1] 回查核验（归属）")
+                .doesNotContain("\0")
+                .contains("\"conclusion\"")
+                .contains("\"reason\"");
+        assertThat(countOccurrences(verifyLookbackTemplateV1, PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)).isEqualTo(1);
+        JsonNode canonVerifyLookbackIn =
+                VerifyLookbackAttributionCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                        {
+                          "filled_fields": [{ "name": "姓名", "value": "李四" }],
+                          "candidate_quote": "李四是否会员：是",
+                          "sibling_items": []
+                        }
+                        """));
+        String renderedVerifyLookbackPrompt = PromptTemplateLoader.renderPrompt(
+                AiCallKind.VERIFY_LOOKBACK_ATTRIBUTION,
+                "v1",
+                canonVerifyLookbackIn
+        );
+        assertThat(renderedVerifyLookbackPrompt)
+                .startsWith("[baton-prompt/v1] 回查核验（归属）")
+                .doesNotContain("\0")
+                .doesNotContain(PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)
+                .contains(CanonicalJsonPrinter.printCompactJsonNode(canonVerifyLookbackIn));
+
         assertThatThrownBy(() -> PromptTemplateLoader.loadTemplate(AiCallKind.EXTRACT, "v999"))
                 .isInstanceOf(AiException.class)
                 .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
@@ -510,15 +594,15 @@ public class AiRuntimeTest {
         // 3.2 AiModelRoutingConfig 三级路由优先级：显式传参 > 按 AiCallKind 覆盖 > 默认实例
         AiModelRoutingConfig routing = AiModelRoutingConfig.of(
                 "inst-global-default",
-                Map.of(AiCallKind.INFER, "inst-infer-route")
+                Map.of(AiCallKind.DYNAMIC_DEFINE, "inst-dyndef-route")
         );
         assertThat(routing.defaultModelInstance()).isEqualTo("inst-global-default");
-        assertThat(routing.resolveModelInstance(AiCallKind.INFER, "inst-explicit"))
+        assertThat(routing.resolveModelInstance(AiCallKind.DYNAMIC_DEFINE, "inst-explicit"))
                 .isEqualTo("inst-explicit");
         assertThat(routing.resolveModelInstance(AiCallKind.EXTRACT, "inst-explicit"))
                 .isEqualTo("inst-explicit");
-        assertThat(routing.resolveModelInstance(AiCallKind.INFER, null))
-                .isEqualTo("inst-infer-route");
+        assertThat(routing.resolveModelInstance(AiCallKind.DYNAMIC_DEFINE, null))
+                .isEqualTo("inst-dyndef-route");
         assertThat(routing.resolveModelInstance(AiCallKind.EXTRACT, null))
                 .isEqualTo("inst-global-default");
 
@@ -527,10 +611,10 @@ public class AiRuntimeTest {
         assertThatThrownBy(() -> AiModelRoutingConfig.of("ok-default", Map.of(AiCallKind.EXTRACT, "")))
                 .isInstanceOf(IllegalArgumentException.class);
 
-        // 3.3 向独立 AiCallContractRegistry 动态注册尚未默认注册的测试契约（"推断" 桩契约）并注入自定义 AiInvocationBackend
-        AiCallContract stubInferContract = new StubInferContract();
+        // 3.3 向独立 AiCallContractRegistry 动态注册尚未默认注册的测试契约（阶段 7 "动态定义" 桩契约）并注入自定义 AiInvocationBackend
+        AiCallContract stubDynamicDefineContract = new StubDynamicDefineContract();
         AiCallContractRegistry customRegistry = AiCallContractRegistry.createMutableWithDefaults()
-                .register(stubInferContract)
+                .register(stubDynamicDefineContract)
                 .freeze();
         assertThat(customRegistry.isFrozen()).isTrue();
         assertThat(customRegistry.registeredKinds())
@@ -540,15 +624,18 @@ public class AiRuntimeTest {
                         AiCallKind.LOCATE_SOURCE,
                         AiCallKind.LIST_ITEMS,
                         AiCallKind.INFER,
+                        AiCallKind.DYNAMIC_DEFINE,
                         AiCallKind.FIELD_CHECK_NL,
                         AiCallKind.TYPE_CHECK_NL,
+                        AiCallKind.VERIFY_INFERENCE,
+                        AiCallKind.VERIFY_LOOKBACK_ATTRIBUTION,
                         AiCallKind.VERIFY_LIST_COMPLETENESS,
                         AiCallKind.VERIFY_RECONSTRUCTION
                 );
-        assertThatThrownBy(() -> customRegistry.register(stubInferContract))
+        assertThatThrownBy(() -> customRegistry.register(stubDynamicDefineContract))
                 .isInstanceOf(IllegalStateException.class);
 
-        // 确认全局默认注册表按枚举顺序精确注册 8 种调用契约，且尚未注册 INFER
+        // 确认全局默认注册表按枚举顺序精确注册 11 种调用契约，且尚未注册阶段 7 的 DYNAMIC_DEFINE
         assertThat(AiCallContractRegistry.withDefaultContracts().isFrozen()).isTrue();
         assertThat(AiCallContractRegistry.withDefaultContracts().registeredKinds())
                 .containsExactly(
@@ -556,12 +643,15 @@ public class AiRuntimeTest {
                         AiCallKind.SELECT,
                         AiCallKind.LOCATE_SOURCE,
                         AiCallKind.LIST_ITEMS,
+                        AiCallKind.INFER,
                         AiCallKind.FIELD_CHECK_NL,
                         AiCallKind.TYPE_CHECK_NL,
+                        AiCallKind.VERIFY_INFERENCE,
+                        AiCallKind.VERIFY_LOOKBACK_ATTRIBUTION,
                         AiCallKind.VERIFY_LIST_COMPLETENESS,
                         AiCallKind.VERIFY_RECONSTRUCTION
                 );
-        assertThat(AiCallContractRegistry.withDefaultContracts().isRegistered(AiCallKind.INFER)).isFalse();
+        assertThat(AiCallContractRegistry.withDefaultContracts().isRegistered(AiCallKind.DYNAMIC_DEFINE)).isFalse();
 
         try (H2SandboxDatabase sandbox = H2SandboxDatabase.open(true)) {
             DataSource ds = sandbox.dataSource();
@@ -582,7 +672,7 @@ public class AiRuntimeTest {
                                   "model_id": "gpt-4o-mini"
                                 },
                                 {
-                                  "instance_key": "inst-infer-route",
+                                  "instance_key": "inst-dyndef-route",
                                   "provider_key": "prov-ext",
                                   "provider_type": "openai",
                                   "model_id": "gpt-4.1"
@@ -600,7 +690,7 @@ public class AiRuntimeTest {
 
             // (a) 新契约输入不合规 -> 抛 FORMAT_VALUE_INVALID，零缓存、零日志
             AiCallSpec badInputSpec = new AiCallSpec(
-                    "推断", null, null, "r01", "inst/s1[r01]/title",
+                    "动态定义", null, null, "r01", "inst/s1[r01]/title",
                     MAPPER.readTree("{\"clues\": []}")
             );
             assertThatThrownBy(() -> customService.call(badInputSpec, ctx -> {
@@ -613,9 +703,9 @@ public class AiRuntimeTest {
             assertThat(AiStateExporter.read(ds).path("ai_cache")).isEmpty();
             assertThat(AiStateExporter.read(ds).path("ai_call_logs")).isEmpty();
 
-            // (b) 分支 ①：首次合法调用 -> 按路由表自动选中 inst-infer-route，调用自定义后端、写缓存 + cache_hit=false SUCCESS 日志
+            // (b) 分支 ①：首次合法调用 -> 按路由表自动选中 inst-dyndef-route，调用自定义后端、写缓存 + cache_hit=false SUCCESS 日志
             AiCallSpec firstValidSpec = new AiCallSpec(
-                    "推断",
+                    "动态定义",
                     null,
                     null,
                     "r01",
@@ -624,20 +714,20 @@ public class AiRuntimeTest {
             );
             AiCallResult firstRes = customService.call(firstValidSpec, ctx -> {
                 backendInvocations.incrementAndGet();
-                assertThat(ctx.callKind()).isEqualTo(AiCallKind.INFER);
-                assertThat(ctx.modelInstance()).isEqualTo("inst-infer-route");
+                assertThat(ctx.callKind()).isEqualTo(AiCallKind.DYNAMIC_DEFINE);
+                assertThat(ctx.modelInstance()).isEqualTo("inst-dyndef-route");
                 assertThat(ctx.modelId()).isEqualTo("gpt-4.1");
                 return new BackendReply.ReplyText("{\"inferred\": \"甲\"}");
             });
             assertThat(backendInvocations.get()).isEqualTo(1);
             assertThat(firstRes.cacheHit()).isFalse();
-            assertThat(firstRes.modelInstance()).isEqualTo("inst-infer-route");
-            assertThat(firstRes.promptVersion()).isEqualTo("v1-inf");
+            assertThat(firstRes.modelInstance()).isEqualTo("inst-dyndef-route");
+            assertThat(firstRes.promptVersion()).isEqualTo("v1-dyn");
             assertThat(firstRes.output()).isEqualTo(MAPPER.readTree("{\"inferred\":\"甲\"}"));
 
             // (c) 分支 ②：仅位置中的实例标识由 [r01] 换成 [r88] -> 去标识指纹相同，直接命中缓存跳过自定义后端！
             AiCallSpec secondHitSpec = new AiCallSpec(
-                    "推断",
+                    "动态定义",
                     null,
                     null,
                     "r01",
@@ -655,7 +745,7 @@ public class AiRuntimeTest {
 
             // (d) 分支 ③：新输入，自定义后端返回带多余键的输出 -> AI_OUTPUT_INVALID，不写缓存，写 FAILED 日志且记录原始 reply
             AiCallSpec invalidOutSpec = new AiCallSpec(
-                    "推断",
+                    "动态定义",
                     null,
                     null,
                     "r01",
@@ -856,7 +946,7 @@ public class AiRuntimeTest {
 
         // ---- ai_cache (6 组) ----
         cases.add(mutatedState("20-cache-unimplemented-call-kind", validBaseJson,
-                s -> ((ObjectNode) s.path("ai_cache").get(0)).put("call_kind", "推断")));
+                s -> ((ObjectNode) s.path("ai_cache").get(0)).put("call_kind", "动态定义")));
         cases.add(mutatedState("21-cache-invalid-extract-input", validBaseJson,
                 s -> ((ObjectNode) s.path("ai_cache").get(0).path("input")).putArray("materials")));
         cases.add(mutatedState("22-cache-output-unknown-key", validBaseJson,
@@ -1542,8 +1632,11 @@ public class AiRuntimeTest {
                 "me/mzj/baton/lang/ai/SelectCallContract.class",
                 "me/mzj/baton/lang/ai/LocateSourceCallContract.class",
                 "me/mzj/baton/lang/ai/ListItemsCallContract.class",
+                "me/mzj/baton/lang/ai/InferCallContract.class",
                 "me/mzj/baton/lang/ai/FieldCheckNlCallContract.class",
                 "me/mzj/baton/lang/ai/TypeCheckNlCallContract.class",
+                "me/mzj/baton/lang/ai/VerifyInferenceCallContract.class",
+                "me/mzj/baton/lang/ai/VerifyLookbackAttributionCallContract.class",
                 "me/mzj/baton/lang/ai/VerifyListCompletenessCallContract.class",
                 "me/mzj/baton/lang/ai/VerifyReconstructionCallContract.class",
                 "me/mzj/baton/lang/ai/FakeAiScriptValidator.class",
@@ -4952,19 +5045,648 @@ public class AiRuntimeTest {
     }
 
     // =========================================================================
+    // 13. 步骤 6.1a 新增："回查核验（归属）"、"推断" 与 "推断核验" 契约、指纹剥离与第 6 层闭环单测
+    // =========================================================================
+
+    @Test
+    void verifyLookbackAttributionCallContractValidatesInputsOutputsAndStripsFieldValuePositionIds()
+            throws Exception {
+        assertThat(VerifyLookbackAttributionCallContract.INSTANCE.kind())
+                .isEqualTo(AiCallKind.VERIFY_LOOKBACK_ATTRIBUTION);
+        assertThat(VerifyLookbackAttributionCallContract.INSTANCE.defaultPromptVersion()).isEqualTo("v1");
+
+        // 13.1 正例：空 filled_fields 与空 sibling_items 合法，打乱键序重排为 ["filled_fields", "candidate_quote", "sibling_items"]
+        ObjectNode canonEmpty = VerifyLookbackAttributionCallContract.INSTANCE.validateAndCanonicalizeInput(
+                MAPPER.readTree("""
+                        {
+                          "sibling_items": [],
+                          "candidate_quote": "是否会员：是",
+                          "filled_fields": []
+                        }
+                        """)
+        );
+        assertThat(actualFieldNames(canonEmpty))
+                .containsExactly("filled_fields", "candidate_quote", "sibling_items");
+
+        // 正例：不同兄弟项之间允许同名字段，兄弟项允许空 fields: []，value 支持字符串与字符串数组（含 []）
+        ObjectNode canonInstA = VerifyLookbackAttributionCallContract.INSTANCE.validateAndCanonicalizeInput(
+                MAPPER.readTree("""
+                        {
+                          "candidate_quote": "计划2026-09-15完成",
+                          "filled_fields": [
+                            { "value": "inst/s1[r01]/projects[r02]/team[r03]/members[r04]", "name": "执行人" },
+                            { "value": [], "name": "标签" }
+                          ],
+                          "sibling_items": [
+                            {
+                              "fields": [
+                                { "name": "姓名", "value": "张三" },
+                                { "name": "协助人", "value": ["inst/s1[r01]/projects[r02]/team[r03]/members[r04]"] }
+                              ]
+                            },
+                            {
+                              "fields": [
+                                { "name": "姓名", "value": "李四" }
+                              ]
+                            },
+                            {
+                              "fields": []
+                            }
+                          ]
+                        }
+                        """)
+        );
+        ObjectNode canonInstB = VerifyLookbackAttributionCallContract.INSTANCE.validateAndCanonicalizeInput(
+                MAPPER.readTree("""
+                        {
+                          "filled_fields": [
+                            { "name": "执行人", "value": "inst/s1[r81]/projects[r82]/team[r83]/members[r84]" },
+                            { "name": "标签", "value": [] }
+                          ],
+                          "candidate_quote": "计划2026-09-15完成",
+                          "sibling_items": [
+                            {
+                              "fields": [
+                                { "name": "姓名", "value": "张三" },
+                                { "name": "协助人", "value": ["inst/s1[r81]/projects[r82]/team[r83]/members[r84]"] }
+                              ]
+                            },
+                            {
+                              "fields": [
+                                { "name": "姓名", "value": "李四" }
+                              ]
+                            },
+                            {
+                              "fields": []
+                            }
+                          ]
+                        }
+                        """)
+        );
+        assertThat(actualFieldNames(canonInstA))
+                .containsExactly("filled_fields", "candidate_quote", "sibling_items");
+        assertThat(actualFieldNames(canonInstA.path("filled_fields").get(0)))
+                .containsExactly("name", "value");
+
+        // 去标识指纹跨实例一致
+        ObjectNode strippedA = VerifyLookbackAttributionCallContract.INSTANCE.stripInstanceIdsForFingerprint(canonInstA);
+        ObjectNode strippedB = VerifyLookbackAttributionCallContract.INSTANCE.stripInstanceIdsForFingerprint(canonInstB);
+        assertThat(strippedA.path("filled_fields").get(0).path("value").asText())
+                .isEqualTo("inst/s1[*]/projects[*]/team[*]/members[*]");
+        assertThat(strippedA.path("sibling_items").get(0).path("fields").get(1).path("value").get(0).asText())
+                .isEqualTo("inst/s1[*]/projects[*]/team[*]/members[*]");
+        assertThat(AiCacheFingerprints.computeFingerprint(
+                AiCallKind.VERIFY_LOOKBACK_ATTRIBUTION, "v1", "fake-default", strippedA
+        )).isEqualTo(AiCacheFingerprints.computeFingerprint(
+                AiCallKind.VERIFY_LOOKBACK_ATTRIBUTION, "v1", "fake-default", strippedB
+        ));
+
+        // 13.2 输入反例矩阵（均抛 FORMAT_VALUE_INVALID）
+        assertThatThrownBy(() -> VerifyLookbackAttributionCallContract.INSTANCE.validateAndCanonicalizeInput(null))
+                .isInstanceOf(AiException.class)
+                .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
+        for (String badIn : List.of(
+                "[]",
+                "{}",
+                "{\"candidate_quote\":\"片段\",\"sibling_items\":[]}",
+                "{\"filled_fields\":[],\"sibling_items\":[]}",
+                "{\"filled_fields\":[],\"candidate_quote\":\"片段\"}",
+                "{\"filled_fields\":[],\"candidate_quote\":\"片段\",\"sibling_items\":[],\"extra\":1}",
+                "{\"filled_fields\":null,\"candidate_quote\":\"片段\",\"sibling_items\":[]}",
+                "{\"filled_fields\":[],\"candidate_quote\":\"\",\"sibling_items\":[]}",
+                "{\"filled_fields\":[],\"candidate_quote\":\"含\\u0000片段\",\"sibling_items\":[]}",
+                // filled_fields 同数组内重名
+                "{\"filled_fields\":[{\"name\":\"姓名\",\"value\":\"甲\"},{\"name\":\"姓名\",\"value\":\"乙\"}],\"candidate_quote\":\"片段\",\"sibling_items\":[]}",
+                // 同一兄弟项 fields 内重名
+                "{\"filled_fields\":[],\"candidate_quote\":\"片段\",\"sibling_items\":[{\"fields\":[{\"name\":\"姓名\",\"value\":\"甲\"},{\"name\":\"姓名\",\"value\":\"乙\"}]}]}",
+                // name 含英文双引号或空白，value 为空串或含换行，sibling_items 项含多余键或空对象
+                "{\"filled_fields\":[{\"name\":\"含\\\"引号\\\"\",\"value\":\"甲\"}],\"candidate_quote\":\"片段\",\"sibling_items\":[]}",
+                "{\"filled_fields\":[{\"name\":\"姓名\",\"value\":\"   \"}],\"candidate_quote\":\"片段\",\"sibling_items\":[]}",
+                "{\"filled_fields\":[{\"name\":\"姓名\",\"value\":[\"合法\",\"\\n\"]}],\"candidate_quote\":\"片段\",\"sibling_items\":[]}",
+                "{\"filled_fields\":[],\"candidate_quote\":\"片段\",\"sibling_items\":[{}]}",
+                "{\"filled_fields\":[],\"candidate_quote\":\"片段\",\"sibling_items\":[{\"fields\":[],\"extra\":1}]}"
+        )) {
+            JsonNode parsedBad = MAPPER.readTree(badIn);
+            assertThatThrownBy(() ->
+                    VerifyLookbackAttributionCallContract.INSTANCE.validateAndCanonicalizeInput(parsedBad)
+            )
+                    .as("非法回查归属核验输入必须抛 FORMAT_VALUE_INVALID: " + badIn)
+                    .isInstanceOf(AiException.class)
+                    .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
+        }
+
+        // 13.3 输出正反例矩阵：不论 conclusion 为 "是" 或 "否"，均精确为 ["conclusion", "reason"]，reason 禁含英文双引号
+        ObjectNode outYes = VerifyLookbackAttributionCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"reason\":\"片段确属本项\",\"conclusion\":\"是\"}",
+                canonInstA
+        );
+        assertThat(actualFieldNames(outYes)).containsExactly("conclusion", "reason");
+        assertThat(outYes.get("conclusion").asText()).isEqualTo("是");
+
+        ObjectNode outNo = VerifyLookbackAttributionCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"conclusion\":\"否\",\"reason\":\"片段归属兄弟项\"}"
+        );
+        assertThat(actualFieldNames(outNo)).containsExactly("conclusion", "reason");
+        assertThat(outNo.get("conclusion").asText()).isEqualTo("否");
+
+        for (String badOut : List.of(
+                "{bad-json",
+                "[]",
+                "{}",
+                "{\"conclusion\":\"是\"}",
+                "{\"conclusion\":\"否\"}",
+                "{\"conclusion\":\"不确定\",\"reason\":\"无法判断\"}",
+                "{\"conclusion\":true,\"reason\":\"类型错误\"}",
+                "{\"conclusion\":\"是\",\"reason\":\"含\\\"英文双引号\\\"的理由\"}",
+                "{\"conclusion\":\"是\",\"reason\":\"   \"}",
+                "{\"conclusion\":\"是\",\"reason\":\"第一行\\n第二行\"}",
+                "{\"conclusion\":\"是\",\"reason\":\"合法理由\",\"extra\":1}"
+        )) {
+            assertThatThrownBy(() ->
+                    VerifyLookbackAttributionCallContract.INSTANCE.validateAndCanonicalizeOutput(badOut, canonInstA)
+            )
+                    .as("非法回查归属核验输出必须抛 AI_OUTPUT_INVALID: " + badOut)
+                    .isInstanceOf(AiException.class)
+                    .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.AI_OUTPUT_INVALID));
+        }
+    }
+
+    @Test
+    void inferCallContractValidatesDualFormInputsCrossChecksOutputsAndStripsOptionAndFieldIds() throws Exception {
+        assertThat(InferCallContract.INSTANCE.kind()).isEqualTo(AiCallKind.INFER);
+        assertThat(InferCallContract.INSTANCE.defaultPromptVersion()).isEqualTo("v1");
+
+        // 13.4 抽取式输入正例（含值类型约束 options/min_value/max_value，打乱键序重排）
+        ObjectNode canonExtractInfer = InferCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "prior_fields": [
+                    { "value": "2026-06-10", "name": "开始" }
+                  ],
+                  "params": [
+                    { "value": "inst/s1[r01]/owner", "name": "上游单据" }
+                  ],
+                  "field": {
+                    "type": {
+                      "max_value": "2027-12-31",
+                      "min_value": "2026-01-01",
+                      "base": "def/core/time_point"
+                    },
+                    "description": "结束时间",
+                    "name": "结束"
+                  },
+                  "materials": ["架构评审会定于2026-06-10举行，议程半天，当日闭会。"]
+                }
+                """));
+        assertThat(actualFieldNames(canonExtractInfer))
+                .containsExactly("materials", "field", "params", "prior_fields");
+        assertThat(actualFieldNames(canonExtractInfer.get("field")))
+                .containsExactly("name", "description", "type");
+        assertThat(actualFieldNames(canonExtractInfer.path("field").path("type")))
+                .containsExactly("base", "min_value", "max_value");
+
+        ObjectNode canonExtractWithEnum = InferCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "materials": ["评审等级按甲乙丙评定。"],
+                  "field": {
+                    "name": "等级",
+                    "description": "评审等级",
+                    "type": {
+                      "base": "def/core/text",
+                      "options": ["甲", "乙", "丙"],
+                      "options_ordered": true
+                    }
+                  },
+                  "params": [],
+                  "prior_fields": []
+                }
+                """));
+        assertThat(actualFieldNames(canonExtractWithEnum.path("field").path("type")))
+                .containsExactly("base", "options", "options_ordered");
+
+        // 13.5 选择式输入正例（值枚举字符串数组与引用 {key,label} 对象数组）及去标识指纹跨实例一致
+        ObjectNode canonSelectStrOpts = InferCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "options": ["不可商量", "可商量"],
+                  "prior_fields": [{ "name": "内容", "value": "严禁触碰正式库数据" }],
+                  "params": [],
+                  "field": { "description": "限制能否商量", "name": "性质" },
+                  "materials": ["此为安全生产红线，绝无通融余地。"]
+                }
+                """));
+        assertThat(actualFieldNames(canonSelectStrOpts))
+                .containsExactly("materials", "field", "options", "params", "prior_fields");
+
+        ObjectNode canonSelectRefA = InferCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "materials": ["天枢组仅有一名资深架构师沈括，全组研发事务均由其统筹拍板。"],
+                  "field": { "name": "负责人", "description": "团队负责人" },
+                  "options": [
+                    { "label": "inst/s1[r05]/members[r06]", "key": "1" }
+                  ],
+                  "params": [{ "name": "候选池", "value": ["inst/s1[r05]/members[r06]"] }],
+                  "prior_fields": [{ "name": "成员", "value": ["inst/s1[r05]/members[r06]"] }]
+                }
+                """));
+        ObjectNode canonSelectRefB = InferCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "materials": ["天枢组仅有一名资深架构师沈括，全组研发事务均由其统筹拍板。"],
+                  "field": { "name": "负责人", "description": "团队负责人" },
+                  "options": [
+                    { "key": "1", "label": "inst/s1[r90]/members[r91]" }
+                  ],
+                  "params": [{ "name": "候选池", "value": ["inst/s1[r90]/members[r91]"] }],
+                  "prior_fields": [{ "name": "成员", "value": ["inst/s1[r90]/members[r91]"] }]
+                }
+                """));
+        ObjectNode strippedRefA = InferCallContract.INSTANCE.stripInstanceIdsForFingerprint(canonSelectRefA);
+        ObjectNode strippedRefB = InferCallContract.INSTANCE.stripInstanceIdsForFingerprint(canonSelectRefB);
+        assertThat(strippedRefA.path("options").get(0).path("label").asText())
+                .isEqualTo("inst/s1[*]/members[*]");
+        assertThat(strippedRefA.path("params").get(0).path("value").get(0).asText())
+                .isEqualTo("inst/s1[*]/members[*]");
+        assertThat(strippedRefA.path("prior_fields").get(0).path("value").get(0).asText())
+                .isEqualTo("inst/s1[*]/members[*]");
+        assertThat(AiCacheFingerprints.computeFingerprint(AiCallKind.INFER, "v1", "fake-default", strippedRefA))
+                .isEqualTo(AiCacheFingerprints.computeFingerprint(AiCallKind.INFER, "v1", "fake-default", strippedRefB));
+
+        // 13.6 输入反例矩阵（含 materials 纯空白字符串 ["   "] / ["\n\t"] 及 params 与 prior_fields 跨数组重名）
+        assertThatThrownBy(() -> InferCallContract.INSTANCE.validateAndCanonicalizeInput(null))
+                .isInstanceOf(AiException.class)
+                .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
+        for (String badIn : List.of(
+                "[]",
+                "{}",
+                // materials 为空数组、空串、纯空白字符串或含 NUL
+                "{\"materials\":[],\"field\":{\"name\":\"结束\",\"description\":\"结束时间\",\"type\":{\"base\":\"def/core/time_point\"}},\"params\":[],\"prior_fields\":[]}",
+                "{\"materials\":[\"\"],\"field\":{\"name\":\"结束\",\"description\":\"结束时间\",\"type\":{\"base\":\"def/core/time_point\"}},\"params\":[],\"prior_fields\":[]}",
+                "{\"materials\":[\"   \"],\"field\":{\"name\":\"结束\",\"description\":\"结束时间\",\"type\":{\"base\":\"def/core/time_point\"}},\"params\":[],\"prior_fields\":[]}",
+                "{\"materials\":[\"\\n\\t\"],\"field\":{\"name\":\"结束\",\"description\":\"结束时间\"},\"options\":[\"是\",\"否\"],\"params\":[],\"prior_fields\":[]}",
+                "{\"materials\":[\"含\\u0000正文\"],\"field\":{\"name\":\"结束\",\"description\":\"结束时间\",\"type\":{\"base\":\"def/core/time_point\"}},\"params\":[],\"prior_fields\":[]}",
+                // params 与 prior_fields 各自内部重名或跨数组同名（抽取式与选择式均禁止）
+                "{\"materials\":[\"正文\"],\"field\":{\"name\":\"计划完成\",\"description\":\"计划完成的日期\",\"type\":{\"base\":\"def/core/time_point\"}},\"params\":[{\"name\":\"截止时间\",\"value\":\"2026-10-31\"}],\"prior_fields\":[{\"name\":\"截止时间\",\"value\":\"2026-10-20\"}]}",
+                "{\"materials\":[\"正文\"],\"field\":{\"name\":\"性质\",\"description\":\"描述\"},\"options\":[\"甲\",\"乙\"],\"params\":[{\"name\":\"重名项\",\"value\":\"1\"}],\"prior_fields\":[{\"name\":\"重名项\",\"value\":\"2\"}]}",
+                "{\"materials\":[\"正文\"],\"field\":{\"name\":\"性质\",\"description\":\"描述\"},\"options\":[\"甲\",\"乙\"],\"params\":[{\"name\":\"参数甲\",\"value\":\"1\"},{\"name\":\"参数甲\",\"value\":\"2\"}],\"prior_fields\":[]}",
+                // 选择式 field 误带 type 或 options 为空/重复，抽取式 field 缺 type，或携带不允许的 previous_problem
+                "{\"materials\":[\"正文\"],\"field\":{\"name\":\"性质\",\"description\":\"描述\",\"type\":{\"base\":\"def/core/text\"}},\"options\":[\"甲\",\"乙\"],\"params\":[],\"prior_fields\":[]}",
+                "{\"materials\":[\"正文\"],\"field\":{\"name\":\"性质\",\"description\":\"描述\"},\"options\":[],\"params\":[],\"prior_fields\":[]}",
+                "{\"materials\":[\"正文\"],\"field\":{\"name\":\"性质\",\"description\":\"描述\"},\"options\":[\"甲\",\"甲\"],\"params\":[],\"prior_fields\":[]}",
+                "{\"materials\":[\"正文\"],\"field\":{\"name\":\"性质\",\"description\":\"描述\"},\"params\":[],\"prior_fields\":[]}",
+                "{\"materials\":[\"正文\"],\"field\":{\"name\":\"性质\",\"description\":\"描述\",\"type\":{\"base\":\"def/core/text\"}},\"params\":[],\"prior_fields\":[],\"previous_problem\":{\"kind\":\"缺失\",\"position\":\"inst/s1[r01]/f\",\"found_at\":\"抽取查找\",\"reason\":\"未找到\"}}"
+        )) {
+            JsonNode parsedBad = MAPPER.readTree(badIn);
+            assertThatThrownBy(() -> InferCallContract.INSTANCE.validateAndCanonicalizeInput(parsedBad))
+                    .as("非法推断输入必须抛 FORMAT_VALUE_INVALID: " + badIn)
+                    .isInstanceOf(AiException.class)
+                    .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
+        }
+
+        // 13.7 输出正例：found=false、抽取式 found=true（含英文双引号 reasoning 与空 basis_fields: []）、选择式 found=true
+        ObjectNode outNotFound = InferCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"result\":\"没有\",\"found\":false}",
+                canonExtractInfer
+        );
+        assertThat(actualFieldNames(outNotFound)).containsExactly("found", "result");
+
+        ObjectNode outExtractFound = InferCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                """
+                {
+                  "reasoning": "原文明确记载\\"当日闭会\\"，结合开始时间可推出结束时间",
+                  "evidence_quotes": ["定于2026-06-10举行", "当日闭会"],
+                  "basis_fields": ["开始", "上游单据"],
+                  "value": "2026-06-10",
+                  "found": true
+                }
+                """,
+                canonExtractInfer
+        );
+        assertThat(actualFieldNames(outExtractFound))
+                .containsExactly("found", "value", "basis_fields", "evidence_quotes", "reasoning");
+
+        ObjectNode outSelectFound = InferCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                """
+                {
+                  "found": true,
+                  "selected": "1",
+                  "basis_fields": [],
+                  "evidence_quotes": ["全组研发事务均由其统筹拍板"],
+                  "reasoning": "唯一成员统筹全组事务"
+                }
+                """,
+                canonSelectRefA
+        );
+        assertThat(actualFieldNames(outSelectFound))
+                .containsExactly("found", "selected", "basis_fields", "evidence_quotes", "reasoning");
+
+        // 无 canonicalInput 单参调用自动按 selected / value 分流
+        assertThat(actualFieldNames(InferCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"found\":true,\"selected\":\"甲\",\"basis_fields\":[\"任一字段\"],\"evidence_quotes\":[\"引文\"],\"reasoning\":\"理由\"}"
+        ))).containsExactly("found", "selected", "basis_fields", "evidence_quotes", "reasoning");
+
+        // 13.8 输出反例矩阵（均抛 AI_OUTPUT_INVALID）
+        for (String badExtractOut : List.of(
+                "{bad-json",
+                "[]",
+                "{}",
+                "{\"found\":\"yes\"}",
+                "{\"found\":false,\"result\":\"未找到\"}",
+                "{\"found\":false,\"result\":\"没有\",\"reasoning\":\"多余键\"}",
+                // 抽取式误用 selected
+                "{\"found\":true,\"selected\":\"2026-06-10\",\"basis_fields\":[],\"evidence_quotes\":[\"当日闭会\"],\"reasoning\":\"理由\"}",
+                // basis_fields 越出 params ∪ prior_fields、重复或含双引号
+                "{\"found\":true,\"value\":\"2026-06-10\",\"basis_fields\":[\"未声明字段\"],\"evidence_quotes\":[\"当日闭会\"],\"reasoning\":\"理由\"}",
+                "{\"found\":true,\"value\":\"2026-06-10\",\"basis_fields\":[\"开始\",\"开始\"],\"evidence_quotes\":[\"当日闭会\"],\"reasoning\":\"理由\"}",
+                "{\"found\":true,\"value\":\"2026-06-10\",\"basis_fields\":[\"含\\\"引号\\\"\"],\"evidence_quotes\":[\"当日闭会\"],\"reasoning\":\"理由\"}",
+                // evidence_quotes 为空数组 [] 或元素为空串
+                "{\"found\":true,\"value\":\"2026-06-10\",\"basis_fields\":[\"开始\"],\"evidence_quotes\":[],\"reasoning\":\"理由\"}",
+                "{\"found\":true,\"value\":\"2026-06-10\",\"basis_fields\":[\"开始\"],\"evidence_quotes\":[\"\"],\"reasoning\":\"理由\"}",
+                // reasoning 为空白或含换行控制字符
+                "{\"found\":true,\"value\":\"2026-06-10\",\"basis_fields\":[\"开始\"],\"evidence_quotes\":[\"当日闭会\"],\"reasoning\":\"   \"}",
+                "{\"found\":true,\"value\":\"2026-06-10\",\"basis_fields\":[\"开始\"],\"evidence_quotes\":[\"当日闭会\"],\"reasoning\":\"第一行\\n第二行\"}"
+        )) {
+            assertThatThrownBy(() ->
+                    InferCallContract.INSTANCE.validateAndCanonicalizeOutput(badExtractOut, canonExtractInfer)
+            )
+                    .as("非法推断（抽取式）输出必须抛 AI_OUTPUT_INVALID: " + badExtractOut)
+                    .isInstanceOf(AiException.class)
+                    .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.AI_OUTPUT_INVALID));
+        }
+
+        // 选择式 selected 越出 options（字符串数组与对象 key 数组）或误用 value 均报 AI_OUTPUT_INVALID
+        assertThatThrownBy(() -> InferCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"found\":true,\"selected\":\"视情况商量\",\"basis_fields\":[\"内容\"],\"evidence_quotes\":[\"绝无通融余地\"],\"reasoning\":\"理由\"}",
+                canonSelectStrOpts
+        ))
+                .isInstanceOf(AiException.class)
+                .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.AI_OUTPUT_INVALID));
+        assertThatThrownBy(() -> InferCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"found\":true,\"selected\":\"2\",\"basis_fields\":[],\"evidence_quotes\":[\"统筹拍板\"],\"reasoning\":\"理由\"}",
+                canonSelectRefA
+        ))
+                .isInstanceOf(AiException.class)
+                .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.AI_OUTPUT_INVALID));
+        assertThatThrownBy(() -> InferCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"found\":true,\"value\":\"1\",\"basis_fields\":[],\"evidence_quotes\":[\"统筹拍板\"],\"reasoning\":\"理由\"}",
+                canonSelectRefA
+        ))
+                .isInstanceOf(AiException.class)
+                .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.AI_OUTPUT_INVALID));
+    }
+
+    @Test
+    void verifyInferenceCallContractValidatesInputsOutputsAndStripsInferredAndBasisPositionIds() throws Exception {
+        assertThat(VerifyInferenceCallContract.INSTANCE.kind()).isEqualTo(AiCallKind.VERIFY_INFERENCE);
+        assertThat(VerifyInferenceCallContract.INSTANCE.defaultPromptVersion()).isEqualTo("v1");
+
+        // 13.9 正例：空 basis_fields: [] 合法，打乱键序规范重排为 ["field", "inferred_value", "basis_fields", "evidence_quotes", "reasoning"]
+        ObjectNode canonEmptyBasis = VerifyInferenceCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "reasoning": "原文提到\\"当日闭会\\"即可推出",
+                  "evidence_quotes": ["当日闭会"],
+                  "basis_fields": [],
+                  "inferred_value": "\\"开工\\" 前 3 天",
+                  "field": { "description": "提醒时间", "name": "提醒" }
+                }
+                """));
+        assertThat(actualFieldNames(canonEmptyBasis))
+                .containsExactly("field", "inferred_value", "basis_fields", "evidence_quotes", "reasoning");
+
+        // 正例：inferred_value 与 basis_fields[*].value 含引用实例位置时去标识指纹跨实例一致
+        ObjectNode canonRefVerifyA = VerifyInferenceCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "field": { "name": "负责人", "description": "团队负责人" },
+                  "inferred_value": "inst/s1[r05]/members[r06]",
+                  "basis_fields": [
+                    { "name": "成员", "value": ["inst/s1[r05]/members[r06]"] }
+                  ],
+                  "evidence_quotes": ["全组研发事务均由其统筹拍板"],
+                  "reasoning": "唯一核心成员统筹全组研发事务"
+                }
+                """));
+        ObjectNode canonRefVerifyB = VerifyInferenceCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                {
+                  "field": { "name": "负责人", "description": "团队负责人" },
+                  "inferred_value": "inst/s1[r80]/members[r81]",
+                  "basis_fields": [
+                    { "name": "成员", "value": ["inst/s1[r80]/members[r81]"] }
+                  ],
+                  "evidence_quotes": ["全组研发事务均由其统筹拍板"],
+                  "reasoning": "唯一核心成员统筹全组研发事务"
+                }
+                """));
+        ObjectNode strippedVerifyA = VerifyInferenceCallContract.INSTANCE.stripInstanceIdsForFingerprint(canonRefVerifyA);
+        ObjectNode strippedVerifyB = VerifyInferenceCallContract.INSTANCE.stripInstanceIdsForFingerprint(canonRefVerifyB);
+        assertThat(strippedVerifyA.get("inferred_value").asText()).isEqualTo("inst/s1[*]/members[*]");
+        assertThat(strippedVerifyA.path("basis_fields").get(0).path("value").get(0).asText())
+                .isEqualTo("inst/s1[*]/members[*]");
+        assertThat(AiCacheFingerprints.computeFingerprint(
+                AiCallKind.VERIFY_INFERENCE, "v1", "fake-default", strippedVerifyA
+        )).isEqualTo(AiCacheFingerprints.computeFingerprint(
+                AiCallKind.VERIFY_INFERENCE, "v1", "fake-default", strippedVerifyB
+        ));
+
+        // 13.10 输入反例矩阵（含空 evidence_quotes: [] 报 FORMAT_VALUE_INVALID）
+        assertThatThrownBy(() -> VerifyInferenceCallContract.INSTANCE.validateAndCanonicalizeInput(null))
+                .isInstanceOf(AiException.class)
+                .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
+        for (String badIn : List.of(
+                "[]",
+                "{}",
+                // 空 evidence_quotes: []
+                "{\"field\":{\"name\":\"结束\",\"description\":\"结束时间\"},\"inferred_value\":\"2026-06-10\",\"basis_fields\":[],\"evidence_quotes\":[],\"reasoning\":\"理由\"}",
+                "{\"field\":{\"name\":\"结束\",\"description\":\"结束时间\"},\"inferred_value\":\"2026-06-10\",\"basis_fields\":[],\"evidence_quotes\":[\"\"],\"reasoning\":\"理由\"}",
+                // field 缺 description 或带多余键，basis_fields 重名，inferred_value 或 reasoning 空白
+                "{\"field\":{\"name\":\"结束\"},\"inferred_value\":\"2026-06-10\",\"basis_fields\":[],\"evidence_quotes\":[\"当日闭会\"],\"reasoning\":\"理由\"}",
+                "{\"field\":{\"name\":\"结束\",\"description\":\"结束时间\"},\"inferred_value\":\"   \",\"basis_fields\":[],\"evidence_quotes\":[\"当日闭会\"],\"reasoning\":\"理由\"}",
+                "{\"field\":{\"name\":\"结束\",\"description\":\"结束时间\"},\"inferred_value\":\"2026-06-10\",\"basis_fields\":[{\"name\":\"开始\",\"value\":\"1\"},{\"name\":\"开始\",\"value\":\"2\"}],\"evidence_quotes\":[\"当日闭会\"],\"reasoning\":\"理由\"}",
+                "{\"field\":{\"name\":\"结束\",\"description\":\"结束时间\"},\"inferred_value\":\"2026-06-10\",\"basis_fields\":[],\"evidence_quotes\":[\"当日闭会\"],\"reasoning\":\"   \"}",
+                "{\"field\":{\"name\":\"结束\",\"description\":\"结束时间\"},\"inferred_value\":\"2026-06-10\",\"basis_fields\":[],\"evidence_quotes\":[\"当日闭会\"],\"reasoning\":\"理由\",\"extra\":1}"
+        )) {
+            JsonNode parsedBad = MAPPER.readTree(badIn);
+            assertThatThrownBy(() -> VerifyInferenceCallContract.INSTANCE.validateAndCanonicalizeInput(parsedBad))
+                    .as("非法推断核验输入必须抛 FORMAT_VALUE_INVALID: " + badIn)
+                    .isInstanceOf(AiException.class)
+                    .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
+        }
+
+        // 输出正反例
+        ObjectNode outOk = VerifyInferenceCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"reason\":\"依据充分且推理成立\",\"conclusion\":\"是\"}",
+                canonRefVerifyA
+        );
+        assertThat(actualFieldNames(outOk)).containsExactly("conclusion", "reason");
+
+        for (String badOut : List.of(
+                "{\"conclusion\":\"不确定\",\"reason\":\"证据一般\"}",
+                "{\"conclusion\":\"是\"}",
+                "{\"conclusion\":\"否\",\"reason\":\"含\\\"英文双引号\\\"\"}"
+        )) {
+            assertThatThrownBy(() ->
+                    VerifyInferenceCallContract.INSTANCE.validateAndCanonicalizeOutput(badOut, canonRefVerifyA)
+            )
+                    .isInstanceOf(AiException.class)
+                    .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.AI_OUTPUT_INVALID));
+        }
+    }
+
+    @Test
+    void step61ThreeAiContractsPassTcRunLookupLayer6CasesAndAiStateSeederRejectsInvalidCacheWithAtomicRollback()
+            throws Exception {
+        // 1. 直接通过 CaseRunner.createDefault() 核验 TC-RUN-LOOKUP 中全部 12 条第 6 层 ai.call / ai.call_sequence 用例（001..012）
+        CaseGroupFile lookupGroup;
+        try (InputStream in = AiRuntimeTest.class.getResourceAsStream("/lang/TC-RUN-LOOKUP.json")) {
+            assertThat(in).as("类路径下必须存在 /lang/TC-RUN-LOOKUP.json").isNotNull();
+            lookupGroup = CaseFileReader.read(in);
+        }
+        CaseRunner runner = CaseRunner.createDefault();
+        int executedAiCases = 0;
+        for (CaseGroupFile.CaseItem item : lookupGroup.cases()) {
+            if (!AiCapabilities.CALL.equals(item.capability())
+                    && !AiCapabilities.CALL_SEQUENCE.equals(item.capability())) {
+                continue;
+            }
+            executedAiCases++;
+            CaseRunner.CaseRunResult res = runner.runCase(item);
+            assertThat(res.passed())
+                    .as("TC-RUN-LOOKUP 第 6 层用例 " + item.id() + " 执行失败: " + res.failureReason())
+                    .isTrue();
+            assertThat(CanonicalJsonPrinter.printJsonNode(res.actualResponse()))
+                    .as("用例 " + item.id() + " 响应 JSON 每一层对象键序必须与期望逐字节一致")
+                    .isEqualTo(CanonicalJsonPrinter.printJsonNode(item.expect()));
+        }
+        assertThat(executedAiCases).isEqualTo(12);
+
+        // 2. AiStateSeeder 预置非法 "回查核验（归属）" / "推断" / "推断核验" ai_cache 条目抛 StateRejectedException 并整库原子回滚
+        for (String badCacheState : List.of(
+                // 回查核验（归属）：filled_fields 重名
+                """
+                {
+                  "ai_cache": [
+                    {
+                      "call_kind": "回查核验（归属）",
+                      "input": {
+                        "filled_fields": [
+                          { "name": "姓名", "value": "甲" },
+                          { "name": "姓名", "value": "乙" }
+                        ],
+                        "candidate_quote": "会员：是",
+                        "sibling_items": []
+                      },
+                      "output": { "conclusion": "是", "reason": "归属明确" }
+                    }
+                  ]
+                }
+                """,
+                // 回查核验（归属）：output.reason 含英文双引号
+                """
+                {
+                  "ai_cache": [
+                    {
+                      "call_kind": "回查核验（归属）",
+                      "input": {
+                        "filled_fields": [],
+                        "candidate_quote": "会员：是",
+                        "sibling_items": []
+                      },
+                      "output": { "conclusion": "是", "reason": "属于\\"甲\\"本人" }
+                    }
+                  ]
+                }
+                """,
+                // 推断：params 与 prior_fields 跨数组同名
+                """
+                {
+                  "ai_cache": [
+                    {
+                      "call_kind": "推断",
+                      "input": {
+                        "materials": ["排期说明。"],
+                        "field": {
+                          "name": "计划完成",
+                          "description": "计划完成日期",
+                          "type": { "base": "def/core/time_point" }
+                        },
+                        "params": [{ "name": "截止时间", "value": "2026-10-31" }],
+                        "prior_fields": [{ "name": "截止时间", "value": "2026-10-20" }]
+                      },
+                      "output": { "found": false, "result": "没有" }
+                    }
+                  ]
+                }
+                """,
+                // 推断：output.basis_fields 跨输入越出 params ∪ prior_fields
+                """
+                {
+                  "ai_cache": [
+                    {
+                      "call_kind": "推断",
+                      "input": {
+                        "materials": ["评审会当日闭会。"],
+                        "field": {
+                          "name": "结束",
+                          "description": "结束时间",
+                          "type": { "base": "def/core/time_point" }
+                        },
+                        "params": [],
+                        "prior_fields": [{ "name": "开始", "value": "2026-06-10" }]
+                      },
+                      "output": {
+                        "found": true,
+                        "value": "2026-06-10",
+                        "basis_fields": ["未声明字段"],
+                        "evidence_quotes": ["当日闭会"],
+                        "reasoning": "当日闭会"
+                      }
+                    }
+                  ]
+                }
+                """,
+                // 推断核验：evidence_quotes 为空数组 []
+                """
+                {
+                  "ai_cache": [
+                    {
+                      "call_kind": "推断核验",
+                      "input": {
+                        "field": { "name": "结束", "description": "结束时间" },
+                        "inferred_value": "2026-06-10",
+                        "basis_fields": [],
+                        "evidence_quotes": [],
+                        "reasoning": "当日闭会"
+                      },
+                      "output": { "conclusion": "是", "reason": "依据充分" }
+                    }
+                  ]
+                }
+                """
+        )) {
+            try (H2SandboxDatabase sandbox = H2SandboxDatabase.open(true)) {
+                DataSource ds = sandbox.dataSource();
+                JsonNode parsedState = MAPPER.readTree(badCacheState);
+                assertThatThrownBy(() -> AiStateSeeder.seed(ds, parsedState, true, AiCapabilities.CALL))
+                        .isInstanceOf(StateRejectedException.class);
+                assertThat(AiStateExporter.read(ds)).isEqualTo(AiStateExporter.emptyState());
+                try (Connection conn = ds.getConnection()) {
+                    assertThat(queryLong(conn, "SELECT COUNT(*) FROM type_version WHERE status = 'BUILTIN'"))
+                            .isEqualTo(14L);
+                }
+            }
+        }
+    }
+
+    // =========================================================================
     // 内部测试桩与辅助方法（非 Test 结尾类名，不被 Surefire 误当顶层测试类执行）
     // =========================================================================
 
-    private static final class StubInferContract implements AiCallContract {
+    private static final class StubDynamicDefineContract implements AiCallContract {
 
         @Override
         public AiCallKind kind() {
-            return AiCallKind.INFER;
+            return AiCallKind.DYNAMIC_DEFINE;
         }
 
         @Override
         public String defaultPromptVersion() {
-            return "v1-inf";
+            return "v1-dyn";
         }
 
         @Override
@@ -4974,18 +5696,18 @@ public class AiRuntimeTest {
                     || rawInput.size() != 2
                     || !rawInput.has("clues")
                     || !rawInput.has("target_pos")) {
-                throw new AiException(AiErrorCode.FORMAT_VALUE_INVALID, "推断桩契约输入须含 clues 与 target_pos");
+                throw new AiException(AiErrorCode.FORMAT_VALUE_INVALID, "动态定义桩契约输入须含 clues 与 target_pos");
             }
             JsonNode clues = rawInput.get("clues");
             JsonNode pos = rawInput.get("target_pos");
             if (!clues.isArray() || clues.isEmpty() || !pos.isTextual()
                     || !InstRuntimeService.isPlainTextValid(pos.textValue(), true)) {
-                throw new AiException(AiErrorCode.FORMAT_VALUE_INVALID, "推断桩契约 clues 或 target_pos 不合法");
+                throw new AiException(AiErrorCode.FORMAT_VALUE_INVALID, "动态定义桩契约 clues 或 target_pos 不合法");
             }
             ArrayNode canonClues = NF.arrayNode(clues.size());
             for (JsonNode item : clues) {
                 if (!item.isTextual() || !InstRuntimeService.isPlainTextValid(item.textValue(), false)) {
-                    throw new AiException(AiErrorCode.FORMAT_VALUE_INVALID, "推断桩契约线索必须是普通文本");
+                    throw new AiException(AiErrorCode.FORMAT_VALUE_INVALID, "动态定义桩契约线索必须是普通文本");
                 }
                 canonClues.add(item.textValue());
             }
@@ -4999,11 +5721,11 @@ public class AiRuntimeTest {
         public JsonNode validateAndCanonicalizeOutput(String rawReplyText) {
             JsonNode parsed = StrictJsonParser.parse(rawReplyText, AiErrorCode.AI_OUTPUT_INVALID);
             if (!parsed.isObject() || parsed.size() != 1 || !parsed.has("inferred")) {
-                throw new AiException(AiErrorCode.AI_OUTPUT_INVALID, "推断桩契约输出键集合须精确为 {inferred}");
+                throw new AiException(AiErrorCode.AI_OUTPUT_INVALID, "动态定义桩契约输出键集合须精确为 {inferred}");
             }
             JsonNode inferred = parsed.get("inferred");
             if (!inferred.isTextual() || !InstRuntimeService.isPlainTextValid(inferred.textValue(), false)) {
-                throw new AiException(AiErrorCode.AI_OUTPUT_INVALID, "推断桩契约 inferred 值不合法");
+                throw new AiException(AiErrorCode.AI_OUTPUT_INVALID, "动态定义桩契约 inferred 值不合法");
             }
             ObjectNode out = NF.objectNode();
             out.put("inferred", inferred.textValue());

@@ -239,7 +239,10 @@ public final class SelectCallContract implements AiCallContract {
         return copied;
     }
 
-    private static ArrayNode validateAndCanonicalizeOptions(JsonNode optsNode) {
+    static ArrayNode validateAndCanonicalizeOptions(JsonNode optsNode) {
+        if (optsNode == null || !optsNode.isArray() || optsNode.isEmpty()) {
+            throw invalidInput("options 必须是非空数组");
+        }
         ArrayNode canonOpts = NF.arrayNode(optsNode.size());
         JsonNode first = optsNode.get(0);
         if (first != null && first.isTextual()) {
@@ -296,7 +299,7 @@ public final class SelectCallContract implements AiCallContract {
         throw invalidInput("options 元素必须是字符串或 {key, label} 对象");
     }
 
-    private static boolean isSelectedAllowedByOptions(String selected, JsonNode canonicalInput) {
+    static boolean isSelectedAllowedByOptions(String selected, JsonNode canonicalInput) {
         if (!canonicalInput.isObject()) {
             return false;
         }
