@@ -33,10 +33,10 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * 步骤 6.2 第 D 级运行态（{@code unit.guide_question}、{@code run.answer_local}、{@code run.mark_missing_temp}）
- * 后状态 11 项强不变量与响应规范键序核验器（实现 {@link PostStateVerifier}，严格对齐
- * {@code docs/tests/README.md} 第三节第 9/10 小节及 {@code reference_unit.py#verify_stage5_invariants}、
- * {@code reference_run.py#verify_post_state}）。
+ * 步骤 6.2–6.3 第 D 级运行态（{@code unit.guide_question}、{@code unit.impact_scope}、
+ * {@code run.answer_local}、{@code run.mark_missing_temp}）后状态 11 项强不变量与响应规范键序核验器
+ * （实现 {@link PostStateVerifier}，严格对齐 {@code docs/tests/README.md} 第三节第 9/10 小节及
+ * {@code reference_unit.py#verify_stage5_invariants}、{@code reference_run.py#verify_post_state}）。
  */
 public final class GuideStateExpectation implements PostStateVerifier {
 
@@ -80,6 +80,13 @@ public final class GuideStateExpectation implements PostStateVerifier {
             "asked_questions",
             "question",
             "options"
+    );
+
+    private static final List<String> IMPACT_SCOPE_OK_KEYS = List.of(
+            "annotation",
+            "propagate",
+            "regen_start_instance_id",
+            "regen_start_position"
     );
 
     private static final List<String> RUN_ANSWER_LOCAL_OK_KEYS = List.of(
@@ -148,6 +155,15 @@ public final class GuideStateExpectation implements PostStateVerifier {
             "annotations"
     );
 
+    private static final List<String> IMPACT_SCOPE_READ_ONLY_SLICES = List.of(
+            "allocated_ids",
+            "executions",
+            "material_docs",
+            "instances",
+            "problems",
+            "unassigned"
+    );
+
     private record ExecAnnKey(String executionId, int annotationNo) {
     }
 
@@ -169,6 +185,7 @@ public final class GuideStateExpectation implements PostStateVerifier {
 
     public String expectedAttachmentKey() {
         return UnitErrorCode.CAP_GUIDE_QUESTION.equals(capability)
+                || UnitErrorCode.CAP_IMPACT_SCOPE.equals(capability)
                 ? UnitStateExpectation.STATE_ATTACHMENT
                 : RunStateExpectation.STATE_ATTACHMENT;
     }
@@ -210,7 +227,8 @@ public final class GuideStateExpectation implements PostStateVerifier {
             JsonNode after
     ) {
         boolean isLayer8;
-        if (UnitErrorCode.CAP_GUIDE_QUESTION.equals(capability)) {
+        if (UnitErrorCode.CAP_GUIDE_QUESTION.equals(capability)
+                || UnitErrorCode.CAP_IMPACT_SCOPE.equals(capability)) {
             isLayer8 = false;
         } else if (RunErrorCode.CAP_ANSWER_LOCAL.equals(capability)
                 || RunErrorCode.CAP_MARK_MISSING_TEMP.equals(capability)) {
@@ -375,6 +393,19 @@ public final class GuideStateExpectation implements PostStateVerifier {
             }
         }
 
+        // unit.impact_scope 除 annotations 与 AI 账本外，其余六类业务表完全只读守恒
+        if (UnitErrorCode.CAP_IMPACT_SCOPE.equals(capability)) {
+            for (String roKey : IMPACT_SCOPE_READ_ONLY_SLICES) {
+                if (!RunStateExpectation.equalsValueAndKeyOrder(before.get(roKey), after.get(roKey))) {
+                    return RunStateExpectation.compare(
+                            "不变量 3 违反：第 7 层能力 unit.impact_scope 修改了只读运行表 " + roKey,
+                            before,
+                            after
+                    );
+                }
+            }
+        }
+
         // ==================== 不变量 3：单调追加与不可篡改守恒（R1、R4、R7、G3） ====================
         Optional<Mismatch> allocErr = RunStateExpectation.verifyAllocatedIdsMonotonicAndUnique(before, after);
         if (allocErr.isPresent()) {
@@ -493,6 +524,9 @@ public final class GuideStateExpectation implements PostStateVerifier {
         if (UnitErrorCode.CAP_GUIDE_QUESTION.equals(capability)) {
             return verifyGuideQuestionOk(input, ok, before, after, activeComps);
         }
+        if (UnitErrorCode.CAP_IMPACT_SCOPE.equals(capability)) {
+            return verifyImpactScopeOk(input, ok, before, after);
+        }
         return verifyLayer8GuideRunOkAndConvergence(capability, input, ok, before, after, activeComps);
     }
 
@@ -546,7 +580,8 @@ public final class GuideStateExpectation implements PostStateVerifier {
                             after
                     ));
                 }
-            } else if (RunErrorCode.CAP_ANSWER_LOCAL.equals(capability)) {
+            } else if (UnitErrorCode.CAP_IMPACT_SCOPE.equals(capability)
+                    || RunErrorCode.CAP_ANSWER_LOCAL.equals(capability)) {
                 if (aAnns.size() != bAnns.size() + 1) {
                     return Optional.of(new Mismatch(
                             "不变量 3 违反：" + capability + " 成功返回应恰好新增 1 条人工注解（before="
@@ -1115,6 +1150,121 @@ public final class GuideStateExpectation implements PostStateVerifier {
             JsonNode opts = ok.get("options");
             if (opts == null || !opts.isArray() || opts.isEmpty()) {
                 return Optional.of(new Mismatch("不变量 9 违反：选择模式 ok.options 必须是非空数组", before, after));
+            }
+        }
+        return Optional.empty();
+    }
+
+    private static Optional<Mismatch> verifyImpactScopeOk(
+            JsonNode input,
+            JsonNode ok,
+            JsonNode before,
+            JsonNode after
+    ) {
+        List<String> actualKeys = RunStateExpectation.actualFieldNames(ok);
+        if (!IMPACT_SCOPE_OK_KEYS.equals(actualKeys)) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：unit.impact_scope 的 ok 顶层固定键序须为 " + IMPACT_SCOPE_OK_KEYS
+                            + "，实际为 " + actualKeys,
+                    before,
+                    after
+            ));
+        }
+
+        JsonNode okAnn = ok.get("annotation");
+        if (okAnn == null || !okAnn.isObject()) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：unit.impact_scope 的 ok.annotation 必须是对象",
+                    before,
+                    after
+            ));
+        }
+        JsonNode propNode = ok.get("propagate");
+        if (propNode == null || !propNode.isBoolean()) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：unit.impact_scope 的 ok.propagate 必须是布尔值",
+                    before,
+                    after
+            ));
+        }
+        boolean propagate = propNode.booleanValue();
+
+        String targetEid = RunStateExpectation.textOrNull(okAnn, "execution_id");
+        List<JsonNode> beforeExecAnns = new ArrayList<>();
+        for (JsonNode ba : before.get("annotations")) {
+            if (Objects.equals(targetEid, RunStateExpectation.textOrNull(ba, "execution_id"))) {
+                beforeExecAnns.add(ba);
+            }
+        }
+        List<JsonNode> afterExecAnns = new ArrayList<>();
+        for (JsonNode aa : after.get("annotations")) {
+            if (Objects.equals(targetEid, RunStateExpectation.textOrNull(aa, "execution_id"))) {
+                afterExecAnns.add(aa);
+            }
+        }
+        if (afterExecAnns.size() != beforeExecAnns.size() + 1) {
+            return Optional.of(new Mismatch(
+                    "不变量 3/9 违反：unit.impact_scope 须在目标执行 " + targetEid + " 末尾恰好新增 1 条注解",
+                    before,
+                    after
+            ));
+        }
+
+        JsonNode lastAnn = afterExecAnns.get(afterExecAnns.size() - 1);
+        if (!RunStateExpectation.equalsValueAndKeyOrder(lastAnn, okAnn)) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：unit.impact_scope 的 ok.annotation 与目标执行末尾新增注解不一致",
+                    before,
+                    after
+            ));
+        }
+        if (lastAnn.has("regen_start_instance_id") || lastAnn.has("new_start_instance_id")) {
+            return Optional.of(new Mismatch(
+                    "不变量 9 违反：unit.impact_scope 仅做范围判定不触发重生成，注解不得携带 regen_start_instance_id / new_start_instance_id",
+                    before,
+                    after
+            ));
+        }
+
+        if (input != null && input.isObject()) {
+            String inputInstId = RunStateExpectation.textOrNull(input, "instance_id");
+            String inputProbId = RunStateExpectation.textOrNull(input, "problem_id");
+            String inputAnsDoc = RunStateExpectation.textOrNull(input, "answer_doc");
+            String inputQText = RunStateExpectation.textOrNull(input, "question_text");
+            if ((inputInstId != null && !Objects.equals(inputInstId, RunStateExpectation.textOrNull(lastAnn, "asking_instance_id")))
+                    || (inputProbId != null && !Objects.equals(inputProbId, RunStateExpectation.textOrNull(lastAnn, "problem_id")))
+                    || (inputAnsDoc != null && !Objects.equals(inputAnsDoc, RunStateExpectation.textOrNull(lastAnn, "material_doc")))
+                    || (inputQText != null && !Objects.equals(inputQText, RunStateExpectation.textOrNull(lastAnn, "question_text")))) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：unit.impact_scope 新增注解与请求入参 (instance_id/problem_id/answer_doc/question_text) 不一致",
+                        before,
+                        after
+                ));
+            }
+        }
+
+        String actualImpactStatus = RunStateExpectation.textOrNull(lastAnn, "impact_status");
+        String okRegenId = RunStateExpectation.textOrNull(ok, "regen_start_instance_id");
+        String okRegenPos = RunStateExpectation.textOrNull(ok, "regen_start_position");
+        if (propagate) {
+            if (!AnnotationImpactStatus.PROPAGATED.code().equals(actualImpactStatus)
+                    || !Objects.equals(RunStateExpectation.textOrNull(lastAnn, "target_instance_id"), okRegenId)
+                    || !Objects.equals(RunStateExpectation.textOrNull(lastAnn, "target_position"), okRegenPos)) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：unit.impact_scope propagate=true 时须写入 PROPAGATED 且 regen_start_* 精确指向传递终点",
+                        before,
+                        after
+                ));
+            }
+        } else {
+            if (!AnnotationImpactStatus.NO_PROPAGATE.code().equals(actualImpactStatus)
+                    || !Objects.equals(RunStateExpectation.textOrNull(lastAnn, "asking_instance_id"), okRegenId)
+                    || !Objects.equals(RunStateExpectation.textOrNull(lastAnn, "asking_position"), okRegenPos)) {
+                return Optional.of(new Mismatch(
+                        "不变量 9 违反：unit.impact_scope propagate=false 时须写入 NO_PROPAGATE 且 regen_start_* 精确指向提问实例",
+                        before,
+                        after
+                ));
             }
         }
         return Optional.empty();

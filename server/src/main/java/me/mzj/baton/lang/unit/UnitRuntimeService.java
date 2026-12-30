@@ -42,6 +42,7 @@ import me.mzj.baton.lang.inst.PutFieldInput.SourceInput;
 import me.mzj.baton.lang.inst.ValueKind;
 import me.mzj.baton.lang.inst.ValueSourceKind;
 import me.mzj.baton.lang.lex.LexChars;
+import me.mzj.baton.lang.lex.LexException;
 import me.mzj.baton.lang.lex.LiteralKind;
 import me.mzj.baton.lang.lex.LiteralValue;
 import me.mzj.baton.lang.lex.MaterialPosition;
@@ -106,6 +107,7 @@ import me.mzj.baton.lang.syntax.ExpressionParser;
 import me.mzj.baton.lang.syntax.SyntaxFormatter;
 import me.mzj.baton.lang.syntax.ValueNode;
 import me.mzj.baton.lang.syntax.ValueParser;
+import me.mzj.baton.lang.unit.AnnotationRowSnapshot.AnnotationImpactStatus;
 import me.mzj.baton.lang.unit.RegenerateResult.RegeneratedFieldEntry;
 import me.mzj.baton.lang.unit.UnitValueCodec.BracePath;
 import me.mzj.baton.lang.unit.UnitValueCodec.ExprReferencedHeads;
@@ -282,6 +284,24 @@ public final class UnitRuntimeService {
     private static final Set<String> GUIDE_QUESTION_ALLOWED_KEYS = Set.of(
             "execution_id",
             "root_params",
+            "model_instance",
+            "prompt_version",
+            "fake_ai"
+    );
+
+    private static final List<String> IMPACT_SCOPE_REQUIRED_KEYS = List.of(
+            "instance_id",
+            "problem_id",
+            "answer_doc",
+            "question_text",
+            "fake_ai"
+    );
+    private static final Set<String> IMPACT_SCOPE_ALLOWED_KEYS = Set.of(
+            "instance_id",
+            "problem_id",
+            "asking_field",
+            "answer_doc",
+            "question_text",
             "model_instance",
             "prompt_version",
             "fake_ai"
@@ -1473,6 +1493,618 @@ public final class UnitRuntimeService {
                 aiOut.get("question").textValue(),
                 outOptions
         );
+    }
+
+    /**
+     * {@code "影响范围判定"} 同连接 AI 调用结果（供第 7 层 {@code unit.impact_scope} 与第 8 层 {@code run.answer_with_impact} 单一真源复用）。
+     */
+    public record ImpactScopeAiOutcome(
+            JsonNode output,
+            boolean propagate,
+            String reason,
+            List<String> evidencePositions,
+            InstanceSnapshot targetInstance
+    ) {
+    }
+
+    private record ImpactAnswerDocRow(
+            long rowId,
+            MaterialSourceKind sourceKind,
+            String content
+    ) {
+    }
+
+    /**
+     * 验证台 {@code unit.impact_scope} JSON 入口（步骤 6.3，第 D 级运行态，假 AI 脚本驱动）。
+     */
+    public ImpactScopeResult impactScopeFromJson(JsonNode rawBody, boolean hasState) {
+        try {
+            if (rawBody == null || !rawBody.isObject()) {
+                throw UnitException.precheck(
+                        UnitErrorCode.FORMAT_STRUCTURE_INVALID,
+                        "unit.impact_scope 顶层输入必须是 JSON 对象"
+                );
+            }
+            ObjectNode body = (ObjectNode) rawBody;
+            checkBodyLayer1(body, IMPACT_SCOPE_REQUIRED_KEYS, IMPACT_SCOPE_ALLOWED_KEYS, hasState);
+
+            // 第 2 层：① instance_id -> ② problem_id -> ③ asking_field -> ④ answer_doc -> ⑤ question_text -> ⑥ model/prompt -> ⑦ fake_ai
+            String instanceId = requireInstanceIdLex(body.get("instance_id"));
+            String problemId = requireProblemIdLex(body.get("problem_id"));
+            String explicitAskingField = body.has("asking_field")
+                    ? requireIdentifierLex(body.get("asking_field"))
+                    : null;
+            MaterialPosition answerDocMp = validateAnswerDocLayer2(body.get("answer_doc"));
+            String questionText = validateQuestionTextLayer2(body.get("question_text"));
+            String modelInstance = validateModelInstanceLayer2(body.get("model_instance"));
+            String promptVersion = validatePromptVersionLayer2(body.get("prompt_version"));
+            FakeAiScript script = validateFakeAiLayer2(body.get("fake_ai"));
+
+            return executeImpactScopeSingleTx(
+                    instanceId,
+                    problemId,
+                    explicitAskingField,
+                    answerDocMp,
+                    questionText,
+                    modelInstance,
+                    promptVersion,
+                    new FakeAiScriptEngine(script)
+            );
+        } catch (UnitException ex) {
+            UnitErrorCode.requireAllowed(UnitErrorCode.CAP_IMPACT_SCOPE, ex.errorCode());
+            throw ex;
+        }
+    }
+
+    /**
+     * 编程式 {@code unit.impact_scope} 入口（支持注入任意 {@link AiInvocationBackend}）。
+     */
+    public ImpactScopeResult impactScope(
+            String instanceId,
+            String problemId,
+            String askingField,
+            String answerDoc,
+            String questionText,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) {
+        Objects.requireNonNull(backend, "backend");
+        try {
+            if (instanceId == null || !LexChars.isInstanceId(instanceId)) {
+                throw UnitException.precheck(
+                        UnitErrorCode.INSTANCE_ID_INVALID,
+                        "instance_id 词法不合法: " + instanceId
+                );
+            }
+            if (problemId == null || ProbRuntimeService.tryParseProblemId(problemId) == null) {
+                throw UnitException.precheck(
+                        UnitErrorCode.PROBLEM_ID_INVALID,
+                        "problem_id 词法不合法: " + problemId
+                );
+            }
+            if (askingField != null && !LexChars.isIdentifier(askingField)) {
+                throw UnitException.precheck(
+                        UnitErrorCode.IDENTIFIER_INVALID,
+                        "asking_field 词法不合法: " + askingField
+                );
+            }
+            MaterialPosition answerDocMp = parseWholeAnswerDocOrThrow(answerDoc);
+            if (!InstRuntimeService.isPlainTextValid(questionText, true)) {
+                throw UnitException.precheck(
+                        UnitErrorCode.FORMAT_VALUE_INVALID,
+                        "question_text 必须是非空白且不含控制字符的文本"
+                );
+            }
+            String effectiveMi = validateProgrammaticModelInstance(modelInstance);
+            String effectivePv = validateProgrammaticPromptVersion(promptVersion);
+
+            return executeImpactScopeSingleTx(
+                    instanceId,
+                    problemId,
+                    askingField,
+                    answerDocMp,
+                    questionText,
+                    effectiveMi,
+                    effectivePv,
+                    backend
+            );
+        } catch (UnitException ex) {
+            UnitErrorCode.requireAllowed(UnitErrorCode.CAP_IMPACT_SCOPE, ex.errorCode());
+            throw ex;
+        }
+    }
+
+    private ImpactScopeResult executeImpactScopeSingleTx(
+            String instanceId,
+            String problemId,
+            String explicitAskingField,
+            MaterialPosition answerDocMp,
+            String questionText,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) {
+        return runInSingleUnitTransaction(
+                UnitErrorCode.CAP_IMPACT_SCOPE,
+                instanceId,
+                (conn, lockedExecRowId, lockedMeta) -> executeImpactScopeOnLockedConnection(
+                        conn,
+                        lockedExecRowId,
+                        lockedMeta,
+                        instanceId,
+                        problemId,
+                        explicitAskingField,
+                        answerDocMp,
+                        questionText,
+                        modelInstance,
+                        promptVersion,
+                        backend
+                )
+        );
+    }
+
+    private ImpactScopeResult executeImpactScopeOnLockedConnection(
+            Connection conn,
+            long lockedExecutionRowId,
+            ExecutionMetadataRow lockedMeta,
+            String instanceId,
+            String problemId,
+            String explicitAskingField,
+            MaterialPosition answerDocMp,
+            String questionText,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) throws SQLException {
+        long executionRowId = findExecutionRowIdOfCompositeOrThrow(conn, instanceId);
+        if (executionRowId != lockedExecutionRowId) {
+            throw UnitException.precheck(
+                    UnitErrorCode.INSTANCE_NOT_FOUND,
+                    "未找到复合实例: " + instanceId
+            );
+        }
+        ExecutionRecord execRecord = lockedMeta.record();
+
+        // 第 3 层 ①–③：实例存在性 -> G4 不可变拦截 -> R6 内置类型拦截
+        List<InstanceSnapshot> initialComposites =
+                InstRuntimeService.queryCompositeSnapshotsOfExecutionOrdered(conn, executionRowId);
+        InstanceSnapshot askingInitial = null;
+        for (InstanceSnapshot snap : initialComposites) {
+            if (instanceId.equals(snap.instanceId())) {
+                askingInitial = snap;
+                break;
+            }
+        }
+        if (askingInitial == null) {
+            throw UnitException.precheck(
+                    UnitErrorCode.INSTANCE_NOT_FOUND,
+                    "未找到复合实例: " + instanceId
+            );
+        }
+        if (askingInitial.status() == InstanceStatus.COMPLETED || askingInitial.voided()) {
+            throw UnitException.precheck(
+                    UnitErrorCode.INSTANCE_IMMUTABLE,
+                    "已完成或已作废实例不可执行影响范围判定 (G4): " + instanceId
+            );
+        }
+        if (InstRuntimeService.R6_BUILTIN_COMPOSITES.contains(askingInitial.type())) {
+            throw UnitException.precheck(
+                    UnitErrorCode.FORMAT_VALUE_INVALID,
+                    "内置定义部件复合实例不接受运行单元调用: " + askingInitial.type()
+            );
+        }
+
+        // 第 3 层 ④：加载或即时推导执行计划快照，并在本执行问题列表中查找 problem_id
+        PlanSnapshotIndex planIndex = loadOrDerivePlanOnConnection(conn, execRecord);
+        ExecutionScheduleContext ctx = new ExecutionScheduleContext(
+                conn,
+                executionRowId,
+                execRecord,
+                planIndex,
+                srcService,
+                instService,
+                probService
+        );
+        InstanceSnapshot askingInst = Objects.requireNonNull(ctx.findComposite(instanceId));
+
+        ProblemSnapshot probSnap = null;
+        for (ProblemSnapshot p : ctx.queryProblems()) {
+            if (p.problemId().equals(problemId)) {
+                probSnap = p;
+                break;
+            }
+        }
+        if (probSnap == null) {
+            throw UnitException.precheck(
+                    UnitErrorCode.PROBLEM_NOT_FOUND,
+                    "本执行中未找到问题记录: " + problemId
+            );
+        }
+
+        // 第 3 层 ⑤：问题必须处于当前活跃树上的未结待引导状态，且其宿主复合实例精确等于 instance_id
+        GuideTargetSelector.AwaitingGuideProblemInfo pInfo =
+                GuideTargetSelector.resolveAwaitingGuideProblemInfo(ctx, problemId);
+        if (pInfo == null || !pInfo.hostInstance().instanceId().equals(instanceId)) {
+            throw UnitException.precheck(
+                    UnitErrorCode.PROBLEM_NOT_AWAITING_GUIDE,
+                    "目标问题当前不处于实例 " + instanceId + " 上的活跃待引导状态: " + problemId
+            );
+        }
+
+        // 第 3 层 ⑥：确定当次提问字段 chosenAf
+        TypePlanEntry askTp = planIndex.typePlan(askingInst.type());
+        if (askTp == null) {
+            throw new StateRejectedException("执行计划中未包含提问实例类型条目: " + askingInst.type());
+        }
+        final String chosenAf;
+        if (explicitAskingField != null) {
+            if (!askTp.fieldOrder().contains(explicitAskingField)) {
+                throw UnitException.precheck(
+                        UnitErrorCode.FIELD_NOT_DECLARED,
+                        "提问实例类型 " + askingInst.type() + " 未声明字段: " + explicitAskingField
+                );
+            }
+            if (!pInfo.fields().contains(explicitAskingField)) {
+                throw UnitException.precheck(
+                        UnitErrorCode.FORMAT_VALUE_INVALID,
+                        "字段 " + explicitAskingField + " 不属于问题 " + problemId + " 的待引导字段集合"
+                );
+            }
+            chosenAf = explicitAskingField;
+        } else {
+            List<AnnotationRowSnapshot> execAnns = RunAnnotationRepository.querySnapshotsOfExecutionOrdered(
+                    conn,
+                    executionRowId
+            );
+            chosenAf = GuideTargetSelector.selectFieldAndHistoryForProblem(
+                            ctx.queryProblems(),
+                            execAnns,
+                            probSnap,
+                            pInfo.fields()
+                    )
+                    .askingField();
+        }
+
+        // 第 3 层 ⑦：核对 answer_doc 在本执行素材文档表中存在、来源为 "用户补充"、尚未绑定既有注解且字段名未超列宽
+        String answerDocPos = answerDocMp.format();
+        ImpactAnswerDocRow docRow = queryMaterialDocForImpactOnConnection(conn, executionRowId, answerDocMp.doc());
+        if (docRow == null) {
+            throw UnitException.precheck(
+                    UnitErrorCode.MATERIAL_DOC_NOT_FOUND,
+                    "本执行中未找到素材文档: " + answerDocPos
+            );
+        }
+        if (docRow.sourceKind() != MaterialSourceKind.USER_SUPPLEMENT) {
+            throw UnitException.precheck(
+                    UnitErrorCode.FORMAT_VALUE_INVALID,
+                    "answer_doc 来源必须为 '用户补充': " + answerDocPos
+            );
+        }
+        if (isMaterialDocOccupiedByAnnotationOnConnection(conn, executionRowId, docRow.rowId())) {
+            throw UnitException.precheck(
+                    UnitErrorCode.STORAGE_CONFLICT,
+                    "同一执行内同一补充素材文档不可重复关联人工注解: " + answerDocPos
+            );
+        }
+        if (chosenAf.length() > RunAnnotationRepository.MAX_ASKING_FIELD_IDENT_LENGTH) {
+            throw UnitException.precheck(
+                    UnitErrorCode.STORAGE_CONFLICT,
+                    "asking_field 超过 128 列宽上限: " + chosenAf.length()
+            );
+        }
+
+        // 第 3 层 ⑧：核对模型实例存在且已启用
+        ResolvedModelProvider provider = resolveEnabledModelOrThrowLayer3(conn, modelInstance);
+
+        // 第 3 层 ⑨：构造活跃业务复合祖先链并调用 "影响范围判定"（在 [answerDocPos] 单文档内唯一定位依据）
+        ImpactScopeAiOutcome impactAi = invokeImpactScopeAiOnConnection(
+                ctx,
+                askingInst,
+                answerDocPos,
+                docRow.content(),
+                questionText,
+                modelInstance,
+                promptVersion,
+                provider,
+                backend
+        );
+
+        // 第 3 层 ⑩：写入不带重生成起止 ID 的 NO_PROPAGATE 或 PROPAGATED 人工注解
+        long askingInstRowId = queryCompositeInstanceRowIdOnConnection(conn, executionRowId, askingInst.instanceId());
+        long problemRowId = queryProblemRowIdOnConnection(conn, executionRowId, probSnap.problemNo());
+        if (!impactAi.propagate()) {
+            AnnotationRowSnapshot annSnap = RunAnnotationRepository.insertOnConnection(
+                    conn,
+                    executionRowId,
+                    ctx.executionId(),
+                    askingInstRowId,
+                    askingInst.instanceId(),
+                    askingInst.position(),
+                    chosenAf,
+                    problemRowId,
+                    probSnap.problemId(),
+                    docRow.rowId(),
+                    answerDocPos,
+                    questionText,
+                    AnnotationImpactStatus.NO_PROPAGATE,
+                    null,
+                    null,
+                    null,
+                    null,
+                    impactAi.reason(),
+                    null,
+                    null,
+                    null,
+                    null
+            );
+            return new ImpactScopeResult(
+                    annSnap,
+                    false,
+                    askingInst.instanceId(),
+                    askingInst.position()
+            );
+        }
+
+        InstanceSnapshot targetInst = Objects.requireNonNull(impactAi.targetInstance());
+        long targetInstRowId = queryCompositeInstanceRowIdOnConnection(conn, executionRowId, targetInst.instanceId());
+        AnnotationRowSnapshot annSnap = RunAnnotationRepository.insertOnConnection(
+                conn,
+                executionRowId,
+                ctx.executionId(),
+                askingInstRowId,
+                askingInst.instanceId(),
+                askingInst.position(),
+                chosenAf,
+                problemRowId,
+                probSnap.problemId(),
+                docRow.rowId(),
+                answerDocPos,
+                questionText,
+                AnnotationImpactStatus.PROPAGATED,
+                targetInstRowId,
+                targetInst.instanceId(),
+                targetInst.position(),
+                impactAi.evidencePositions(),
+                impactAi.reason(),
+                null,
+                null,
+                null,
+                null
+        );
+        return new ImpactScopeResult(
+                annSnap,
+                true,
+                targetInst.instanceId(),
+                targetInst.position()
+        );
+    }
+
+    /**
+     * 构造自 {@code askingInst} 沿 {@code parentInstanceId} 向上的未作废业务复合祖先链并调用 {@code "影响范围判定"} AI
+     *（{@code evidence_quotes} 严格仅在 {@code [answerDocPos]} 单文档范围内唯一定位并保序去重；供第 7 层与第 8 层同源调用）。
+     */
+    public ImpactScopeAiOutcome invokeImpactScopeAiOnConnection(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot askingInst,
+            String answerDocPos,
+            String answerText,
+            String questionText,
+            String modelInstance,
+            String promptVersion,
+            ResolvedModelProvider provider,
+            AiInvocationBackend backend
+    ) throws SQLException {
+        Objects.requireNonNull(ctx, "ctx");
+        Objects.requireNonNull(askingInst, "askingInst");
+        Objects.requireNonNull(answerDocPos, "answerDocPos");
+        Objects.requireNonNull(answerText, "answerText");
+        Objects.requireNonNull(questionText, "questionText");
+
+        String logInstancePosition = requireValidLogInstanceLevelPosition(askingInst);
+
+        List<InstanceSnapshot> chain = new ArrayList<>();
+        InstanceSnapshot cur = askingInst;
+        Set<String> visited = new HashSet<>();
+        while (cur != null && visited.add(cur.instanceId())) {
+            if (cur.voided() || InstRuntimeService.R6_BUILTIN_COMPOSITES.contains(cur.type())) {
+                break;
+            }
+            chain.add(cur);
+            String parentId = cur.parentInstanceId();
+            cur = parentId != null ? ctx.findComposite(parentId) : null;
+        }
+
+        ArrayNode instItems = NF.arrayNode(chain.size());
+        Map<String, InstanceSnapshot> instByPos = new LinkedHashMap<>(chain.size());
+        for (InstanceSnapshot cInst : chain) {
+            CompositeTypeDef cDef = ctx.requireCompositeTypeDef(cInst.type());
+            String cPos = cInst.position();
+            instByPos.put(cPos, cInst);
+            ObjectNode item = NF.objectNode();
+            item.put("position", cPos);
+            item.put("type_name", cDef.name());
+            if (cDef.description() != null) {
+                item.put("type_description", cDef.description());
+            }
+            item.put("rendered_sentence", InstanceSentenceRenderer.renderCompositeInstance(ctx, cInst.instanceId()));
+            instItems.add(item);
+        }
+
+        ObjectNode aiInput = NF.objectNode();
+        aiInput.put("annotation_text", answerText);
+        aiInput.put("question_text", questionText);
+        aiInput.set("instances", instItems);
+
+        List<String> scopePositions = List.of(answerDocPos);
+        List<String> evidencePositionsHolder = new ArrayList<>();
+        AiOutputPostValidator postValidator = canonOut -> {
+            evidencePositionsHolder.clear();
+            if (canonOut.get("propagate").booleanValue()) {
+                List<String> rawLocated = new ArrayList<>();
+                for (JsonNode qtNode : canonOut.get("evidence_quotes")) {
+                    rawLocated.add(locateUniqueQuoteOrThrowAiInvalid(
+                            ctx,
+                            scopePositions,
+                            qtNode.textValue()
+                    ));
+                }
+                evidencePositionsHolder.addAll(dedupPreserveOrder(rawLocated));
+            }
+        };
+
+        AiCallResult callResult = invokeAiOnConnection(
+                ctx,
+                AiCallKind.DETERMINE_IMPACT_SCOPE.label(),
+                logInstancePosition,
+                aiInput,
+                modelInstance,
+                promptVersion,
+                provider,
+                backend,
+                postValidator
+        );
+        JsonNode impOut = callResult.output();
+        boolean propagate = impOut.get("propagate").booleanValue();
+        String reason = impOut.get("reason").textValue();
+        if (!propagate) {
+            return new ImpactScopeAiOutcome(impOut, false, reason, null, null);
+        }
+        String targetPos = impOut.get("target_position").textValue();
+        InstanceSnapshot targetInst = Objects.requireNonNull(
+                instByPos.get(targetPos),
+                "影响范围判定输出的 target_position 未命中当次祖先链: " + targetPos
+        );
+        return new ImpactScopeAiOutcome(
+                impOut,
+                true,
+                reason,
+                List.copyOf(evidencePositionsHolder),
+                targetInst
+        );
+    }
+
+    private static MaterialPosition validateAnswerDocLayer2(JsonNode node) {
+        if (node == null || !node.isTextual()) {
+            throw UnitException.precheck(
+                    UnitErrorCode.MATERIAL_POSITION_INVALID,
+                    "answer_doc 必须是合法素材位置字符串"
+            );
+        }
+        return parseWholeAnswerDocOrThrow(node.textValue());
+    }
+
+    private static MaterialPosition parseWholeAnswerDocOrThrow(String rawAnswerDoc) {
+        if (rawAnswerDoc == null) {
+            throw UnitException.precheck(
+                    UnitErrorCode.MATERIAL_POSITION_INVALID,
+                    "answer_doc 必须是合法素材位置字符串"
+            );
+        }
+        final MaterialPosition mp;
+        try {
+            mp = MaterialPosition.parse(rawAnswerDoc);
+        } catch (LexException ex) {
+            throw UnitException.precheck(
+                    UnitErrorCode.MATERIAL_POSITION_INVALID,
+                    "answer_doc 素材位置词法不合法: " + rawAnswerDoc,
+                    ex
+            );
+        }
+        if (mp.hasRange()) {
+            throw UnitException.precheck(
+                    UnitErrorCode.FORMAT_VALUE_INVALID,
+                    "answer_doc 必须是整份文档位置（不得携带起止区间）: " + rawAnswerDoc
+            );
+        }
+        return mp;
+    }
+
+    private static String validateQuestionTextLayer2(JsonNode node) {
+        if (node == null || !node.isTextual() || !InstRuntimeService.isPlainTextValid(node.textValue(), true)) {
+            throw UnitException.precheck(
+                    UnitErrorCode.FORMAT_VALUE_INVALID,
+                    "question_text 必须是非空白且不含控制字符的文本"
+            );
+        }
+        return node.textValue();
+    }
+
+    private static ImpactAnswerDocRow queryMaterialDocForImpactOnConnection(
+            Connection conn,
+            long executionRowId,
+            int docNo
+    ) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT id, source_kind, content FROM run_material_doc WHERE execution_id = ? AND doc_no = ?"
+        )) {
+            ps.setLong(1, executionRowId);
+            ps.setInt(2, docNo);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return null;
+                }
+                return new ImpactAnswerDocRow(
+                        rs.getLong(1),
+                        MaterialSourceKind.fromCode(rs.getString(2)),
+                        rs.getString(3)
+                );
+            }
+        }
+    }
+
+    private static boolean isMaterialDocOccupiedByAnnotationOnConnection(
+            Connection conn,
+            long executionRowId,
+            long materialDocRowId
+    ) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT 1 FROM run_annotation WHERE execution_id = ? AND material_doc_id = ?"
+        )) {
+            ps.setLong(1, executionRowId);
+            ps.setLong(2, materialDocRowId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
+    private static long queryCompositeInstanceRowIdOnConnection(
+            Connection conn,
+            long executionRowId,
+            String instanceIdent
+    ) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT id FROM run_instance WHERE execution_id = ? AND ident = ? AND node_kind = 'COMPOSITE'"
+        )) {
+            ps.setLong(1, executionRowId);
+            ps.setString(2, instanceIdent);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    throw new IllegalStateException("未找到复合实例物理行: " + instanceIdent);
+                }
+                return rs.getLong(1);
+            }
+        }
+    }
+
+    private static long queryProblemRowIdOnConnection(
+            Connection conn,
+            long executionRowId,
+            int problemNo
+    ) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT id FROM run_problem WHERE execution_id = ? AND problem_no = ?"
+        )) {
+            ps.setLong(1, executionRowId);
+            ps.setInt(2, problemNo);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    throw new IllegalStateException("未找到问题物理行: p" + problemNo);
+                }
+                return rs.getLong(1);
+            }
+        }
     }
 
     private ReconstructResult executeReconstructSingleTx(
@@ -3800,9 +4432,24 @@ public final class UnitRuntimeService {
         }
     }
 
-    private record QuoteAndPos(
-            String quote,
-            String position
+    private record QuoteItem(
+            boolean multi,
+            List<String> quotes,
+            List<String> positions
+    ) {
+        private QuoteItem {
+            quotes = List.copyOf(Objects.requireNonNull(quotes, "quotes"));
+            positions = List.copyOf(Objects.requireNonNull(positions, "positions"));
+        }
+
+        String joinedQuote() {
+            return String.join("\n", quotes);
+        }
+    }
+
+    private record LocateSourceAiOutcome(
+            JsonNode output,
+            List<String> locatedPositions
     ) {
     }
 
@@ -3843,7 +4490,7 @@ public final class UnitRuntimeService {
 
     private record ListItemsAiOutcome(
             JsonNode output,
-            List<String> itemPositions
+            List<List<String>> itemPositionLists
     ) {
     }
 
@@ -5797,10 +6444,9 @@ public final class UnitRuntimeService {
                 aiInput.set("previous_problem", UnitValueCodec.projectPreviousProblem(prevProbSnap));
             }
 
-            PrimaryAiOutcome locateAi = invokePrimaryFieldAi(
+            LocateSourceAiOutcome locateAi = invokeLocateSourceAi(
                     ctx,
                     inst,
-                    AiCallKind.LOCATE_SOURCE.label(),
                     fid,
                     aiInput,
                     materialPositions,
@@ -5868,8 +6514,21 @@ public final class UnitRuntimeService {
                 return new CompositeCoreOutcome(null, null, List.of(), Set.of());
             }
 
-            String locatedPos = Objects.requireNonNull(locateAi.locatedPos(), "found==true 时必须有定位出处");
-            String quoteText = aiOut.get("quote").textValue();
+            List<String> locatedPositions = locateAi.locatedPositions();
+            if (locatedPositions.isEmpty()) {
+                throw new IllegalStateException("found==true 时必须有定位出处");
+            }
+            QuoteItem quoteItem;
+            if (aiOut.has("quote")) {
+                quoteItem = new QuoteItem(false, List.of(aiOut.get("quote").textValue()), locatedPositions);
+            } else {
+                JsonNode quotesArr = aiOut.get("quotes");
+                List<String> qList = new ArrayList<>(quotesArr.size());
+                for (JsonNode qNode : quotesArr) {
+                    qList.add(qNode.textValue());
+                }
+                quoteItem = new QuoteItem(true, qList, locatedPositions);
+            }
 
             PreChildNlOutcome preOutcome = checkPreChildCompositeNlFieldChecks(
                     ctx,
@@ -5878,7 +6537,7 @@ public final class UnitRuntimeService {
                     typePlan,
                     boundParams,
                     fieldDef,
-                    List.of(new QuoteAndPos(quoteText, locatedPos)),
+                    List.of(quoteItem),
                     false,
                     materialPositions,
                     modelInstance,
@@ -5925,18 +6584,17 @@ public final class UnitRuntimeService {
                     fid,
                     null,
                     targetTypeName,
-                    List.of(locatedPos)
+                    locatedPositions
             );
             String childId = createdChild.instanceId();
 
-            List<String> locatedMats = List.of(locatedPos);
-            ValueSourceKind childSrcKind = resolveNormalExtractSourceKind(ctx, locatedMats);
+            ValueSourceKind childSrcKind = resolveNormalExtractSourceKind(ctx, locatedPositions);
             ExtractionInput childBinding = new ExtractionInput(
                     ValueKind.COMPOSITE,
                     null,
                     childId,
                     null,
-                    new SourceInput(childSrcKind, null, locatedMats),
+                    new SourceInput(childSrcKind, null, locatedPositions),
                     FieldStatus.CONFIRMED,
                     null,
                     null
@@ -6014,7 +6672,7 @@ public final class UnitRuntimeService {
             TypePlanEntry typePlan,
             Map<String, BoundParam> boundParams,
             FieldDef fieldDef,
-            List<QuoteAndPos> quotesAndPositions,
+            List<QuoteItem> quoteItems,
             boolean isList,
             List<String> materialPositions,
             String modelInstance,
@@ -6042,7 +6700,7 @@ public final class UnitRuntimeService {
                 continue;
             }
             String cScope = cPlan.scope();
-            if (isList && quotesAndPositions.isEmpty() && "每项".equals(cScope)) {
+            if (isList && quoteItems.isEmpty() && "每项".equals(cScope)) {
                 executedAts.add(cPlan.at());
                 continue;
             }
@@ -6065,12 +6723,16 @@ public final class UnitRuntimeService {
             }
 
             if ("本身".equals(cScope) || "每项".equals(cScope)) {
-                for (QuoteAndPos qp : quotesAndPositions) {
-                    SelfOverride selfOverride = new SelfOverride(fid, NF.textNode(qp.quote()), null);
+                for (QuoteItem qi : quoteItems) {
+                    SelfOverride selfOverride = new SelfOverride(fid, NF.textNode(qi.joinedQuote()), null);
                     ArrayNode nlBindings = buildNlBindingsArray(ctx, inst, typeDef, boundParams, bracePaths, selfOverride);
 
                     ObjectNode currentObj = NF.objectNode();
-                    currentObj.put("quote", qp.quote());
+                    if (qi.multi()) {
+                        currentObj.set("quotes", toTextArrayNode(qi.quotes()));
+                    } else {
+                        currentObj.put("quote", qi.quotes().get(0));
+                    }
 
                     ObjectNode nlInput = NF.objectNode();
                     nlInput.set("field", fldMeta.deepCopy());
@@ -6107,15 +6769,19 @@ public final class UnitRuntimeService {
                     }
                 }
             } else {
-                ArrayNode allQuotesArr = NF.arrayNode(quotesAndPositions.size());
-                ArrayNode curItemsArr = NF.arrayNode(quotesAndPositions.size());
-                for (QuoteAndPos qp : quotesAndPositions) {
-                    allQuotesArr.add(qp.quote());
+                ArrayNode allJoinedQuotesArr = NF.arrayNode(quoteItems.size());
+                ArrayNode curItemsArr = NF.arrayNode(quoteItems.size());
+                for (QuoteItem qi : quoteItems) {
+                    allJoinedQuotesArr.add(qi.joinedQuote());
                     ObjectNode itemObj = NF.objectNode();
-                    itemObj.put("quote", qp.quote());
+                    if (qi.multi()) {
+                        itemObj.set("quotes", toTextArrayNode(qi.quotes()));
+                    } else {
+                        itemObj.put("quote", qi.quotes().get(0));
+                    }
                     curItemsArr.add(itemObj);
                 }
-                SelfOverride selfOverride = new SelfOverride(fid, allQuotesArr, null);
+                SelfOverride selfOverride = new SelfOverride(fid, allJoinedQuotesArr, null);
                 ArrayNode nlBindings = buildNlBindingsArray(ctx, inst, typeDef, boundParams, bracePaths, selfOverride);
 
                 ObjectNode currentObj = NF.objectNode();
@@ -6274,20 +6940,38 @@ public final class UnitRuntimeService {
                     backend
             );
             JsonNode rawItemsArr = listAi.output().get("items");
-            List<String> itemQuotes = new ArrayList<>(rawItemsArr.size());
-            for (JsonNode itNode : rawItemsArr) {
-                itemQuotes.add(itNode.get("quote").textValue());
+            List<List<String>> itemPositionLists = listAi.itemPositionLists();
+            int k = itemPositionLists.size();
+            List<QuoteItem> quoteItems = new ArrayList<>(k);
+            List<String> flatCandSources = new ArrayList<>();
+            for (int idx = 0; idx < k; idx++) {
+                JsonNode itNode = rawItemsArr.get(idx);
+                List<String> posList = itemPositionLists.get(idx);
+                if (itNode.has("quote")) {
+                    quoteItems.add(new QuoteItem(false, List.of(itNode.get("quote").textValue()), posList));
+                } else {
+                    JsonNode qArr = itNode.get("quotes");
+                    List<String> qs = new ArrayList<>(qArr.size());
+                    for (JsonNode qn : qArr) {
+                        qs.add(qn.textValue());
+                    }
+                    quoteItems.add(new QuoteItem(true, qs, posList));
+                }
+                flatCandSources.addAll(posList);
             }
-            List<String> itemPositions = listAi.itemPositions();
-            int k = itemPositions.size();
-            List<String> candSources = k >= 1 ? itemPositions : null;
+            List<String> candSources = k >= 1 ? List.copyOf(flatCandSources) : null;
 
             // 第 ② 步："列全核验"（0 项照常核验；同轮同时重复与未列全时严格优先记 "重复"）与项数上下界检查
             ArrayNode compItemsArr = NF.arrayNode(k);
             for (int idx = 0; idx < k; idx++) {
+                QuoteItem qi = quoteItems.get(idx);
                 ObjectNode cItem = NF.objectNode();
                 cItem.put("index", idx + 1);
-                cItem.put("quote", itemQuotes.get(idx));
+                if (qi.multi()) {
+                    cItem.set("quotes", toTextArrayNode(qi.quotes()));
+                } else {
+                    cItem.put("quote", qi.quotes().get(0));
+                }
                 compItemsArr.add(cItem);
             }
             ObjectNode compInput = NF.objectNode();
@@ -6316,9 +7000,9 @@ public final class UnitRuntimeService {
                         dupIndices.add(idxNode.intValue());
                     }
                 }
-                List<String> dupEv = new ArrayList<>(dupIndices.size());
+                List<String> dupEv = new ArrayList<>();
                 for (int dupIdx : dupIndices) {
-                    dupEv.add(itemPositions.get(dupIdx - 1));
+                    dupEv.addAll(quoteItems.get(dupIdx - 1).positions());
                 }
                 roundFail = new ListRoundFailure(
                         ProblemKind.DUPLICATE,
@@ -6375,10 +7059,6 @@ public final class UnitRuntimeService {
 
             if (roundFail == null) {
                 if (isCompList) {
-                    List<QuoteAndPos> quotesAndPositions = new ArrayList<>(k);
-                    for (int idx = 0; idx < k; idx++) {
-                        quotesAndPositions.add(new QuoteAndPos(itemQuotes.get(idx), itemPositions.get(idx)));
-                    }
                     PreChildNlOutcome preOutcome = checkPreChildCompositeNlFieldChecks(
                             ctx,
                             inst,
@@ -6386,7 +7066,7 @@ public final class UnitRuntimeService {
                             typePlan,
                             boundParams,
                             fieldDef,
-                            quotesAndPositions,
+                            quoteItems,
                             true,
                             materialPositions,
                             modelInstance,
@@ -6406,17 +7086,17 @@ public final class UnitRuntimeService {
                         executedAts = preOutcome.executedAts();
                     }
                 } else {
-                    // 阶段 3A：值列表或引用列表严格先按 1..k 以单元素 [itemPos] 切片为唯一素材与定位范围完成逐项提取/选择与类型检查
+                    // 阶段 3A：值列表或引用列表严格先按 1..k（多段 quotes 按 "\n" 拼接切片并以 itemPosList 为局部定位 scope）完成逐项提取/选择与类型检查
                     for (int idx = 0; idx < k; idx++) {
                         int idxI = idx + 1;
-                        String itemPos = itemPositions.get(idx);
+                        List<String> itemPosList = quoteItems.get(idx).positions();
                         if (isRefList && refCandidates.isEmpty()) {
                             roundFail = new ListRoundFailure(
                                     ProblemKind.UNCLEAR,
                                     FoundAtInput.ofVerification("抽取查找"),
                                     JudgmentInput.ofJudgment(
                                             "无法选择",
-                                            List.of(itemPos),
+                                            itemPosList,
                                             "被引用目标列表为空，无法选择引用项"
                                     ),
                                     false
@@ -6424,12 +7104,16 @@ public final class UnitRuntimeService {
                             break;
                         }
 
-                        String itemSlice = srcService.readDocOnConnection(
-                                ctx.connection(),
-                                ctx.executionRowId(),
-                                ctx.executionId(),
-                                itemPos
-                        ).text();
+                        List<String> sliceParts = new ArrayList<>(itemPosList.size());
+                        for (String p : itemPosList) {
+                            sliceParts.add(srcService.readDocOnConnection(
+                                    ctx.connection(),
+                                    ctx.executionRowId(),
+                                    ctx.executionId(),
+                                    p
+                            ).text());
+                        }
+                        String itemSlice = String.join("\n", sliceParts);
 
                         if ("选择".equals(fillMode)) {
                             ArrayNode opts = isRefList
@@ -6449,7 +7133,7 @@ public final class UnitRuntimeService {
                                     AiCallKind.SELECT.label(),
                                     fid,
                                     selInput,
-                                    List.of(itemPos),
+                                    itemPosList,
                                     modelInstance,
                                     promptVersion,
                                     provider,
@@ -6462,7 +7146,7 @@ public final class UnitRuntimeService {
                                         FoundAtInput.ofVerification("抽取查找"),
                                         JudgmentInput.ofJudgment(
                                                 "列表项无法提取",
-                                                List.of(itemPos),
+                                                itemPosList,
                                                 "第" + idxI + "项按其出处无法提取或选择有效值"
                                         ),
                                         false
@@ -6516,7 +7200,7 @@ public final class UnitRuntimeService {
                                     AiCallKind.EXTRACT.label(),
                                     fid,
                                     extInput,
-                                    List.of(itemPos),
+                                    itemPosList,
                                     modelInstance,
                                     promptVersion,
                                     provider,
@@ -6529,7 +7213,7 @@ public final class UnitRuntimeService {
                                         FoundAtInput.ofVerification("抽取查找"),
                                         JudgmentInput.ofJudgment(
                                                 "列表项无法提取",
-                                                List.of(itemPos),
+                                                itemPosList,
                                                 "第" + idxI + "项按其出处无法提取或选择有效值"
                                         ),
                                         false
@@ -6680,28 +7364,27 @@ public final class UnitRuntimeService {
             if (childTypePlan == null) {
                 throw new StateRejectedException("执行计划缺少列表下层静态复合类型安排: " + childTypeName);
             }
-            List<String> childIds = new ArrayList<>(itemPositions.size());
-            List<ExtractionInput> erItems = new ArrayList<>(itemPositions.size());
-            for (int idx = 0; idx < itemPositions.size(); idx++) {
+            List<String> childIds = new ArrayList<>(quoteItems.size());
+            List<ExtractionInput> erItems = new ArrayList<>(quoteItems.size());
+            for (int idx = 0; idx < quoteItems.size(); idx++) {
                 int seqI = idx + 1;
-                String itemPos = itemPositions.get(idx);
+                List<String> itemPosList = quoteItems.get(idx).positions();
                 InstanceSnapshot createdChild = ctx.createChildOnConnection(
                         inst.instanceId(),
                         fid,
                         seqI,
                         childTypeName,
-                        List.of(itemPos)
+                        itemPosList
                 );
                 String cid = createdChild.instanceId();
                 childIds.add(cid);
-                List<String> itemMats = List.of(itemPos);
-                ValueSourceKind itemSrcKind = resolveNormalExtractSourceKind(ctx, itemMats);
+                ValueSourceKind itemSrcKind = resolveNormalExtractSourceKind(ctx, itemPosList);
                 erItems.add(new ExtractionInput(
                         ValueKind.COMPOSITE,
                         null,
                         cid,
                         null,
-                        new SourceInput(itemSrcKind, null, itemMats),
+                        new SourceInput(itemSrcKind, null, itemPosList),
                         FieldStatus.CONFIRMED,
                         null,
                         null
@@ -9982,6 +10665,62 @@ public final class UnitRuntimeService {
         return new PrimaryAiOutcome(callResult.output(), locatedHolder[0]);
     }
 
+    private LocateSourceAiOutcome invokeLocateSourceAi(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot inst,
+            String fieldIdent,
+            ObjectNode rawInput,
+            List<String> scopePositions,
+            String modelInstance,
+            String promptVersion,
+            ResolvedModelProvider provider,
+            AiInvocationBackend backend
+    ) throws SQLException {
+        String logInstancePosition = requireValidLogInstancePosition(inst, fieldIdent);
+        List<String> locatedPositions = new ArrayList<>();
+        AiOutputPostValidator postValidator = canonOut -> {
+            locatedPositions.clear();
+            if (canonOut.get("found").booleanValue()) {
+                if (canonOut.has("quote")) {
+                    locatedPositions.add(locateUniqueQuoteOrThrowAiInvalid(
+                            ctx,
+                            scopePositions,
+                            canonOut.get("quote").textValue()
+                    ));
+                } else {
+                    JsonNode quotesArr = canonOut.get("quotes");
+                    List<String> ps = new ArrayList<>(quotesArr.size());
+                    for (JsonNode qNode : quotesArr) {
+                        ps.add(locateUniqueQuoteOrThrowAiInvalid(
+                                ctx,
+                                scopePositions,
+                                qNode.textValue()
+                        ));
+                    }
+                    if (ps.size() != new HashSet<>(ps).size()) {
+                        throw new AiException(
+                                AiErrorCode.AI_OUTPUT_INVALID,
+                                "定位出处多段 quotes 定位到重复的素材区间: " + ps
+                        );
+                    }
+                    locatedPositions.addAll(ps);
+                }
+            }
+        };
+        AiCallResult callResult = invokeAiOnConnection(
+                ctx,
+                AiCallKind.LOCATE_SOURCE.label(),
+                logInstancePosition,
+                rawInput,
+                modelInstance,
+                promptVersion,
+                provider,
+                backend,
+                postValidator
+        );
+        return new LocateSourceAiOutcome(callResult.output(), List.copyOf(locatedPositions));
+    }
+
     private NlCheckAiOutcome invokeFieldCheckNlAi(
             ExecutionScheduleContext ctx,
             InstanceSnapshot inst,
@@ -10073,17 +10812,36 @@ public final class UnitRuntimeService {
             AiInvocationBackend backend
     ) throws SQLException {
         String logInstancePosition = requireValidLogInstancePosition(inst, fieldIdent);
-        List<String> itemPositions = new ArrayList<>();
+        List<List<String>> itemPositionLists = new ArrayList<>();
         AiOutputPostValidator postValidator = canonOut -> {
-            itemPositions.clear();
+            itemPositionLists.clear();
             JsonNode itemsArr = canonOut.get("items");
             if (itemsArr != null && itemsArr.isArray()) {
                 for (JsonNode itemNode : itemsArr) {
-                    itemPositions.add(locateUniqueQuoteOrThrowAiInvalid(
-                            ctx,
-                            scopePositions,
-                            itemNode.get("quote").textValue()
-                    ));
+                    if (itemNode.has("quote")) {
+                        itemPositionLists.add(List.of(locateUniqueQuoteOrThrowAiInvalid(
+                                ctx,
+                                scopePositions,
+                                itemNode.get("quote").textValue()
+                        )));
+                    } else {
+                        JsonNode quotesArr = itemNode.get("quotes");
+                        List<String> ps = new ArrayList<>(quotesArr.size());
+                        for (JsonNode qNode : quotesArr) {
+                            ps.add(locateUniqueQuoteOrThrowAiInvalid(
+                                    ctx,
+                                    scopePositions,
+                                    qNode.textValue()
+                            ));
+                        }
+                        if (ps.size() != new HashSet<>(ps).size()) {
+                            throw new AiException(
+                                    AiErrorCode.AI_OUTPUT_INVALID,
+                                    "列项同一列表项多段 quotes 定位到重复的素材区间: " + ps
+                            );
+                        }
+                        itemPositionLists.add(List.copyOf(ps));
+                    }
                 }
             }
         };
@@ -10098,7 +10856,7 @@ public final class UnitRuntimeService {
                 backend,
                 postValidator
         );
-        return new ListItemsAiOutcome(callResult.output(), List.copyOf(itemPositions));
+        return new ListItemsAiOutcome(callResult.output(), List.copyOf(itemPositionLists));
     }
 
     private VerifyCompletenessAiOutcome invokeVerifyCompletenessAi(

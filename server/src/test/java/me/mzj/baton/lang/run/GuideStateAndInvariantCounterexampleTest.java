@@ -23,7 +23,11 @@ import me.mzj.baton.lang.run.state.GuideStateExporter;
 import me.mzj.baton.lang.run.state.GuideStateSeeder;
 import me.mzj.baton.lang.run.state.ReconStateSeeder;
 import me.mzj.baton.lang.run.state.RunStateSeeder;
+import me.mzj.baton.lang.unit.ImpactScopeResult;
 import me.mzj.baton.lang.unit.UnitErrorCode;
+import me.mzj.baton.lang.unit.UnitException;
+import me.mzj.baton.lang.unit.UnitRuntimeService;
+import me.mzj.baton.lang.unit.state.UnitStateExpectation;
 import me.mzj.baton.lang.unit.state.UnitStateSeeder;
 import org.junit.jupiter.api.Test;
 
@@ -54,7 +58,7 @@ class GuideStateAndInvariantCounterexampleTest {
 
     @Test
     void guideAnswerAndMarkMissingTempErrorCodeWhitelistsEnforceBidirectionalExactGuards() {
-        assertThat(UnitErrorCode.values()).hasSize(30);
+        assertThat(UnitErrorCode.values()).hasSize(33);
         assertThat(RunErrorCode.values()).hasSize(29);
 
         Set<UnitErrorCode> expectedGuideQuestion17 = EnumSet.of(
@@ -87,6 +91,43 @@ class GuideStateAndInvariantCounterexampleTest {
                         .isInstanceOf(IllegalStateException.class);
             }
         }
+
+        Set<UnitErrorCode> expectedImpactScope21 = EnumSet.of(
+                UnitErrorCode.FORMAT_STRUCTURE_INVALID,
+                UnitErrorCode.FORMAT_KEY_UNKNOWN,
+                UnitErrorCode.FORMAT_KEY_MISSING,
+                UnitErrorCode.INSTANCE_ID_INVALID,
+                UnitErrorCode.PROBLEM_ID_INVALID,
+                UnitErrorCode.IDENTIFIER_INVALID,
+                UnitErrorCode.MATERIAL_POSITION_INVALID,
+                UnitErrorCode.FORMAT_VALUE_INVALID,
+                UnitErrorCode.FAKE_AI_SCRIPT_INVALID,
+                UnitErrorCode.INSTANCE_NOT_FOUND,
+                UnitErrorCode.INSTANCE_IMMUTABLE,
+                UnitErrorCode.PROBLEM_NOT_FOUND,
+                UnitErrorCode.PROBLEM_NOT_AWAITING_GUIDE,
+                UnitErrorCode.FIELD_NOT_DECLARED,
+                UnitErrorCode.MATERIAL_DOC_NOT_FOUND,
+                UnitErrorCode.MODEL_INSTANCE_NOT_FOUND,
+                UnitErrorCode.MODEL_INSTANCE_DISABLED,
+                UnitErrorCode.FAKE_AI_NO_MATCH,
+                UnitErrorCode.AI_INVOCATION_FAILED,
+                UnitErrorCode.AI_OUTPUT_INVALID,
+                UnitErrorCode.STORAGE_CONFLICT
+        );
+        assertThat(UnitErrorCode.allowedForCapability(UnitErrorCode.CAP_IMPACT_SCOPE))
+                .hasSize(21)
+                .isEqualTo(expectedImpactScope21);
+        for (UnitErrorCode code : UnitErrorCode.values()) {
+            if (expectedImpactScope21.contains(code)) {
+                assertThat(UnitErrorCode.requireAllowed(UnitErrorCode.CAP_IMPACT_SCOPE, code)).isSameAs(code);
+            } else {
+                assertThatThrownBy(() -> UnitErrorCode.requireAllowed(UnitErrorCode.CAP_IMPACT_SCOPE, code))
+                        .isInstanceOf(IllegalStateException.class);
+            }
+        }
+        assertThatThrownBy(() -> UnitErrorCode.requireAllowed(UnitErrorCode.CAP_IMPACT_SCOPE, null))
+                .isInstanceOf(IllegalStateException.class);
 
         Set<RunErrorCode> exactAnswerLocal23 = EnumSet.of(
                 RunErrorCode.FORMAT_STRUCTURE_INVALID,
@@ -522,6 +563,172 @@ class GuideStateAndInvariantCounterexampleTest {
                 missingBase.after(),
                 "不变量 11"
         );
+    }
+
+    // =========================================================================
+    // 5. GuideStateExpectation 针对第 7 层 unit.impact_scope 的单点篡改反例核验
+    // =========================================================================
+
+    @Test
+    void guideStateExpectationDetectsSinglePointTamperingForUnitImpactScope() throws Exception {
+        assertThat(GuideStateExpectation.forCapability(UnitErrorCode.CAP_IMPACT_SCOPE).expectedAttachmentKey())
+                .isEqualTo(UnitStateExpectation.STATE_ATTACHMENT);
+
+        CaseBaseline noPropBase = captureImpactScopeBaseline("TC-RUN-IMPACT-019");
+        CaseBaseline propBase = captureImpactScopeBaseline("TC-RUN-IMPACT-021");
+        CaseBaseline aiErrBase = captureImpactScopeBaseline("TC-RUN-IMPACT-051");
+
+        assertThat(GuideStateExpectation.verify(
+                UnitErrorCode.CAP_IMPACT_SCOPE,
+                noPropBase.input(),
+                noPropBase.response(),
+                noPropBase.before(),
+                noPropBase.after()
+        )).isEmpty();
+        assertThat(GuideStateExpectation.verify(
+                UnitErrorCode.CAP_IMPACT_SCOPE,
+                propBase.input(),
+                propBase.response(),
+                propBase.before(),
+                propBase.after()
+        )).isEmpty();
+        assertThat(GuideStateExpectation.verify(
+                UnitErrorCode.CAP_IMPACT_SCOPE,
+                aiErrBase.input(),
+                aiErrBase.response(),
+                aiErrBase.before(),
+                aiErrBase.after()
+        )).isEmpty();
+
+        // 1. 篡改 after.instances（unit.impact_scope 严禁修改 instances）
+        ObjectNode tamperedInstancesAfter = propBase.after().deepCopy();
+        ((ObjectNode) tamperedInstancesAfter.withArray("instances").get(0)).put("status", "已完成");
+        assertMismatchContains(
+                UnitErrorCode.CAP_IMPACT_SCOPE,
+                propBase.input(),
+                propBase.response(),
+                propBase.before(),
+                tamperedInstancesAfter,
+                "unit.impact_scope 修改了只读运行表 instances"
+        );
+
+        // 2. 篡改 after.material_docs（第 7 层能力严禁修改 material_docs）
+        ObjectNode tamperedDocsAfter = propBase.after().deepCopy();
+        ObjectNode strayDoc = NF.objectNode()
+                .put("execution_id", "r01")
+                .put("doc_no", 99)
+                .put("doc", "src/d99")
+                .put("source", "用户补充")
+                .put("char_count", 2)
+                .put("content", "多余");
+        tamperedDocsAfter.withArray("material_docs").add(strayDoc);
+        assertMismatchContains(
+                UnitErrorCode.CAP_IMPACT_SCOPE,
+                propBase.input(),
+                propBase.response(),
+                propBase.before(),
+                tamperedDocsAfter,
+                "material_docs"
+        );
+
+        // 3. 篡改 ok 固定 4 键顺序（将 propagate 排在 annotation 之前）
+        ObjectNode origOk = (ObjectNode) propBase.response().get("ok");
+        ObjectNode wrongOrderOk = NF.objectNode();
+        wrongOrderOk.put("propagate", origOk.get("propagate").booleanValue());
+        wrongOrderOk.set("annotation", origOk.get("annotation").deepCopy());
+        wrongOrderOk.put("regen_start_instance_id", origOk.get("regen_start_instance_id").textValue());
+        wrongOrderOk.put("regen_start_position", origOk.get("regen_start_position").textValue());
+        ObjectNode wrongOrderResp = NF.objectNode();
+        wrongOrderResp.set("ok", wrongOrderOk);
+        assertMismatchContains(
+                UnitErrorCode.CAP_IMPACT_SCOPE,
+                propBase.input(),
+                wrongOrderResp,
+                propBase.before(),
+                propBase.after(),
+                "ok 顶层固定键序"
+        );
+
+        // 4. 篡改 ok.annotation 使其与 after.annotations 末尾新增注解不一致
+        ObjectNode mismatchedAnnResp = propBase.response().deepCopy();
+        ((ObjectNode) mismatchedAnnResp.with("ok").with("annotation"))
+                .put("impact_reason", "与库表末尾新增注解不一致的理由");
+        assertMismatchContains(
+                UnitErrorCode.CAP_IMPACT_SCOPE,
+                propBase.input(),
+                mismatchedAnnResp,
+                propBase.before(),
+                propBase.after(),
+                "ok.annotation 与目标执行末尾新增注解不一致"
+        );
+
+        // 5. 篡改 ok.regen_start_instance_id（propagate=true 时未指向 target_instance_id）
+        ObjectNode badRegenStartResp = propBase.response().deepCopy();
+        ((ObjectNode) badRegenStartResp.get("ok")).put("regen_start_instance_id", "r03");
+        assertMismatchContains(
+                UnitErrorCode.CAP_IMPACT_SCOPE,
+                propBase.input(),
+                badRegenStartResp,
+                propBase.before(),
+                propBase.after(),
+                "regen_start_*"
+        );
+
+        // 6. 调用期 AI 错误（AI_OUTPUT_INVALID）但未回滚 after.annotations
+        ObjectNode unrolledAiErrAfter = aiErrBase.after().deepCopy();
+        unrolledAiErrAfter.withArray("annotations").add(noPropBase.after().withArray("annotations").get(0).deepCopy());
+        assertMismatchContains(
+                UnitErrorCode.CAP_IMPACT_SCOPE,
+                aiErrBase.input(),
+                aiErrBase.response(),
+                aiErrBase.before(),
+                unrolledAiErrAfter,
+                "annotations 未回滚"
+        );
+
+        // 7. 非调用期前置错误（PROBLEM_NOT_AWAITING_GUIDE）但 after 未回滚至 before
+        ObjectNode nonAiErrResp = NF.objectNode().put("error", "PROBLEM_NOT_AWAITING_GUIDE");
+        assertMismatchContains(
+                UnitErrorCode.CAP_IMPACT_SCOPE,
+                noPropBase.input(),
+                nonAiErrResp,
+                noPropBase.before(),
+                noPropBase.after(),
+                "未回滚至 before"
+        );
+    }
+
+    private static CaseBaseline captureImpactScopeBaseline(String caseId) throws Exception {
+        CaseGroupFile.CaseItem item;
+        try (InputStream in = GuideStateAndInvariantCounterexampleTest.class
+                .getResourceAsStream("/lang/TC-RUN-IMPACT.json")) {
+            assertThat(in).isNotNull();
+            CaseGroupFile group = CaseFileReader.read(in);
+            item = group.cases().stream()
+                    .filter(c -> caseId.equals(c.id()))
+                    .findFirst()
+                    .orElseThrow(() -> new IllegalArgumentException("未找到用例: " + caseId));
+        }
+        JsonNode rawInput = item.input();
+        boolean hasState = rawInput.has("state");
+        JsonNode stateNode = rawInput.get("state");
+        ObjectNode body = ((ObjectNode) rawInput).deepCopy();
+        body.remove("state");
+
+        try (SandboxSession session = H2SandboxDatabase.open(true)) {
+            DataSource ds = session.dataSource();
+            ObjectNode before = GuideStateSeeder.seed(ds, stateNode, hasState, UnitErrorCode.CAP_IMPACT_SCOPE);
+            ObjectNode response = NF.objectNode();
+            try {
+                ImpactScopeResult result = new UnitRuntimeService(ds).impactScopeFromJson(body, hasState);
+                response.set("ok", result.toJson());
+            } catch (UnitException ex) {
+                UnitErrorCode.requireAllowed(UnitErrorCode.CAP_IMPACT_SCOPE, ex.errorCode());
+                response.put("error", ex.errorCode().name());
+            }
+            ObjectNode after = GuideStateExporter.read(ds);
+            return new CaseBaseline((ObjectNode) rawInput.deepCopy(), response, before, after);
+        }
     }
 
     private record CaseBaseline(

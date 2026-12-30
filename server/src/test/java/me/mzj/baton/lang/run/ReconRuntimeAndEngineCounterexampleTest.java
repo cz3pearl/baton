@@ -71,7 +71,7 @@ class ReconRuntimeAndEngineCounterexampleTest {
 
     @Test
     void capabilityErrorCodeWhitelistsEnforceBidirectionalExactGuardsAcrossUnitAndRunLayers() {
-        assertThat(UnitErrorCode.values()).hasSize(30);
+        assertThat(UnitErrorCode.values()).hasSize(33);
 
         Set<UnitErrorCode> expectedUnitRecon16 = EnumSet.of(
                 UnitErrorCode.FORMAT_STRUCTURE_INVALID,

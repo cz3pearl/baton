@@ -100,8 +100,8 @@ class ReconStateAndInvariantCounterexampleTest {
 
     @Test
     void unitAndRunErrorCodeWhitelistsMatchApprovedPlanAndPreserveExistingContracts() {
-        // UnitErrorCode 扩展步骤 6.2 后共 30 项枚举常量，保持 unit.reconstruct 精确 16 项白名单不变
-        assertThat(UnitErrorCode.values()).hasSize(30);
+        // UnitErrorCode 扩展步骤 6.3 后共 33 项枚举常量，保持 unit.reconstruct 精确 16 项白名单不变
+        assertThat(UnitErrorCode.values()).hasSize(33);
         Set<UnitErrorCode> expectedReconAllowed = EnumSet.of(
                 UnitErrorCode.FORMAT_STRUCTURE_INVALID,
                 UnitErrorCode.FORMAT_KEY_UNKNOWN,

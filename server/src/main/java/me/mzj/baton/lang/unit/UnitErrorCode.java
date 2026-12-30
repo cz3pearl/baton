@@ -21,6 +21,7 @@ public enum UnitErrorCode {
     INSTANCE_ID_INVALID,
     PROBLEM_ID_INVALID,
     IDENTIFIER_INVALID,
+    MATERIAL_POSITION_INVALID,
     PARAM_BINDING_INVALID,
     FAKE_AI_SCRIPT_INVALID,
     EXECUTION_NOT_FOUND,
@@ -31,7 +32,9 @@ public enum UnitErrorCode {
     INSTANCE_IMMUTABLE,
     INSTANCE_ALREADY_VOIDED,
     PROBLEM_NOT_FOUND,
+    PROBLEM_NOT_AWAITING_GUIDE,
     FIELD_NOT_DECLARED,
+    MATERIAL_DOC_NOT_FOUND,
     FIELD_KIND_MISMATCH,
     FIELD_NOT_PENDING,
     DEPENDENCY_NOT_READY,
@@ -54,6 +57,7 @@ public enum UnitErrorCode {
     public static final String CAP_RECONSTRUCT = "unit.reconstruct";
     public static final String CAP_LOOKUP = "unit.lookup";
     public static final String CAP_GUIDE_QUESTION = "unit.guide_question";
+    public static final String CAP_IMPACT_SCOPE = "unit.impact_scope";
 
     /**
      * 调用期 AI 三类已留痕失败错误码（外层单连接事务须提交已写入的失败 {@code ai_call_log} 及前序轮次留痕）。
@@ -293,6 +297,32 @@ public enum UnitErrorCode {
             )
     );
 
+    private static final Set<UnitErrorCode> IMPACT_SCOPE_ALLOWED = Collections.unmodifiableSet(
+            EnumSet.of(
+                    FORMAT_STRUCTURE_INVALID,
+                    FORMAT_KEY_UNKNOWN,
+                    FORMAT_KEY_MISSING,
+                    INSTANCE_ID_INVALID,
+                    PROBLEM_ID_INVALID,
+                    IDENTIFIER_INVALID,
+                    MATERIAL_POSITION_INVALID,
+                    FORMAT_VALUE_INVALID,
+                    FAKE_AI_SCRIPT_INVALID,
+                    INSTANCE_NOT_FOUND,
+                    INSTANCE_IMMUTABLE,
+                    PROBLEM_NOT_FOUND,
+                    PROBLEM_NOT_AWAITING_GUIDE,
+                    FIELD_NOT_DECLARED,
+                    MATERIAL_DOC_NOT_FOUND,
+                    MODEL_INSTANCE_NOT_FOUND,
+                    MODEL_INSTANCE_DISABLED,
+                    FAKE_AI_NO_MATCH,
+                    AI_INVOCATION_FAILED,
+                    AI_OUTPUT_INVALID,
+                    STORAGE_CONFLICT
+            )
+    );
+
     public boolean isInvocationAiError() {
         return INVOCATION_AI_ERRORS.contains(this);
     }
@@ -328,6 +358,9 @@ public enum UnitErrorCode {
         }
         if (CAP_GUIDE_QUESTION.equals(capability)) {
             return GUIDE_QUESTION_ALLOWED;
+        }
+        if (CAP_IMPACT_SCOPE.equals(capability)) {
+            return IMPACT_SCOPE_ALLOWED;
         }
         throw new IllegalArgumentException("未知的第 7 层运行单元能力: " + capability);
     }
