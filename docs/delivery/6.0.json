@@ -1,0 +1,31 @@
+{
+  "format": "baton-delivery/1",
+  "step": "6.0",
+  "summary": "完成阶段 6（异常修补与人工交互 6.1–6.4）四组测试用例设计、5 类新增 AI 契约、多段出处扩展、人工注解表 DDL 与参考实现",
+  "case_groups": [],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "document",
+      "title": "阶段 6 异常修补与人工交互用例、契约与参考实现",
+      "description": "在测试说明第三节第 10 小节定义阶段 6 全部 7 个新增能力契约、5 类新增 AI 调用固定输入输出、复合多段 quotes 扩展与步骤 6.2 run_annotation/run_annotation_evidence 表 V14 DDL，交付与 6.1–6.4 一一对应的四组用例（TC-RUN-LOOKUP、TC-RUN-GUIDE、TC-RUN-IMPACT、TC-RUN-END），扩展参考实现与 casecheck.py 并更新无空格覆盖矩阵。",
+      "files": [
+        "docs/tests/README.md",
+        "docs/tests/coverage.md",
+        "docs/tests/tools/casecheck.py",
+        "docs/tests/tools/reference_ai.py",
+        "docs/tests/tools/reference_unit.py",
+        "docs/tests/tools/reference_run.py",
+        "server/src/test/resources/lang/TC-RUN-LOOKUP.json",
+        "server/src/test/resources/lang/TC-RUN-GUIDE.json",
+        "server/src/test/resources/lang/TC-RUN-IMPACT.json",
+        "server/src/test/resources/lang/TC-RUN-END.json"
+      ]
+    }
+  ],
+  "not_included": [
+    "不在 Java 服务端实现 6.1–6.4 的回查推断、人工引导、影响范围判定、结束判定及 V14 迁移代码",
+    "不修改任何既有 32 个 TC-*.json 用例组文件、回放文件及前端页面",
+    "不在本步设计阶段 7 动态类型收敛与阶段 8 多环节执行链及重跑用例"
+  ]
+}

@@ -2,7 +2,7 @@
 
 > 由 `docs/tests/tools/casecheck.py --write` 根据用例文件生成，不要手改。
 > 行是规范条目，格子是第五节要求的各种情况；每个格子列出覆盖它的用例编号。
-共 35 组、2860 个用例、1910 个格子。
+共 36 组、2892 个用例、1923 个格子。
 
 
 ## TC-AI AI 调用框架、假 AI 脚本与留痕缓存
@@ -1701,6 +1701,43 @@
 | 错误.DEPENDENCY_NOT_READY（覆盖传参前序字段未确认、按值传参的前序复合子实例含未结字段、按引用传列表的前序路径列表字段未确认）及其他第3层前置状态错误单点反例 | 026、027、028、029、030、031、032、033、034、035、036、037 |
 | 错误.FAKE_AI_NO_MATCH、AI_INVOCATION_FAILED、AI_OUTPUT_INVALID（定位引文找不到或多处歧义零缓存写入）与STORAGE_CONFLICT整单回滚 | 038、039、040、041、042 |
 | 顺序.unit.composite_field第0至3层跨层与同层参数检查优先级 | 043、044、045、046 |
+
+## TC-RUN-END 执行结束判定与暂缺人工确认完结
+
+用例 32 个，格子 13 个，空格 0 个。
+
+### END_AUTO_COMPLETE_AND_INCOMPLETE 自动结束判定：全确认自动完成、含受阻无待处理/待引导自动结束为未完成、含待引导或纯暂缺保持执行中（五、11；五、16；计划 6.4）
+
+| 情况 | 用例 |
+|---|---|
+| 正例.run.execute在列表字段重复交设计置受阻且其余分支无待处理/待引导时自动结束为已结束/未完成（已确认实例照常完结，含受阻实例保持处理中） | 001、002 |
+| 边界.活跃树同时含受阻字段与待引导字段时保持执行中；当最后一条待引导经run.answer_local或run.answer_with_impact解决后因受阻仍在，立即自动结束为已结束/未完成 | 003、004、005 |
+| 边界.活跃树同时含受阻字段与待引导字段，最后一条待引导经run.mark_missing_temp记为暂缺后（同时存在受阻+暂缺且无待引导）直接自动结束为已结束/未完成，不等暂缺人工确认 | 006 |
+| 正例.活跃树无受阻/待引导/待处理但存在暂缺字段时（无论来自run.mark_missing_temp或run.resume），保持执行中等候run.confirm_missing_temp人工确认，且非阻塞设计反馈（派发不足、未归属）不阻碍自动完成或暂缺确认 | 007、008 |
+
+### END_CONFIRM_COMPLETE_AND_ABANDON run.confirm_missing_temp 人工确认完成（G4 封板）与拒绝放弃（五、12 G4；五、16；计划 6.4）
+
+| 情况 | 用例 |
+|---|---|
+| 正例.decision为确认完成（含非空expected_deferred_checks）：schedule@1与portfolio@1多层树自底向上将全部活跃业务实例封板为已完成，暂缺字段status/provided_by/provide_when原样保留，执行置为已结束/完成 | 009、010 |
+| 边界.decision为确认完成且无任何暂缓校验（expected_deferred_checks:[]）及多同类型子实例重复暂缓同一校验at按去重集合精确匹配通过 | 011、012 |
+| 正例.decision为放弃：含暂缺字段的实例及其祖先保持处理中不变，执行置为已结束/未完成 | 013 |
+| 保证.确认完成后活跃树全部实例满足G4不可变（后续inst.put_field或run.confirm_missing_temp二次调用均被拦截且零副作用） | 014 |
+
+### END_STALE_AND_STATE_GUARDS 显式确认依据防并发过期盲签（MISSING_CONFIRMATION_STALE）与前置状态门卫（五、16；DEC-20261229-02；计划 6.4）
+
+| 情况 | 用例 |
+|---|---|
+| 错误.MISSING_CONFIRMATION_STALE（漏报或多报expected_missing_fields、漏报或多报expected_deferred_checks均零副作用拒绝盲签） | 015、016、017、018 |
+| 错误.EXECUTION_STATE_INVALID五类未就绪门卫单点反例（执行已结束、活跃树仍含待处理、仍含待引导、仍含受阻、尚有活跃实例未完成终态还原检查或全树0暂缺字段） | 019、020、021、022 |
+
+### END_ERRORS_AND_ORDER run.confirm_missing_temp 全部 12 项错误码独立单点反例与第 0–3 层优先级（docs/tests/README.md 三、10；计划 6.4）
+
+| 情况 | 用例 |
+|---|---|
+| 错误.run.confirm_missing_temp第0至2层全部7项错误码独立单点反例（含expected_missing_fields为空数组报FORMAT_STRUCTURE_INVALID） | 023、024、025、026、027、028、029 |
+| 错误.run.confirm_missing_temp第3层EXECUTION_NOT_FOUND、PLAN_NOT_FOUND、ROOT_INSTANCE_NOT_FOUND单点反例 | 030、031、032 |
+| 顺序.run.confirm_missing_temp跨层与第3层门卫检查优先级 | 027、032 |
 
 ## TC-RUN-EXEC 执行器骨架与字段依赖调度
 
