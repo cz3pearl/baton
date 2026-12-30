@@ -186,7 +186,19 @@ public final class ReconStateSeeder {
             return ReconStateExporter.emptyState();
         }
         validateTopLevelState(state);
+        return seedLevelCOnConnection(catalog, conn, state, capability, contractRegistry);
+    }
 
+    public static ObjectNode seedLevelCOnConnection(
+            JdbcTypeCatalog catalog,
+            Connection conn,
+            JsonNode state,
+            String capability,
+            AiCallContractRegistry contractRegistry
+    ) throws SQLException {
+        Objects.requireNonNull(catalog, "catalog");
+        Objects.requireNonNull(conn, "conn");
+        Objects.requireNonNull(contractRegistry, "contractRegistry");
         try {
             ObjectNode levelBExpected = UnitStateSeeder.seedLevelBOnConnection(
                     catalog,

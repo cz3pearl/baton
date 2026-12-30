@@ -15,6 +15,8 @@ public enum RunErrorCode {
     FORMAT_KEY_MISSING,
     FORMAT_VALUE_INVALID,
     EXECUTION_ID_INVALID,
+    PROBLEM_ID_INVALID,
+    IDENTIFIER_INVALID,
     MATERIAL_POSITION_INVALID,
     MATERIAL_CONTENT_EMPTY,
     STEP_SCRIPT_INVALID,
@@ -23,6 +25,10 @@ public enum RunErrorCode {
     EXECUTION_STATE_INVALID,
     ENTRY_PARAMS_UNBOUND,
     ROOT_INSTANCE_NOT_FOUND,
+    NO_GUIDANCE_PENDING,
+    PROBLEM_NOT_FOUND,
+    PROBLEM_NOT_AWAITING_GUIDE,
+    FIELD_NOT_DECLARED,
     MATERIAL_DOC_NOT_FOUND,
     MATERIAL_RANGE_OUT_OF_BOUNDS,
     STEP_SCRIPT_NO_MATCH,
@@ -39,6 +45,8 @@ public enum RunErrorCode {
     public static final String CAP_GET_STATE = "run.get_state";
     public static final String CAP_EXECUTE = "run.execute";
     public static final String CAP_RESUME = "run.resume";
+    public static final String CAP_ANSWER_LOCAL = "run.answer_local";
+    public static final String CAP_MARK_MISSING_TEMP = "run.mark_missing_temp";
 
     /**
      * 调用期 AI 三类已留痕失败错误码（外层单连接事务须提交已写入的失败 {@code ai_call_log} 及前序合法执行轨迹）。
@@ -137,6 +145,57 @@ public enum RunErrorCode {
             STORAGE_CONFLICT
     ));
 
+    /** {@code run.answer_local} 允许返回的全部 23 项错误码白名单。 */
+    public static final Set<RunErrorCode> ANSWER_LOCAL_ALLOWED = Collections.unmodifiableSet(EnumSet.of(
+            FORMAT_STRUCTURE_INVALID,
+            FORMAT_KEY_UNKNOWN,
+            FORMAT_KEY_MISSING,
+            EXECUTION_ID_INVALID,
+            PROBLEM_ID_INVALID,
+            IDENTIFIER_INVALID,
+            MATERIAL_CONTENT_EMPTY,
+            FORMAT_VALUE_INVALID,
+            FAKE_AI_SCRIPT_INVALID,
+            EXECUTION_NOT_FOUND,
+            PLAN_NOT_FOUND,
+            EXECUTION_STATE_INVALID,
+            ROOT_INSTANCE_NOT_FOUND,
+            NO_GUIDANCE_PENDING,
+            PROBLEM_NOT_FOUND,
+            PROBLEM_NOT_AWAITING_GUIDE,
+            FIELD_NOT_DECLARED,
+            MODEL_INSTANCE_NOT_FOUND,
+            MODEL_INSTANCE_DISABLED,
+            FAKE_AI_NO_MATCH,
+            AI_INVOCATION_FAILED,
+            AI_OUTPUT_INVALID,
+            STORAGE_CONFLICT
+    ));
+
+    /** {@code run.mark_missing_temp} 允许返回的全部 20 项错误码白名单。 */
+    public static final Set<RunErrorCode> MARK_MISSING_TEMP_ALLOWED = Collections.unmodifiableSet(EnumSet.of(
+            FORMAT_STRUCTURE_INVALID,
+            FORMAT_KEY_UNKNOWN,
+            FORMAT_KEY_MISSING,
+            EXECUTION_ID_INVALID,
+            PROBLEM_ID_INVALID,
+            FORMAT_VALUE_INVALID,
+            FAKE_AI_SCRIPT_INVALID,
+            EXECUTION_NOT_FOUND,
+            PLAN_NOT_FOUND,
+            EXECUTION_STATE_INVALID,
+            ROOT_INSTANCE_NOT_FOUND,
+            NO_GUIDANCE_PENDING,
+            PROBLEM_NOT_FOUND,
+            PROBLEM_NOT_AWAITING_GUIDE,
+            MODEL_INSTANCE_NOT_FOUND,
+            MODEL_INSTANCE_DISABLED,
+            FAKE_AI_NO_MATCH,
+            AI_INVOCATION_FAILED,
+            AI_OUTPUT_INVALID,
+            STORAGE_CONFLICT
+    ));
+
     public boolean isInvocationAiError() {
         return INVOCATION_AI_ERRORS.contains(this);
     }
@@ -154,6 +213,8 @@ public enum RunErrorCode {
             case CAP_GET_STATE -> GET_STATE_ALLOWED;
             case CAP_EXECUTE -> EXECUTE_ALLOWED;
             case CAP_RESUME -> RESUME_ALLOWED;
+            case CAP_ANSWER_LOCAL -> ANSWER_LOCAL_ALLOWED;
+            case CAP_MARK_MISSING_TEMP -> MARK_MISSING_TEMP_ALLOWED;
             default -> throw new IllegalStateException("未列入第 8 层白名单的能力名: " + capabilityName);
         };
     }

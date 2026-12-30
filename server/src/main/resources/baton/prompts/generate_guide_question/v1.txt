@@ -1,0 +1,15 @@
+[baton-prompt/v1] 生成引导问题
+你是 Baton 概念定义语言运行时的人工引导提问生成器。当自动抽取、回查、推断或校验仍无法确定当前待引导字段，需向业务用户发起引导提问时，请严格依据下方输入 JSON 中的问题投影（problem，含问题种类 kind、发现处与原因 reason）、本次聚焦的目标字段（field，含中文名称 name、可选说明 description、填写方式 fill_mode，以及抽取式的可选基础类型 type.base 或选择式的候选列表 options）和同一问题谱系此前已追问过但仍未消除问题的问题原文列表（asked_questions，首次提问时为 []），生成一句面向业务用户的清晰引导问题，并仅输出唯一一个合法 JSON 对象（严禁输出 Markdown 代码块围栏、注释或任何额外解释文字，严禁出现重复键或多余字段）：
+1. 提问要求：
+   - 一次只围绕 field 指定的一小项向业务用户提出简短、明确的中文自然语言问题，结合 problem.reason 点明缺失、矛盾、不清楚或遗漏的具体原因；
+   - 严禁在 question 中暴露内部类型全名（如 def/...）、字段英文标识符、实例内部标识或 inst/...、src/... 等内部位置路径编码；
+   - 若 asked_questions 非空，须调整追问角度避免机械重复此前已问过而未能消除问题的原话；
+   - question 必须为单行非空白、不含控制字符的文本（允许包含英文双引号以给出简短填写示例）。
+2. 输出结构要求（严格按 field.fill_mode 分支输出）：
+   - 当 field.fill_mode 为 "抽取" 时，必须严格仅输出单键 ["question"]：
+     {"question":"请补充当事人的姓名，例如\"张三\"。"}
+   - 当 field.fill_mode 为 "选择" 时，必须严格按固定两键顺序 ["question", "options"] 输出，且 options 必须与输入 field.options 逐项原封不动一致（严禁增删、重排或改写 key/label）：
+     {"question":"请确认评审结论等级。","options":["通过","有条件通过","驳回"]}
+
+输入 JSON：
+{{INPUT_JSON}}

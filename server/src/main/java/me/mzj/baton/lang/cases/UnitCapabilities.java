@@ -14,12 +14,16 @@ import me.mzj.baton.lang.cases.DbCapabilities.SandboxDatabaseProvider;
 import me.mzj.baton.lang.cases.DbCapabilities.SandboxSession;
 import me.mzj.baton.lang.db.DbAccessException;
 import me.mzj.baton.lang.library.state.StateRejectedException;
+import me.mzj.baton.lang.run.state.GuideStateExpectation;
+import me.mzj.baton.lang.run.state.GuideStateExporter;
+import me.mzj.baton.lang.run.state.GuideStateSeeder;
 import me.mzj.baton.lang.run.state.ReconStateExpectation;
 import me.mzj.baton.lang.run.state.ReconStateExporter;
 import me.mzj.baton.lang.run.state.ReconStateSeeder;
 import me.mzj.baton.lang.run.state.RunStateExporter;
 import me.mzj.baton.lang.run.state.RunStateSeeder;
 import me.mzj.baton.lang.unit.CompositeFieldResult;
+import me.mzj.baton.lang.unit.GuideQuestionResult;
 import me.mzj.baton.lang.unit.ListFieldResult;
 import me.mzj.baton.lang.unit.LookupResult;
 import me.mzj.baton.lang.unit.ReconstructResult;
@@ -63,6 +67,7 @@ public final class UnitCapabilities {
     public static final String RENDER = UnitErrorCode.CAP_RENDER;
     public static final String RECONSTRUCT = UnitErrorCode.CAP_RECONSTRUCT;
     public static final String LOOKUP = UnitErrorCode.CAP_LOOKUP;
+    public static final String GUIDE_QUESTION = UnitErrorCode.CAP_GUIDE_QUESTION;
 
     /** 附件名：{@code {"before": 状态快照, "after": 状态快照}}。 */
     public static final String STATE_ATTACHMENT = UnitStateExpectation.STATE_ATTACHMENT;
@@ -75,6 +80,7 @@ public final class UnitCapabilities {
     public static final String RENDER_GROUP = "TC-RENDER";
     public static final String RUN_RECON_GROUP = "TC-RUN-RECON";
     public static final String RUN_LOOKUP_GROUP = "TC-RUN-LOOKUP";
+    public static final String RUN_GUIDE_GROUP = "TC-RUN-GUIDE";
 
     private static final JsonNodeFactory NF = JsonNodeFactory.instance;
 
@@ -223,6 +229,62 @@ public final class UnitCapabilities {
                 null,
                 UnitStateExpectation.forCapability(LOOKUP)
         ));
+
+        CapabilityHandler guideQuestionHandler = (input, ctx) -> runGuideStateful(GUIDE_QUESTION, input, ctx, provider);
+        builder.register(new RegisteredCapability(
+                CapabilityLayer.RUNTIME_UNIT,
+                GUIDE_QUESTION,
+                "按活跃树字段交错先序选取待引导项并生成引导问题运行单元",
+                InputFormat.JSON,
+                "见 docs/tests/README.md 三、10（{\"execution_id\": …, \"problem_id\": …, \"asking_instance_id\": …, \"asking_position\": …, \"asking_field\": …, \"fill_mode\": …, \"asked_questions\": […], \"question\": …, \"options\"?: […]}，或 FORMAT_* / EXECUTION_ID_INVALID / PARAM_BINDING_INVALID / FAKE_AI_SCRIPT_INVALID / EXECUTION_NOT_FOUND / EXECUTION_STATE_INVALID / ROOT_INSTANCE_NOT_FOUND / NO_GUIDANCE_PENDING / MODEL_INSTANCE_NOT_FOUND / MODEL_INSTANCE_DISABLED / FAKE_AI_NO_MATCH / AI_INVOCATION_FAILED / AI_OUTPUT_INVALID / STORAGE_CONFLICT）",
+                List.of(RUN_GUIDE_GROUP),
+                guideQuestionHandler,
+                null,
+                null,
+                null,
+                GuideStateExpectation.forCapability(GUIDE_QUESTION)
+        ));
+    }
+
+    private static JsonNode runGuideStateful(
+            String capability,
+            JsonNode input,
+            CallContext ctx,
+            SandboxDatabaseProvider provider
+    ) {
+        if (input == null || !input.isObject()) {
+            ObjectNode empty = GuideStateExporter.emptyState();
+            attachStates(ctx, empty, empty.deepCopy());
+            return error(capability, UnitErrorCode.FORMAT_STRUCTURE_INVALID);
+        }
+
+        boolean hasState = input.has("state");
+        JsonNode stateNode = input.get("state");
+        ObjectNode body = ((ObjectNode) input).deepCopy();
+        body.remove("state");
+
+        try (SandboxSession session = provider.open(true)) {
+            DataSource ds = session.dataSource();
+            ObjectNode before;
+            try {
+                before = GuideStateSeeder.seed(ds, stateNode, hasState, capability);
+            } catch (StateRejectedException ex) {
+                throw new CapabilityInputException("前置 state 不合规: " + ex.getMessage(), ex);
+            }
+
+            JsonNode response;
+            try {
+                response = executeStateful(capability, body, hasState, new UnitRuntimeService(ds));
+            } catch (StateRejectedException ex) {
+                throw new CapabilityInputException("前置 state 运行态不合规: " + ex.getMessage(), ex);
+            }
+
+            ObjectNode after = GuideStateExporter.read(ds);
+            attachStates(ctx, before, after);
+            return response;
+        } catch (SQLException ex) {
+            throw new DbAccessException("关闭或准备沙盒数据库失败: " + ex.getMessage(), ex);
+        }
     }
 
     private static JsonNode runReconstructStateful(
@@ -394,6 +456,10 @@ public final class UnitCapabilities {
             if (LOOKUP.equals(capability)) {
                 LookupResult result = service.lookupFromJson(body, hasState);
                 return ok(UnitStateExporter.toLookupResultJson(result));
+            }
+            if (GUIDE_QUESTION.equals(capability)) {
+                GuideQuestionResult result = service.guideQuestionFromJson(body, hasState);
+                return ok(GuideStateExporter.toGuideQuestionResultJson(result));
             }
             throw new IllegalStateException("未知的第 7 层运行单元能力: " + capability);
         } catch (UnitException ex) {

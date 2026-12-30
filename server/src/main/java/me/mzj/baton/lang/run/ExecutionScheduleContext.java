@@ -372,6 +372,22 @@ public final class ExecutionScheduleContext implements InstanceRenderContext {
         }
     }
 
+    public ProblemSnapshot linkCauseProblemOnConnection(String problemId, String causeProblemId) {
+        try {
+            ProblemSnapshot linked = probService.linkCauseProblemOnConnection(
+                    connection,
+                    executionRowId,
+                    executionId(),
+                    problemId,
+                    causeProblemId
+            );
+            invalidateProblemsCache();
+            return linked;
+        } catch (SQLException ex) {
+            throw translateSqlException(ex);
+        }
+    }
+
     public ExecutionRecord completeExecutionOnConnection() {
         try {
             ExecutionRecord completed = LinkRuntimeService.completeExecutionOnConnection(

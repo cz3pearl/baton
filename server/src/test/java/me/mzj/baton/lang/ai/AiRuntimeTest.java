@@ -581,6 +581,44 @@ public class AiRuntimeTest {
                 .doesNotContain(PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)
                 .contains(CanonicalJsonPrinter.printCompactJsonNode(canonVerifyLookbackIn));
 
+        // 校验步骤 6.2 新增的 generate_guide_question/v1.txt 类路径模板加载、头标、唯一占位符与渲染
+        String guideQuestionTemplateV1 =
+                PromptTemplateLoader.loadTemplate(AiCallKind.GENERATE_GUIDE_QUESTION, "v1");
+        assertThat(guideQuestionTemplateV1)
+                .startsWith("[baton-prompt/v1] 生成引导问题")
+                .doesNotContain("\0")
+                .contains("\"question\"")
+                .contains("\"options\"");
+        assertThat(countOccurrences(guideQuestionTemplateV1, PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)).isEqualTo(1);
+        JsonNode canonGuideQuestionIn =
+                GenerateGuideQuestionCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                        {
+                          "problem": {
+                            "kind": "缺失",
+                            "position": "inst/s1[r01]/name",
+                            "found_at": "抽取",
+                            "reason": "素材中未提及姓名"
+                          },
+                          "field": {
+                            "name": "姓名",
+                            "description": "人的姓名",
+                            "fill_mode": "抽取",
+                            "type": { "base": "def/core/text" }
+                          },
+                          "asked_questions": []
+                        }
+                        """));
+        String renderedGuideQuestionPrompt = PromptTemplateLoader.renderPrompt(
+                AiCallKind.GENERATE_GUIDE_QUESTION,
+                "v1",
+                canonGuideQuestionIn
+        );
+        assertThat(renderedGuideQuestionPrompt)
+                .startsWith("[baton-prompt/v1] 生成引导问题")
+                .doesNotContain("\0")
+                .doesNotContain(PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)
+                .contains(CanonicalJsonPrinter.printCompactJsonNode(canonGuideQuestionIn));
+
         assertThatThrownBy(() -> PromptTemplateLoader.loadTemplate(AiCallKind.EXTRACT, "v999"))
                 .isInstanceOf(AiException.class)
                 .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
@@ -625,6 +663,7 @@ public class AiRuntimeTest {
                         AiCallKind.LIST_ITEMS,
                         AiCallKind.INFER,
                         AiCallKind.DYNAMIC_DEFINE,
+                        AiCallKind.GENERATE_GUIDE_QUESTION,
                         AiCallKind.FIELD_CHECK_NL,
                         AiCallKind.TYPE_CHECK_NL,
                         AiCallKind.VERIFY_INFERENCE,
@@ -635,7 +674,7 @@ public class AiRuntimeTest {
         assertThatThrownBy(() -> customRegistry.register(stubDynamicDefineContract))
                 .isInstanceOf(IllegalStateException.class);
 
-        // 确认全局默认注册表按枚举顺序精确注册 11 种调用契约，且尚未注册阶段 7 的 DYNAMIC_DEFINE
+        // 确认全局默认注册表按枚举顺序精确注册 12 种调用契约，且尚未注册阶段 7 的 DYNAMIC_DEFINE
         assertThat(AiCallContractRegistry.withDefaultContracts().isFrozen()).isTrue();
         assertThat(AiCallContractRegistry.withDefaultContracts().registeredKinds())
                 .containsExactly(
@@ -644,6 +683,7 @@ public class AiRuntimeTest {
                         AiCallKind.LOCATE_SOURCE,
                         AiCallKind.LIST_ITEMS,
                         AiCallKind.INFER,
+                        AiCallKind.GENERATE_GUIDE_QUESTION,
                         AiCallKind.FIELD_CHECK_NL,
                         AiCallKind.TYPE_CHECK_NL,
                         AiCallKind.VERIFY_INFERENCE,
@@ -5827,6 +5867,105 @@ public class AiRuntimeTest {
             assertThat(writeCommits.get()).isEqualTo(1);
             assertThat(AiStateExporter.read(rawDs)).isEqualTo(snapAfterRecover);
         }
+    }
+
+    @Test
+    void generateGuideQuestionContractAndTcRunGuide001To007Pass() throws Exception {
+        CaseGroupFile group;
+        try (InputStream in = AiRuntimeTest.class.getResourceAsStream("/lang/TC-RUN-GUIDE.json")) {
+            assertThat(in).as("类路径下必须存在 /lang/TC-RUN-GUIDE.json").isNotNull();
+            group = CaseFileReader.read(in);
+        }
+        CaseRunner runner = CaseRunner.createDefault();
+        int aiCaseCount = 0;
+        for (CaseGroupFile.CaseItem item : group.cases()) {
+            if (AiCapabilities.CALL.equals(item.capability())
+                    || AiCapabilities.CALL_SEQUENCE.equals(item.capability())) {
+                aiCaseCount++;
+                CaseRunner.CaseRunResult res = runner.runCase(item);
+                assertThat(res.passed())
+                        .as("TC-RUN-GUIDE AI 用例 " + item.id() + " 执行失败: " + res.failureReason())
+                        .isTrue();
+                assertThat(CanonicalJsonPrinter.printJsonNode(res.actualResponse()))
+                        .isEqualTo(CanonicalJsonPrinter.printJsonNode(item.expect()));
+            }
+        }
+        assertThat(aiCaseCount).isEqualTo(7);
+
+        // 契约单点边界反例补充核对：
+        // (1) problem.kind 属于填写期但默认交设计（如 "重复" / "未归属"）或链接期（"版本不可用"）必须报 FORMAT_VALUE_INVALID
+        for (String badKind : List.of("派发不足", "未归属", "重复", "定义失败", "不收敛", "版本不可用", "输入不匹配")) {
+            JsonNode badProbIn = MAPPER.readTree("""
+                    {
+                      "problem": {
+                        "kind": "%s",
+                        "position": "inst/s1[r01]/name",
+                        "found_at": "抽取",
+                        "reason": "原因"
+                      },
+                      "field": { "name": "姓名", "fill_mode": "抽取" },
+                      "asked_questions": []
+                    }
+                    """.formatted(badKind));
+            assertThatThrownBy(() -> GenerateGuideQuestionCallContract.INSTANCE.validateAndCanonicalizeInput(badProbIn))
+                    .isInstanceOf(AiException.class)
+                    .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
+        }
+
+        // (2) 抽取模式带 type 却缺 description，或夹带 options，或 type.base 非 6 种内置值类型
+        for (String badFieldJson : List.of(
+                "{\"name\":\"姓名\",\"fill_mode\":\"抽取\",\"type\":{\"base\":\"def/core/text\"}}",
+                "{\"name\":\"姓名\",\"description\":\"描述\",\"fill_mode\":\"抽取\",\"options\":[\"甲\"]}",
+                "{\"name\":\"姓名\",\"description\":\"描述\",\"fill_mode\":\"抽取\",\"type\":{\"base\":\"def/core/Select\"}}",
+                "{\"name\":\"姓名\",\"fill_mode\":\"选择\",\"options\":[\"甲\"]}"
+        )) {
+            JsonNode badIn = MAPPER.readTree("""
+                    {
+                      "problem": {
+                        "kind": "缺失",
+                        "position": "inst/s1[r01]/name",
+                        "found_at": "抽取",
+                        "reason": "原因"
+                      },
+                      "field": %s,
+                      "asked_questions": []
+                    }
+                    """.formatted(badFieldJson));
+            assertThatThrownBy(() -> GenerateGuideQuestionCallContract.INSTANCE.validateAndCanonicalizeInput(badIn))
+                    .isInstanceOf(AiException.class)
+                    .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
+        }
+
+        // (3) 选择模式去标识指纹：problem.position、problem.found_at 与 field.options[*].label 中的 [id] 均被剥离
+        ObjectNode canonRefSelect = GenerateGuideQuestionCallContract.INSTANCE.validateAndCanonicalizeInput(
+                MAPPER.readTree("""
+                        {
+                          "problem": {
+                            "kind": "缺失",
+                            "position": "inst/s1[r01]/leader",
+                            "found_at": "inst/s1[r01]/leader",
+                            "reason": "未指定负责人"
+                          },
+                          "field": {
+                            "name": "负责人",
+                            "description": "团队负责人",
+                            "fill_mode": "选择",
+                            "options": [
+                              { "key": "1", "label": "inst/s1[r01]/members[r02]" },
+                              { "key": "2", "label": "inst/s1[r01]/deputies[r03]" }
+                            ]
+                          },
+                          "asked_questions": ["请指出负责人，例如\\"张三\\"。"]
+                        }
+                        """)
+        );
+        ObjectNode stripped = GenerateGuideQuestionCallContract.INSTANCE.stripInstanceIdsForFingerprint(canonRefSelect);
+        assertThat(stripped.path("problem").path("position").asText()).isEqualTo("inst/s1[*]/leader");
+        assertThat(stripped.path("problem").path("found_at").asText()).isEqualTo("inst/s1[*]/leader");
+        assertThat(stripped.path("field").path("options").get(0).path("label").asText())
+                .isEqualTo("inst/s1[*]/members[*]");
+        assertThat(stripped.path("field").path("options").get(1).path("label").asText())
+                .isEqualTo("inst/s1[*]/deputies[*]");
     }
 
     // =========================================================================

@@ -6,11 +6,12 @@ import java.util.Objects;
 import java.util.Optional;
 
 /**
- * 按 {@link AiCallKind} 注册和查找具体 AI 调用契约的注册表（计划 4.5、5.2、5.3、5.4、5.5、5.6、6.1）：
+ * 按 {@link AiCallKind} 注册和查找具体 AI 调用契约的注册表（计划 4.5、5.2、5.3、5.4、5.5、5.6、6.1、6.2）：
  * <ul>
  *   <li>{@link #withDefaultContracts()} 返回不可变的默认单例，按枚举顺序预注册 {@link ExtractCallContract}（{@code "抽取"}）、
  *       {@link SelectCallContract}（{@code "选择"}）、{@link LocateSourceCallContract}（{@code "定位出处"}）、
  *       {@link ListItemsCallContract}（{@code "列项"}）、{@link InferCallContract}（{@code "推断"}）、
+ *       {@link GenerateGuideQuestionCallContract}（{@code "生成引导问题"}）、
  *       {@link FieldCheckNlCallContract}（{@code "字段校验（自然语言）"}）、
  *       {@link TypeCheckNlCallContract}（{@code "类型校验（自然语言）"}）、
  *       {@link VerifyInferenceCallContract}（{@code "推断核验"}）、
@@ -53,6 +54,7 @@ public final class AiCallContractRegistry {
                 .register(LocateSourceCallContract.INSTANCE)
                 .register(ListItemsCallContract.INSTANCE)
                 .register(InferCallContract.INSTANCE)
+                .register(GenerateGuideQuestionCallContract.INSTANCE)
                 .register(FieldCheckNlCallContract.INSTANCE)
                 .register(TypeCheckNlCallContract.INSTANCE)
                 .register(VerifyInferenceCallContract.INSTANCE)

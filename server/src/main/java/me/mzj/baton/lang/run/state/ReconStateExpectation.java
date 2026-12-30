@@ -498,7 +498,7 @@ public final class ReconStateExpectation implements PostStateVerifier {
     // 不变量 3 辅助方法
     // =========================================================================
 
-    private static Optional<Mismatch> verifyLayer8MaterialDocsMonotonic(JsonNode before, JsonNode after) {
+    static Optional<Mismatch> verifyLayer8MaterialDocsMonotonic(JsonNode before, JsonNode after) {
         JsonNode afterDocs = after.get("material_docs");
         for (int i = 0; i < afterDocs.size(); i++) {
             JsonNode d = afterDocs.get(i);
@@ -546,7 +546,7 @@ public final class ReconStateExpectation implements PostStateVerifier {
         return Optional.empty();
     }
 
-    private static Optional<Mismatch> verifyProblemsMonotonicAndResolvedOutcomesImmutable(
+    static Optional<Mismatch> verifyProblemsMonotonicAndResolvedOutcomesImmutable(
             JsonNode before,
             JsonNode after
     ) {
@@ -582,7 +582,7 @@ public final class ReconStateExpectation implements PostStateVerifier {
         return Optional.empty();
     }
 
-    private static Optional<Mismatch> verifyUnassignedPrefixMonotonic(JsonNode before, JsonNode after) {
+    static Optional<Mismatch> verifyUnassignedPrefixMonotonic(JsonNode before, JsonNode after) {
         JsonNode bUna = before.get("unassigned");
         JsonNode aUna = after.get("unassigned");
         if (aUna.size() < bUna.size()) {
@@ -635,7 +635,7 @@ public final class ReconStateExpectation implements PostStateVerifier {
     // 不变量 5 补充：活跃树根数、非运行态执行零记录、列表项序号/聚合状态与问题字段联动
     // =========================================================================
 
-    private static Optional<Mismatch> verifyActiveGraphAndProblemFieldLinkage(
+    static Optional<Mismatch> verifyActiveGraphAndProblemFieldLinkage(
             JsonNode before,
             JsonNode after,
             List<JsonNode> activeComps
@@ -910,7 +910,7 @@ public final class ReconStateExpectation implements PostStateVerifier {
     // 不变量 7：5.8 四项充要条件实例完成与活跃祖先联动守恒
     // =========================================================================
 
-    private static Optional<Mismatch> verifyInstanceCompletion58(
+    static Optional<Mismatch> verifyInstanceCompletion58(
             JsonNode before,
             JsonNode after,
             List<JsonNode> activeComps,
@@ -1412,7 +1412,7 @@ public final class ReconStateExpectation implements PostStateVerifier {
     // 不变量 9 & 10 明细结构与自洽校验辅助方法
     // =========================================================================
 
-    private static Optional<Mismatch> verifyNonTargetExecutionsUnchanged(
+    static Optional<Mismatch> verifyNonTargetExecutionsUnchanged(
             JsonNode before,
             JsonNode after,
             String targetEid
@@ -1573,7 +1573,7 @@ public final class ReconStateExpectation implements PostStateVerifier {
         return Optional.empty();
     }
 
-    private static Optional<Mismatch> verifyOkUnassignedSliceAndOrder(
+    static Optional<Mismatch> verifyOkUnassignedSliceAndOrder(
             String capability,
             JsonNode okUna,
             String targetEid,
@@ -1618,7 +1618,7 @@ public final class ReconStateExpectation implements PostStateVerifier {
         return Optional.empty();
     }
 
-    private static Optional<Mismatch> verifyAfterUnassignedSelfConsistency(
+    static Optional<Mismatch> verifyAfterUnassignedSelfConsistency(
             JsonNode before,
             JsonNode after
     ) {
@@ -1849,7 +1849,7 @@ public final class ReconStateExpectation implements PostStateVerifier {
         return Optional.empty();
     }
 
-    private static Optional<Mismatch> verifyNoActivePendingUnassigned(
+    static Optional<Mismatch> verifyNoActivePendingUnassigned(
             String capability,
             List<JsonNode> execActiveComps,
             JsonNode before,
@@ -1876,7 +1876,7 @@ public final class ReconStateExpectation implements PostStateVerifier {
         return Optional.empty();
     }
 
-    private static boolean allBusinessCompositesCompletedTerminalRecon(
+    static boolean allBusinessCompositesCompletedTerminalRecon(
             List<JsonNode> execActiveComps,
             String targetEid,
             JsonNode afterLogs
@@ -2001,7 +2001,7 @@ public final class ReconStateExpectation implements PostStateVerifier {
     // 基于 after 快照直接构建纯内存 InstanceRenderContext（同源核对 rendered_root）
     // =========================================================================
 
-    private static InstanceRenderContext buildRenderContextFromAfterSnapshot(
+    static InstanceRenderContext buildRenderContextFromAfterSnapshot(
             JsonNode after,
             String targetEid
     ) {
@@ -2191,7 +2191,7 @@ public final class ReconStateExpectation implements PostStateVerifier {
     // 通用小工具
     // =========================================================================
 
-    private static Optional<String> verifyExecutionSummaryStructureAndOrder(JsonNode ex, String label) {
+    static Optional<String> verifyExecutionSummaryStructureAndOrder(JsonNode ex, String label) {
         if (ex == null || !ex.isObject()) {
             return Optional.of(label + " 必须是对象");
         }
@@ -2235,7 +2235,7 @@ public final class ReconStateExpectation implements PostStateVerifier {
         return Optional.empty();
     }
 
-    private static String findStrictAncestorDispatchFieldInJson(
+    static String findStrictAncestorDispatchFieldInJson(
             JsonNode childInst,
             String ancestorIdent,
             Map<String, JsonNode> compInstById
@@ -2257,7 +2257,7 @@ public final class ReconStateExpectation implements PostStateVerifier {
         return null;
     }
 
-    private static Map<String, Set<String>> collectSupersededProblemIdsByExec(JsonNode probsArr) {
+    static Map<String, Set<String>> collectSupersededProblemIdsByExec(JsonNode probsArr) {
         Map<String, Set<String>> map = new HashMap<>();
         for (JsonNode p : probsArr) {
             String peid = RunStateExpectation.textOrNull(p, "execution_id");
@@ -2269,7 +2269,7 @@ public final class ReconStateExpectation implements PostStateVerifier {
         return map;
     }
 
-    private static List<JsonNode> filterActiveCompsOfExecution(List<JsonNode> activeComps, String targetEid) {
+    static List<JsonNode> filterActiveCompsOfExecution(List<JsonNode> activeComps, String targetEid) {
         List<JsonNode> out = new ArrayList<>();
         for (JsonNode x : activeComps) {
             if (Objects.equals(targetEid, RunStateExpectation.textOrNull(x, "execution_id"))) {
@@ -2279,7 +2279,7 @@ public final class ReconStateExpectation implements PostStateVerifier {
         return out;
     }
 
-    private static boolean hasAnyPendingField(List<JsonNode> comps) {
+    static boolean hasAnyPendingField(List<JsonNode> comps) {
         for (JsonNode x : comps) {
             for (JsonNode f : x.get("fields")) {
                 if ("待处理".equals(RunStateExpectation.textOrNull(f, "status"))) {
@@ -2321,7 +2321,7 @@ public final class ReconStateExpectation implements PostStateVerifier {
         return cc != null && mp.end() <= cc;
     }
 
-    private static JsonNode findFieldNode(JsonNode instNode, String fieldName) {
+    static JsonNode findFieldNode(JsonNode instNode, String fieldName) {
         if (instNode == null || fieldName == null) {
             return null;
         }
@@ -2336,7 +2336,7 @@ public final class ReconStateExpectation implements PostStateVerifier {
         return null;
     }
 
-    private static Integer positiveIntOrNull(JsonNode obj, String key) {
+    static Integer positiveIntOrNull(JsonNode obj, String key) {
         if (obj == null) {
             return null;
         }

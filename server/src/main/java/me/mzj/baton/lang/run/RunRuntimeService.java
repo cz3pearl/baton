@@ -9,12 +9,16 @@ import me.mzj.baton.lang.ai.FakeAiScript;
 import me.mzj.baton.lang.ai.FakeAiScriptEngine;
 import me.mzj.baton.lang.ai.PromptTemplateLoader;
 import me.mzj.baton.lang.db.JdbcTransactions;
+import me.mzj.baton.lang.inst.FieldStateSnapshot;
+import me.mzj.baton.lang.inst.FieldStatus;
 import me.mzj.baton.lang.inst.InstErrorCode;
 import me.mzj.baton.lang.inst.InstException;
 import me.mzj.baton.lang.inst.InstRuntimeService;
+import me.mzj.baton.lang.inst.InstanceMaterialSource;
 import me.mzj.baton.lang.inst.InstanceNodeKind;
 import me.mzj.baton.lang.inst.InstanceSnapshot;
 import me.mzj.baton.lang.lex.LexChars;
+import me.mzj.baton.lang.lex.LexErrorCode;
 import me.mzj.baton.lang.lex.LexException;
 import me.mzj.baton.lang.lex.MaterialPosition;
 import me.mzj.baton.lang.library.state.StateRejectedException;
@@ -25,26 +29,55 @@ import me.mzj.baton.lang.link.LinkException;
 import me.mzj.baton.lang.link.LinkRuntimeService;
 import me.mzj.baton.lang.link.LinkRuntimeService.ExecutionMetadataRow;
 import me.mzj.baton.lang.link.LinkRuntimeService.StoredPlanSnapshotRow;
+import me.mzj.baton.lang.model.CheckDef;
+import me.mzj.baton.lang.model.CompositeTypeDef;
+import me.mzj.baton.lang.model.FieldDef;
+import me.mzj.baton.lang.model.Quantity;
 import me.mzj.baton.lang.prob.ProbErrorCode;
 import me.mzj.baton.lang.prob.ProbException;
 import me.mzj.baton.lang.prob.ProbRuntimeService;
+import me.mzj.baton.lang.prob.ProblemKind;
 import me.mzj.baton.lang.prob.ProblemSnapshot;
+import me.mzj.baton.lang.prob.ResolveProblemInput;
+import me.mzj.baton.lang.run.PlanSnapshotIndex.CheckPlanEntry;
 import me.mzj.baton.lang.run.PlanSnapshotIndex.TypePlanEntry;
 import me.mzj.baton.lang.src.MaterialDocRecord;
 import me.mzj.baton.lang.src.MaterialSourceKind;
 import me.mzj.baton.lang.src.SrcErrorCode;
 import me.mzj.baton.lang.src.SrcException;
 import me.mzj.baton.lang.src.SrcRuntimeService;
+import me.mzj.baton.lang.unit.AnnotationRowSnapshot;
+import me.mzj.baton.lang.unit.AnnotationRowSnapshot.AnnotationImpactStatus;
+import me.mzj.baton.lang.unit.GuideQuestionResult;
+import me.mzj.baton.lang.unit.GuideTargetSelector;
+import me.mzj.baton.lang.unit.GuideTargetSelector.ActiveFieldSlot;
+import me.mzj.baton.lang.unit.GuideTargetSelector.AwaitingGuideProblemInfo;
+import me.mzj.baton.lang.unit.GuideTargetSelector.SelectedGuideTarget;
+import me.mzj.baton.lang.unit.RunAnnotationRepository;
+import me.mzj.baton.lang.unit.RunUnassignedRepository;
+import me.mzj.baton.lang.unit.UnassignedRowSnapshot;
 import me.mzj.baton.lang.unit.UnitErrorCode;
 import me.mzj.baton.lang.unit.UnitException;
 import me.mzj.baton.lang.unit.UnitRuntimeService;
+import me.mzj.baton.lang.unit.UnitValueCodec;
+import me.mzj.baton.lang.unit.UnitValueCodec.BracePath;
+import me.mzj.baton.lang.unit.UnitValueCodec.ExprReferencedHeads;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -512,6 +545,184 @@ public final class RunRuntimeService {
         }
     }
 
+    // ==================== 步骤 6.2 补充回答默认本实例重新生成与整单记为暂缺入口 ====================
+
+    /**
+     * 提交用户补充回答、登记 {@code "用户补充"} 文档与 {@code DEFAULT_LOCAL} 人工注解、从提问实例重新生成并结算问题
+     * （假 AI 脚本驱动，对应 {@code run.answer_local}）。
+     */
+    public AnswerRunResult answerLocal(
+            String executionId,
+            String problemId,
+            String askingField,
+            String questionText,
+            String answerText,
+            String modelInstance,
+            String promptVersion,
+            FakeAiScript fakeAiScript
+    ) {
+        try {
+            // 第 2 层：① execution_id -> ② problem_id -> ③ asking_field & 配对 -> ④ question_text -> ⑤ answer_text -> ⑥ model/prompt -> ⑦ fake_ai
+            requireExecutionIdLexical(executionId);
+            if (problemId != null) {
+                requireProblemIdLexical(problemId);
+            }
+            if (askingField != null) {
+                requireIdentifierLexical(askingField);
+                if (problemId == null) {
+                    throw new RunException(
+                            RunErrorCode.FORMAT_VALUE_INVALID,
+                            "未指定 problem_id 时禁止单传 asking_field"
+                    );
+                }
+            }
+            validateQuestionTextLayer2(questionText);
+            validateAnswerTextLayer2(answerText);
+            String effectiveMi = validateModelInstanceLayer2(modelInstance);
+            String effectivePv = validatePromptVersionLayer2(promptVersion);
+            if (fakeAiScript == null) {
+                throw new RunException(RunErrorCode.FAKE_AI_SCRIPT_INVALID, "fakeAiScript 不能为空");
+            }
+            return executeAnswerLocalStage5(
+                    executionId,
+                    problemId,
+                    askingField,
+                    questionText,
+                    answerText,
+                    effectiveMi,
+                    effectivePv,
+                    new FakeAiScriptEngine(fakeAiScript)
+            );
+        } catch (RunException ex) {
+            RunErrorCode.requireAllowed(RunErrorCode.CAP_ANSWER_LOCAL, ex.errorCode());
+            throw ex;
+        }
+    }
+
+    /**
+     * 编程式 {@code run.answer_local} 入口（支持注入任意 {@link AiInvocationBackend}）。
+     */
+    public AnswerRunResult answerLocalWithBackend(
+            String executionId,
+            String problemId,
+            String askingField,
+            String questionText,
+            String answerText,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) {
+        Objects.requireNonNull(backend, "backend");
+        try {
+            requireExecutionIdLexical(executionId);
+            if (problemId != null) {
+                requireProblemIdLexical(problemId);
+            }
+            if (askingField != null) {
+                requireIdentifierLexical(askingField);
+                if (problemId == null) {
+                    throw new RunException(
+                            RunErrorCode.FORMAT_VALUE_INVALID,
+                            "未指定 problem_id 时禁止单传 asking_field"
+                    );
+                }
+            }
+            validateQuestionTextLayer2(questionText);
+            validateAnswerTextLayer2(answerText);
+            String effectiveMi = validateModelInstanceLayer2(modelInstance);
+            String effectivePv = validatePromptVersionLayer2(promptVersion);
+            return executeAnswerLocalStage5(
+                    executionId,
+                    problemId,
+                    askingField,
+                    questionText,
+                    answerText,
+                    effectiveMi,
+                    effectivePv,
+                    backend
+            );
+        } catch (RunException ex) {
+            RunErrorCode.requireAllowed(RunErrorCode.CAP_ANSWER_LOCAL, ex.errorCode());
+            throw ex;
+        }
+    }
+
+    /**
+     * 给不出时将待引导问题整单记为 {@code "暂缺"}、清理旧提取结果/旧子节点、执行全树不动点暂缺级联并继续推进其余分支
+     * （假 AI 脚本驱动，对应 {@code run.mark_missing_temp}）。
+     */
+    public MarkMissingTempResult markMissingTemp(
+            String executionId,
+            String problemId,
+            String providedBy,
+            String provideWhen,
+            String modelInstance,
+            String promptVersion,
+            FakeAiScript fakeAiScript
+    ) {
+        try {
+            // 第 2 层：① execution_id -> ② problem_id -> ③ provided_by/provide_when -> ④ model/prompt -> ⑤ fake_ai
+            requireExecutionIdLexical(executionId);
+            if (problemId != null) {
+                requireProblemIdLexical(problemId);
+            }
+            validateMissingMetaLayer2(providedBy, provideWhen);
+            String effectiveMi = validateModelInstanceLayer2(modelInstance);
+            String effectivePv = validatePromptVersionLayer2(promptVersion);
+            if (fakeAiScript == null) {
+                throw new RunException(RunErrorCode.FAKE_AI_SCRIPT_INVALID, "fakeAiScript 不能为空");
+            }
+            return executeMarkMissingTempStage5(
+                    executionId,
+                    problemId,
+                    providedBy,
+                    provideWhen,
+                    effectiveMi,
+                    effectivePv,
+                    new FakeAiScriptEngine(fakeAiScript)
+            );
+        } catch (RunException ex) {
+            RunErrorCode.requireAllowed(RunErrorCode.CAP_MARK_MISSING_TEMP, ex.errorCode());
+            throw ex;
+        }
+    }
+
+    /**
+     * 编程式 {@code run.mark_missing_temp} 入口（支持注入任意 {@link AiInvocationBackend}）。
+     */
+    public MarkMissingTempResult markMissingTempWithBackend(
+            String executionId,
+            String problemId,
+            String providedBy,
+            String provideWhen,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) {
+        Objects.requireNonNull(backend, "backend");
+        try {
+            requireExecutionIdLexical(executionId);
+            if (problemId != null) {
+                requireProblemIdLexical(problemId);
+            }
+            validateMissingMetaLayer2(providedBy, provideWhen);
+            String effectiveMi = validateModelInstanceLayer2(modelInstance);
+            String effectivePv = validatePromptVersionLayer2(promptVersion);
+            return executeMarkMissingTempStage5(
+                    executionId,
+                    problemId,
+                    providedBy,
+                    provideWhen,
+                    effectiveMi,
+                    effectivePv,
+                    backend
+            );
+        } catch (RunException ex) {
+            RunErrorCode.requireAllowed(RunErrorCode.CAP_MARK_MISSING_TEMP, ex.errorCode());
+            throw ex;
+        }
+    }
+
     // ==================== 步骤 5.9 单连接三阶段守卫与同连接结果读取入口 ====================
 
     /**
@@ -535,10 +746,19 @@ public final class RunRuntimeService {
     }
 
     /**
+     * 在阶段 5 单连接写事务正常收敛后、{@code commit()} 之前，于同一 {@link Connection} 上构造最终返回视图的通用读取回调。
+     */
+    @FunctionalInterface
+    public interface LockedOutcomeReader<R, T> {
+        T read(Connection conn, long lockedExecRowId, R result) throws SQLException;
+    }
+
+    /**
      * 在阶段 5 单连接写事务正常收敛后、{@code commit()} 之前，于同一 {@link Connection} 上构造最终返回视图的读取回调。
      */
     @FunctionalInterface
-    public interface LockedResultReader<T> {
+    public interface LockedResultReader<T> extends LockedOutcomeReader<RunExecuteResult, T> {
+        @Override
         T read(Connection conn, long lockedExecRowId, RunExecuteResult result) throws SQLException;
     }
 
@@ -753,6 +973,217 @@ public final class RunRuntimeService {
         });
     }
 
+    /**
+     * 在单条显式写事务 {@link Connection} 上嵌入三阶段守卫生成队首引导问题（业务表零写入，仅提交 {@code ai_cache}/{@code ai_call_log}），
+     * 并在提交前通过 {@code resultReader} 同连接读取运行态快照（供步骤 6.2 业务 HTTP {@code POST /api/executions/guide-question} 复用）。
+     */
+    public <T> T executeGuideQuestionStage5WithGuard(
+            String executionId,
+            String promptVersion,
+            Stage5LockedGuard guard,
+            AiInvocationBackend backend,
+            LockedOutcomeReader<GuideQuestionResult, T> resultReader
+    ) {
+        Objects.requireNonNull(guard, "guard");
+        Objects.requireNonNull(backend, "backend");
+        Objects.requireNonNull(resultReader, "resultReader");
+        requireExecutionIdLexical(executionId);
+        String effectivePv = validatePromptVersionLayer2(promptVersion);
+
+        return runInSingleStage5TransactionWithResult(executionId, (conn, lockedExecRowId, lockedMeta) -> {
+            ExecutionScheduleContext ctx = prepareRunningStage5ContextWithGuard(
+                    conn, lockedExecRowId, lockedMeta, executionId, guard
+            );
+
+            // 严格先于真实模型可用性检查定位首项待引导问题
+            SelectedGuideTarget selected = GuideTargetSelector.selectNextAwaitingGuideTarget(ctx);
+            if (selected == null) {
+                throw new RunException(
+                        RunErrorCode.NO_GUIDANCE_PENDING,
+                        "当前执行活跃实例树不存在待引导问题: " + executionId
+                );
+            }
+
+            ResolvedModelProvider resolvedProvider = Objects.requireNonNull(
+                    guard.resolveModelProvider(conn),
+                    "guard.resolveModelProvider 返回了 null"
+            );
+
+            GuideQuestionResult guideResult = unitService.invokeGuideQuestionOnSelectedTarget(
+                    ctx,
+                    selected,
+                    null,
+                    resolvedProvider.instanceKey(),
+                    effectivePv,
+                    resolvedProvider,
+                    backend
+            );
+            return resultReader.read(conn, lockedExecRowId, guideResult);
+        });
+    }
+
+    /**
+     * 在单条显式写事务 {@link Connection} 上嵌入三阶段守卫执行用户补充回答默认本实例重新生成，
+     * 并在提交前通过 {@code resultReader} 同连接读取运行态快照（供步骤 6.2 业务 HTTP {@code POST /api/executions/answer} 复用）。
+     */
+    public <T> T executeAnswerLocalStage5WithGuard(
+            String executionId,
+            String problemId,
+            String askingField,
+            String questionText,
+            String answerText,
+            String promptVersion,
+            Stage5LockedGuard guard,
+            AiInvocationBackend backend,
+            LockedOutcomeReader<AnswerRunResult, T> resultReader
+    ) {
+        Objects.requireNonNull(guard, "guard");
+        Objects.requireNonNull(backend, "backend");
+        Objects.requireNonNull(resultReader, "resultReader");
+        requireExecutionIdLexical(executionId);
+        if (problemId != null) {
+            requireProblemIdLexical(problemId);
+        }
+        if (askingField != null) {
+            requireIdentifierLexical(askingField);
+            if (problemId == null) {
+                throw new RunException(
+                        RunErrorCode.FORMAT_VALUE_INVALID,
+                        "未指定 problem_id 时禁止单传 asking_field"
+                );
+            }
+        }
+        validateQuestionTextLayer2(questionText);
+        validateAnswerTextLayer2(answerText);
+        String effectivePv = validatePromptVersionLayer2(promptVersion);
+
+        return runInSingleStage5TransactionWithResult(executionId, (conn, lockedExecRowId, lockedMeta) -> {
+            ExecutionScheduleContext ctx = prepareRunningStage5ContextWithGuard(
+                    conn, lockedExecRowId, lockedMeta, executionId, guard
+            );
+            ResolvedAnswerTarget resolvedTarget = resolveAnswerTargetLayer3(
+                    conn, lockedExecRowId, ctx, problemId, askingField
+            );
+            ResolvedModelProvider resolvedProvider = Objects.requireNonNull(
+                    guard.resolveModelProvider(conn),
+                    "guard.resolveModelProvider 返回了 null"
+            );
+            AnswerRunResult answerResult = runAnswerLocalCoreOnLockedConnection(
+                    conn,
+                    lockedExecRowId,
+                    ctx,
+                    resolvedTarget,
+                    questionText,
+                    answerText,
+                    resolvedProvider.instanceKey(),
+                    effectivePv,
+                    resolvedProvider,
+                    backend
+            );
+            return resultReader.read(conn, lockedExecRowId, answerResult);
+        });
+    }
+
+    /**
+     * 在单条显式写事务 {@link Connection} 上嵌入三阶段守卫执行待引导问题整单记为暂缺与不动点级联，
+     * 并在提交前通过 {@code resultReader} 同连接读取运行态快照（供步骤 6.2 业务 HTTP {@code POST /api/executions/mark-missing-temp} 复用）。
+     */
+    public <T> T executeMarkMissingTempStage5WithGuard(
+            String executionId,
+            String problemId,
+            String providedBy,
+            String provideWhen,
+            String promptVersion,
+            Stage5LockedGuard guard,
+            AiInvocationBackend backend,
+            LockedOutcomeReader<MarkMissingTempResult, T> resultReader
+    ) {
+        Objects.requireNonNull(guard, "guard");
+        Objects.requireNonNull(backend, "backend");
+        Objects.requireNonNull(resultReader, "resultReader");
+        requireExecutionIdLexical(executionId);
+        if (problemId != null) {
+            requireProblemIdLexical(problemId);
+        }
+        validateMissingMetaLayer2(providedBy, provideWhen);
+        String effectivePv = validatePromptVersionLayer2(promptVersion);
+
+        return runInSingleStage5TransactionWithResult(executionId, (conn, lockedExecRowId, lockedMeta) -> {
+            ExecutionScheduleContext ctx = prepareRunningStage5ContextWithGuard(
+                    conn, lockedExecRowId, lockedMeta, executionId, guard
+            );
+            ResolvedMissingTempTarget resolvedTarget = resolveMissingTempTargetLayer3(ctx, problemId);
+            ResolvedModelProvider resolvedProvider = Objects.requireNonNull(
+                    guard.resolveModelProvider(conn),
+                    "guard.resolveModelProvider 返回了 null"
+            );
+            checkMissingMetaColumnWidthOrThrow(providedBy, provideWhen);
+
+            MarkMissingTempResult missingResult = runMarkMissingTempCoreOnLockedConnection(
+                    conn,
+                    lockedExecRowId,
+                    ctx,
+                    resolvedTarget,
+                    providedBy,
+                    provideWhen,
+                    resolvedProvider.instanceKey(),
+                    effectivePv,
+                    resolvedProvider,
+                    backend
+            );
+            return resultReader.read(conn, lockedExecRowId, missingResult);
+        });
+    }
+
+    private ExecutionScheduleContext prepareRunningStage5ContextWithGuard(
+            Connection conn,
+            long lockedExecRowId,
+            ExecutionMetadataRow lockedMeta,
+            String executionId,
+            Stage5LockedGuard guard
+    ) throws SQLException {
+        guard.verifyExpectedCurrent(lockedMeta);
+        StoredPlanSnapshotRow storedPlan = queryStoredPlanTranslatingError(conn, executionId);
+        PlanSnapshotIndex planIndex = PlanSnapshotIndex.fromPlan(storedPlan.plan());
+        if (lockedMeta.record().status() != ExecutionStatus.RUNNING) {
+            throw new RunException(
+                    RunErrorCode.EXECUTION_STATE_INVALID,
+                    "仅处于 '执行中' 的执行允许执行该操作，当前状态为 "
+                            + lockedMeta.record().status().label() + ": " + executionId
+            );
+        }
+        guard.verifyPlanSupported(storedPlan, planIndex);
+        ExecutionScheduleContext ctx = new ExecutionScheduleContext(
+                conn,
+                lockedExecRowId,
+                lockedMeta.record(),
+                planIndex,
+                srcService,
+                instService,
+                probService
+        );
+        InstanceSnapshot activeRoot = ctx.findActiveRootInstance();
+        if (activeRoot == null) {
+            throw new RunException(
+                    RunErrorCode.ROOT_INSTANCE_NOT_FOUND,
+                    "当前执行不存在未作废的存活根实例: " + executionId
+            );
+        }
+        TypePlanEntry rootTp = planIndex.typePlan(activeRoot.type());
+        if (rootTp == null) {
+            throw new StateRejectedException(
+                    "活跃根实例 " + activeRoot.instanceId() + " 类型与执行计划不匹配: " + activeRoot.type()
+            );
+        }
+        if (!rootTp.params().isEmpty()) {
+            throw new RunException(
+                    RunErrorCode.ENTRY_PARAMS_UNBOUND,
+                    "单环节执行不支持带未绑定依据参数的入口类型: " + activeRoot.type()
+            );
+        }
+        return ctx;
+    }
+
     // ==================== 单连接显式事务（主键 FOR UPDATE + 共享账本锁）核心实现 ====================
 
     @FunctionalInterface
@@ -906,6 +1337,922 @@ public final class RunRuntimeService {
             );
             return engine.runToCompletionOrPause();
         });
+    }
+
+    private AnswerRunResult executeAnswerLocalStage5(
+            String executionId,
+            String explicitProblemId,
+            String explicitAskingField,
+            String questionText,
+            String answerText,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) {
+        return runInSingleStage5TransactionWithResult(executionId, (conn, lockedExecRowId, lockedMeta) -> {
+            ExecutionScheduleContext ctx = prepareRunningStage5ContextWithoutGuard(
+                    conn, lockedExecRowId, lockedMeta, executionId
+            );
+            ResolvedAnswerTarget resolvedTarget = resolveAnswerTargetLayer3(
+                    conn, lockedExecRowId, ctx, explicitProblemId, explicitAskingField
+            );
+            ResolvedModelProvider resolvedProvider = resolveEnabledModelOrThrowLayer3(conn, modelInstance);
+            return runAnswerLocalCoreOnLockedConnection(
+                    conn,
+                    lockedExecRowId,
+                    ctx,
+                    resolvedTarget,
+                    questionText,
+                    answerText,
+                    modelInstance,
+                    promptVersion,
+                    resolvedProvider,
+                    backend
+            );
+        });
+    }
+
+    private MarkMissingTempResult executeMarkMissingTempStage5(
+            String executionId,
+            String explicitProblemId,
+            String providedBy,
+            String provideWhen,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) {
+        return runInSingleStage5TransactionWithResult(executionId, (conn, lockedExecRowId, lockedMeta) -> {
+            ExecutionScheduleContext ctx = prepareRunningStage5ContextWithoutGuard(
+                    conn, lockedExecRowId, lockedMeta, executionId
+            );
+            ResolvedMissingTempTarget resolvedTarget = resolveMissingTempTargetLayer3(ctx, explicitProblemId);
+            ResolvedModelProvider resolvedProvider = resolveEnabledModelOrThrowLayer3(conn, modelInstance);
+            checkMissingMetaColumnWidthOrThrow(providedBy, provideWhen);
+            return runMarkMissingTempCoreOnLockedConnection(
+                    conn,
+                    lockedExecRowId,
+                    ctx,
+                    resolvedTarget,
+                    providedBy,
+                    provideWhen,
+                    modelInstance,
+                    promptVersion,
+                    resolvedProvider,
+                    backend
+            );
+        });
+    }
+
+    private ExecutionScheduleContext prepareRunningStage5ContextWithoutGuard(
+            Connection conn,
+            long lockedExecRowId,
+            ExecutionMetadataRow lockedMeta,
+            String executionId
+    ) throws SQLException {
+        StoredPlanSnapshotRow storedPlan = queryStoredPlanTranslatingError(conn, executionId);
+        PlanSnapshotIndex planIndex = PlanSnapshotIndex.fromPlan(storedPlan.plan());
+        if (lockedMeta.record().status() != ExecutionStatus.RUNNING) {
+            throw new RunException(
+                    RunErrorCode.EXECUTION_STATE_INVALID,
+                    "仅处于 '执行中' 的执行允许继续推进，当前状态为 "
+                            + lockedMeta.record().status().label() + ": " + executionId
+            );
+        }
+        ExecutionScheduleContext ctx = new ExecutionScheduleContext(
+                conn,
+                lockedExecRowId,
+                lockedMeta.record(),
+                planIndex,
+                srcService,
+                instService,
+                probService
+        );
+        InstanceSnapshot activeRoot = ctx.findActiveRootInstance();
+        if (activeRoot == null) {
+            throw new RunException(
+                    RunErrorCode.ROOT_INSTANCE_NOT_FOUND,
+                    "当前执行不存在未作废的存活根实例: " + executionId
+            );
+        }
+        TypePlanEntry rootTp = planIndex.typePlan(activeRoot.type());
+        if (rootTp == null || !rootTp.params().isEmpty()) {
+            throw new StateRejectedException(
+                    "活跃根实例 " + activeRoot.instanceId() + " 类型与执行计划不匹配或入口含未绑定参数"
+            );
+        }
+        return ctx;
+    }
+
+    private record ResolvedAnswerTarget(
+            ProblemSnapshot problem,
+            InstanceSnapshot askingInstance,
+            String askingField
+    ) {
+    }
+
+    private record ResolvedMissingTempTarget(
+            ProblemSnapshot problem,
+            InstanceSnapshot hostInstance,
+            List<String> targetFields
+    ) {
+    }
+
+    private static ResolvedAnswerTarget resolveAnswerTargetLayer3(
+            Connection conn,
+            long lockedExecRowId,
+            ExecutionScheduleContext ctx,
+            String explicitProblemId,
+            String explicitAskingField
+    ) throws SQLException {
+        final ProblemSnapshot pOrig;
+        final InstanceSnapshot askingInst;
+        final String chosenAf;
+
+        if (explicitProblemId == null) {
+            SelectedGuideTarget selected = GuideTargetSelector.selectNextAwaitingGuideTarget(ctx);
+            if (selected == null) {
+                throw new RunException(
+                        RunErrorCode.NO_GUIDANCE_PENDING,
+                        "当前执行活跃实例树不存在待引导问题: " + ctx.executionId()
+                );
+            }
+            pOrig = selected.problem();
+            askingInst = selected.hostInstance();
+            chosenAf = selected.askingField();
+        } else {
+            ProblemSnapshot foundProb = findProblemInExecution(ctx, explicitProblemId);
+            if (foundProb == null) {
+                throw new RunException(
+                        RunErrorCode.PROBLEM_NOT_FOUND,
+                        "本执行中未找到问题记录: " + explicitProblemId
+                );
+            }
+            pOrig = foundProb;
+            AwaitingGuideProblemInfo pInfo = GuideTargetSelector.resolveAwaitingGuideProblemInfo(
+                    ctx, explicitProblemId
+            );
+            if (pInfo == null) {
+                throw new RunException(
+                        RunErrorCode.PROBLEM_NOT_AWAITING_GUIDE,
+                        "目标问题当前不处于活跃待引导状态: " + explicitProblemId
+                );
+            }
+            askingInst = pInfo.hostInstance();
+            TypePlanEntry askTp = Objects.requireNonNull(ctx.planIndex().typePlan(askingInst.type()));
+            if (explicitAskingField != null) {
+                if (!askTp.fieldOrder().contains(explicitAskingField)) {
+                    throw new RunException(
+                            RunErrorCode.FIELD_NOT_DECLARED,
+                            "提问实例类型 " + askingInst.type() + " 未声明字段: " + explicitAskingField
+                    );
+                }
+                if (!pInfo.fields().contains(explicitAskingField)) {
+                    throw new RunException(
+                            RunErrorCode.FORMAT_VALUE_INVALID,
+                            "字段 " + explicitAskingField + " 不属于问题 " + explicitProblemId + " 的待引导字段集合"
+                    );
+                }
+                chosenAf = explicitAskingField;
+            } else {
+                List<AnnotationRowSnapshot> execAnns = RunAnnotationRepository.querySnapshotsOfExecutionOrdered(
+                        conn, lockedExecRowId
+                );
+                chosenAf = GuideTargetSelector.selectFieldAndHistoryForProblem(
+                                ctx.queryProblems(),
+                                execAnns,
+                                pOrig,
+                                pInfo.fields()
+                        )
+                        .askingField();
+            }
+        }
+
+        if (chosenAf.length() > RunAnnotationRepository.MAX_ASKING_FIELD_IDENT_LENGTH) {
+            throw new RunException(
+                    RunErrorCode.STORAGE_CONFLICT,
+                    "asking_field 超过 128 列宽上限: " + chosenAf.length()
+            );
+        }
+        return new ResolvedAnswerTarget(pOrig, askingInst, chosenAf);
+    }
+
+    private static ResolvedMissingTempTarget resolveMissingTempTargetLayer3(
+            ExecutionScheduleContext ctx,
+            String explicitProblemId
+    ) throws SQLException {
+        if (explicitProblemId == null) {
+            SelectedGuideTarget selected = GuideTargetSelector.selectNextAwaitingGuideTarget(ctx);
+            if (selected == null) {
+                throw new RunException(
+                        RunErrorCode.NO_GUIDANCE_PENDING,
+                        "当前执行活跃实例树不存在待引导问题: " + ctx.executionId()
+                );
+            }
+            return new ResolvedMissingTempTarget(
+                    selected.problem(),
+                    selected.hostInstance(),
+                    selected.fields()
+            );
+        }
+
+        ProblemSnapshot pTarget = findProblemInExecution(ctx, explicitProblemId);
+        if (pTarget == null) {
+            throw new RunException(
+                    RunErrorCode.PROBLEM_NOT_FOUND,
+                    "本执行中未找到问题记录: " + explicitProblemId
+            );
+        }
+        AwaitingGuideProblemInfo pInfo = GuideTargetSelector.resolveAwaitingGuideProblemInfo(ctx, explicitProblemId);
+        if (pInfo == null) {
+            throw new RunException(
+                    RunErrorCode.PROBLEM_NOT_AWAITING_GUIDE,
+                    "目标问题当前不处于活跃待引导状态: " + explicitProblemId
+            );
+        }
+        return new ResolvedMissingTempTarget(pTarget, pInfo.hostInstance(), pInfo.fields());
+    }
+
+    private AnswerRunResult runAnswerLocalCoreOnLockedConnection(
+            Connection conn,
+            long lockedExecRowId,
+            ExecutionScheduleContext ctx,
+            ResolvedAnswerTarget target,
+            String questionText,
+            String answerText,
+            String modelInstance,
+            String promptVersion,
+            ResolvedModelProvider resolvedProvider,
+            AiInvocationBackend backend
+    ) throws SQLException {
+        String executionId = ctx.executionId();
+        ProblemSnapshot pOrig = target.problem();
+        InstanceSnapshot askingInst = target.askingInstance();
+        String chosenAf = target.askingField();
+
+        // 1. 记录推进前作废集合、问题总数与活跃待引导问题列表
+        Set<String> preVoidedIds = new HashSet<>();
+        for (InstanceSnapshot snap : ctx.queryAllCompositesOrdered()) {
+            if (snap.voided()) {
+                preVoidedIds.add(snap.instanceId());
+            }
+        }
+        int prevProbCount = ctx.queryProblems().size();
+        List<AwaitingGuideProblemInfo> preGuideInfos = GuideTargetSelector.listActiveAwaitingGuideProblems(ctx);
+
+        // 2. 登记 "用户补充" 新素材文档并并入提问实例
+        MaterialDocRecord registeredDoc = registerRawDocOnConnection(
+                conn,
+                lockedExecRowId,
+                executionId,
+                RawDocInput.of(MaterialSourceKind.USER_SUPPLEMENT.label(), answerText)
+        );
+        String answerDocPos = registeredDoc.doc();
+        ctx.appendMaterialOnConnection(
+                askingInst.instanceId(),
+                answerDocPos,
+                InstanceMaterialSource.USER_SUPPLEMENT.label()
+        );
+
+        // 3. 初始化增量恢复引擎，从提问实例触发重新生成并推进两阶段收敛
+        Stage5ExecutionEngine engine = new Stage5ExecutionEngine(
+                ctx,
+                unitService,
+                modelInstance,
+                promptVersion,
+                resolvedProvider,
+                backend,
+                true
+        );
+        engine.seedPreExecutedChecksForResume();
+
+        InstanceSnapshot askingLatest = Objects.requireNonNull(ctx.findComposite(askingInst.instanceId()));
+        InstanceSnapshot newStartInst = engine.regenerateInstanceForEngine(
+                askingLatest,
+                "用户补充回答触发本实例重新生成",
+                null,
+                null
+        );
+        engine.runPhase1ToFixedPoint();
+        engine.runPhase2ReconstructAndComplete();
+
+        // 4. 两阶段收敛后写入 DEFAULT_LOCAL 人工注解
+        long askingInstRowId = queryCompositeInstanceRowId(conn, lockedExecRowId, askingInst.instanceId());
+        long newStartRowId = queryCompositeInstanceRowId(conn, lockedExecRowId, newStartInst.instanceId());
+        long problemRowId = queryProblemRowId(conn, lockedExecRowId, pOrig.problemNo());
+        long materialDocRowId = queryMaterialDocRowId(conn, lockedExecRowId, registeredDoc.docNo());
+
+        AnnotationRowSnapshot annSnap = RunAnnotationRepository.insertOnConnection(
+                conn,
+                lockedExecRowId,
+                executionId,
+                askingInstRowId,
+                askingInst.instanceId(),
+                askingInst.position(),
+                chosenAf,
+                problemRowId,
+                pOrig.problemId(),
+                materialDocRowId,
+                answerDocPos,
+                questionText,
+                AnnotationImpactStatus.DEFAULT_LOCAL,
+                null,
+                null,
+                null,
+                null,
+                null,
+                askingInstRowId,
+                askingInst.instanceId(),
+                newStartRowId,
+                newStartInst.instanceId()
+        );
+
+        // 5. 按从根向下的结构槽位路径一对一结算被作废子树内全部原未结待引导用户问题，并二次复核执行完成态
+        settleVoidedSubtreeUserProblems(ctx, pOrig, preGuideInfos, preVoidedIds, prevProbCount);
+        engine.finalizeExecutionCompletionIfDone();
+
+        InstanceSnapshot activeRoot = Objects.requireNonNull(
+                ctx.findActiveRootInstance(),
+                "执行收敛后未找到存活根实例: " + executionId
+        );
+        String renderedRoot = InstanceSentenceRenderer.renderCompositeInstance(ctx, activeRoot.instanceId());
+        List<InstanceSnapshot> instancesOut = ctx.queryAllCompositesOrdered();
+        List<ProblemSnapshot> problemsOut = ctx.queryProblems();
+        List<UnassignedRowSnapshot> unassignedOut = RunUnassignedRepository.querySnapshotsOfExecutionOrdered(
+                conn, lockedExecRowId
+        );
+        List<AnnotationRowSnapshot> annotationsOut = RunAnnotationRepository.querySnapshotsOfExecutionOrdered(
+                conn, lockedExecRowId
+        );
+
+        return new AnswerRunResult(
+                ctx.execution(),
+                annSnap,
+                activeRoot.instanceId(),
+                renderedRoot,
+                instancesOut,
+                problemsOut,
+                unassignedOut,
+                annotationsOut
+        );
+    }
+
+    private MarkMissingTempResult runMarkMissingTempCoreOnLockedConnection(
+            Connection conn,
+            long lockedExecRowId,
+            ExecutionScheduleContext ctx,
+            ResolvedMissingTempTarget target,
+            String providedBy,
+            String provideWhen,
+            String modelInstance,
+            String promptVersion,
+            ResolvedModelProvider resolvedProvider,
+            AiInvocationBackend backend
+    ) throws SQLException {
+        String executionId = ctx.executionId();
+        ProblemSnapshot pTarget = target.problem();
+        String hostId = target.hostInstance().instanceId();
+        String hostPos = target.hostInstance().position();
+        List<String> targetFields = target.targetFields();
+
+        Stage5ExecutionEngine engine = new Stage5ExecutionEngine(
+                ctx,
+                unitService,
+                modelInstance,
+                promptVersion,
+                resolvedProvider,
+                backend,
+                true
+        );
+        engine.seedPreExecutedChecksForResume();
+
+        // 1. 先作废并清空 F(pTarget) 关联字段已有的旧子节点或旧提取结果（voided_by = hostInst）
+        Long cachedHostRowId = null;
+        for (String fid : targetFields) {
+            InstanceSnapshot hostNow = Objects.requireNonNull(ctx.findComposite(hostId));
+            FieldStateSnapshot fRec = Objects.requireNonNull(DependencyPredicates.findFieldState(hostNow, fid));
+            if (fRec.result() != null || (fRec.items() != null && !fRec.items().isEmpty())) {
+                if (cachedHostRowId == null) {
+                    cachedHostRowId = queryCompositeInstanceRowId(conn, lockedExecRowId, hostId);
+                }
+                List<Long> voidedRows = instService.voidAndResetFieldForPropagationOnConnection(
+                        conn,
+                        lockedExecRowId,
+                        hostId,
+                        fid,
+                        "字段记为暂缺而作废旧节点",
+                        cachedHostRowId
+                );
+                ctx.invalidateInstancesCache();
+                if (!voidedRows.isEmpty()) {
+                    List<String> voidedIdents = instService.backfillVoidedByAndListIdentsOrderedOnConnection(
+                            conn,
+                            lockedExecRowId,
+                            voidedRows,
+                            cachedHostRowId
+                    );
+                    ctx.invalidateInstancesCache();
+                    engine.discardVoidedSessionKeys(new HashSet<>(voidedIdents));
+                }
+            }
+        }
+
+        // 2. 为 pTarget 追加步骤并整单记为暂缺
+        List<String> involvedPositions = UnitRuntimeService.toFieldInstancePositions(hostPos, targetFields);
+        ctx.appendProblemStepOnConnection(
+                pTarget.problemId(),
+                "记为暂缺",
+                "用户确认暂时无法提供（由" + providedBy + "于" + provideWhen + "提供），已记为暂缺"
+        );
+        ProblemSnapshot resolvedProbSnap = ctx.resolveProblemOnConnection(new ResolveProblemInput(
+                executionId,
+                pTarget.problemId(),
+                "记为暂缺",
+                involvedPositions,
+                providedBy,
+                provideWhen
+        )).problem();
+
+        engine.reconCoordinator().invalidateInstanceReconstructState(hostId);
+        engine.invalidateChecksForChangedFields(
+                Objects.requireNonNull(ctx.findComposite(hostId)),
+                new HashSet<>(targetFields)
+        );
+
+        // 3. 沿活跃树 plan.dependencies 与父子传参边执行机械不动点暂缺级联（含此前已确认的下游字段）
+        while (true) {
+            boolean cascadedAny = false;
+            for (InstanceSnapshot instSnap : engine.activeDfsInstances()) {
+                InstanceSnapshot inst = ctx.findComposite(instSnap.instanceId());
+                if (inst == null || inst.voided()) {
+                    continue;
+                }
+                TypePlanEntry tPlan = Objects.requireNonNull(ctx.planIndex().typePlan(inst.type()));
+                Map<String, BoundParam> boundParams = engine.boundParams(inst);
+                for (String fid : tPlan.fieldOrder()) {
+                    inst = Objects.requireNonNull(ctx.findComposite(instSnap.instanceId()));
+                    FieldStateSnapshot curField = Objects.requireNonNull(
+                            DependencyPredicates.findFieldState(inst, fid)
+                    );
+                    if (curField.status() == FieldStatus.MISSING_TEMP) {
+                        continue;
+                    }
+                    DependencyPredicates.FieldDependencyClassification depCls =
+                            DependencyPredicates.classifyFieldDependencies(ctx, inst, tPlan, boundParams, fid);
+                    if (depCls.isCascadeMissing()) {
+                        engine.cascadeFieldToMissingTemp(
+                                inst,
+                                fid,
+                                depCls.providedBy(),
+                                depCls.provideWhen(),
+                                "因上游字段暂缺级联而作废"
+                        );
+                        cascadedAny = true;
+                    }
+                }
+            }
+            if (!cascadedAny) {
+                break;
+            }
+        }
+
+        // 4. 继续推进其余就绪分支与终态还原检查
+        engine.runPhase1ToFixedPoint();
+        engine.runPhase2ReconstructAndComplete();
+
+        MissingAndDeferredSummary summary = collectActiveMissingFieldsAndDeferredChecks(
+                ctx, engine.activeDfsInstances()
+        );
+        InstanceSnapshot activeRoot = Objects.requireNonNull(
+                ctx.findActiveRootInstance(),
+                "执行收敛后未找到存活根实例: " + executionId
+        );
+        String renderedRoot = InstanceSentenceRenderer.renderCompositeInstance(ctx, activeRoot.instanceId());
+        List<InstanceSnapshot> instancesOut = ctx.queryAllCompositesOrdered();
+        List<ProblemSnapshot> problemsOut = ctx.queryProblems();
+        List<UnassignedRowSnapshot> unassignedOut = RunUnassignedRepository.querySnapshotsOfExecutionOrdered(
+                conn, lockedExecRowId
+        );
+        List<AnnotationRowSnapshot> annotationsOut = RunAnnotationRepository.querySnapshotsOfExecutionOrdered(
+                conn, lockedExecRowId
+        );
+
+        return new MarkMissingTempResult(
+                ctx.execution(),
+                resolvedProbSnap,
+                summary.missingFields(),
+                summary.deferredChecks(),
+                activeRoot.instanceId(),
+                renderedRoot,
+                instancesOut,
+                problemsOut,
+                unassignedOut,
+                annotationsOut
+        );
+    }
+
+    // ==================== 结构槽位问题结算与暂缺/暂缓校验汇总（对齐 reference_run.py） ====================
+
+    private record StructuralSlotSegment(String parentField, Integer itemSeq) {
+    }
+
+    private static List<StructuralSlotSegment> compositeStructuralSlot(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot inst
+    ) {
+        List<StructuralSlotSegment> segs = new ArrayList<>();
+        InstanceSnapshot cur = inst;
+        while (cur.parentInstanceId() != null) {
+            segs.add(new StructuralSlotSegment(cur.parentField(), cur.itemSeq()));
+            cur = ctx.findComposite(cur.parentInstanceId());
+            if (cur == null) {
+                return null;
+            }
+        }
+        Collections.reverse(segs);
+        return List.copyOf(segs);
+    }
+
+    private static void settleVoidedSubtreeUserProblems(
+            ExecutionScheduleContext ctx,
+            ProblemSnapshot pOrig,
+            List<AwaitingGuideProblemInfo> preActiveGuideInfos,
+            Set<String> preVoidedIds,
+            int prevProbCount
+    ) throws SQLException {
+        Set<String> newlyVoidedIds = new HashSet<>();
+        for (InstanceSnapshot snap : ctx.queryAllCompositesOrdered()) {
+            if (snap.voided() && !preVoidedIds.contains(snap.instanceId())) {
+                newlyVoidedIds.add(snap.instanceId());
+            }
+        }
+
+        record OldProblemEntry(
+                ProblemSnapshot problem,
+                List<StructuralSlotSegment> slot,
+                boolean isFieldLevel,
+                String field,
+                ProblemKind kind
+        ) {
+        }
+
+        List<OldProblemEntry> oldEntries = new ArrayList<>();
+        for (AwaitingGuideProblemInfo info : preActiveGuideInfos) {
+            if (!newlyVoidedIds.contains(info.hostInstance().instanceId())) {
+                continue;
+            }
+            oldEntries.add(new OldProblemEntry(
+                    info.problem(),
+                    compositeStructuralSlot(ctx, info.hostInstance()),
+                    info.isFieldLevel(),
+                    info.isFieldLevel() ? info.anchorField() : null,
+                    info.problem().kind()
+            ));
+        }
+        oldEntries.sort(Comparator
+                .comparingInt((OldProblemEntry e) -> e.problem().problemId().equals(pOrig.problemId()) ? 0 : 1)
+                .thenComparingInt(e -> e.problem().problemNo()));
+
+        List<ProblemSnapshot> allProbsNow = ctx.queryProblems();
+        List<ProblemSnapshot> newProbs = prevProbCount < allProbsNow.size()
+                ? allProbsNow.subList(prevProbCount, allProbsNow.size())
+                : List.of();
+        Map<String, ProblemSnapshot> newProbById = new LinkedHashMap<>(newProbs.size());
+        for (ProblemSnapshot np : newProbs) {
+            newProbById.put(np.problemId(), np);
+        }
+
+        record NewRootCandidate(
+                ProblemSnapshot tip,
+                ProblemSnapshot root,
+                int rootNo,
+                List<StructuralSlotSegment> slot,
+                boolean isFieldLevel,
+                String field,
+                ProblemKind tipKind
+        ) {
+        }
+
+        List<NewRootCandidate> unclaimedCands = new ArrayList<>();
+        Set<String> seenRoots = new HashSet<>();
+        for (AwaitingGuideProblemInfo newInfo : GuideTargetSelector.listActiveAwaitingGuideProblems(ctx)) {
+            ProblemSnapshot pTip = newInfo.problem();
+            if (!newProbById.containsKey(pTip.problemId())) {
+                continue;
+            }
+            ProblemSnapshot curP = pTip;
+            while (curP.causeProblemId() != null && newProbById.containsKey(curP.causeProblemId())) {
+                curP = newProbById.get(curP.causeProblemId());
+            }
+            ProblemSnapshot pNewRoot = curP;
+            if (pNewRoot.causeProblemId() != null || !seenRoots.add(pNewRoot.problemId())) {
+                continue;
+            }
+            unclaimedCands.add(new NewRootCandidate(
+                    pTip,
+                    pNewRoot,
+                    pNewRoot.problemNo(),
+                    compositeStructuralSlot(ctx, newInfo.hostInstance()),
+                    newInfo.isFieldLevel(),
+                    newInfo.isFieldLevel() ? newInfo.anchorField() : null,
+                    pTip.kind()
+            ));
+        }
+        unclaimedCands.sort(Comparator.comparingInt(NewRootCandidate::rootNo));
+
+        for (int idxOld = 0; idxOld < oldEntries.size(); idxOld++) {
+            OldProblemEntry oldE = oldEntries.get(idxOld);
+            ProblemSnapshot pOld = oldE.problem();
+            boolean isOrig = pOld.problemId().equals(pOrig.problemId());
+
+            List<NewRootCandidate> sameSlot = new ArrayList<>();
+            for (NewRootCandidate c : unclaimedCands) {
+                if (Objects.equals(c.slot(), oldE.slot())) {
+                    sameSlot.add(c);
+                }
+            }
+            Set<String> remainingFieldClaimsOnSlot = new HashSet<>();
+            for (int rIdx = idxOld + 1; rIdx < oldEntries.size(); rIdx++) {
+                OldProblemEntry rem = oldEntries.get(rIdx);
+                if (rem.isFieldLevel() && Objects.equals(rem.slot(), oldE.slot())) {
+                    remainingFieldClaimsOnSlot.add(rem.field());
+                }
+            }
+
+            NewRootCandidate chosen = null;
+            if (oldE.isFieldLevel()) {
+                for (NewRootCandidate c : sameSlot) {
+                    if (c.isFieldLevel() && Objects.equals(c.field(), oldE.field())) {
+                        chosen = c;
+                        break;
+                    }
+                }
+                if (chosen == null && isOrig) {
+                    for (NewRootCandidate c : sameSlot) {
+                        if (!(c.isFieldLevel() && remainingFieldClaimsOnSlot.contains(c.field()))) {
+                            chosen = c;
+                            break;
+                        }
+                    }
+                }
+            } else {
+                for (NewRootCandidate c : sameSlot) {
+                    if (!c.isFieldLevel() && c.tipKind() == oldE.kind()) {
+                        chosen = c;
+                        break;
+                    }
+                }
+                if (chosen == null) {
+                    for (NewRootCandidate c : sameSlot) {
+                        if (!c.isFieldLevel()) {
+                            chosen = c;
+                            break;
+                        }
+                    }
+                }
+                if (chosen == null) {
+                    for (NewRootCandidate c : sameSlot) {
+                        if (!remainingFieldClaimsOnSlot.contains(c.field())) {
+                            chosen = c;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (chosen != null) {
+                unclaimedCands.remove(chosen);
+                ProblemSnapshot pNewRoot = chosen.root();
+                ctx.linkCauseProblemOnConnection(pNewRoot.problemId(), pOld.problemId());
+                ctx.appendProblemStepOnConnection(
+                        pOld.problemId(),
+                        "用户补充",
+                        "用户补充回答后重新生成，仍有待引导问题 " + pNewRoot.problemId()
+                );
+            } else {
+                ctx.appendProblemStepOnConnection(
+                        pOld.problemId(),
+                        "用户补充解决",
+                        "用户补充回答后重新生成，问题已消除"
+                );
+                ctx.resolveProblemOnConnection(new ResolveProblemInput(
+                        ctx.executionId(),
+                        pOld.problemId(),
+                        "用户补充解决",
+                        null,
+                        null,
+                        null
+                ));
+            }
+        }
+    }
+
+    private record MissingAndDeferredSummary(List<String> missingFields, List<String> deferredChecks) {
+    }
+
+    private static MissingAndDeferredSummary collectActiveMissingFieldsAndDeferredChecks(
+            ExecutionScheduleContext ctx,
+            List<InstanceSnapshot> activeDfs
+    ) {
+        List<String> missingFields = new ArrayList<>();
+        for (ActiveFieldSlot slot : GuideTargetSelector.iterActiveFieldInterleavedPreorder(ctx)) {
+            FieldStateSnapshot fRec = DependencyPredicates.findFieldState(slot.instance(), slot.field());
+            if (fRec != null && fRec.status() == FieldStatus.MISSING_TEMP) {
+                missingFields.add(slot.instance().position() + "/" + slot.field());
+            }
+        }
+
+        Set<String> seenAts = new LinkedHashSet<>();
+        for (InstanceSnapshot inst : activeDfs) {
+            CompositeTypeDef tDef = ctx.requireCompositeTypeDef(inst.type());
+            TypePlanEntry tPlan = Objects.requireNonNull(ctx.planIndex().typePlan(inst.type()));
+            Map<String, FieldDef> fDefMap = UnitRuntimeService.indexDeclaredFields(tDef);
+            Map<String, BoundParam> boundParams = DependencyPredicates.deriveBoundParamsAlongAncestors(ctx, inst);
+
+            // 1. 先按 S4 扫描已确认非空字段上因 "暂缺" 未能判定的 field_checks
+            for (String fid : tPlan.fieldOrder()) {
+                FieldStateSnapshot fRec = Objects.requireNonNull(DependencyPredicates.findFieldState(inst, fid));
+                if (fRec.status() != FieldStatus.CONFIRMED) {
+                    continue;
+                }
+                FieldDef fDef = Objects.requireNonNull(fDefMap.get(fid));
+                Quantity fq = fDef.quantity();
+                if (fq == Quantity.OPTIONAL && fRec.result() == null) {
+                    continue;
+                }
+                boolean isCompF = fDef.refTarget() == null
+                        && !InstRuntimeService.SIX_VALUE_BUILTINS.contains(fDef.type().format());
+                List<CheckDef> fCDefs = fDef.fieldChecks();
+                List<CheckPlanEntry> fCPlans = tPlan.fieldChecks(fid);
+                for (int i = 0; i < fCDefs.size(); i++) {
+                    CheckDef cd = fCDefs.get(i);
+                    CheckPlanEntry cp = fCPlans.get(i);
+                    if (fq == Quantity.LIST && fRec.items().isEmpty() && "每项".equals(cp.scope())) {
+                        continue;
+                    }
+                    Set<String> refFids;
+                    Set<String> refPids;
+                    if ("表达式".equals(cp.form())) {
+                        ExprReferencedHeads heads = UnitValueCodec.extractExprReferencedHeads(cd.content());
+                        refFids = new HashSet<>(cp.usedFields());
+                        if (isCompF || heads.fieldHeads().contains(fid)) {
+                            refFids.add(fid);
+                        }
+                        refPids = heads.paramHeads();
+                    } else {
+                        List<BracePath> bps = UnitValueCodec.extractNlBracePaths(cd.content());
+                        boolean usesSelfSub = false;
+                        refFids = new HashSet<>();
+                        refPids = new HashSet<>();
+                        for (BracePath bp : bps) {
+                            String h = bp.segments().get(0);
+                            if (h.startsWith("$")) {
+                                refPids.add(h.substring(1));
+                            } else if (h.equals(fid)) {
+                                if (bp.segments().size() >= 2) {
+                                    usesSelfSub = true;
+                                }
+                            } else {
+                                refFids.add(h);
+                            }
+                        }
+                        if (!isCompF || usesSelfSub) {
+                            refFids.add(fid);
+                        }
+                    }
+
+                    if (anyFieldOrParamTouchesMissingTemp(ctx, inst, boundParams, refFids, refPids)) {
+                        seenAts.add(cp.at());
+                    }
+                }
+            }
+
+            // 2. 再按 1..k 扫描因 "暂缺" 未能满足 isTypeCheckReady 的 type_checks
+            List<CheckDef> tcDefs = tDef.typeChecks();
+            List<CheckPlanEntry> tcPlans = tPlan.typeChecks();
+            for (int i = 0; i < tcDefs.size(); i++) {
+                CheckDef tcd = tcDefs.get(i);
+                CheckPlanEntry tcp = tcPlans.get(i);
+                if (UnitRuntimeService.isTypeCheckReady(ctx, inst, tPlan, boundParams, tcd, tcp)) {
+                    continue;
+                }
+                Set<String> refFids;
+                Set<String> refPids;
+                if ("表达式".equals(tcp.form())) {
+                    ExprReferencedHeads heads = UnitValueCodec.extractExprReferencedHeads(tcd.content());
+                    refFids = new HashSet<>(tcp.usedFields());
+                    refPids = heads.paramHeads();
+                } else {
+                    List<BracePath> bps = UnitValueCodec.extractNlBracePaths(tcd.content());
+                    if (bps.isEmpty()) {
+                        refFids = new HashSet<>(tPlan.fieldOrder());
+                        refPids = Set.of();
+                    } else {
+                        refFids = new HashSet<>();
+                        refPids = new HashSet<>();
+                        for (BracePath bp : bps) {
+                            String h = bp.segments().get(0);
+                            if (h.startsWith("$")) {
+                                refPids.add(h.substring(1));
+                            } else {
+                                refFids.add(h);
+                            }
+                        }
+                    }
+                }
+
+                if (anyFieldOrParamTouchesMissingTemp(ctx, inst, boundParams, refFids, refPids)) {
+                    seenAts.add(tcp.at());
+                }
+            }
+        }
+
+        return new MissingAndDeferredSummary(List.copyOf(missingFields), List.copyOf(seenAts));
+    }
+
+    private static boolean anyFieldOrParamTouchesMissingTemp(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot inst,
+            Map<String, BoundParam> boundParams,
+            Set<String> refFids,
+            Set<String> refPids
+    ) {
+        for (String uf : refFids) {
+            if (DependencyPredicates.fieldTouchesMissingTemp(ctx, inst, uf)) {
+                return true;
+            }
+        }
+        for (String pid : refPids) {
+            if (DependencyPredicates.paramTouchesMissingTemp(ctx, boundParams.get(pid))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static ProblemSnapshot findProblemInExecution(ExecutionScheduleContext ctx, String problemId) {
+        for (ProblemSnapshot p : ctx.queryProblems()) {
+            if (p.problemId().equals(problemId)) {
+                return p;
+            }
+        }
+        return null;
+    }
+
+    private static long queryCompositeInstanceRowId(
+            Connection conn,
+            long executionRowId,
+            String instanceIdent
+    ) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT id FROM run_instance WHERE execution_id = ? AND ident = ? AND node_kind = 'COMPOSITE'"
+        )) {
+            ps.setLong(1, executionRowId);
+            ps.setString(2, instanceIdent);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    throw new IllegalStateException("未找到复合实例物理行: " + instanceIdent);
+                }
+                return rs.getLong(1);
+            }
+        }
+    }
+
+    private static long queryProblemRowId(
+            Connection conn,
+            long executionRowId,
+            int problemNo
+    ) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT id FROM run_problem WHERE execution_id = ? AND problem_no = ?"
+        )) {
+            ps.setLong(1, executionRowId);
+            ps.setInt(2, problemNo);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    throw new IllegalStateException("未找到问题物理行: p" + problemNo);
+                }
+                return rs.getLong(1);
+            }
+        }
+    }
+
+    private static long queryMaterialDocRowId(
+            Connection conn,
+            long executionRowId,
+            int docNo
+    ) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT id FROM run_material_doc WHERE execution_id = ? AND doc_no = ?"
+        )) {
+            ps.setLong(1, executionRowId);
+            ps.setInt(2, docNo);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    throw new IllegalStateException("未找到素材文档物理行: src/d" + docNo);
+                }
+                return rs.getLong(1);
+            }
+        }
     }
 
     private RunExecuteResult runInSingleStage5Transaction(
@@ -1097,6 +2444,66 @@ public final class RunRuntimeService {
     public static void requireExecutionIdLexical(String executionId) {
         if (executionId == null || !LexChars.isInstanceId(executionId)) {
             throw new RunException(RunErrorCode.EXECUTION_ID_INVALID, "执行标识词法不合法: " + executionId);
+        }
+    }
+
+    public static int requireProblemIdLexical(String problemId) {
+        if (problemId == null || !problemId.startsWith("p") || problemId.length() < 2) {
+            throw new RunException(RunErrorCode.PROBLEM_ID_INVALID, "问题标识词法不合法: " + problemId);
+        }
+        try {
+            return LexChars.parsePositiveInt(problemId.substring(1), LexErrorCode.INSTANCE_POSITION_INVALID);
+        } catch (LexException ex) {
+            throw new RunException(RunErrorCode.PROBLEM_ID_INVALID, "问题标识词法不合法: " + problemId, ex);
+        }
+    }
+
+    public static void requireIdentifierLexical(String ident) {
+        if (ident == null || !LexChars.isIdentifier(ident)) {
+            throw new RunException(RunErrorCode.IDENTIFIER_INVALID, "字段标识符词法不合法: " + ident);
+        }
+    }
+
+    public static void validateQuestionTextLayer2(String questionText) {
+        if (!InstRuntimeService.isPlainTextValid(questionText, true)) {
+            throw new RunException(
+                    RunErrorCode.FORMAT_VALUE_INVALID,
+                    "question_text 必须是非空白且不含控制字符的文本"
+            );
+        }
+    }
+
+    public static void validateAnswerTextLayer2(String answerText) {
+        if (answerText == null) {
+            throw new RunException(RunErrorCode.MATERIAL_CONTENT_EMPTY, "answer_text 不能为空");
+        }
+        try {
+            SrcRuntimeService.validateAndCountCodePoints(answerText);
+        } catch (SrcException ex) {
+            if (ex.code() == SrcErrorCode.MATERIAL_CONTENT_EMPTY) {
+                throw new RunException(RunErrorCode.MATERIAL_CONTENT_EMPTY, ex.getMessage(), ex);
+            }
+            throw new IllegalStateException("校验补充回答正文出现未预期 SrcErrorCode: " + ex.code(), ex);
+        }
+    }
+
+    public static void validateMissingMetaLayer2(String providedBy, String provideWhen) {
+        if (!InstRuntimeService.isPlainTextValid(providedBy, false)
+                || !InstRuntimeService.isPlainTextValid(provideWhen, false)) {
+            throw new RunException(
+                    RunErrorCode.FORMAT_VALUE_INVALID,
+                    "provided_by 与 provide_when 必须为不含英文双引号的合法非空普通文本"
+            );
+        }
+    }
+
+    private static void checkMissingMetaColumnWidthOrThrow(String providedBy, String provideWhen) {
+        if (providedBy.length() > InstRuntimeService.MAX_MISSING_META_LENGTH
+                || provideWhen.length() > InstRuntimeService.MAX_MISSING_META_LENGTH) {
+            throw new RunException(
+                    RunErrorCode.STORAGE_CONFLICT,
+                    "provided_by 或 provide_when 超过 255 列宽上限"
+            );
         }
     }
 

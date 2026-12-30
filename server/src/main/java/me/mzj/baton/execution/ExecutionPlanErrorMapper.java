@@ -12,8 +12,8 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * 链接、执行计划与阶段 5 执行运行业务错误码（{@link LinkErrorCode} 14 项 + {@link ExecutionPlanApiErrorCode} 4 项
- * + 业务可达 {@link RunErrorCode} 19 项，去重后共 29 项：400 11 项、404 5 项、409 11 项、502 2 项）
+ * 链接、执行计划与阶段 5/6 执行运行业务错误码（{@link LinkErrorCode} 14 项 + {@link ExecutionPlanApiErrorCode} 4 项
+ * + 业务可达 {@link RunErrorCode} 25 项，去重后共 34 项：400 12 项、404 7 项、409 13 项、502 2 项）
  * 到 HTTP 状态码与默认中文说明的无 {@code default} 分支穷尽映射（见 {@code docs/design/execution-plan-api.md} 第二节）。
  */
 public final class ExecutionPlanErrorMapper {
@@ -112,15 +112,21 @@ public final class ExecutionPlanErrorMapper {
                  FORMAT_KEY_MISSING,
                  FORMAT_VALUE_INVALID,
                  EXECUTION_ID_INVALID,
+                 PROBLEM_ID_INVALID,
+                 IDENTIFIER_INVALID,
                  MATERIAL_POSITION_INVALID,
                  MATERIAL_CONTENT_EMPTY -> HttpStatus.BAD_REQUEST;
             case EXECUTION_NOT_FOUND,
                  PLAN_NOT_FOUND,
+                 PROBLEM_NOT_FOUND,
+                 FIELD_NOT_DECLARED,
                  MATERIAL_DOC_NOT_FOUND,
                  MODEL_INSTANCE_NOT_FOUND -> HttpStatus.NOT_FOUND;
             case EXECUTION_STATE_INVALID,
                  ENTRY_PARAMS_UNBOUND,
                  ROOT_INSTANCE_NOT_FOUND,
+                 NO_GUIDANCE_PENDING,
+                 PROBLEM_NOT_AWAITING_GUIDE,
                  MATERIAL_RANGE_OUT_OF_BOUNDS,
                  STORAGE_CONFLICT,
                  MODEL_INSTANCE_DISABLED -> HttpStatus.CONFLICT;
@@ -147,6 +153,8 @@ public final class ExecutionPlanErrorMapper {
                  FORMAT_KEY_MISSING,
                  FORMAT_VALUE_INVALID,
                  EXECUTION_ID_INVALID,
+                 PROBLEM_ID_INVALID,
+                 IDENTIFIER_INVALID,
                  MATERIAL_POSITION_INVALID,
                  MATERIAL_CONTENT_EMPTY,
                  EXECUTION_NOT_FOUND,
@@ -154,6 +162,10 @@ public final class ExecutionPlanErrorMapper {
                  EXECUTION_STATE_INVALID,
                  ENTRY_PARAMS_UNBOUND,
                  ROOT_INSTANCE_NOT_FOUND,
+                 NO_GUIDANCE_PENDING,
+                 PROBLEM_NOT_FOUND,
+                 PROBLEM_NOT_AWAITING_GUIDE,
+                 FIELD_NOT_DECLARED,
                  MATERIAL_DOC_NOT_FOUND,
                  MATERIAL_RANGE_OUT_OF_BOUNDS,
                  STORAGE_CONFLICT,
@@ -250,6 +262,8 @@ public final class ExecutionPlanErrorMapper {
             case FORMAT_KEY_MISSING -> "请求缺少必填字段";
             case FORMAT_VALUE_INVALID -> "请求字段取值不合规范";
             case EXECUTION_ID_INVALID -> "执行标识写法不合实例标识规范";
+            case PROBLEM_ID_INVALID -> "问题标识写法不合规范";
+            case IDENTIFIER_INVALID -> "字段标识符写法不合标识符规范";
             case MATERIAL_POSITION_INVALID -> "素材位置写法不合规范";
             case MATERIAL_CONTENT_EMPTY -> "原始素材正文不能为空、纯空白或包含空字符";
             case EXECUTION_NOT_FOUND -> "未找到指定的执行记录";
@@ -257,6 +271,10 @@ public final class ExecutionPlanErrorMapper {
             case EXECUTION_STATE_INVALID -> "目标执行当前所处状态不允许执行该操作";
             case ENTRY_PARAMS_UNBOUND -> "单环节执行暂不支持携带未绑定的入口依据参数";
             case ROOT_INSTANCE_NOT_FOUND -> "目标执行不存在未作废的存活根复合实例";
+            case NO_GUIDANCE_PENDING -> "当前执行活跃实例树不存在待引导问题";
+            case PROBLEM_NOT_FOUND -> "本执行中未找到指定的问题记录";
+            case PROBLEM_NOT_AWAITING_GUIDE -> "指定的问题当前不处于活跃待引导状态";
+            case FIELD_NOT_DECLARED -> "提问实例类型未声明指定的字段";
             case MATERIAL_DOC_NOT_FOUND -> "本执行中未找到所引用的素材文档";
             case MATERIAL_RANGE_OUT_OF_BOUNDS -> "素材字符区间超出对应文档总字符数";
             case STORAGE_CONFLICT -> "违反运行表约束或字段列宽上限";

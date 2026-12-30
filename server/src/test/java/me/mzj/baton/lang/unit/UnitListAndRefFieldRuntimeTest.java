@@ -215,12 +215,17 @@ class UnitListAndRefFieldRuntimeTest {
     void layer0To3BoundaryCounterexamplesProgrammaticDefaultsAndErrorCodeWhitelist() throws Exception {
         CapabilityRegistry registry = DefaultCapabilities.registry();
 
-        // 2.1 UnitErrorCode 21 项错误码白名单守卫（unit.list_field 21 项 / unit.ref_field 21 项，均不含 CHECK_NOT_DECLARED 与 5.6 专属错误码）
+        // 2.1 UnitErrorCode 21 项错误码白名单守卫（unit.list_field 21 项 / unit.ref_field 21 项，均不含 CHECK_NOT_DECLARED、5.6 与 6.2 专属错误码）
         Set<UnitErrorCode> forbiddenForListAndRef = EnumSet.of(
                 UnitErrorCode.CHECK_NOT_DECLARED,
                 UnitErrorCode.PROBLEM_ID_INVALID,
                 UnitErrorCode.INSTANCE_ALREADY_VOIDED,
-                UnitErrorCode.PROBLEM_NOT_FOUND
+                UnitErrorCode.PROBLEM_NOT_FOUND,
+                UnitErrorCode.EXECUTION_ID_INVALID,
+                UnitErrorCode.EXECUTION_NOT_FOUND,
+                UnitErrorCode.EXECUTION_STATE_INVALID,
+                UnitErrorCode.ROOT_INSTANCE_NOT_FOUND,
+                UnitErrorCode.NO_GUIDANCE_PENDING
         );
         Set<UnitErrorCode> expected21Codes = EnumSet.allOf(UnitErrorCode.class);
         expected21Codes.removeAll(forbiddenForListAndRef);

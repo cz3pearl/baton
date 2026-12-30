@@ -17,11 +17,16 @@ public enum UnitErrorCode {
     FORMAT_KEY_UNKNOWN,
     FORMAT_KEY_MISSING,
     FORMAT_VALUE_INVALID,
+    EXECUTION_ID_INVALID,
     INSTANCE_ID_INVALID,
     PROBLEM_ID_INVALID,
     IDENTIFIER_INVALID,
     PARAM_BINDING_INVALID,
     FAKE_AI_SCRIPT_INVALID,
+    EXECUTION_NOT_FOUND,
+    EXECUTION_STATE_INVALID,
+    ROOT_INSTANCE_NOT_FOUND,
+    NO_GUIDANCE_PENDING,
     INSTANCE_NOT_FOUND,
     INSTANCE_IMMUTABLE,
     INSTANCE_ALREADY_VOIDED,
@@ -48,6 +53,7 @@ public enum UnitErrorCode {
     public static final String CAP_RENDER = "unit.render";
     public static final String CAP_RECONSTRUCT = "unit.reconstruct";
     public static final String CAP_LOOKUP = "unit.lookup";
+    public static final String CAP_GUIDE_QUESTION = "unit.guide_question";
 
     /**
      * 调用期 AI 三类已留痕失败错误码（外层单连接事务须提交已写入的失败 {@code ai_call_log} 及前序轮次留痕）。
@@ -265,6 +271,28 @@ public enum UnitErrorCode {
             )
     );
 
+    private static final Set<UnitErrorCode> GUIDE_QUESTION_ALLOWED = Collections.unmodifiableSet(
+            EnumSet.of(
+                    FORMAT_STRUCTURE_INVALID,
+                    FORMAT_KEY_UNKNOWN,
+                    FORMAT_KEY_MISSING,
+                    EXECUTION_ID_INVALID,
+                    PARAM_BINDING_INVALID,
+                    FORMAT_VALUE_INVALID,
+                    FAKE_AI_SCRIPT_INVALID,
+                    EXECUTION_NOT_FOUND,
+                    EXECUTION_STATE_INVALID,
+                    ROOT_INSTANCE_NOT_FOUND,
+                    NO_GUIDANCE_PENDING,
+                    MODEL_INSTANCE_NOT_FOUND,
+                    MODEL_INSTANCE_DISABLED,
+                    FAKE_AI_NO_MATCH,
+                    AI_INVOCATION_FAILED,
+                    AI_OUTPUT_INVALID,
+                    STORAGE_CONFLICT
+            )
+    );
+
     public boolean isInvocationAiError() {
         return INVOCATION_AI_ERRORS.contains(this);
     }
@@ -297,6 +325,9 @@ public enum UnitErrorCode {
         }
         if (CAP_LOOKUP.equals(capability)) {
             return LOOKUP_ALLOWED;
+        }
+        if (CAP_GUIDE_QUESTION.equals(capability)) {
+            return GUIDE_QUESTION_ALLOWED;
         }
         throw new IllegalArgumentException("未知的第 7 层运行单元能力: " + capability);
     }

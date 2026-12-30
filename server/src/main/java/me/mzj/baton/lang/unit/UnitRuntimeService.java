@@ -50,6 +50,7 @@ import me.mzj.baton.lang.library.state.StateRejectedException;
 import me.mzj.baton.lang.link.DependencyTreeResolver;
 import me.mzj.baton.lang.link.ExecutionPlanBuilder;
 import me.mzj.baton.lang.link.ExecutionRecord;
+import me.mzj.baton.lang.link.ExecutionStatus;
 import me.mzj.baton.lang.link.LinkCheckResult;
 import me.mzj.baton.lang.link.LinkErrorCode;
 import me.mzj.baton.lang.link.LinkException;
@@ -269,6 +270,18 @@ public final class UnitRuntimeService {
             "instance_id",
             "field",
             "params",
+            "model_instance",
+            "prompt_version",
+            "fake_ai"
+    );
+
+    private static final List<String> GUIDE_QUESTION_REQUIRED_KEYS = List.of(
+            "execution_id",
+            "fake_ai"
+    );
+    private static final Set<String> GUIDE_QUESTION_ALLOWED_KEYS = Set.of(
+            "execution_id",
+            "root_params",
             "model_instance",
             "prompt_version",
             "fake_ai"
@@ -1091,6 +1104,375 @@ public final class UnitRuntimeService {
             UnitErrorCode.requireAllowed(UnitErrorCode.CAP_RECONSTRUCT, ex.errorCode());
             throw ex;
         }
+    }
+
+    /**
+     * 验证台 {@code unit.guide_question} JSON 入口（步骤 6.2，第 D 级运行态，假 AI 脚本驱动）。
+     */
+    public GuideQuestionResult guideQuestionFromJson(JsonNode rawBody, boolean hasState) {
+        try {
+            if (rawBody == null || !rawBody.isObject()) {
+                throw UnitException.precheck(
+                        UnitErrorCode.FORMAT_STRUCTURE_INVALID,
+                        "unit.guide_question 顶层输入必须是 JSON 对象"
+                );
+            }
+            ObjectNode body = (ObjectNode) rawBody;
+            checkBodyLayer1(body, GUIDE_QUESTION_REQUIRED_KEYS, GUIDE_QUESTION_ALLOWED_KEYS, hasState);
+
+            // 第 2 层：① execution_id -> ② root_params -> ③ model_instance / prompt_version -> ④ fake_ai
+            JsonNode execIdNode = body.get("execution_id");
+            if (execIdNode == null || !execIdNode.isTextual() || !LexChars.isInstanceId(execIdNode.textValue())) {
+                throw UnitException.precheck(
+                        UnitErrorCode.EXECUTION_ID_INVALID,
+                        "execution_id 词法不合法"
+                );
+            }
+            String executionId = execIdNode.textValue();
+            ObjectNode rootParamsObj = validateOptionalRootParamsLayer2(body);
+            String modelInstance = validateModelInstanceLayer2(body.get("model_instance"));
+            String promptVersion = validatePromptVersionLayer2(body.get("prompt_version"));
+            FakeAiScript script = validateFakeAiLayer2(body.get("fake_ai"));
+
+            return executeGuideQuestionSingleTx(
+                    executionId,
+                    rootParamsObj,
+                    modelInstance,
+                    promptVersion,
+                    new FakeAiScriptEngine(script)
+            );
+        } catch (UnitException ex) {
+            UnitErrorCode.requireAllowed(UnitErrorCode.CAP_GUIDE_QUESTION, ex.errorCode());
+            throw ex;
+        }
+    }
+
+    /**
+     * 编程式 {@code unit.guide_question} 入口（支持注入任意 {@link AiInvocationBackend}）。
+     */
+    public GuideQuestionResult guideQuestion(
+            String executionId,
+            Map<String, JsonNode> rawRootParams,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) {
+        Objects.requireNonNull(backend, "backend");
+        try {
+            if (executionId == null || !LexChars.isInstanceId(executionId)) {
+                throw UnitException.precheck(
+                        UnitErrorCode.EXECUTION_ID_INVALID,
+                        "execution_id 词法不合法: " + executionId
+                );
+            }
+            ObjectNode rootParamsObj = validateProgrammaticParamsLayer2(rawRootParams);
+            String effectiveMi = validateProgrammaticModelInstance(modelInstance);
+            String effectivePv = validateProgrammaticPromptVersion(promptVersion);
+
+            return executeGuideQuestionSingleTx(
+                    executionId,
+                    rootParamsObj,
+                    effectiveMi,
+                    effectivePv,
+                    backend
+            );
+        } catch (UnitException ex) {
+            UnitErrorCode.requireAllowed(UnitErrorCode.CAP_GUIDE_QUESTION, ex.errorCode());
+            throw ex;
+        }
+    }
+
+    private GuideQuestionResult executeGuideQuestionSingleTx(
+            String executionId,
+            ObjectNode rawRootParamsObj,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) {
+        if (executionId.length() > InstRuntimeService.MAX_IDENT_LENGTH) {
+            throw UnitException.precheck(
+                    UnitErrorCode.EXECUTION_NOT_FOUND,
+                    "未找到执行记录: " + executionId
+            );
+        }
+        Long precheckedExecRowId = JdbcTransactions.read(
+                dataSource,
+                conn -> LinkRuntimeService.findExecutionRowIdByIdent(conn, executionId)
+        );
+        if (precheckedExecRowId == null) {
+            throw UnitException.precheck(
+                    UnitErrorCode.EXECUTION_NOT_FOUND,
+                    "未找到执行记录: " + executionId
+            );
+        }
+
+        try (Connection conn = dataSource.getConnection()) {
+            boolean originalAutoCommit = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            boolean crossExecLocked = false;
+            try {
+                ExecutionMetadataRow lockedMeta = LinkRuntimeService.lockExecutionMetadataById(
+                                conn,
+                                precheckedExecRowId
+                        )
+                        .orElseThrow(() -> UnitException.precheck(
+                                UnitErrorCode.EXECUTION_NOT_FOUND,
+                                "未找到执行记录: " + executionId
+                        ));
+                if (!lockedMeta.record().executionId().equals(executionId)) {
+                    throw UnitException.precheck(
+                            UnitErrorCode.EXECUTION_NOT_FOUND,
+                            "未找到执行记录: " + executionId
+                    );
+                }
+
+                CROSS_EXECUTION_SHARED_LEDGER_LOCK.lock();
+                crossExecLocked = true;
+
+                GuideQuestionResult result = executeGuideQuestionOnLockedConnection(
+                        conn,
+                        precheckedExecRowId,
+                        lockedMeta,
+                        rawRootParamsObj,
+                        modelInstance,
+                        promptVersion,
+                        backend
+                );
+                conn.commit();
+                return result;
+            } catch (UnitException uex) {
+                if (uex.isInvocationAiAborted()) {
+                    conn.commit();
+                } else {
+                    safeRollback(conn);
+                }
+                throw uex;
+            } catch (Throwable t) {
+                safeRollback(conn);
+                throw translateNonUnitThrowable(t);
+            } finally {
+                try {
+                    restoreAutoCommitQuietly(conn, originalAutoCommit);
+                } finally {
+                    if (crossExecLocked) {
+                        CROSS_EXECUTION_SHARED_LEDGER_LOCK.unlock();
+                    }
+                }
+            }
+        } catch (SQLException ex) {
+            if (DbConstraintClassifier.isValueTooLong(ex)) {
+                throw UnitException.precheck(
+                        UnitErrorCode.STORAGE_CONFLICT,
+                        "数据库存储列宽超限: " + ex.getMessage(),
+                        ex
+                );
+            }
+            throw new DbAccessException("执行 unit.guide_question 访问数据库失败: " + ex.getMessage(), ex);
+        }
+    }
+
+    private GuideQuestionResult executeGuideQuestionOnLockedConnection(
+            Connection conn,
+            long lockedExecRowId,
+            ExecutionMetadataRow lockedMeta,
+            ObjectNode rawRootParamsObj,
+            String modelInstance,
+            String promptVersion,
+            AiInvocationBackend backend
+    ) throws SQLException {
+        ExecutionRecord execRecord = lockedMeta.record();
+        // 第 3 层 ②：status == "执行中"
+        if (execRecord.status() != ExecutionStatus.RUNNING) {
+            throw UnitException.precheck(
+                    UnitErrorCode.EXECUTION_STATE_INVALID,
+                    "仅处于 '执行中' 的执行允许生成引导问题，当前状态为 " + execRecord.status().label()
+            );
+        }
+
+        // 第 3 层 ③：先检查存活根实例存在性（严格先于计划加载与 root_params 语义核对）
+        List<InstanceSnapshot> composites =
+                InstRuntimeService.queryCompositeSnapshotsOfExecutionOrdered(conn, lockedExecRowId);
+        InstanceSnapshot activeRootInitial = null;
+        for (InstanceSnapshot snap : composites) {
+            if (snap.nodeKind() == InstanceNodeKind.COMPOSITE
+                    && snap.parentInstanceId() == null
+                    && !snap.voided()) {
+                if (activeRootInitial != null) {
+                    throw new StateRejectedException("执行 " + execRecord.executionId() + " 存在多个未作废根实例");
+                }
+                activeRootInitial = snap;
+            }
+        }
+        if (activeRootInitial == null) {
+            throw UnitException.precheck(
+                    UnitErrorCode.ROOT_INSTANCE_NOT_FOUND,
+                    "当前执行不存在未作废的存活根实例: " + execRecord.executionId()
+            );
+        }
+
+        PlanSnapshotIndex planIndex = loadOrDerivePlanOnConnection(conn, execRecord);
+        ExecutionScheduleContext ctx = new ExecutionScheduleContext(
+                conn,
+                lockedExecRowId,
+                execRecord,
+                planIndex,
+                srcService,
+                instService,
+                probService
+        );
+        InstanceSnapshot activeRoot = Objects.requireNonNull(ctx.findActiveRootInstance());
+        CompositeTypeDef rootDef = ctx.requireCompositeTypeDef(activeRoot.type());
+        TypePlanEntry rootTp = planIndex.typePlan(activeRoot.type());
+        if (rootTp == null) {
+            throw new StateRejectedException("执行计划中未包含根实例类型条目: " + activeRoot.type());
+        }
+
+        // 第 3 层 ④：根实例参数语义核对
+        try {
+            DependencyPredicates.validateAndBindParamsLayer3(ctx, rootDef, rootTp, rawRootParamsObj);
+        } catch (ParamBindingException ex) {
+            throw UnitException.precheck(UnitErrorCode.PARAM_BINDING_INVALID, ex.getMessage(), ex);
+        }
+
+        // 第 3 层 ⑤：按字段交错活跃树先序定位首项待引导问题（严格先于模型存在/启用检查）
+        GuideTargetSelector.SelectedGuideTarget selected = GuideTargetSelector.selectNextAwaitingGuideTarget(ctx);
+        if (selected == null) {
+            throw UnitException.precheck(
+                    UnitErrorCode.NO_GUIDANCE_PENDING,
+                    "当前执行活跃实例树不存在待引导问题: " + execRecord.executionId()
+            );
+        }
+
+        // 第 3 层 ⑥：核对模型存在且已启用
+        ResolvedModelProvider provider = resolveEnabledModelOrThrowLayer3(conn, modelInstance);
+
+        return invokeGuideQuestionOnSelectedTarget(
+                ctx,
+                selected,
+                rawRootParamsObj,
+                modelInstance,
+                promptVersion,
+                provider,
+                backend
+        );
+    }
+
+    /**
+     * 在已持有执行锁、选定首项待引导目标并通过模型校验后，执行位置列宽预检、字段模式推导（含 0 候选引用降级开放题）
+     * 与 {@code "生成引导问题"} 单连接 AI 调用（供内核 {@code unit.guide_question} 与业务 HTTP 接口同源调用）。
+     */
+    public GuideQuestionResult invokeGuideQuestionOnSelectedTarget(
+            ExecutionScheduleContext ctx,
+            GuideTargetSelector.SelectedGuideTarget selected,
+            ObjectNode rawRootParamsObj,
+            String modelInstance,
+            String promptVersion,
+            ResolvedModelProvider provider,
+            AiInvocationBackend backend
+    ) throws SQLException {
+        InstanceSnapshot askingInst = selected.hostInstance();
+        String askingField = selected.askingField();
+        List<String> askedQuestions = selected.askedQuestions();
+        ProblemSnapshot probSnap = selected.problem();
+        String askingPos = askingInst.position();
+
+        // 第 3 层 ⑦：调用 AI 前预检 askingPos + "/" + askingField <= 512，超限整单回滚零副作用
+        String logInstancePosition = requireValidLogInstancePosition(askingInst, askingField);
+
+        Map<String, BoundParam> askingBound;
+        try {
+            askingBound = DependencyPredicates.deriveAllBoundParamsAlongAncestors(
+                            ctx,
+                            askingInst,
+                            rawRootParamsObj
+                    )
+                    .get(askingInst.instanceId());
+        } catch (ParamBindingException ex) {
+            throw UnitException.precheck(UnitErrorCode.PARAM_BINDING_INVALID, ex.getMessage(), ex);
+        }
+
+        CompositeTypeDef askDef = ctx.requireCompositeTypeDef(askingInst.type());
+        TypePlanEntry askTp = Objects.requireNonNull(ctx.planIndex().typePlan(askingInst.type()));
+        FieldDef fDef = Objects.requireNonNull(findDeclaredField(askDef, askingField));
+        FieldPlanEntry fPlan = Objects.requireNonNull(askTp.field(askingField));
+
+        Quantity fq = fDef.quantity();
+        String vk = fPlan.valueKind();
+        String effFillMode = "抽取";
+        ArrayNode effOptions = null;
+        String effBaseType = null;
+
+        if (fq != Quantity.LIST) {
+            if ("引用".equals(vk)) {
+                List<RefCandidate> cands = getRefTargetCandidates(ctx, askingInst, fDef, askingBound);
+                if (!cands.isEmpty()) {
+                    effFillMode = "选择";
+                    effOptions = buildRefSelectOptions(cands);
+                }
+            } else if ("内置值类型".equals(vk)) {
+                if ("选择".equals(fPlan.fillMode())) {
+                    effFillMode = "选择";
+                    effOptions = buildValueSelectOptions(fDef);
+                } else {
+                    effFillMode = "抽取";
+                    effBaseType = fDef.type().format();
+                }
+            }
+        }
+
+        ObjectNode fldObj = NF.objectNode();
+        fldObj.put("name", fDef.name());
+        if (fDef.description() != null) {
+            fldObj.put("description", fDef.description());
+        }
+        fldObj.put("fill_mode", effFillMode);
+        if ("抽取".equals(effFillMode)) {
+            if (effBaseType != null) {
+                ObjectNode typeObj = NF.objectNode();
+                typeObj.put("base", effBaseType);
+                fldObj.set("type", typeObj);
+            }
+        } else {
+            fldObj.set("options", effOptions);
+        }
+
+        ArrayNode askedArr = NF.arrayNode(askedQuestions.size());
+        for (String q : askedQuestions) {
+            askedArr.add(q);
+        }
+
+        ObjectNode aiInput = NF.objectNode();
+        aiInput.set("problem", UnitValueCodec.projectPreviousProblem(probSnap, true));
+        aiInput.set("field", fldObj);
+        aiInput.set("asked_questions", askedArr);
+
+        AiCallResult callResult = invokeAiOnConnection(
+                ctx,
+                AiCallKind.GENERATE_GUIDE_QUESTION.label(),
+                logInstancePosition,
+                aiInput,
+                modelInstance,
+                promptVersion,
+                provider,
+                backend,
+                null
+        );
+        JsonNode aiOut = callResult.output();
+        ArrayNode outOptions = "选择".equals(effFillMode)
+                ? ((ArrayNode) aiOut.get("options")).deepCopy()
+                : null;
+
+        return new GuideQuestionResult(
+                ctx.executionId(),
+                probSnap.problemId(),
+                askingInst.instanceId(),
+                askingPos,
+                askingField,
+                effFillMode,
+                askedQuestions,
+                aiOut.get("question").textValue(),
+                outOptions
+        );
     }
 
     private ReconstructResult executeReconstructSingleTx(
@@ -9042,6 +9424,41 @@ public final class UnitRuntimeService {
                 "涉及字段已被使用或非单值字段，当前单元转交用户处理",
                 invPos
         );
+    }
+
+    static List<String> tryLookupContradictionInvolvedFields(
+            Connection conn,
+            long executionRowId,
+            String targetPos,
+            CompositeTypeDef typeDef,
+            TypePlanEntry typePlan,
+            ProblemSnapshot probSnap
+    ) throws SQLException {
+        try {
+            return lookupContradictionInvolvedFieldsFromProblem(
+                    conn,
+                    executionRowId,
+                    targetPos,
+                    typeDef,
+                    typePlan,
+                    probSnap
+            ).involvedFields();
+        } catch (UnitException | StateRejectedException ignored) {
+            return null;
+        }
+    }
+
+    static List<String> tryLookupOmissionInvolvedFields(
+            Connection conn,
+            long executionRowId,
+            String targetPos,
+            TypePlanEntry typePlan
+    ) throws SQLException {
+        try {
+            return lookupOmissionInvolvedFieldsFromLogs(conn, executionRowId, targetPos, typePlan);
+        } catch (StateRejectedException ignored) {
+            return null;
+        }
     }
 
     private static ContradictionLookup lookupContradictionInvolvedFieldsFromProblem(

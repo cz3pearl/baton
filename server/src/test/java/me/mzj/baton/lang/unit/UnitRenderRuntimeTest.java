@@ -129,7 +129,7 @@ class UnitRenderRuntimeTest {
     void unitErrorCodeWhitelistForRenderContainsExactFiveCodesAndRejectsRemainingTwentyAndNull() {
         Set<UnitErrorCode> allowed = UnitErrorCode.allowedForCapability(UnitErrorCode.CAP_RENDER);
         assertThat(allowed).hasSize(5).isEqualTo(EXPECTED_RENDER_WHITELIST);
-        assertThat(UnitErrorCode.values()).hasSize(25);
+        assertThat(UnitErrorCode.values()).hasSize(30);
 
         int allowedChecked = 0;
         int forbiddenChecked = 0;
@@ -146,7 +146,7 @@ class UnitRenderRuntimeTest {
             }
         }
         assertThat(allowedChecked).isEqualTo(5);
-        assertThat(forbiddenChecked).isEqualTo(20);
+        assertThat(forbiddenChecked).isEqualTo(25);
 
         assertThatThrownBy(() -> UnitErrorCode.requireAllowed(UnitErrorCode.CAP_RENDER, null))
                 .isInstanceOf(IllegalStateException.class)

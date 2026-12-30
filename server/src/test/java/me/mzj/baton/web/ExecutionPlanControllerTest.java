@@ -99,10 +99,10 @@ class ExecutionPlanControllerTest {
     private static final JsonNodeFactory NF = JsonNodeFactory.instance;
 
     /**
-     * 字面“错误码 → HTTP 状态码”对照表（严格对应 docs/design/execution-plan-api.md 第二节第 2 小节，全量 29 项）。
+     * 字面“错误码 → HTTP 状态码”对照表（严格对应 docs/design/execution-plan-api.md 第二节第 2 小节，全量 34 项）。
      */
     private static final Map<String, Integer> DOC_ERROR_STATUS_TABLE = Map.ofEntries(
-            // 400 格式与写法不对（11 项）
+            // 400 格式与写法不对（12 项）
             Map.entry("FORMAT_STRUCTURE_INVALID", 400),
             Map.entry("FORMAT_KEY_UNKNOWN", 400),
             Map.entry("FORMAT_KEY_MISSING", 400),
@@ -112,15 +112,18 @@ class ExecutionPlanControllerTest {
             Map.entry("TYPE_BUILTIN", 400),
             Map.entry("NOT_FINALIZED", 400),
             Map.entry("EXECUTION_ID_INVALID", 400),
+            Map.entry("PROBLEM_ID_INVALID", 400),
             Map.entry("MATERIAL_POSITION_INVALID", 400),
             Map.entry("MATERIAL_CONTENT_EMPTY", 400),
-            // 404 找不到（5 项）
+            // 404 找不到（7 项）
             Map.entry("VERSION_NOT_FOUND", 404),
             Map.entry("EXECUTION_NOT_FOUND", 404),
             Map.entry("PLAN_NOT_FOUND", 404),
+            Map.entry("PROBLEM_NOT_FOUND", 404),
+            Map.entry("FIELD_NOT_DECLARED", 404),
             Map.entry("MATERIAL_DOC_NOT_FOUND", 404),
             Map.entry("MODEL_INSTANCE_NOT_FOUND", 404),
-            // 409 与现状冲突（11 项）
+            // 409 与现状冲突（13 项）
             Map.entry("STORAGE_CONFLICT", 409),
             Map.entry("EXECUTION_ALREADY_ENDED", 409),
             Map.entry("PLAN_PREVIEW_STALE", 409),
@@ -129,6 +132,8 @@ class ExecutionPlanControllerTest {
             Map.entry("DYNAMIC_TYPE_NOT_SUPPORTED", 409),
             Map.entry("ENTRY_PARAMS_UNBOUND", 409),
             Map.entry("ROOT_INSTANCE_NOT_FOUND", 409),
+            Map.entry("NO_GUIDANCE_PENDING", 409),
+            Map.entry("PROBLEM_NOT_AWAITING_GUIDE", 409),
             Map.entry("MATERIAL_RANGE_OUT_OF_BOUNDS", 409),
             Map.entry("DEFAULT_MODEL_NOT_CONFIGURED", 409),
             Map.entry("MODEL_INSTANCE_DISABLED", 409),
@@ -206,7 +211,7 @@ class ExecutionPlanControllerTest {
         }
 
         assertThat(TEST_ONLY_RUN_ERROR_CODES).hasSize(4);
-        assertThat(DOC_ERROR_STATUS_TABLE).hasSize(29);
+        assertThat(DOC_ERROR_STATUS_TABLE).hasSize(34);
         assertThat(DOC_ERROR_STATUS_TABLE.keySet()).isEqualTo(allEnumCodes);
         assertThat(DOC_ERROR_STATUS_TABLE.keySet()).isEqualTo(ExecutionPlanErrorMapper.allReachableCodes());
 

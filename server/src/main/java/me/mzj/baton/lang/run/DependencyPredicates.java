@@ -109,6 +109,59 @@ public final class DependencyPredicates {
         }
     }
 
+    /**
+     * 字段入边依赖三态与 {@code "暂缺"} 机械级联分类枚举（步骤 6.2，对齐 {@code reference_unit.py#_classify_field_dependencies}）。
+     */
+    public enum DependencyState {
+        WAIT,
+        CASCADE_MISSING,
+        READY
+    }
+
+    /**
+     * 字段入边依赖三态分类结果：当 {@code state == CASCADE_MISSING} 时携带按计划 {@code dependencies} 声明顺序命中的首个暂缺来源
+     * {@code (providedBy, provideWhen)}。
+     */
+    public record FieldDependencyClassification(
+            DependencyState state,
+            String providedBy,
+            String provideWhen
+    ) {
+        public FieldDependencyClassification {
+            Objects.requireNonNull(state, "state");
+            if (state == DependencyState.CASCADE_MISSING) {
+                Objects.requireNonNull(providedBy, "providedBy");
+                Objects.requireNonNull(provideWhen, "provideWhen");
+            } else if (providedBy != null || provideWhen != null) {
+                throw new IllegalArgumentException("非 CASCADE_MISSING 状态不得携带暂缺说明");
+            }
+        }
+
+        public static FieldDependencyClassification waitForReady() {
+            return new FieldDependencyClassification(DependencyState.WAIT, null, null);
+        }
+
+        public static FieldDependencyClassification cascadeMissing(String providedBy, String provideWhen) {
+            return new FieldDependencyClassification(DependencyState.CASCADE_MISSING, providedBy, provideWhen);
+        }
+
+        public static FieldDependencyClassification ready() {
+            return new FieldDependencyClassification(DependencyState.READY, null, null);
+        }
+
+        public boolean isWait() {
+            return state == DependencyState.WAIT;
+        }
+
+        public boolean isCascadeMissing() {
+            return state == DependencyState.CASCADE_MISSING;
+        }
+
+        public boolean isReady() {
+            return state == DependencyState.READY;
+        }
+    }
+
     // =========================================================================
     // 1. 三项数据完结谓词
     // =========================================================================
@@ -363,6 +416,590 @@ public final class DependencyPredicates {
             }
         }
         return true;
+    }
+
+    /**
+     * 统一依赖三态/暂缺分类器（供 {@link Stage5ExecutionEngine} 第一阶段推进与 {@code run.mark_missing_temp} 不动点级联共用，
+     * 严格对齐 {@code reference_unit.py#_classify_field_dependencies}）：
+     * <ul>
+     *   <li>若任一入边尚触及 {@code 待处理}/{@code 待引导}/{@code 受阻} -> 返回 {@link FieldDependencyClassification#waitForReady()}；</li>
+     *   <li>若全部入边均已脱离三态且存在至少一条 {@code 暂缺} 阻塞入边 -> 返回按计划 {@code dependencies} 声明序命中的首条
+     *       {@link FieldDependencyClassification#cascadeMissing(String, String)}；</li>
+     *   <li>若全部入边均已解锁就绪（含空可选单值正常短路） -> 返回 {@link FieldDependencyClassification#ready()}。</li>
+     * </ul>
+     */
+    public static FieldDependencyClassification classifyFieldDependencies(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot instance,
+            TypePlanEntry typePlan,
+            Map<String, BoundParam> boundParams,
+            String toField
+    ) {
+        Objects.requireNonNull(ctx, "ctx");
+        Objects.requireNonNull(instance, "instance");
+        Objects.requireNonNull(typePlan, "typePlan");
+        Objects.requireNonNull(toField, "toField");
+
+        FieldPlanEntry tfPlan = typePlan.field(toField);
+        if (tfPlan == null) {
+            return FieldDependencyClassification.waitForReady();
+        }
+        Map<String, BoundParam> effectiveParams = boundParams == null ? Map.of() : boundParams;
+        MissingMetaPair firstMissing = null;
+
+        for (DependencyEdge dep : typePlan.dependenciesToField(toField)) {
+            String dk = dep.kind();
+            String fk = dep.fromKind();
+            List<String> fp = dep.fromPath();
+
+            final EdgeTriClassification edgeCls;
+            if ("动态类型".equals(dk)) {
+                edgeCls = classifyPathTriOrMissing(ctx, instance, fp, false, false);
+            } else {
+                boolean isByRef = "引用".equals(dk);
+                if ("传参".equals(dk)) {
+                    if ("静态复合类型".equals(tfPlan.valueKind())) {
+                        TypePlanEntry targetTp = ctx.planIndex().typePlan(tfPlan.target());
+                        if (targetTp == null) {
+                            throw new StateRejectedException("执行计划缺少目标静态类型安排: " + tfPlan.target());
+                        }
+                        ParamPlanEntry pm = targetTp.param(dep.toParam());
+                        if (pm == null) {
+                            throw new StateRejectedException(
+                                    "目标类型 " + tfPlan.target() + " 缺少参数安排: " + dep.toParam()
+                            );
+                        }
+                        isByRef = BoundParam.PASSING_BY_REF.equals(pm.passingMode());
+                    } else {
+                        isByRef = false;
+                    }
+                }
+
+                if (isByRef) {
+                    if ("参数".equals(fk)) {
+                        edgeCls = EdgeTriClassification.ready();
+                    } else {
+                        edgeCls = classifyPathTriOrMissing(ctx, instance, fp, false, true);
+                    }
+                } else {
+                    if ("参数".equals(fk)) {
+                        BoundParam bp = effectiveParams.get(dep.fromParam());
+                        if (isParamValueReady(ctx, bp)) {
+                            edgeCls = EdgeTriClassification.ready();
+                        } else if (bp == null) {
+                            edgeCls = EdgeTriClassification.undecided();
+                        } else {
+                            MissingMetaPair pFirstMissing = null;
+                            boolean pUndecided = false;
+                            for (String iid : bp.itemIds()) {
+                                ChasedActiveItem chased = ctx.chaseActiveListItem(iid);
+                                if (chased == null || isTriUndecidedStatus(chased.extraction().status())) {
+                                    pUndecided = true;
+                                    break;
+                                }
+                                if (chased.extraction().status() == FieldStatus.MISSING_TEMP) {
+                                    if (pFirstMissing == null) {
+                                        pFirstMissing = new MissingMetaPair(
+                                                chased.extraction().providedBy(),
+                                                chased.extraction().provideWhen()
+                                        );
+                                    }
+                                } else if (chased.isComposite()) {
+                                    EdgeTriClassification subCls = inspectCompositeSubtreeTriOrMissing(
+                                            ctx, chased.compositeChild(), Set.of()
+                                    );
+                                    if (subCls.kind() == EdgeTriKind.UNDECIDED) {
+                                        pUndecided = true;
+                                        break;
+                                    }
+                                    if (subCls.kind() == EdgeTriKind.MISSING && pFirstMissing == null) {
+                                        pFirstMissing = subCls.missingMeta();
+                                    }
+                                }
+                            }
+                            if (pUndecided) {
+                                edgeCls = EdgeTriClassification.undecided();
+                            } else if (pFirstMissing != null) {
+                                edgeCls = EdgeTriClassification.missing(pFirstMissing);
+                            } else {
+                                edgeCls = EdgeTriClassification.ready();
+                            }
+                        }
+                    } else {
+                        edgeCls = classifyPathTriOrMissing(ctx, instance, fp, true, true);
+                    }
+                }
+            }
+
+            if (edgeCls.kind() == EdgeTriKind.UNDECIDED) {
+                return FieldDependencyClassification.waitForReady();
+            }
+            if (edgeCls.kind() == EdgeTriKind.MISSING && firstMissing == null) {
+                firstMissing = edgeCls.missingMeta();
+            }
+        }
+
+        if (firstMissing != null) {
+            return FieldDependencyClassification.cascadeMissing(
+                    firstMissing.providedBy(),
+                    firstMissing.provideWhen()
+            );
+        }
+        return FieldDependencyClassification.ready();
+    }
+
+    private enum EdgeTriKind {
+        UNDECIDED,
+        MISSING,
+        READY
+    }
+
+    private record MissingMetaPair(String providedBy, String provideWhen) {
+    }
+
+    private record EdgeTriClassification(EdgeTriKind kind, MissingMetaPair missingMeta) {
+        static EdgeTriClassification undecided() {
+            return new EdgeTriClassification(EdgeTriKind.UNDECIDED, null);
+        }
+
+        static EdgeTriClassification missing(MissingMetaPair meta) {
+            return new EdgeTriClassification(EdgeTriKind.MISSING, Objects.requireNonNull(meta, "meta"));
+        }
+
+        static EdgeTriClassification ready() {
+            return new EdgeTriClassification(EdgeTriKind.READY, null);
+        }
+    }
+
+    private static boolean isTriUndecidedStatus(FieldStatus st) {
+        return st == FieldStatus.PENDING || st == FieldStatus.AWAITING_GUIDE || st == FieldStatus.BLOCKED;
+    }
+
+    private static EdgeTriClassification inspectCompositeSubtreeTriOrMissing(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot compInst,
+            Set<String> seen
+    ) {
+        if (compInst == null || compInst.nodeKind() != InstanceNodeKind.COMPOSITE || compInst.voided()) {
+            return EdgeTriClassification.undecided();
+        }
+        if (seen.contains(compInst.instanceId())) {
+            return EdgeTriClassification.ready();
+        }
+        Set<String> nextSeen = new HashSet<>(seen);
+        nextSeen.add(compInst.instanceId());
+
+        TypePlanEntry tPlan = ctx.planIndex().typePlan(compInst.type());
+        List<String> fOrder;
+        if (tPlan != null) {
+            fOrder = tPlan.fieldOrder();
+        } else {
+            fOrder = new ArrayList<>(compInst.fields().size());
+            for (FieldStateSnapshot fs : compInst.fields()) {
+                fOrder.add(fs.field());
+            }
+        }
+
+        MissingMetaPair firstMissing = null;
+        for (String fid : fOrder) {
+            FieldStateSnapshot fRec = findFieldState(compInst, fid);
+            if (fRec == null || isTriUndecidedStatus(fRec.status())) {
+                return EdgeTriClassification.undecided();
+            }
+            if (fRec.status() == FieldStatus.MISSING_TEMP) {
+                if (firstMissing == null) {
+                    firstMissing = new MissingMetaPair(fRec.providedBy(), fRec.provideWhen());
+                }
+                continue;
+            }
+            if (fRec.quantity() != Quantity.LIST) {
+                ExtractionResultSnapshot er = fRec.result();
+                if (er == null) {
+                    continue;
+                }
+                ValueKind vk = er.valueKind();
+                if (vk == ValueKind.COMPOSITE || vk == ValueKind.DEF_DATA) {
+                    EdgeTriClassification subCls = inspectCompositeSubtreeTriOrMissing(
+                            ctx, ctx.findComposite(er.childInstanceId()), nextSeen
+                    );
+                    if (subCls.kind() == EdgeTriKind.UNDECIDED) {
+                        return EdgeTriClassification.undecided();
+                    }
+                    if (subCls.kind() == EdgeTriKind.MISSING && firstMissing == null) {
+                        firstMissing = subCls.missingMeta();
+                    }
+                } else if (vk == ValueKind.REF) {
+                    ChasedActiveItem chased = ctx.chaseActiveListItem(er.refTargetId());
+                    if (chased == null || isTriUndecidedStatus(chased.extraction().status())) {
+                        return EdgeTriClassification.undecided();
+                    }
+                    if (chased.extraction().status() == FieldStatus.MISSING_TEMP) {
+                        if (firstMissing == null) {
+                            firstMissing = new MissingMetaPair(
+                                    chased.extraction().providedBy(),
+                                    chased.extraction().provideWhen()
+                            );
+                        }
+                    } else if (chased.isComposite()) {
+                        EdgeTriClassification subCls = inspectCompositeSubtreeTriOrMissing(
+                                ctx, chased.compositeChild(), nextSeen
+                        );
+                        if (subCls.kind() == EdgeTriKind.UNDECIDED) {
+                            return EdgeTriClassification.undecided();
+                        }
+                        if (subCls.kind() == EdgeTriKind.MISSING && firstMissing == null) {
+                            firstMissing = subCls.missingMeta();
+                        }
+                    }
+                }
+            } else {
+                for (ExtractionResultSnapshot it : fRec.items()) {
+                    if (isTriUndecidedStatus(it.status())) {
+                        return EdgeTriClassification.undecided();
+                    }
+                    if (it.status() == FieldStatus.MISSING_TEMP) {
+                        if (firstMissing == null) {
+                            firstMissing = new MissingMetaPair(it.providedBy(), it.provideWhen());
+                        }
+                        continue;
+                    }
+                    if (it.valueKind() == ValueKind.COMPOSITE) {
+                        EdgeTriClassification subCls = inspectCompositeSubtreeTriOrMissing(
+                                ctx, ctx.findComposite(it.childInstanceId()), nextSeen
+                        );
+                        if (subCls.kind() == EdgeTriKind.UNDECIDED) {
+                            return EdgeTriClassification.undecided();
+                        }
+                        if (subCls.kind() == EdgeTriKind.MISSING && firstMissing == null) {
+                            firstMissing = subCls.missingMeta();
+                        }
+                    } else if (it.valueKind() == ValueKind.REF) {
+                        ChasedActiveItem chased = ctx.chaseActiveListItem(it.refTargetId());
+                        if (chased == null || isTriUndecidedStatus(chased.extraction().status())) {
+                            return EdgeTriClassification.undecided();
+                        }
+                        if (chased.extraction().status() == FieldStatus.MISSING_TEMP) {
+                            if (firstMissing == null) {
+                                firstMissing = new MissingMetaPair(
+                                        chased.extraction().providedBy(),
+                                        chased.extraction().provideWhen()
+                                );
+                            }
+                        } else if (chased.isComposite()) {
+                            EdgeTriClassification subCls = inspectCompositeSubtreeTriOrMissing(
+                                    ctx, chased.compositeChild(), nextSeen
+                            );
+                            if (subCls.kind() == EdgeTriKind.UNDECIDED) {
+                                return EdgeTriClassification.undecided();
+                            }
+                            if (subCls.kind() == EdgeTriKind.MISSING && firstMissing == null) {
+                                firstMissing = subCls.missingMeta();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return firstMissing != null ? EdgeTriClassification.missing(firstMissing) : EdgeTriClassification.ready();
+    }
+
+    private static EdgeTriClassification classifyPathTriOrMissing(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot inst,
+            List<String> segs,
+            boolean requireEndValueReady,
+            boolean allowEmptyShortCircuit
+    ) {
+        if (inst == null || segs == null || segs.isEmpty()) {
+            return EdgeTriClassification.undecided();
+        }
+        InstanceSnapshot cur = inst;
+        for (int idx = 0; idx < segs.size(); idx++) {
+            String seg = segs.get(idx);
+            FieldStateSnapshot fRec = findFieldState(cur, seg);
+            if (fRec == null || isTriUndecidedStatus(fRec.status())) {
+                return EdgeTriClassification.undecided();
+            }
+            if (fRec.status() == FieldStatus.MISSING_TEMP) {
+                return EdgeTriClassification.missing(
+                        new MissingMetaPair(fRec.providedBy(), fRec.provideWhen())
+                );
+            }
+
+            boolean isLast = (idx == segs.size() - 1);
+            if (!isLast) {
+                ExtractionResultSnapshot er = fRec.result();
+                if (er == null) {
+                    return allowEmptyShortCircuit
+                            ? EdgeTriClassification.ready()
+                            : EdgeTriClassification.undecided();
+                }
+                if (isTriUndecidedStatus(er.status())) {
+                    return EdgeTriClassification.undecided();
+                }
+                if (er.status() == FieldStatus.MISSING_TEMP) {
+                    return EdgeTriClassification.missing(
+                            new MissingMetaPair(er.providedBy(), er.provideWhen())
+                    );
+                }
+                if (er.valueKind() == ValueKind.COMPOSITE || er.valueKind() == ValueKind.DEF_DATA) {
+                    cur = ctx.findComposite(er.childInstanceId());
+                } else if (er.valueKind() == ValueKind.REF) {
+                    ChasedActiveItem chased = ctx.chaseActiveListItem(er.refTargetId());
+                    cur = (chased != null && chased.isComposite()) ? chased.compositeChild() : null;
+                } else {
+                    return EdgeTriClassification.undecided();
+                }
+                if (cur == null || cur.nodeKind() != InstanceNodeKind.COMPOSITE || cur.voided()) {
+                    return EdgeTriClassification.undecided();
+                }
+                continue;
+            }
+
+            if (!requireEndValueReady || isFieldValueReady(ctx, cur, seg)) {
+                return EdgeTriClassification.ready();
+            }
+
+            MissingMetaPair firstMissing = null;
+            if (fRec.quantity() != Quantity.LIST) {
+                ExtractionResultSnapshot er = fRec.result();
+                if (er == null) {
+                    return EdgeTriClassification.ready();
+                }
+                if (er.valueKind() == ValueKind.COMPOSITE || er.valueKind() == ValueKind.DEF_DATA) {
+                    EdgeTriClassification subCls = inspectCompositeSubtreeTriOrMissing(
+                            ctx, ctx.findComposite(er.childInstanceId()), Set.of()
+                    );
+                    if (subCls.kind() == EdgeTriKind.UNDECIDED) {
+                        return EdgeTriClassification.undecided();
+                    }
+                    if (subCls.kind() == EdgeTriKind.MISSING) {
+                        firstMissing = subCls.missingMeta();
+                    }
+                } else if (er.valueKind() == ValueKind.REF) {
+                    ChasedActiveItem chased = ctx.chaseActiveListItem(er.refTargetId());
+                    if (chased == null || isTriUndecidedStatus(chased.extraction().status())) {
+                        return EdgeTriClassification.undecided();
+                    }
+                    if (chased.extraction().status() == FieldStatus.MISSING_TEMP) {
+                        firstMissing = new MissingMetaPair(
+                                chased.extraction().providedBy(),
+                                chased.extraction().provideWhen()
+                        );
+                    } else if (chased.isComposite()) {
+                        EdgeTriClassification subCls = inspectCompositeSubtreeTriOrMissing(
+                                ctx, chased.compositeChild(), Set.of()
+                        );
+                        if (subCls.kind() == EdgeTriKind.UNDECIDED) {
+                            return EdgeTriClassification.undecided();
+                        }
+                        if (subCls.kind() == EdgeTriKind.MISSING) {
+                            firstMissing = subCls.missingMeta();
+                        }
+                    }
+                }
+            } else {
+                for (ExtractionResultSnapshot it : fRec.items()) {
+                    if (it.valueKind() == ValueKind.COMPOSITE) {
+                        EdgeTriClassification subCls = inspectCompositeSubtreeTriOrMissing(
+                                ctx, ctx.findComposite(it.childInstanceId()), Set.of()
+                        );
+                        if (subCls.kind() == EdgeTriKind.UNDECIDED) {
+                            return EdgeTriClassification.undecided();
+                        }
+                        if (subCls.kind() == EdgeTriKind.MISSING && firstMissing == null) {
+                            firstMissing = subCls.missingMeta();
+                        }
+                    } else if (it.valueKind() == ValueKind.REF) {
+                        ChasedActiveItem chased = ctx.chaseActiveListItem(it.refTargetId());
+                        if (chased == null || isTriUndecidedStatus(chased.extraction().status())) {
+                            return EdgeTriClassification.undecided();
+                        }
+                        if (chased.extraction().status() == FieldStatus.MISSING_TEMP) {
+                            if (firstMissing == null) {
+                                firstMissing = new MissingMetaPair(
+                                        chased.extraction().providedBy(),
+                                        chased.extraction().provideWhen()
+                                );
+                            }
+                        } else if (chased.isComposite()) {
+                            EdgeTriClassification subCls = inspectCompositeSubtreeTriOrMissing(
+                                    ctx, chased.compositeChild(), Set.of()
+                            );
+                            if (subCls.kind() == EdgeTriKind.UNDECIDED) {
+                                return EdgeTriClassification.undecided();
+                            }
+                            if (subCls.kind() == EdgeTriKind.MISSING && firstMissing == null) {
+                                firstMissing = subCls.missingMeta();
+                            }
+                        }
+                    }
+                }
+            }
+            return firstMissing != null
+                    ? EdgeTriClassification.missing(firstMissing)
+                    : EdgeTriClassification.undecided();
+        }
+        return EdgeTriClassification.ready();
+    }
+
+    /**
+     * 判断复合实例子树是否包含任何 {@code "暂缺"} 字段或列表项（供 {@code deferred_checks} 判定使用，对齐
+     * {@code reference_run.py#_subtree_contains_missing_temp}）。
+     */
+    public static boolean subtreeContainsMissingTemp(ExecutionScheduleContext ctx, InstanceSnapshot compInst) {
+        return subtreeContainsMissingTemp(ctx, compInst, Set.of());
+    }
+
+    private static boolean subtreeContainsMissingTemp(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot compInst,
+            Set<String> seen
+    ) {
+        if (compInst == null || compInst.nodeKind() != InstanceNodeKind.COMPOSITE || compInst.voided()) {
+            return false;
+        }
+        if (seen.contains(compInst.instanceId())) {
+            return false;
+        }
+        Set<String> nextSeen = new HashSet<>(seen);
+        nextSeen.add(compInst.instanceId());
+
+        for (FieldStateSnapshot fRec : compInst.fields()) {
+            if (fRec.status() == FieldStatus.MISSING_TEMP) {
+                return true;
+            }
+            if (fRec.quantity() != Quantity.LIST) {
+                ExtractionResultSnapshot er = fRec.result();
+                if (er == null) {
+                    continue;
+                }
+                if (er.status() == FieldStatus.MISSING_TEMP) {
+                    return true;
+                }
+                if (er.valueKind() == ValueKind.COMPOSITE || er.valueKind() == ValueKind.DEF_DATA) {
+                    if (subtreeContainsMissingTemp(ctx, ctx.findComposite(er.childInstanceId()), nextSeen)) {
+                        return true;
+                    }
+                } else if (er.valueKind() == ValueKind.REF) {
+                    ChasedActiveItem chased = ctx.chaseActiveListItem(er.refTargetId());
+                    if (chased != null && chased.extraction().status() == FieldStatus.MISSING_TEMP) {
+                        return true;
+                    }
+                    if (chased != null && chased.isComposite()
+                            && subtreeContainsMissingTemp(ctx, chased.compositeChild(), nextSeen)) {
+                        return true;
+                    }
+                }
+            } else {
+                for (ExtractionResultSnapshot it : fRec.items()) {
+                    if (it.status() == FieldStatus.MISSING_TEMP) {
+                        return true;
+                    }
+                    if (it.valueKind() == ValueKind.COMPOSITE) {
+                        if (subtreeContainsMissingTemp(ctx, ctx.findComposite(it.childInstanceId()), nextSeen)) {
+                            return true;
+                        }
+                    } else if (it.valueKind() == ValueKind.REF) {
+                        ChasedActiveItem chased = ctx.chaseActiveListItem(it.refTargetId());
+                        if (chased != null && chased.extraction().status() == FieldStatus.MISSING_TEMP) {
+                            return true;
+                        }
+                        if (chased != null && chased.isComposite()
+                                && subtreeContainsMissingTemp(ctx, chased.compositeChild(), nextSeen)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 判断实例字段 {@code fieldIdent} 是否因自身或下层/引用目标子树含 {@code "暂缺"} 而未能完结就绪
+     *（对齐 {@code reference_run.py#_field_touches_missing_temp}）。
+     */
+    public static boolean fieldTouchesMissingTemp(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot inst,
+            String fieldIdent
+    ) {
+        if (isFieldValueReady(ctx, inst, fieldIdent)) {
+            return false;
+        }
+        FieldStateSnapshot fRec = findFieldState(inst, fieldIdent);
+        if (fRec == null) {
+            return false;
+        }
+        if (fRec.status() == FieldStatus.MISSING_TEMP) {
+            return true;
+        }
+        if (fRec.status() != FieldStatus.CONFIRMED) {
+            return false;
+        }
+        if (fRec.quantity() != Quantity.LIST) {
+            ExtractionResultSnapshot er = fRec.result();
+            if (er == null) {
+                return false;
+            }
+            if (er.valueKind() == ValueKind.COMPOSITE || er.valueKind() == ValueKind.DEF_DATA) {
+                return subtreeContainsMissingTemp(ctx, ctx.findComposite(er.childInstanceId()));
+            }
+            if (er.valueKind() == ValueKind.REF) {
+                ChasedActiveItem chased = ctx.chaseActiveListItem(er.refTargetId());
+                if (chased != null && chased.extraction().status() == FieldStatus.MISSING_TEMP) {
+                    return true;
+                }
+                if (chased != null && chased.isComposite()) {
+                    return subtreeContainsMissingTemp(ctx, chased.compositeChild());
+                }
+            }
+            return false;
+        }
+        for (ExtractionResultSnapshot it : fRec.items()) {
+            if (it.status() == FieldStatus.MISSING_TEMP) {
+                return true;
+            }
+            if (it.valueKind() == ValueKind.COMPOSITE) {
+                if (subtreeContainsMissingTemp(ctx, ctx.findComposite(it.childInstanceId()))) {
+                    return true;
+                }
+            } else if (it.valueKind() == ValueKind.REF) {
+                ChasedActiveItem chased = ctx.chaseActiveListItem(it.refTargetId());
+                if (chased != null && chased.extraction().status() == FieldStatus.MISSING_TEMP) {
+                    return true;
+                }
+                if (chased != null && chased.isComposite()
+                        && subtreeContainsMissingTemp(ctx, chased.compositeChild())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 判断绑定参数 {@code boundParam} 是否因按引用列表项或目标子树含 {@code "暂缺"} 而未能完结就绪
+     *（对齐 {@code reference_run.py#_param_touches_missing_temp}）。
+     */
+    public static boolean paramTouchesMissingTemp(ExecutionScheduleContext ctx, BoundParam boundParam) {
+        if (isParamValueReady(ctx, boundParam)) {
+            return false;
+        }
+        if (boundParam != null && BoundParam.PASSING_BY_REF.equals(boundParam.passingMode())) {
+            for (String iid : boundParam.itemIds()) {
+                ChasedActiveItem chased = ctx.chaseActiveListItem(iid);
+                if (chased != null && chased.extraction().status() == FieldStatus.MISSING_TEMP) {
+                    return true;
+                }
+                if (chased != null && chased.isComposite()
+                        && subtreeContainsMissingTemp(ctx, chased.compositeChild())) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**
@@ -1552,7 +2189,7 @@ public final class DependencyPredicates {
         return out;
     }
 
-    static FieldStateSnapshot findFieldState(InstanceSnapshot inst, String fieldIdent) {
+    public static FieldStateSnapshot findFieldState(InstanceSnapshot inst, String fieldIdent) {
         for (FieldStateSnapshot f : inst.fields()) {
             if (f.field().equals(fieldIdent)) {
                 return f;

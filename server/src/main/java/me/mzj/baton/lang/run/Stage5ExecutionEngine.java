@@ -38,6 +38,7 @@ import me.mzj.baton.lang.run.ExecutionScheduleContext.ChasedActiveItem;
 import me.mzj.baton.lang.run.PlanSnapshotIndex.CheckPlanEntry;
 import me.mzj.baton.lang.run.PlanSnapshotIndex.DependencyEdge;
 import me.mzj.baton.lang.run.PlanSnapshotIndex.FieldPlanEntry;
+import me.mzj.baton.lang.run.PlanSnapshotIndex.ParamPlanEntry;
 import me.mzj.baton.lang.run.PlanSnapshotIndex.TypePlanEntry;
 import me.mzj.baton.lang.unit.DeferredCheckEntry;
 import me.mzj.baton.lang.unit.ReconCoordinator;
@@ -217,7 +218,11 @@ public final class Stage5ExecutionEngine {
     // 1. run.resume 增量解锁边界预填（获批方案 5.5 节）
     // =========================================================================
 
-    private void seedPreExecutedChecksForResume() throws SQLException {
+    ReconCoordinator reconCoordinator() {
+        return reconCoordinator;
+    }
+
+    void seedPreExecutedChecksForResume() throws SQLException {
         Set<String> userResolvedPositions = new HashSet<>();
         for (ProblemSnapshot p : ctx.queryProblems()) {
             if (p.outcome() == ProblemOutcome.RESOLVED_USER) {
@@ -673,7 +678,7 @@ public final class Stage5ExecutionEngine {
     // 2. 第一阶段：DFS + S4 推进与实时校验解锁至不动点（获批方案 5.3 节）
     // =========================================================================
 
-    private void runPhase1ToFixedPoint() throws SQLException {
+    void runPhase1ToFixedPoint() throws SQLException {
         while (true) {
             if (scanAndExecuteReadyChecksOnce()) {
                 continue;
@@ -797,10 +802,9 @@ public final class Stage5ExecutionEngine {
                     boolean isCompField = "静态复合类型".equals(fPlan.valueKind());
                     if (isCompField) {
                         UnitRuntimeService.recordAndHandPostLandedCompositeCheckFailure(ctx, fieldPos, failInfo);
-                        resetDownstreamFieldsOnBlockedField(
+                        resetDownstreamFieldsAcrossAncestors(
                                 Objects.requireNonNull(ctx.findComposite(iid)),
-                                tPlan,
-                                fid
+                                Set.of(fid)
                         );
                         return true;
                     }
@@ -817,7 +821,8 @@ public final class Stage5ExecutionEngine {
                     inst = Objects.requireNonNull(ctx.findComposite(iid));
                     if (!failInfo.noRetryRelTime()
                             && !reconCoordinator.hasCompletedTerminalReconstruct(ctx, inst)
-                            && UnitRuntimeService.canLocallyReextractUnusedFields(inst, tPlan, List.of(fid))) {
+                            && UnitRuntimeService.canLocallyReextractUnusedFields(inst, tPlan, List.of(fid))
+                            && !hasActiveAncestorConsumer(inst, Set.of(fid))) {
                         String retryAct = "选择".equals(fPlan.fillMode()) ? "重新选择" : "重新抽取";
                         InstanceSnapshot resetInst = ctx.putFieldOnConnection(new PutFieldInput(
                                 iid,
@@ -872,6 +877,8 @@ public final class Stage5ExecutionEngine {
                                     null
                             ));
                             invalidateChecksForChangedFields(afterInst, Set.of(fid));
+                        } else {
+                            resetDownstreamFieldsAcrossAncestors(afterInst, Set.of(fid));
                         }
                     } else {
                         String stepMsg = failInfo.noRetryRelTime()
@@ -883,10 +890,9 @@ public final class Stage5ExecutionEngine {
                                 stepMsg,
                                 List.of(fieldPos)
                         );
-                        resetDownstreamFieldsOnBlockedField(
+                        resetDownstreamFieldsAcrossAncestors(
                                 Objects.requireNonNull(ctx.findComposite(iid)),
-                                tPlan,
-                                fid
+                                Set.of(fid)
                         );
                     }
                     return true;
@@ -972,6 +978,10 @@ public final class Stage5ExecutionEngine {
                     inv2Pos
             );
             markAllTypeChecksExecutedForStopLoss(iid, tcTotal);
+            resetDownstreamFieldsAcrossAncestors(
+                    Objects.requireNonNull(ctx.findComposite(iid)),
+                    new HashSet<>(inv2)
+            );
             return;
         }
 
@@ -996,6 +1006,10 @@ public final class Stage5ExecutionEngine {
                     invPos
             );
             markAllTypeChecksExecutedForStopLoss(iid, tcTotal);
+            resetDownstreamFieldsAcrossAncestors(
+                    Objects.requireNonNull(ctx.findComposite(iid)),
+                    new HashSet<>(targets)
+            );
             return;
         }
 
@@ -1010,13 +1024,18 @@ public final class Stage5ExecutionEngine {
                     allPos
             );
             markAllTypeChecksExecutedForStopLoss(iid, tcTotal);
+            resetDownstreamFieldsAcrossAncestors(
+                    Objects.requireNonNull(ctx.findComposite(iid)),
+                    new HashSet<>(tPlan.fieldOrder())
+            );
             return;
         }
 
-        // 尚未完成终态还原检查且涉及字段全为无已处理下游消费者的单值值/单值引用字段 -> 单次局部重抽与复核
+        // 尚未完成终态还原检查且涉及字段全为无已处理下游消费者（含跨层祖先消费者）的单值值/单值引用字段 -> 单次局部重抽与复核
         InstanceSnapshot latestInst = Objects.requireNonNull(ctx.findComposite(iid));
         if (!reconCoordinator.hasCompletedTerminalReconstruct(ctx, latestInst)
-                && UnitRuntimeService.canLocallyReextractUnusedFields(latestInst, tPlan, invFields)) {
+                && UnitRuntimeService.canLocallyReextractUnusedFields(latestInst, tPlan, invFields)
+                && !hasActiveAncestorConsumer(latestInst, new HashSet<>(invFields))) {
             LocalReextractOutcome reOutcome = unitService.executeLocalReextractForContradictionOnConnection(
                     ctx,
                     iid,
@@ -1037,14 +1056,25 @@ public final class Stage5ExecutionEngine {
             for (FieldCheckKey vfk : reOutcome.verifiedFieldChecks()) {
                 executedFieldChecks.add(new ExecutedFieldCheckKey(iid, vfk.field(), vfk.checkAt()));
             }
+            InstanceSnapshot postReInst = Objects.requireNonNull(ctx.findComposite(iid));
+            Set<String> candidateBlocked = new HashSet<>(invFields);
             if (reOutcome.failedOtherFid() != null) {
-                resetDownstreamFieldsOnBlockedField(
-                        Objects.requireNonNull(ctx.findComposite(iid)),
-                        tPlan,
-                        reOutcome.failedOtherFid()
-                );
+                candidateBlocked.add(reOutcome.failedOtherFid());
             }
-            invalidateAncestorChecksForSubtree(Objects.requireNonNull(ctx.findComposite(iid)));
+            Set<String> newlyBlocked = new HashSet<>();
+            for (String candFid : candidateBlocked) {
+                FieldStateSnapshot candSnap = DependencyPredicates.findFieldState(postReInst, candFid);
+                if (candSnap != null
+                        && (candSnap.status() == FieldStatus.AWAITING_GUIDE
+                                || candSnap.status() == FieldStatus.BLOCKED)) {
+                    newlyBlocked.add(candFid);
+                }
+            }
+            if (!newlyBlocked.isEmpty()) {
+                resetDownstreamFieldsAcrossAncestors(postReInst, newlyBlocked);
+            } else {
+                invalidateAncestorChecksForSubtree(postReInst);
+            }
 
             if (reOutcome.resolved()) {
                 for (Integer dtc : reOutcome.deferredTypeChecks()) {
@@ -1111,8 +1141,21 @@ public final class Stage5ExecutionEngine {
                 if (!STATIC_ENGINE_FIELD_VALUE_KINDS.contains(vk)) {
                     continue;
                 }
-                if (!DependencyPredicates.areFieldDependenciesReady(ctx, inst, tPlan, fid, boundParams)) {
+                DependencyPredicates.FieldDependencyClassification depCls =
+                        DependencyPredicates.classifyFieldDependencies(ctx, inst, tPlan, boundParams, fid);
+                if (depCls.isWait()) {
                     continue;
+                }
+                if (depCls.isCascadeMissing()) {
+                    pendingRegenInjections.remove(new RegenFieldKey(iid, fid));
+                    cascadeFieldToMissingTemp(
+                            inst,
+                            fid,
+                            depCls.providedBy(),
+                            depCls.provideWhen(),
+                            "因上游字段暂缺级联而作废"
+                    );
+                    return true;
                 }
 
                 ProblemSnapshot injProb = pendingRegenInjections.remove(new RegenFieldKey(iid, fid));
@@ -1216,7 +1259,7 @@ public final class Stage5ExecutionEngine {
     // 3. 第二阶段：后序终态还原检查、遗漏重建回跳、未归属收敛与执行完结（获批方案 5.4 节）
     // =========================================================================
 
-    private void runPhase2ReconstructAndComplete() throws SQLException {
+    void runPhase2ReconstructAndComplete() throws SQLException {
         Set<String> unsolvedOmissionInsts = new HashSet<>();
         Map<String, ProblemSnapshot> deferredOmissionP1 = new LinkedHashMap<>();
 
@@ -1384,8 +1427,25 @@ public final class Stage5ExecutionEngine {
             );
         }
 
-        // 执行级完成判定（规范 五、16）：活跃根实例已完成且本执行无任何未结有效问题（outcome == "已交给设计" 的 "未归属" 问题不阻塞）
-        activeRoot = ctx.findActiveRootInstance();
+        finalizeExecutionCompletionIfDone();
+    }
+
+    /**
+     * 执行级完成判定（规范 五、16）：活跃根实例已完成、活跃树全部业务字段已确认且本执行无任何未结有效问题时，
+     * 将执行流转为 {@code "已结束" / "完成"}。
+     */
+    void finalizeExecutionCompletionIfDone() {
+        InstanceSnapshot activeRoot = ctx.findActiveRootInstance();
+        if (activeRoot == null || activeRoot.status() != InstanceStatus.COMPLETED) {
+            return;
+        }
+        for (InstanceSnapshot inst : activeDfsInstances()) {
+            for (FieldStateSnapshot fRec : inst.fields()) {
+                if (fRec.status() != FieldStatus.CONFIRMED) {
+                    return;
+                }
+            }
+        }
         List<ProblemSnapshot> execProbs = ctx.queryProblems();
         Set<String> supersededPids = new HashSet<>();
         for (ProblemSnapshot p : execProbs) {
@@ -1393,23 +1453,19 @@ public final class Stage5ExecutionEngine {
                 supersededPids.add(p.causeProblemId());
             }
         }
-        boolean hasUnresolvedProblem = false;
         for (ProblemSnapshot p : execProbs) {
             if (p.outcome() == null && !supersededPids.contains(p.problemId())) {
-                hasUnresolvedProblem = true;
-                break;
+                return;
             }
         }
-        if (activeRoot != null && activeRoot.status() == InstanceStatus.COMPLETED && !hasUnresolvedProblem) {
-            ctx.completeExecutionOnConnection();
-        }
+        ctx.completeExecutionOnConnection();
     }
 
     // =========================================================================
     // 4. 活跃树遍历、重生成状态重置与校验失效传播辅助方法
     // =========================================================================
 
-    private List<InstanceSnapshot> activeDfsInstances() {
+    List<InstanceSnapshot> activeDfsInstances() {
         InstanceSnapshot activeRoot = ctx.findActiveRootInstance();
         if (activeRoot == null) {
             return List.of();
@@ -1481,7 +1537,7 @@ public final class Stage5ExecutionEngine {
         ordered.add(inst);
     }
 
-    private Map<String, BoundParam> boundParams(InstanceSnapshot inst) {
+    Map<String, BoundParam> boundParams(InstanceSnapshot inst) {
         return DependencyPredicates.deriveBoundParamsAlongAncestors(ctx, inst);
     }
 
@@ -1493,7 +1549,7 @@ public final class Stage5ExecutionEngine {
         return tp;
     }
 
-    private void invalidateChecksForChangedFields(InstanceSnapshot inst, Set<String> changedFids) {
+    void invalidateChecksForChangedFields(InstanceSnapshot inst, Set<String> changedFids) {
         String iid = inst.instanceId();
         CompositeTypeDef tDef = ctx.requireCompositeTypeDef(inst.type());
         TypePlanEntry tPlan = requireTypePlan(inst.type());
@@ -1565,11 +1621,20 @@ public final class Stage5ExecutionEngine {
         invalidateChecksForChangedFields(pInst, Set.of(pf));
     }
 
-    private void resetDownstreamFieldsOnBlockedField(
+    void cascadeFieldToMissingTemp(
             InstanceSnapshot instInitial,
-            TypePlanEntry tPlan,
-            String blockedFid
+            String fid,
+            String provBy,
+            String provWhen,
+            String voidReason
     ) throws SQLException {
+        if (provBy.length() > InstRuntimeService.MAX_MISSING_META_LENGTH
+                || provWhen.length() > InstRuntimeService.MAX_MISSING_META_LENGTH) {
+            throw new RunException(
+                    RunErrorCode.STORAGE_CONFLICT,
+                    "暂缺提供人或提供时间超过 255 列宽上限"
+            );
+        }
         String hostId = instInitial.instanceId();
         InstanceSnapshot inst = Objects.requireNonNull(ctx.findComposite(hostId));
         if (inst.status() == InstanceStatus.COMPLETED) {
@@ -1577,32 +1642,167 @@ public final class Stage5ExecutionEngine {
             inst = Objects.requireNonNull(ctx.findComposite(hostId));
         }
 
+        FieldStateSnapshot fRec = Objects.requireNonNull(DependencyPredicates.findFieldState(inst, fid));
+        if (fRec.result() != null || (fRec.items() != null && !fRec.items().isEmpty())) {
+            long hostRowId = findCompositeRowIdOrThrow(ctx.connection(), ctx.executionRowId(), hostId);
+            List<Long> voidedRows = ctx.instService().voidAndResetFieldForPropagationOnConnection(
+                    ctx.connection(),
+                    ctx.executionRowId(),
+                    hostId,
+                    fid,
+                    voidReason,
+                    hostRowId
+            );
+            ctx.invalidateInstancesCache();
+            if (!voidedRows.isEmpty()) {
+                List<String> voidedIdents = ctx.instService().backfillVoidedByAndListIdentsOrderedOnConnection(
+                        ctx.connection(),
+                        ctx.executionRowId(),
+                        voidedRows,
+                        hostRowId
+                );
+                ctx.invalidateInstancesCache();
+                discardVoidedSessionKeys(new HashSet<>(voidedIdents));
+            }
+        }
+
+        ctx.putFieldOnConnection(new PutFieldInput(
+                hostId,
+                fid,
+                FieldStatus.MISSING_TEMP,
+                provBy,
+                provWhen,
+                false,
+                null,
+                false,
+                null
+        ));
+
+        TypePlanEntry tPlan = requireTypePlan(inst.type());
+        for (CheckPlanEntry cp : tPlan.fieldChecks(fid)) {
+            executedFieldChecks.remove(new ExecutedFieldCheckKey(hostId, fid, cp.at()));
+        }
+
+        reconCoordinator.invalidateInstanceReconstructState(hostId);
+        invalidateChecksForChangedFields(Objects.requireNonNull(ctx.findComposite(hostId)), Set.of(fid));
+    }
+
+    boolean hasActiveAncestorConsumer(InstanceSnapshot inst, Set<String> targetFids) {
+        List<InstanceSnapshot> chainUp = new ArrayList<>();
+        chainUp.add(inst);
+        String curPid = inst.parentInstanceId();
+        while (curPid != null) {
+            InstanceSnapshot pRow = ctx.findComposite(curPid);
+            if (pRow == null || pRow.voided() || InstRuntimeService.R6_BUILTIN_COMPOSITES.contains(pRow.type())) {
+                break;
+            }
+            chainUp.add(pRow);
+            curPid = pRow.parentInstanceId();
+        }
+
+        for (int ancDepth = 1; ancDepth < chainUp.size(); ancDepth++) {
+            InstanceSnapshot anc = chainUp.get(ancDepth);
+            TypePlanEntry ancTp = requireTypePlan(anc.type());
+            List<String> mountSegs = new ArrayList<>(ancDepth);
+            for (int d = ancDepth - 1; d >= 0; d--) {
+                mountSegs.add(chainUp.get(d).parentField());
+            }
+            String originFid = mountSegs.get(0);
+            List<String> fo = ancTp.fieldOrder();
+            int originIdx = fo.indexOf(originFid);
+            if (originIdx < 0) {
+                continue;
+            }
+
+            for (int fi = originIdx + 1; fi < fo.size(); fi++) {
+                String fAfter = fo.get(fi);
+                FieldStateSnapshot fRec = DependencyPredicates.findFieldState(anc, fAfter);
+                if (fRec == null) {
+                    continue;
+                }
+                boolean wasTouched = fRec.status() != FieldStatus.PENDING
+                        || fRec.result() != null
+                        || (fRec.items() != null && !fRec.items().isEmpty());
+                if (!wasTouched) {
+                    continue;
+                }
+                for (DependencyEdge dep : ancTp.dependenciesToField(fAfter)) {
+                    if (!"字段".equals(dep.fromKind())) {
+                        continue;
+                    }
+                    List<String> fp = dep.fromPath();
+                    if (fp.size() > mountSegs.size() && fp.subList(0, mountSegs.size()).equals(mountSegs)) {
+                        if (targetFids.contains(fp.get(mountSegs.size()))) {
+                            return true;
+                        }
+                    } else if (fp.size() <= mountSegs.size() && fp.equals(mountSegs.subList(0, fp.size()))) {
+                        if ("传参".equals(dep.kind())) {
+                            FieldPlanEntry tfPlan = Objects.requireNonNull(ancTp.field(fAfter));
+                            boolean isByVal = true;
+                            if ("静态复合类型".equals(tfPlan.valueKind())) {
+                                TypePlanEntry targetTp = requireTypePlan(tfPlan.target());
+                                ParamPlanEntry pm = Objects.requireNonNull(targetTp.param(dep.toParam()));
+                                isByVal = BoundParam.PASSING_BY_VALUE.equals(pm.passingMode());
+                            }
+                            if (isByVal) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private void resetDownstreamFieldsAcrossAncestors(
+            InstanceSnapshot instInitial,
+            Set<String> blockedFids
+    ) throws SQLException {
+        String hostId = instInitial.instanceId();
+        InstanceSnapshot inst = Objects.requireNonNull(ctx.findComposite(hostId));
+        TypePlanEntry tPlan = requireTypePlan(inst.type());
         List<String> fo = tPlan.fieldOrder();
-        int bIdx = fo.indexOf(blockedFid);
-        if (bIdx < 0) {
+
+        Set<String> affectedHere = new HashSet<>();
+        int minIdx = Integer.MAX_VALUE;
+        for (String bf : blockedFids) {
+            int idx = fo.indexOf(bf);
+            if (idx >= 0) {
+                affectedHere.add(bf);
+                if (idx < minIdx) {
+                    minIdx = idx;
+                }
+            }
+        }
+        if (affectedHere.isEmpty()) {
             return;
         }
-        Set<String> cascade = new HashSet<>();
-        cascade.add(blockedFid);
+
+        if (inst.status() == InstanceStatus.COMPLETED) {
+            ctx.reopenCompletedInstanceToProcessingOnConnection(hostId);
+            inst = Objects.requireNonNull(ctx.findComposite(hostId));
+        }
+        reconCoordinator.invalidateInstanceReconstructState(hostId);
 
         Long hostRowId = null;
-        List<Long> newlyVoidedRowIds = new ArrayList<>();
-
-        for (int fi = bIdx + 1; fi < fo.size(); fi++) {
+        List<Long> newlyVoidedHere = new ArrayList<>();
+        for (int fi = minIdx + 1; fi < fo.size(); fi++) {
             String depF = fo.get(fi);
-            boolean dependsOnCascade = false;
-            for (DependencyEdge d : tPlan.dependencies()) {
-                if (depF.equals(d.toField())
-                        && "字段".equals(d.fromKind())
-                        && cascade.contains(d.fromField())) {
-                    dependsOnCascade = true;
+            if (affectedHere.contains(depF)) {
+                continue;
+            }
+            boolean dependsOnAffected = false;
+            for (DependencyEdge d : tPlan.dependenciesToField(depF)) {
+                if ("字段".equals(d.fromKind()) && affectedHere.contains(d.fromField())) {
+                    dependsOnAffected = true;
                     break;
                 }
             }
-            if (!dependsOnCascade) {
+            if (!dependsOnAffected) {
                 continue;
             }
-            cascade.add(depF);
+            affectedHere.add(depF);
 
             FieldStateSnapshot dRec = Objects.requireNonNull(DependencyPredicates.findFieldState(inst, depF));
             boolean touched = dRec.status() != FieldStatus.PENDING
@@ -1620,7 +1820,7 @@ public final class Stage5ExecutionEngine {
                         DOWNSTREAM_RESET_VOID_REASON,
                         hostRowId
                 );
-                newlyVoidedRowIds.addAll(voidedRows);
+                newlyVoidedHere.addAll(voidedRows);
                 ctx.invalidateInstancesCache();
                 inst = Objects.requireNonNull(ctx.findComposite(hostId));
                 for (CheckPlanEntry cp : tPlan.fieldChecks(depF)) {
@@ -1629,19 +1829,158 @@ public final class Stage5ExecutionEngine {
             }
         }
 
-        if (!newlyVoidedRowIds.isEmpty()) {
+        if (!newlyVoidedHere.isEmpty()) {
             List<String> voidedIdents = ctx.instService().backfillVoidedByAndListIdentsOrderedOnConnection(
                     ctx.connection(),
                     ctx.executionRowId(),
-                    newlyVoidedRowIds,
+                    newlyVoidedHere,
                     Objects.requireNonNull(hostRowId)
             );
             ctx.invalidateInstancesCache();
             discardVoidedSessionKeys(new HashSet<>(voidedIdents));
         }
+
+        inst = Objects.requireNonNull(ctx.findComposite(hostId));
+        invalidateChecksForChangedFields(inst, affectedHere);
+
+        List<InstanceSnapshot> nodesByLevel = new ArrayList<>();
+        List<Set<String>> affectedByLevel = new ArrayList<>();
+        nodesByLevel.add(inst);
+        affectedByLevel.add(new HashSet<>(affectedHere));
+        InstanceSnapshot curChild = inst;
+
+        while (curChild.parentInstanceId() != null) {
+            String ancId = curChild.parentInstanceId();
+            InstanceSnapshot anc = ctx.findComposite(ancId);
+            if (anc == null || anc.voided() || InstRuntimeService.R6_BUILTIN_COMPOSITES.contains(anc.type())) {
+                break;
+            }
+            if (anc.status() == InstanceStatus.COMPLETED) {
+                ctx.reopenCompletedInstanceToProcessingOnConnection(ancId);
+                anc = Objects.requireNonNull(ctx.findComposite(ancId));
+            }
+            reconCoordinator.invalidateInstanceReconstructState(ancId);
+
+            TypePlanEntry ancTp = requireTypePlan(anc.type());
+            String originFid = curChild.parentField();
+            List<String> ancFo = ancTp.fieldOrder();
+            int originFoIdx = ancFo.indexOf(originFid);
+            if (originFoIdx < 0) {
+                break;
+            }
+
+            Set<String> ancNewlyAffected = new HashSet<>();
+            Long ancRowId = null;
+            List<Long> newlyVoidedAnc = new ArrayList<>();
+
+            for (int fi = originFoIdx + 1; fi < ancFo.size(); fi++) {
+                String fAfter = ancFo.get(fi);
+                boolean depends = false;
+                for (DependencyEdge dep : ancTp.dependenciesToField(fAfter)) {
+                    if (!"字段".equals(dep.fromKind())) {
+                        continue;
+                    }
+                    String ff = dep.fromField();
+                    if (ancNewlyAffected.contains(ff)) {
+                        depends = true;
+                        break;
+                    }
+                    if (originFid.equals(ff)) {
+                        List<String> fp = dep.fromPath();
+                        if (fp.size() == 1) {
+                            FieldStateSnapshot originRec = DependencyPredicates.findFieldState(anc, originFid);
+                            boolean originNotConfirmed =
+                                    originRec == null || originRec.status() != FieldStatus.CONFIRMED;
+                            boolean isByVal = false;
+                            if ("传参".equals(dep.kind())) {
+                                FieldPlanEntry tfPlan = Objects.requireNonNull(ancTp.field(fAfter));
+                                isByVal = true;
+                                if ("静态复合类型".equals(tfPlan.valueKind())) {
+                                    TypePlanEntry targetTp = requireTypePlan(tfPlan.target());
+                                    ParamPlanEntry pm = Objects.requireNonNull(targetTp.param(dep.toParam()));
+                                    isByVal = BoundParam.PASSING_BY_VALUE.equals(pm.passingMode());
+                                }
+                            }
+                            if (originNotConfirmed || isByVal) {
+                                depends = true;
+                                break;
+                            }
+                        } else {
+                            int lvl = nodesByLevel.size() - 1;
+                            for (int si = 1; si < fp.size(); si++) {
+                                if (lvl < 0) {
+                                    break;
+                                }
+                                String segK = fp.get(si);
+                                if (affectedByLevel.get(lvl).contains(segK)) {
+                                    depends = true;
+                                    break;
+                                }
+                                if (lvl > 0 && segK.equals(nodesByLevel.get(lvl - 1).parentField())) {
+                                    lvl -= 1;
+                                } else {
+                                    break;
+                                }
+                            }
+                            if (depends) {
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                if (!depends) {
+                    continue;
+                }
+                ancNewlyAffected.add(fAfter);
+                FieldStateSnapshot dRec = Objects.requireNonNull(DependencyPredicates.findFieldState(anc, fAfter));
+                boolean touched = dRec.status() != FieldStatus.PENDING
+                        || dRec.result() != null
+                        || (dRec.items() != null && !dRec.items().isEmpty());
+                if (touched) {
+                    if (ancRowId == null) {
+                        ancRowId = findCompositeRowIdOrThrow(ctx.connection(), ctx.executionRowId(), ancId);
+                    }
+                    List<Long> voidedRows = ctx.instService().voidAndResetFieldForPropagationOnConnection(
+                            ctx.connection(),
+                            ctx.executionRowId(),
+                            ancId,
+                            fAfter,
+                            DOWNSTREAM_RESET_VOID_REASON,
+                            ancRowId
+                    );
+                    newlyVoidedAnc.addAll(voidedRows);
+                    ctx.invalidateInstancesCache();
+                    anc = Objects.requireNonNull(ctx.findComposite(ancId));
+                    for (CheckPlanEntry cp : ancTp.fieldChecks(fAfter)) {
+                        executedFieldChecks.remove(new ExecutedFieldCheckKey(ancId, fAfter, cp.at()));
+                    }
+                }
+            }
+
+            if (!newlyVoidedAnc.isEmpty()) {
+                List<String> voidedIdents = ctx.instService().backfillVoidedByAndListIdentsOrderedOnConnection(
+                        ctx.connection(),
+                        ctx.executionRowId(),
+                        newlyVoidedAnc,
+                        Objects.requireNonNull(ancRowId)
+                );
+                ctx.invalidateInstancesCache();
+                discardVoidedSessionKeys(new HashSet<>(voidedIdents));
+            }
+
+            anc = Objects.requireNonNull(ctx.findComposite(ancId));
+            Set<String> changedForChecks = new HashSet<>(ancNewlyAffected);
+            changedForChecks.add(originFid);
+            invalidateChecksForChangedFields(anc, changedForChecks);
+
+            nodesByLevel.add(anc);
+            affectedByLevel.add(ancNewlyAffected);
+            curChild = anc;
+        }
     }
 
-    private InstanceSnapshot regenerateInstanceForEngine(
+    InstanceSnapshot regenerateInstanceForEngine(
             InstanceSnapshot targetInst,
             String startVoidReason,
             List<String> injectFields,
@@ -1730,7 +2069,7 @@ public final class Stage5ExecutionEngine {
         return Objects.requireNonNull(ctx.findComposite(newId));
     }
 
-    private void discardVoidedSessionKeys(Set<String> voidedIdentSet) {
+    void discardVoidedSessionKeys(Set<String> voidedIdentSet) {
         if (voidedIdentSet.isEmpty()) {
             return;
         }

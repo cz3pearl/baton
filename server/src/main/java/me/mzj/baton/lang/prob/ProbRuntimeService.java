@@ -472,6 +472,59 @@ public final class ProbRuntimeService {
         return executeResolveLocked(conn, exec, input, parsed);
     }
 
+    /**
+     * 在已按主键排他锁定所属 {@code run_execution} 的同一写事务连接上，为本轮新生成的根问题回填 {@code cause_problem_id}
+     *（步骤 6.2/6.3 回答触发子树重新生成后结构槽位一对一问题结算因果串联，严格同向按 {@code run_problem.id} 升序加锁）。
+     */
+    public ProblemSnapshot linkCauseProblemOnConnection(
+            Connection conn,
+            long lockedExecutionRowId,
+            String executionId,
+            String problemId,
+            String causeProblemId
+    ) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        requireExecutionIdLexical(executionId);
+        int problemNo = requireProblemIdLexical(problemId);
+        int causeProblemNo = requireProblemIdLexical(causeProblemId);
+        if (problemNo == causeProblemNo) {
+            throw new ProbException(
+                    ProbErrorCode.FORMAT_VALUE_INVALID,
+                    "cause_problem_id 不能指向问题自身: " + problemId
+            );
+        }
+
+        ExecutionHeader exec = resolveLockedExecutionOnConnection(conn, lockedExecutionRowId, executionId);
+        Long problemRowId = findProblemRowIdInExecution(conn, exec.rowId(), problemNo);
+        if (problemRowId == null) {
+            throw new ProbException(ProbErrorCode.PROBLEM_NOT_FOUND, "本执行中未找到问题记录: " + problemId);
+        }
+        Long causeRowId = findProblemRowIdInExecution(conn, exec.rowId(), causeProblemNo);
+        if (causeRowId == null) {
+            throw new ProbException(ProbErrorCode.PROBLEM_NOT_FOUND, "本执行中未找到原因问题记录: " + causeProblemId);
+        }
+
+        long firstLockId = Math.min(problemRowId, causeRowId);
+        long secondLockId = Math.max(problemRowId, causeRowId);
+        lockProblemById(conn, firstLockId);
+        lockProblemById(conn, secondLockId);
+
+        try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE run_problem SET cause_problem_id = ? WHERE id = ? AND execution_id = ?"
+        )) {
+            ps.setLong(1, causeRowId);
+            ps.setLong(2, problemRowId);
+            ps.setLong(3, exec.rowId());
+            int updated = ps.executeUpdate();
+            if (updated != 1) {
+                throw new IllegalStateException("更新 run_problem.cause_problem_id 未命中目标行: " + problemId);
+            }
+        }
+
+        Map<Long, LookupInstanceRow> instancesById = loadLookupInstancesMap(conn, exec.rowId());
+        return loadSingleProblemSnapshot(conn, exec, instancesById, problemRowId);
+    }
+
     private record ValidatedResolveInput(
             int problemNo,
             ProblemResolveAction action,

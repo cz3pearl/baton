@@ -20,7 +20,9 @@ import me.mzj.baton.lang.db.DbAccessException;
 import me.mzj.baton.lang.lex.LexException;
 import me.mzj.baton.lang.lex.MaterialPosition;
 import me.mzj.baton.lang.library.state.StateRejectedException;
+import me.mzj.baton.lang.run.AnswerRunResult;
 import me.mzj.baton.lang.run.ExecutionStateSnapshot;
+import me.mzj.baton.lang.run.MarkMissingTempResult;
 import me.mzj.baton.lang.run.RawDocInput;
 import me.mzj.baton.lang.run.RunErrorCode;
 import me.mzj.baton.lang.run.RunException;
@@ -29,6 +31,9 @@ import me.mzj.baton.lang.run.RunRuntimeService;
 import me.mzj.baton.lang.run.SkeletonRunResult;
 import me.mzj.baton.lang.run.StepScript;
 import me.mzj.baton.lang.run.StepScriptValidator;
+import me.mzj.baton.lang.run.state.GuideStateExpectation;
+import me.mzj.baton.lang.run.state.GuideStateExporter;
+import me.mzj.baton.lang.run.state.GuideStateSeeder;
 import me.mzj.baton.lang.run.state.ReconStateExpectation;
 import me.mzj.baton.lang.run.state.ReconStateExporter;
 import me.mzj.baton.lang.run.state.ReconStateSeeder;
@@ -67,6 +72,8 @@ public final class RunCapabilities {
     public static final String GET_STATE = RunErrorCode.CAP_GET_STATE;
     public static final String EXECUTE = RunErrorCode.CAP_EXECUTE;
     public static final String RESUME = RunErrorCode.CAP_RESUME;
+    public static final String ANSWER_LOCAL = RunErrorCode.CAP_ANSWER_LOCAL;
+    public static final String MARK_MISSING_TEMP = RunErrorCode.CAP_MARK_MISSING_TEMP;
 
     /** 附件名：{@code {"before": 状态快照, "after": 状态快照}}。 */
     public static final String STATE_ATTACHMENT = RunStateExpectation.STATE_ATTACHMENT;
@@ -74,6 +81,7 @@ public final class RunCapabilities {
     public static final String RUN_EXEC_GROUP = "TC-RUN-EXEC";
     public static final String RUN_RECON_GROUP = "TC-RUN-RECON";
     public static final String RUN_LOOKUP_GROUP = "TC-RUN-LOOKUP";
+    public static final String RUN_GUIDE_GROUP = "TC-RUN-GUIDE";
 
     private static final JsonNodeFactory NF = JsonNodeFactory.instance;
 
@@ -149,6 +157,46 @@ public final class RunCapabilities {
                 List.of(RUN_RECON_GROUP, RUN_LOOKUP_GROUP),
                 "见 docs/tests/README.md 三、9（{\"execution\": …, \"root_instance_id\": …, \"rendered_root\": …, \"instances\": […], \"problems\": […], \"unassigned\": […]}，或 FORMAT_* / EXECUTION_ID_INVALID / FAKE_AI_SCRIPT_INVALID / EXECUTION_NOT_FOUND / PLAN_NOT_FOUND / EXECUTION_STATE_INVALID / ROOT_INSTANCE_NOT_FOUND / MODEL_INSTANCE_NOT_FOUND / MODEL_INSTANCE_DISABLED / FAKE_AI_NO_MATCH / AI_INVOCATION_FAILED / AI_OUTPUT_INVALID / STORAGE_CONFLICT）"
         );
+        registerGuideStateful(
+                builder,
+                provider,
+                ANSWER_LOCAL,
+                "用户补充回答登记素材与 DEFAULT_LOCAL 人工注解并默认从本实例重新生成",
+                List.of(RUN_GUIDE_GROUP),
+                "见 docs/tests/README.md 三、10（{\"execution\": …, \"annotation\": …, \"root_instance_id\": …, \"rendered_root\": …, \"instances\": […], \"problems\": […], \"unassigned\": […], \"annotations\": […]}，或 FORMAT_* / EXECUTION_ID_INVALID / PROBLEM_ID_INVALID / IDENTIFIER_INVALID / MATERIAL_CONTENT_EMPTY / FAKE_AI_SCRIPT_INVALID / EXECUTION_NOT_FOUND / PLAN_NOT_FOUND / EXECUTION_STATE_INVALID / ROOT_INSTANCE_NOT_FOUND / NO_GUIDANCE_PENDING / PROBLEM_NOT_FOUND / PROBLEM_NOT_AWAITING_GUIDE / FIELD_NOT_DECLARED / MODEL_INSTANCE_NOT_FOUND / MODEL_INSTANCE_DISABLED / FAKE_AI_NO_MATCH / AI_INVOCATION_FAILED / AI_OUTPUT_INVALID / STORAGE_CONFLICT）"
+        );
+        registerGuideStateful(
+                builder,
+                provider,
+                MARK_MISSING_TEMP,
+                "给不出时将待引导问题整单记为暂缺并执行全树依赖级联",
+                List.of(RUN_GUIDE_GROUP),
+                "见 docs/tests/README.md 三、10（{\"execution\": …, \"problem\": …, \"missing_fields\": […], \"deferred_checks\": […], \"root_instance_id\": …, \"rendered_root\": …, \"instances\": […], \"problems\": […], \"unassigned\": […], \"annotations\": […]}，或 FORMAT_* / EXECUTION_ID_INVALID / PROBLEM_ID_INVALID / FAKE_AI_SCRIPT_INVALID / EXECUTION_NOT_FOUND / PLAN_NOT_FOUND / EXECUTION_STATE_INVALID / ROOT_INSTANCE_NOT_FOUND / NO_GUIDANCE_PENDING / PROBLEM_NOT_FOUND / PROBLEM_NOT_AWAITING_GUIDE / MODEL_INSTANCE_NOT_FOUND / MODEL_INSTANCE_DISABLED / FAKE_AI_NO_MATCH / AI_INVOCATION_FAILED / AI_OUTPUT_INVALID / STORAGE_CONFLICT）"
+        );
+    }
+
+    private static void registerGuideStateful(
+            CapabilityRegistry.Builder builder,
+            SandboxDatabaseProvider provider,
+            String name,
+            String title,
+            List<String> groups,
+            String outputDescription
+    ) {
+        CapabilityHandler handler = (input, ctx) -> runGuideStateful(name, input, ctx, provider);
+        builder.register(new RegisteredCapability(
+                CapabilityLayer.INSTANCE_AND_STAGE,
+                name,
+                title,
+                InputFormat.JSON,
+                outputDescription,
+                groups,
+                handler,
+                null,
+                null,
+                null,
+                GuideStateExpectation.forCapability(name)
+        ));
     }
 
     private static void registerReconStateful(
@@ -302,6 +350,138 @@ public final class RunCapabilities {
         } catch (RunException ex) {
             return error(capability, ex.errorCode());
         }
+    }
+
+    private static JsonNode runGuideStateful(
+            String capability,
+            JsonNode input,
+            CallContext ctx,
+            SandboxDatabaseProvider provider
+    ) {
+        if (input == null || !input.isObject()) {
+            ObjectNode empty = GuideStateExporter.emptyState();
+            attachStates(ctx, empty, empty.deepCopy());
+            return error(capability, RunErrorCode.FORMAT_STRUCTURE_INVALID);
+        }
+
+        boolean hasState = input.has("state");
+        JsonNode stateNode = input.get("state");
+        ObjectNode body = ((ObjectNode) input).deepCopy();
+        body.remove("state");
+
+        try (SandboxSession session = provider.open(true)) {
+            DataSource ds = session.dataSource();
+            ObjectNode before;
+            try {
+                before = GuideStateSeeder.seed(ds, stateNode, hasState, capability);
+            } catch (StateRejectedException ex) {
+                throw new CapabilityInputException("前置 state 不合规: " + ex.getMessage(), ex);
+            }
+
+            JsonNode response;
+            try {
+                response = executeGuideStateful(capability, body, hasState, new RunRuntimeService(ds));
+            } catch (StateRejectedException ex) {
+                throw new CapabilityInputException("前置 state 运行态不合规: " + ex.getMessage(), ex);
+            }
+
+            ObjectNode after = GuideStateExporter.read(ds);
+            attachStates(ctx, before, after);
+            return response;
+        } catch (SQLException ex) {
+            throw new DbAccessException("关闭或准备沙盒数据库失败: " + ex.getMessage(), ex);
+        }
+    }
+
+    private static JsonNode executeGuideStateful(
+            String capability,
+            ObjectNode body,
+            boolean hasState,
+            RunRuntimeService service
+    ) {
+        try {
+            return switch (capability) {
+                case ANSWER_LOCAL -> executeRunAnswerLocal(body, hasState, service);
+                case MARK_MISSING_TEMP -> executeRunMarkMissingTemp(body, hasState, service);
+                default -> throw new IllegalStateException("未知的第 8 层第 D 级能力: " + capability);
+            };
+        } catch (RunException ex) {
+            return error(capability, ex.errorCode());
+        }
+    }
+
+    private static JsonNode executeRunAnswerLocal(
+            ObjectNode body,
+            boolean hasState,
+            RunRuntimeService service
+    ) {
+        // 第 1 层
+        checkStandardBodyLayer1(
+                body,
+                List.of("execution_id", "question_text", "answer_text", "fake_ai"),
+                Set.of("problem_id", "asking_field", "model_instance", "prompt_version"),
+                hasState
+        );
+
+        // 第 2 层：① execution_id -> ② problem_id -> ③ asking_field & 配对 -> ④ question_text -> ⑤ answer_text -> ⑥ model/prompt -> ⑦ fake_ai
+        String executionId = requireExecutionId(body.get("execution_id"));
+        String problemId = parseOptionalProblemIdLayer2(body.get("problem_id"));
+        String askingField = parseOptionalIdentifierLayer2(body.get("asking_field"));
+        if (askingField != null && problemId == null) {
+            throw new RunException(RunErrorCode.FORMAT_VALUE_INVALID, "未指定 problem_id 时禁止单传 asking_field");
+        }
+        String questionText = parseQuestionTextLayer2(body.get("question_text"));
+        String answerText = parseAnswerTextLayer2(body.get("answer_text"));
+        String modelInstance = parseModelInstanceLayer2(body.get("model_instance"));
+        String promptVersion = parsePromptVersionLayer2(body.get("prompt_version"));
+        FakeAiScript fakeAiScript = parseFakeAiLayer2(body.get("fake_ai"));
+
+        AnswerRunResult result = service.answerLocal(
+                executionId,
+                problemId,
+                askingField,
+                questionText,
+                answerText,
+                modelInstance,
+                promptVersion,
+                fakeAiScript
+        );
+        return okPayload(GuideStateExporter.toAnswerRunResultJson(result));
+    }
+
+    private static JsonNode executeRunMarkMissingTemp(
+            ObjectNode body,
+            boolean hasState,
+            RunRuntimeService service
+    ) {
+        // 第 1 层
+        checkStandardBodyLayer1(
+                body,
+                List.of("execution_id", "provided_by", "provide_when", "fake_ai"),
+                Set.of("problem_id", "model_instance", "prompt_version"),
+                hasState
+        );
+
+        // 第 2 层：① execution_id -> ② problem_id -> ③ provided_by / provide_when -> ④ model/prompt -> ⑤ fake_ai
+        String executionId = requireExecutionId(body.get("execution_id"));
+        String problemId = parseOptionalProblemIdLayer2(body.get("problem_id"));
+        String providedBy = parsePlainTextNoQuotesLayer2(body.get("provided_by"), "provided_by");
+        String provideWhen = parsePlainTextNoQuotesLayer2(body.get("provide_when"), "provide_when");
+        RunRuntimeService.validateMissingMetaLayer2(providedBy, provideWhen);
+        String modelInstance = parseModelInstanceLayer2(body.get("model_instance"));
+        String promptVersion = parsePromptVersionLayer2(body.get("prompt_version"));
+        FakeAiScript fakeAiScript = parseFakeAiLayer2(body.get("fake_ai"));
+
+        MarkMissingTempResult result = service.markMissingTemp(
+                executionId,
+                problemId,
+                providedBy,
+                provideWhen,
+                modelInstance,
+                promptVersion,
+                fakeAiScript
+        );
+        return okPayload(GuideStateExporter.toMarkMissingTempResultJson(result));
     }
 
     private static JsonNode executeRunExecute(ObjectNode body, RunRuntimeService service) {
@@ -504,6 +684,55 @@ public final class RunCapabilities {
         String text = node.textValue();
         RunRuntimeService.requireExecutionIdLexical(text);
         return text;
+    }
+
+    private static String parseOptionalProblemIdLayer2(JsonNode node) {
+        if (node == null) {
+            return null;
+        }
+        if (!node.isTextual()) {
+            throw new RunException(RunErrorCode.PROBLEM_ID_INVALID, "problem_id 必须是字符串");
+        }
+        String text = node.textValue();
+        RunRuntimeService.requireProblemIdLexical(text);
+        return text;
+    }
+
+    private static String parseOptionalIdentifierLayer2(JsonNode node) {
+        if (node == null) {
+            return null;
+        }
+        if (!node.isTextual()) {
+            throw new RunException(RunErrorCode.IDENTIFIER_INVALID, "asking_field 必须是字符串");
+        }
+        String text = node.textValue();
+        RunRuntimeService.requireIdentifierLexical(text);
+        return text;
+    }
+
+    private static String parseQuestionTextLayer2(JsonNode node) {
+        if (node == null || !node.isTextual()) {
+            throw new RunException(RunErrorCode.FORMAT_VALUE_INVALID, "question_text 必须是字符串");
+        }
+        String text = node.textValue();
+        RunRuntimeService.validateQuestionTextLayer2(text);
+        return text;
+    }
+
+    private static String parseAnswerTextLayer2(JsonNode node) {
+        if (node == null || !node.isTextual()) {
+            throw new RunException(RunErrorCode.MATERIAL_CONTENT_EMPTY, "answer_text 必须是有效文本字符串");
+        }
+        String text = node.textValue();
+        RunRuntimeService.validateAnswerTextLayer2(text);
+        return text;
+    }
+
+    private static String parsePlainTextNoQuotesLayer2(JsonNode node, String label) {
+        if (node == null || !node.isTextual()) {
+            throw new RunException(RunErrorCode.FORMAT_VALUE_INVALID, label + " 必须是字符串");
+        }
+        return node.textValue();
     }
 
     private static List<RawDocInput> parseRawDocsLayer2(JsonNode rawDocsNode) {
