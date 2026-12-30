@@ -1058,6 +1058,82 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
         # 正例：三项全部清空后核对通过
         verify_merge_stage1_cleanup(self.repo, self.cfg.worktrees_dir, "3.1")
 
+    def test_merge_stage_1_push_main_multi_retry_recovery_and_exhaustion(self):
+        """DEC-20261230-01：MERGE_STAGE_1 推送 main 支持多轮重试恢复，耗尽 retry_git_max_retries 后抛第 5 类 PUSH_MAIN_FAILED。"""
+        base_sha = self._git_out(self.repo, ["rev-parse", "HEAD"])
+        step_wt, branch = prepare_step_worktree(self.repo, "3.1", base_sha)
+        (step_wt / "server/src/main/java/PushRetry.java").parent.mkdir(parents=True, exist_ok=True)
+        (step_wt / "server/src/main/java/PushRetry.java").write_text("class PushRetry {}\n", encoding="utf-8")
+        self._git(step_wt, ["add", "-A"])
+        self._git(step_wt, ["commit", "-m", "feat: step 3.1 push retry test"])
+        self._git(step_wt, ["push", "-u", "origin", branch])
+        sha1 = self._git_out(step_wt, ["rev-parse", "HEAD"])
+
+        # 1. 反例：连续 1 + 3 = 4 次推送全部失败 -> 抛 PUSH_MAIN_FAILED（随后重置本地 main 到 base_sha 再测正例）
+        cfg_r3 = PipelineConfig(
+            repo_root=self.repo,
+            runs_root=self.runs_root,
+            agy_bin=str(FAKE_AGY_PATH),
+            retry_model_delay_sec=0.01,
+            retry_git_delay_sec=0.005,
+            retry_git_max_retries=3,
+            enable_osascript=False,
+        )
+        orig_run = subprocess.run
+        push_fail_calls = {"n": 0}
+
+        def _always_fail_push_main(cmd, *args, **kwargs):
+            if isinstance(cmd, list) and cmd[-3:] == ["push", "origin", "main"]:
+                push_fail_calls["n"] += 1
+                return subprocess.CompletedProcess(
+                    cmd, 128, stdout="ssh: connect to host github.com port 22: Undefined error: 0\n", stderr=""
+                )
+            return orig_run(cmd, *args, **kwargs)
+
+        with mock.patch("auto_pipeline.merger.subprocess.run", side_effect=_always_fail_push_main):
+            with self.assertRaises(PipelineHaltError) as ctx_pf:
+                run_merge_stage_1(
+                    cfg_r3,
+                    step_id="3.1",
+                    base_main_sha=base_sha,
+                    suite_sha=sha1,
+                    verified_sha=sha1,
+                    allow_paths=(),
+                    step_dir=self.tmp_root / "m1-push-exhaust",
+                    capture_db=False,
+                )
+        self.assertEqual(ctx_pf.exception.category, 5)
+        self.assertEqual(ctx_pf.exception.code, "PUSH_MAIN_FAILED")
+        self.assertEqual(push_fail_calls["n"], 4)
+
+        # 恢复本地 main 至 base_sha，测试前 3 次失败、第 4 次（第 3 次重试）推送恢复成功
+        self._git(self.repo, ["reset", "--hard", base_sha])
+        push_recover_calls = {"n": 0}
+
+        def _flaky_push_main(cmd, *args, **kwargs):
+            if isinstance(cmd, list) and cmd[-3:] == ["push", "origin", "main"]:
+                push_recover_calls["n"] += 1
+                if push_recover_calls["n"] <= 3:
+                    return subprocess.CompletedProcess(
+                        cmd, 128, stdout="ssh: connect to host github.com port 22: Undefined error: 0\n", stderr=""
+                    )
+            return orig_run(cmd, *args, **kwargs)
+
+        with mock.patch("auto_pipeline.merger.subprocess.run", side_effect=_flaky_push_main):
+            merged_sha, _ = run_merge_stage_1(
+                cfg_r3,
+                step_id="3.1",
+                base_main_sha=base_sha,
+                suite_sha=sha1,
+                verified_sha=sha1,
+                allow_paths=(),
+                step_dir=self.tmp_root / "m1-push-ok",
+                capture_db=False,
+            )
+        self.assertEqual(merged_sha, sha1)
+        self.assertEqual(push_recover_calls["n"], 4)
+        self.assertEqual(self._git_out(self.repo, ["rev-parse", "origin/main"]), sha1)
+
     def test_completed_ledger_skip_bad_ledger_and_block_new_run_beside_unfinished(self):
         # 准备门禁全部 RESOLVED 的队列（3.0 -> 3.1 -> milestone-3 RESOLVED），以便无需调用模型即可走完跳过流程
         q = {

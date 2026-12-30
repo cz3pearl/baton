@@ -6,6 +6,7 @@ import os
 import pathlib
 import subprocess
 import sys
+from unittest import mock
 import unittest
 
 # 确保从任意工作目录运行 unittest discover 均可导入 scripts.auto_pipeline
@@ -21,6 +22,8 @@ from auto_pipeline.agy_runner import (
     validate_structured_semantics,
 )
 from auto_pipeline.config import (
+    RETRY_GIT_DELAY_SEC,
+    RETRY_GIT_MAX_RETRIES,
     TIMEOUT_GEN_PROMPT_SEC,
     TIMEOUT_IMPL_VERIFY_SEC,
     TIMEOUT_PLAN_SEC,
@@ -39,6 +42,8 @@ from auto_pipeline.guards import (
     check_protected_paths,
     derive_latest_flyway_version,
     derive_registered_workbench_cases,
+    git_fetch_origin,
+    git_ls_remote_heads,
     has_new_flyway_migrations,
     inspect_live_java_listeners,
     list_temp_check_databases,
@@ -118,6 +123,81 @@ class TestConfigAndWhitelists(unittest.TestCase):
         self.assertEqual(TIMEOUT_GEN_PROMPT_SEC, 1800)
         self.assertEqual(TIMEOUT_PLAN_SEC, 3000)
         self.assertEqual(TIMEOUT_IMPL_VERIFY_SEC, 5400)
+        self.assertEqual(RETRY_GIT_DELAY_SEC, 25.0)
+        self.assertEqual(RETRY_GIT_MAX_RETRIES, 5)
+
+    def test_remote_git_retries_recover_from_transient_ssh_errors_and_halt_after_exhaustion(self):
+        """DEC-20261230-01：远端 Git 操作按 25s 间隔连续重试最多 5 次；中途恢复即成功，耗尽后才抛第 5 类停机。"""
+        ssh_err = (
+            "ssh: connect to host github.com port 22: Undefined error: 0\n"
+            "fatal: Could not read from remote repository.\n"
+        )
+        sample_head = "a" * 64 + "\trefs/heads/main\n"
+
+        # 1. 正例：git_ls_remote_heads 前 4 次失败（含 SSH 报错与子进程超时），第 5 次（第 4 次重试）恢复成功
+        ls_calls = {"n": 0}
+        ls_sleeps = []
+
+        def _flaky_ls_remote(cmd, **_kwargs):
+            ls_calls["n"] += 1
+            if ls_calls["n"] in (1, 2, 4):
+                return subprocess.CompletedProcess(cmd, 128, stdout="", stderr=ssh_err)
+            if ls_calls["n"] == 3:
+                raise subprocess.TimeoutExpired(cmd, 60)
+            return subprocess.CompletedProcess(cmd, 0, stdout=sample_head, stderr="")
+
+        with mock.patch("auto_pipeline.guards._run_cmd", side_effect=_flaky_ls_remote), mock.patch(
+            "auto_pipeline.guards.time.sleep", side_effect=lambda s: ls_sleeps.append(s)
+        ):
+            heads = git_ls_remote_heads(self.tmp_root)
+        self.assertEqual(heads, [sample_head.strip()])
+        self.assertEqual(ls_calls["n"], 5)
+        self.assertEqual(ls_sleeps, [25.0, 25.0, 25.0, 25.0])
+
+        # 2. 反例：git_ls_remote_heads 连续 1 + 5 = 6 次全部失败 -> 休眠 5 次后抛第 5 类 GIT_LS_REMOTE_FAILED
+        exhaust_calls = {"n": 0}
+        exhaust_sleeps = []
+
+        def _always_fail_ls_remote(cmd, **_kwargs):
+            exhaust_calls["n"] += 1
+            return subprocess.CompletedProcess(cmd, 128, stdout="", stderr=ssh_err)
+
+        with mock.patch("auto_pipeline.guards._run_cmd", side_effect=_always_fail_ls_remote), mock.patch(
+            "auto_pipeline.guards.time.sleep", side_effect=lambda s: exhaust_sleeps.append(s)
+        ):
+            with self.assertRaises(PipelineHaltError) as ctx_ls:
+                git_ls_remote_heads(self.tmp_root)
+        self.assertEqual(ctx_ls.exception.category, 5)
+        self.assertEqual(ctx_ls.exception.code, "GIT_LS_REMOTE_FAILED")
+        self.assertIn("重试 5 次（间隔 25s）后仍失败", ctx_ls.exception.detail)
+        self.assertEqual(exhaust_calls["n"], 6)
+        self.assertEqual(exhaust_sleeps, [25.0] * 5)
+
+        # 3. 正例 + 反例：git_fetch_origin 前 3 次失败第 4 次成功；连续 6 次失败抛第 5 类 GIT_FETCH_FAILED
+        fetch_calls = {"n": 0}
+        fetch_sleeps = []
+
+        def _flaky_fetch(cmd, **_kwargs):
+            fetch_calls["n"] += 1
+            if fetch_calls["n"] <= 3:
+                return subprocess.CompletedProcess(cmd, 128, stdout="", stderr=ssh_err)
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with mock.patch("auto_pipeline.guards._run_cmd", side_effect=_flaky_fetch), mock.patch(
+            "auto_pipeline.guards.time.sleep", side_effect=lambda s: fetch_sleeps.append(s)
+        ):
+            git_fetch_origin(self.tmp_root, retry_delay_sec=30.0, max_retries=5)
+        self.assertEqual(fetch_calls["n"], 4)
+        self.assertEqual(fetch_sleeps, [30.0, 30.0, 30.0])
+
+        with mock.patch("auto_pipeline.guards._run_cmd", side_effect=_always_fail_ls_remote), mock.patch(
+            "auto_pipeline.guards.time.sleep", side_effect=lambda _s: None
+        ):
+            with self.assertRaises(PipelineHaltError) as ctx_fetch:
+                git_fetch_origin(self.tmp_root, retry_delay_sec=25.0, max_retries=4)
+        self.assertEqual(ctx_fetch.exception.category, 5)
+        self.assertEqual(ctx_fetch.exception.code, "GIT_FETCH_FAILED")
+        self.assertIn("重试 4 次（间隔 25s）后仍失败", ctx_fetch.exception.detail)
 
     def test_safe_remove_tmp_baton_rejects_outside_paths(self):
         with self.assertRaises(ValueError):

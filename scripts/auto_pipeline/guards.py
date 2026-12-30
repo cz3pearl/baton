@@ -18,6 +18,8 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from .config import (
     DEFAULT_PROTECTED_PATH_PATTERNS,
     NEVER_ALLOW_PATH_PATTERNS,
+    RETRY_GIT_DELAY_SEC,
+    RETRY_GIT_MAX_RETRIES,
     PipelineConfig,
     PipelineHaltError,
     build_subprocess_env,
@@ -52,43 +54,87 @@ def _run_cmd(
     )
 
 
-def git_fetch_origin(repo_root: pathlib.Path, retry_delay_sec: float = 5.0) -> None:
-    """拉取远端引用（瞬时网络失败最多重试 1 次）。"""
+def _run_git_remote_with_retry(
+    cmd: Sequence[str],
+    *,
+    halt_category: int,
+    halt_code: str,
+    op_label: str,
+    retry_delay_sec: float = RETRY_GIT_DELAY_SEC,
+    max_retries: int = RETRY_GIT_MAX_RETRIES,
+    timeout: int = 60,
+) -> subprocess.CompletedProcess:
+    """执行访问 origin 远端的 Git 命令；遇瞬时 SSH/网络中断或超时，按固定间隔连续重试 max_retries 次后再判停。"""
+    eff_retries = max(0, int(max_retries))
+    total_attempts = 1 + eff_retries
     last_err = ""
-    for attempt in (1, 2):
-        res = _run_cmd(["git", "-C", str(repo_root), "fetch", "origin", "--prune"], timeout=60)
-        if res.returncode == 0:
-            return
-        last_err = res.stderr.strip() or res.stdout.strip()
-        if attempt == 1 and retry_delay_sec > 0:
+    for attempt in range(1, total_attempts + 1):
+        try:
+            res = _run_cmd(cmd, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            last_err = f"命令执行超时 ({timeout}s)"
+        else:
+            if res.returncode == 0:
+                return res
+            last_err = res.stderr.strip() or res.stdout.strip() or f"exit={res.returncode}"
+        if attempt < total_attempts and retry_delay_sec > 0:
             time.sleep(retry_delay_sec)
-    raise PipelineHaltError(5, "GIT_FETCH_FAILED", f"git fetch origin 重试 1 次后仍失败: {last_err}")
+    raise PipelineHaltError(
+        halt_category,
+        halt_code,
+        f"{op_label} 重试 {eff_retries} 次（间隔 {retry_delay_sec:g}s）后仍失败: {last_err}",
+    )
 
 
-def git_ls_remote_heads(repo_root: pathlib.Path, retry_delay_sec: float = 5.0) -> List[str]:
-    """读取远端全部分支头（重试 1 次）。"""
-    last_err = ""
-    for attempt in (1, 2):
-        res = _run_cmd(["git", "-C", str(repo_root), "ls-remote", "--heads", "origin"], timeout=60)
-        if res.returncode == 0:
-            return sorted(ln.strip() for ln in res.stdout.splitlines() if ln.strip())
-        last_err = res.stderr.strip() or res.stdout.strip()
-        if attempt == 1 and retry_delay_sec > 0:
-            time.sleep(retry_delay_sec)
-    raise PipelineHaltError(5, "GIT_LS_REMOTE_FAILED", f"git ls-remote --heads origin 重试 1 次后仍失败: {last_err}")
+def git_fetch_origin(
+    repo_root: pathlib.Path,
+    retry_delay_sec: float = RETRY_GIT_DELAY_SEC,
+    max_retries: int = RETRY_GIT_MAX_RETRIES,
+) -> None:
+    """拉取远端引用（瞬时网络失败最多重试 max_retries 次）。"""
+    _run_git_remote_with_retry(
+        ["git", "-C", str(repo_root), "fetch", "origin", "--prune"],
+        halt_category=5,
+        halt_code="GIT_FETCH_FAILED",
+        op_label="git fetch origin",
+        retry_delay_sec=retry_delay_sec,
+        max_retries=max_retries,
+    )
+
+
+def git_ls_remote_heads(
+    repo_root: pathlib.Path,
+    retry_delay_sec: float = RETRY_GIT_DELAY_SEC,
+    max_retries: int = RETRY_GIT_MAX_RETRIES,
+) -> List[str]:
+    """读取远端全部分支头（瞬时网络失败最多重试 max_retries 次）。"""
+    res = _run_git_remote_with_retry(
+        ["git", "-C", str(repo_root), "ls-remote", "--heads", "origin"],
+        halt_category=5,
+        halt_code="GIT_LS_REMOTE_FAILED",
+        op_label="git ls-remote --heads origin",
+        retry_delay_sec=retry_delay_sec,
+        max_retries=max_retries,
+    )
+    return sorted(ln.strip() for ln in res.stdout.splitlines() if ln.strip())
 
 
 def verify_no_remote_step_branch(
     repo_root: pathlib.Path,
     step_id: str,
     *,
-    retry_delay_sec: float = 5.0,
+    retry_delay_sec: float = RETRY_GIT_DELAY_SEC,
+    max_retries: int = RETRY_GIT_MAX_RETRIES,
 ) -> None:
     """PREFLIGHT 检查远端是否已存在 step-<slug> 分支；若存在则按第 7 类停下提示人工先清理残留，不自动清理。"""
     slug = step_slug(step_id)
     branch_name = f"step-{slug}"
     target_ref = f"refs/heads/{branch_name}"
-    remote_heads = git_ls_remote_heads(repo_root, retry_delay_sec=retry_delay_sec)
+    remote_heads = git_ls_remote_heads(
+        repo_root,
+        retry_delay_sec=retry_delay_sec,
+        max_retries=max_retries,
+    )
     for ln in remote_heads:
         parts = ln.split()
         if len(parts) >= 2 and parts[1] == target_ref:
@@ -103,14 +149,19 @@ def verify_no_remote_step_branch(
 def capture_readonly_git_snapshot(
     repo_root: pathlib.Path,
     worktrees: Iterable[pathlib.Path],
-    retry_delay_sec: float = 5.0,
+    retry_delay_sec: float = RETRY_GIT_DELAY_SEC,
+    max_retries: int = RETRY_GIT_MAX_RETRIES,
 ) -> Dict[str, Any]:
     """R7：比较 refs/heads、refs/tags 与远端 heads（不比较 refs/remotes，避免只读 git fetch 误报）。"""
     refs_res = _run_cmd(["git", "-C", str(repo_root), "for-each-ref", "refs/heads", "refs/tags"])
     if refs_res.returncode != 0:
         raise PipelineHaltError(4, "GIT_FOR_EACH_REF_FAILED", refs_res.stderr.strip())
     local_refs = sorted(ln.strip() for ln in refs_res.stdout.splitlines() if ln.strip())
-    remote_heads = git_ls_remote_heads(repo_root, retry_delay_sec=retry_delay_sec)
+    remote_heads = git_ls_remote_heads(
+        repo_root,
+        retry_delay_sec=retry_delay_sec,
+        max_retries=max_retries,
+    )
 
     wt_statuses: Dict[str, str] = {}
     all_wts = [repo_root] + [p for p in worktrees if p != repo_root]
@@ -157,11 +208,12 @@ def verify_main_anchored(
     base_main_sha: str,
     *,
     do_fetch: bool = True,
-    retry_delay_sec: float = 5.0,
+    retry_delay_sec: float = RETRY_GIT_DELAY_SEC,
+    max_retries: int = RETRY_GIT_MAX_RETRIES,
 ) -> None:
     """R14：核对主工作区干净、在 main 分支且本地与远端 main 仍等于 base_main_sha（落后/移动一律停下）。"""
     if do_fetch:
-        git_fetch_origin(repo_root, retry_delay_sec=retry_delay_sec)
+        git_fetch_origin(repo_root, retry_delay_sec=retry_delay_sec, max_retries=max_retries)
 
     sym = _run_cmd(["git", "-C", str(repo_root), "symbolic-ref", "--short", "HEAD"])
     if sym.returncode != 0 or sym.stdout.strip() != "main":
@@ -334,11 +386,12 @@ def verify_step_commit_and_push(
     allow_paths: Sequence[str] = (),
     *,
     do_fetch: bool = True,
-    retry_delay_sec: float = 5.0,
+    retry_delay_sec: float = RETRY_GIT_DELAY_SEC,
+    max_retries: int = RETRY_GIT_MAX_RETRIES,
 ) -> str:
     """实施/修正子目标返回后的四项核对 + R5 受保护路径核对。"""
     if do_fetch:
-        git_fetch_origin(repo_root, retry_delay_sec=retry_delay_sec)
+        git_fetch_origin(repo_root, retry_delay_sec=retry_delay_sec, max_retries=max_retries)
 
     # 1. 工作区干净
     st = _run_cmd(["git", "-C", str(step_wt), "status", "--porcelain"])

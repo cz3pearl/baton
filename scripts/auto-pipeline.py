@@ -405,6 +405,8 @@ class PipelineEngine:
                 "reviewer_model": REVIEWER_MODEL,
                 "reviewer_fallback_model": REVIEWER_FALLBACK_MODEL,
                 "implementer_model": IMPLEMENTER_MODEL,
+                "retry_git_delay_sec": self.cfg.retry_git_delay_sec,
+                "retry_git_max_retries": self.cfg.retry_git_max_retries,
                 "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
             },
         )
@@ -519,7 +521,7 @@ class PipelineEngine:
                     f"当前阶段为 {state['phase']}，本步已合入 main，拒绝放弃；只能用 `--resume` 把核对做完。",
                 )
 
-            git_fetch_origin(self.cfg.repo_root, retry_delay_sec=self.cfg.retry_git_delay_sec)
+            git_fetch_origin(self.cfg.repo_root, retry_delay_sec=self.cfg.retry_git_delay_sec, max_retries=self.cfg.retry_git_max_retries)
             verified_sha = state.get("verified_sha")
             if isinstance(verified_sha, str) and verified_sha.strip():
                 v_sha = verified_sha.strip()
@@ -622,6 +624,7 @@ class PipelineEngine:
                 remote_heads = git_ls_remote_heads(
                     self.cfg.repo_root,
                     retry_delay_sec=self.cfg.retry_git_delay_sec,
+                    max_retries=self.cfg.retry_git_max_retries,
                 )
                 matched_sha = None
                 for ln in remote_heads:
@@ -703,7 +706,7 @@ class PipelineEngine:
             )
 
         self._verify_no_temp_dbs(label="续跑前检查")
-        git_fetch_origin(self.cfg.repo_root, retry_delay_sec=self.cfg.retry_git_delay_sec)
+        git_fetch_origin(self.cfg.repo_root, retry_delay_sec=self.cfg.retry_git_delay_sec, max_retries=self.cfg.retry_git_max_retries)
 
         sym = subprocess.run(
             ["git", "-C", str(self.cfg.repo_root), "symbolic-ref", "--short", "HEAD"],
@@ -818,6 +821,7 @@ class PipelineEngine:
                     self.cfg.repo_root,
                     cur_id,
                     retry_delay_sec=self.cfg.retry_git_delay_sec,
+                    max_retries=self.cfg.retry_git_max_retries,
                 )
 
                 # 3. 步骤工作树存在时：必须干净且 HEAD == base_sha，然后移除
@@ -1298,14 +1302,19 @@ class PipelineEngine:
 
         pid_8080 = self._ensure_8080()
         self._verify_no_temp_dbs(label="试运行开始前")
-        git_fetch_origin(self.cfg.repo_root, retry_delay_sec=self.cfg.retry_git_delay_sec)
+        git_fetch_origin(self.cfg.repo_root, retry_delay_sec=self.cfg.retry_git_delay_sec, max_retries=self.cfg.retry_git_max_retries)
         base_sha = subprocess.check_output(["git", "-C", str(self.cfg.repo_root), "rev-parse", "origin/main"], text=True).strip()
         verify_main_anchored(self.cfg.repo_root, base_sha, do_fetch=False)
 
         init_db = self._capture_db()
         review_wt = prepare_detached_worktree(self.cfg.repo_root, "review-ro", base_sha)
         dry_wt = prepare_detached_worktree(self.cfg.repo_root, "dryrun-ro", base_sha)
-        init_git = capture_readonly_git_snapshot(self.cfg.repo_root, [review_wt, dry_wt], retry_delay_sec=self.cfg.retry_git_delay_sec)
+        init_git = capture_readonly_git_snapshot(
+            self.cfg.repo_root,
+            [review_wt, dry_wt],
+            retry_delay_sec=self.cfg.retry_git_delay_sec,
+            max_retries=self.cfg.retry_git_max_retries,
+        )
 
         state["base_main_sha"] = base_sha
         state["prev_branch_anchor_sha"] = base_sha
@@ -1432,7 +1441,12 @@ class PipelineEngine:
             # 试运行最终零副作用断言
             verify_readonly_git_unchanged(
                 init_git,
-                capture_readonly_git_snapshot(self.cfg.repo_root, [review_wt, dry_wt], retry_delay_sec=self.cfg.retry_git_delay_sec),
+                capture_readonly_git_snapshot(
+                    self.cfg.repo_root,
+                    [review_wt, dry_wt],
+                    retry_delay_sec=self.cfg.retry_git_delay_sec,
+                    max_retries=self.cfg.retry_git_max_retries,
+                ),
                 label="试运行结束",
             )
             verify_db_snapshot_unchanged(init_db, self._capture_db(), label="试运行结束（含 requirement 表）")
@@ -1452,7 +1466,7 @@ class PipelineEngine:
         if not records:
             return False
 
-        git_fetch_origin(self.cfg.repo_root, retry_delay_sec=self.cfg.retry_git_delay_sec)
+        git_fetch_origin(self.cfg.repo_root, retry_delay_sec=self.cfg.retry_git_delay_sec, max_retries=self.cfg.retry_git_max_retries)
         for rec in records:
             merged_sha = rec["merged_sha"]
             anc = subprocess.run(
@@ -1497,7 +1511,7 @@ class PipelineEngine:
         if state["phase"] == "PREFLIGHT":
             pid_8080 = self._ensure_8080()
             self._verify_no_temp_dbs(label="PREFLIGHT")
-            git_fetch_origin(self.cfg.repo_root, retry_delay_sec=self.cfg.retry_git_delay_sec)
+            git_fetch_origin(self.cfg.repo_root, retry_delay_sec=self.cfg.retry_git_delay_sec, max_retries=self.cfg.retry_git_max_retries)
             base_sha = subprocess.check_output(
                 ["git", "-C", str(self.cfg.repo_root), "rev-parse", "origin/main"],
                 text=True,
@@ -1507,6 +1521,7 @@ class PipelineEngine:
                 self.cfg.repo_root,
                 item.item_id,
                 retry_delay_sec=self.cfg.retry_git_delay_sec,
+                max_retries=self.cfg.retry_git_max_retries,
             )
 
             # R4：mysqldump 只读备份正式库
@@ -1634,7 +1649,13 @@ class PipelineEngine:
                     schema_name=None,
                     phase_label=f"DRAFT_PLAN(r{p_round})",
                 )
-                verify_main_anchored(self.cfg.repo_root, base_sha, do_fetch=True, retry_delay_sec=self.cfg.retry_git_delay_sec)
+                verify_main_anchored(
+                    self.cfg.repo_root,
+                    base_sha,
+                    do_fetch=True,
+                    retry_delay_sec=self.cfg.retry_git_delay_sec,
+                    max_retries=self.cfg.retry_git_max_retries,
+                )
                 verify_report_has_discrepancy_section(r2.response, label=f"DRAFT_PLAN(r{p_round})")
                 draft_plan_path.write_text(r2.response, encoding="utf-8")
                 state["phase"] = "REVIEW_PLAN"
@@ -1822,7 +1843,13 @@ class PipelineEngine:
             v_round = state["impl_fix_round"]
 
             if state["phase"] == "VERIFY_SUITE":
-                verify_main_anchored(self.cfg.repo_root, base_sha, do_fetch=True, retry_delay_sec=self.cfg.retry_git_delay_sec)
+                verify_main_anchored(
+                    self.cfg.repo_root,
+                    base_sha,
+                    do_fetch=True,
+                    retry_delay_sec=self.cfg.retry_git_delay_sec,
+                    max_retries=self.cfg.retry_git_max_retries,
+                )
                 suite_out = run_verify_suite(
                     self.cfg,
                     step_id=item.item_id,
@@ -2123,6 +2150,7 @@ class PipelineEngine:
             self.cfg.repo_root,
             worktrees_to_guard,
             retry_delay_sec=self.cfg.retry_git_delay_sec,
+            max_retries=self.cfg.retry_git_max_retries,
         )
         schema_path = (self.cfg.schemas_dir / schema_name) if schema_name else None
         effective_fallback = (
@@ -2136,7 +2164,12 @@ class PipelineEngine:
                 verify_db_snapshot_unchanged(db_before, self._capture_db())
                 verify_readonly_git_unchanged(
                     git_before,
-                    capture_readonly_git_snapshot(self.cfg.repo_root, worktrees_to_guard, retry_delay_sec=0),
+                    capture_readonly_git_snapshot(
+                        self.cfg.repo_root,
+                        worktrees_to_guard,
+                        retry_delay_sec=self.cfg.retry_git_delay_sec,
+                        max_retries=self.cfg.retry_git_max_retries,
+                    ),
                 )
                 return True
             except PipelineHaltError:
@@ -2178,6 +2211,7 @@ class PipelineEngine:
             self.cfg.repo_root,
             worktrees_to_guard,
             retry_delay_sec=self.cfg.retry_git_delay_sec,
+            max_retries=self.cfg.retry_git_max_retries,
         )
         verify_readonly_git_unchanged(git_before, git_after, label=phase_label)
         return res
@@ -2198,7 +2232,13 @@ class PipelineEngine:
     ) -> str:
         pid_before = self._ensure_8080()
         self._verify_no_temp_dbs(label=f"{phase_label} 调用前")
-        verify_main_anchored(self.cfg.repo_root, base_main_sha, do_fetch=True, retry_delay_sec=self.cfg.retry_git_delay_sec)
+        verify_main_anchored(
+            self.cfg.repo_root,
+            base_main_sha,
+            do_fetch=True,
+            retry_delay_sec=self.cfg.retry_git_delay_sec,
+            max_retries=self.cfg.retry_git_max_retries,
+        )
         db_before = self._capture_db()
 
         def _can_retry_write() -> bool:
@@ -2238,7 +2278,13 @@ class PipelineEngine:
         self._verify_post_8080(pid_before)
         self._verify_no_temp_dbs(label=f"{phase_label} 调用后")
         verify_db_snapshot_unchanged(db_before, self._capture_db(), label=phase_label)
-        verify_main_anchored(self.cfg.repo_root, base_main_sha, do_fetch=True, retry_delay_sec=self.cfg.retry_git_delay_sec)
+        verify_main_anchored(
+            self.cfg.repo_root,
+            base_main_sha,
+            do_fetch=True,
+            retry_delay_sec=self.cfg.retry_git_delay_sec,
+            max_retries=self.cfg.retry_git_max_retries,
+        )
         new_head = verify_step_commit_and_push(
             self.cfg.repo_root,
             step_wt,
@@ -2249,6 +2295,7 @@ class PipelineEngine:
             allow_paths=allow_paths,
             do_fetch=False,
             retry_delay_sec=self.cfg.retry_git_delay_sec,
+            max_retries=self.cfg.retry_git_max_retries,
         )
         atomic_write_json(
             artifact_prefix.parent / f"{artifact_prefix.name}.guard.json",
@@ -2363,7 +2410,11 @@ def run_selftest(cfg: PipelineConfig) -> int:
     print(f"[3/10] 8080 服务检查通过: 唯一 Java 监听进程 PID={pid_8080}, GET /api/health -> {st_h} {health_obj}")
 
     # 4. main == origin/main
-    git_fetch_origin(cfg.repo_root, retry_delay_sec=cfg.retry_git_delay_sec)
+    git_fetch_origin(
+        cfg.repo_root,
+        retry_delay_sec=cfg.retry_git_delay_sec,
+        max_retries=cfg.retry_git_max_retries,
+    )
     loc_m = subprocess.check_output(["git", "-C", str(cfg.repo_root), "rev-parse", "main"], text=True).strip()
     rem_m = subprocess.check_output(["git", "-C", str(cfg.repo_root), "rev-parse", "origin/main"], text=True).strip()
     assert loc_m == rem_m, f"main ({loc_m}) != origin/main ({rem_m})"

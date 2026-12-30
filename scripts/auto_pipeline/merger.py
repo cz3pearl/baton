@@ -15,6 +15,8 @@ from .config import (
     CASECHECK_CMD,
     DELIVERY_NOTE_FORMAT,
     DELIVERY_NOTE_MAX_BYTES,
+    RETRY_GIT_DELAY_SEC,
+    RETRY_GIT_MAX_RETRIES,
     PipelineConfig,
     PipelineHaltError,
     PlanStepInfo,
@@ -285,7 +287,11 @@ def run_verify_suite(
     cmds = suite_cmds or SuiteCommands()
     slug = step_slug(step_id)
     branch_name = f"step-{slug}"
-    git_fetch_origin(cfg.repo_root, retry_delay_sec=cfg.retry_git_delay_sec)
+    git_fetch_origin(
+        cfg.repo_root,
+        retry_delay_sec=cfg.retry_git_delay_sec,
+        max_retries=cfg.retry_git_max_retries,
+    )
 
     rem_res = subprocess.run(
         ["git", "-C", str(cfg.repo_root), "rev-parse", f"refs/remotes/origin/{branch_name}"],
@@ -479,24 +485,42 @@ def verify_merge_stage1_cleanup(
     repo_root: pathlib.Path,
     worktrees_dir: pathlib.Path,
     slug: str,
+    *,
+    retry_delay_sec: float = RETRY_GIT_DELAY_SEC,
+    max_retries: int = RETRY_GIT_MAX_RETRIES,
 ) -> None:
     """核对 MERGE_STAGE_1 清理结果：远端步骤分支、三个步骤工作树、本地步骤分支必须全部清空，任一不符判第 4 类停机。"""
     branch_name = f"step-{slug}"
 
-    # 1. git ls-remote --heads origin step-<slug> 输出为空
-    ls_rem = subprocess.run(
-        ["git", "-C", str(repo_root), "ls-remote", "--heads", "origin", branch_name],
-        env=build_subprocess_env(),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        timeout=60,
-    )
-    if ls_rem.returncode != 0:
+    # 1. git ls-remote --heads origin step-<slug> 输出为空（瞬时网络失败按间隔重试 max_retries 次）
+    eff_retries = max(0, int(max_retries))
+    ls_rem: Optional[subprocess.CompletedProcess] = None
+    last_ls_err = ""
+    for attempt in range(1, eff_retries + 2):
+        try:
+            ls_rem = subprocess.run(
+                ["git", "-C", str(repo_root), "ls-remote", "--heads", "origin", branch_name],
+                env=build_subprocess_env(),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=60,
+            )
+        except subprocess.TimeoutExpired:
+            last_ls_err = "命令执行超时 (60s)"
+            ls_rem = None
+        else:
+            if ls_rem.returncode == 0:
+                break
+            last_ls_err = ls_rem.stderr.strip() or ls_rem.stdout.strip() or f"exit={ls_rem.returncode}"
+        if attempt < eff_retries + 1 and retry_delay_sec > 0:
+            time.sleep(retry_delay_sec)
+
+    if ls_rem is None or ls_rem.returncode != 0:
         raise PipelineHaltError(
             4,
             "MERGE_CLEANUP_LS_REMOTE_FAILED",
-            f"核对远端分支清理失败 (git ls-remote): {ls_rem.stderr.strip()}",
+            f"核对远端分支清理失败 (git ls-remote 重试 {eff_retries} 次后仍失败): {last_ls_err}",
         )
     if ls_rem.stdout.strip() != "":
         raise PipelineHaltError(
@@ -576,7 +600,13 @@ def run_merge_stage_1(
     branch_name = f"step-{slug}"
     log_lines: List[str] = []
 
-    verify_main_anchored(cfg.repo_root, base_main_sha, do_fetch=True, retry_delay_sec=cfg.retry_git_delay_sec)
+    verify_main_anchored(
+        cfg.repo_root,
+        base_main_sha,
+        do_fetch=True,
+        retry_delay_sec=cfg.retry_git_delay_sec,
+        max_retries=cfg.retry_git_max_retries,
+    )
 
     if not suite_sha or not verified_sha or verified_sha != suite_sha:
         raise PipelineHaltError(
@@ -624,29 +654,46 @@ def run_merge_stage_1(
     if ff_res.returncode != 0:
         raise PipelineHaltError(4, "MERGE_NOT_FAST_FORWARD", f"快进合入失败: {ff_res.stdout.strip()}")
 
-    # 推送 main（失败最多重试 1 次）
+    # 推送 main（瞬时网络失败最多重试 cfg.retry_git_max_retries 次）
+    eff_retries = max(0, int(cfg.retry_git_max_retries))
+    total_push_attempts = 1 + eff_retries
     pushed = False
     last_push_err = ""
-    for attempt in (1, 2):
-        p_res = subprocess.run(
-            ["git", "-C", str(cfg.repo_root), "push", "origin", "main"],
-            env=build_subprocess_env(),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            timeout=60,
-        )
-        log_lines.append(f"$ git push origin main (attempt {attempt})\n{p_res.stdout.strip()}")
-        if p_res.returncode == 0:
-            pushed = True
-            break
-        last_push_err = p_res.stdout.strip()
-        if attempt == 1 and cfg.retry_git_delay_sec > 0:
+    for attempt in range(1, total_push_attempts + 1):
+        try:
+            p_res = subprocess.run(
+                ["git", "-C", str(cfg.repo_root), "push", "origin", "main"],
+                env=build_subprocess_env(),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=60,
+            )
+        except subprocess.TimeoutExpired:
+            last_push_err = "命令执行超时 (60s)"
+            log_lines.append(f"$ git push origin main (attempt {attempt}/{total_push_attempts})\nTIMEOUT (60s)")
+        else:
+            log_lines.append(
+                f"$ git push origin main (attempt {attempt}/{total_push_attempts})\n{p_res.stdout.strip()}"
+            )
+            if p_res.returncode == 0:
+                pushed = True
+                break
+            last_push_err = p_res.stdout.strip() or f"exit={p_res.returncode}"
+        if attempt < total_push_attempts and cfg.retry_git_delay_sec > 0:
             time.sleep(cfg.retry_git_delay_sec)
     if not pushed:
-        raise PipelineHaltError(5, "PUSH_MAIN_FAILED", f"推送 main 重试 1 次后仍失败: {last_push_err}")
+        raise PipelineHaltError(
+            5,
+            "PUSH_MAIN_FAILED",
+            f"推送 main 重试 {eff_retries} 次（间隔 {cfg.retry_git_delay_sec:g}s）后仍失败: {last_push_err}",
+        )
 
-    git_fetch_origin(cfg.repo_root, retry_delay_sec=cfg.retry_git_delay_sec)
+    git_fetch_origin(
+        cfg.repo_root,
+        retry_delay_sec=cfg.retry_git_delay_sec,
+        max_retries=cfg.retry_git_max_retries,
+    )
     loc_m = subprocess.check_output(["git", "-C", str(cfg.repo_root), "rev-parse", "main"], text=True).strip()
     rem_m = subprocess.check_output(["git", "-C", str(cfg.repo_root), "rev-parse", "origin/main"], text=True).strip()
     if loc_m != verified_sha or rem_m != verified_sha:
@@ -658,14 +705,42 @@ def run_merge_stage_1(
 
     # 删除远端分支、三个步骤相关工作树和本地分支，并逐项核对返回码与清理结果
     step_dir.mkdir(parents=True, exist_ok=True)
-    del_rem = subprocess.run(
-        ["git", "-C", str(cfg.repo_root), "push", "origin", "--delete", branch_name],
-        env=build_subprocess_env(),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
-    log_lines.append(f"$ git push origin --delete {branch_name} (rc={del_rem.returncode})\n{del_rem.stdout.strip()}")
+    del_rem_rc = 1
+    del_rem_out = ""
+    had_prior_del_attempt = False
+    for attempt in range(1, total_push_attempts + 1):
+        try:
+            del_rem = subprocess.run(
+                ["git", "-C", str(cfg.repo_root), "push", "origin", "--delete", branch_name],
+                env=build_subprocess_env(),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=60,
+            )
+        except subprocess.TimeoutExpired:
+            del_rem_rc = 124
+            del_rem_out = "命令执行超时 (60s)"
+            had_prior_del_attempt = True
+            log_lines.append(
+                f"$ git push origin --delete {branch_name} (attempt {attempt}/{total_push_attempts}, TIMEOUT)"
+            )
+        else:
+            del_rem_rc = del_rem.returncode
+            del_rem_out = del_rem.stdout.strip()
+            log_lines.append(
+                f"$ git push origin --delete {branch_name} (attempt {attempt}/{total_push_attempts}, rc={del_rem_rc})\n{del_rem_out}"
+            )
+            if del_rem_rc == 0:
+                break
+            if "remote ref does not exist" in del_rem_out:
+                if had_prior_del_attempt:
+                    # 前一次尝试在服务端已删掉分支但回包中断，后续 verify_merge_stage1_cleanup 还会二次 ls-remote 确认
+                    del_rem_rc = 0
+                break
+            had_prior_del_attempt = True
+        if attempt < total_push_attempts and cfg.retry_git_delay_sec > 0:
+            time.sleep(cfg.retry_git_delay_sec)
 
     for wt_name in (branch_name, f"suite-{slug}", "review-verify"):
         remove_worktree_if_exists(cfg.repo_root, cfg.worktrees_dir / wt_name, force=True)
@@ -690,11 +765,11 @@ def run_merge_stage_1(
 
     (step_dir / "08-merge-stage1.log").write_text("\n\n".join(log_lines) + "\n", encoding="utf-8")
 
-    if del_rem.returncode != 0:
+    if del_rem_rc != 0:
         raise PipelineHaltError(
             4,
             "MERGE_CLEANUP_REMOTE_DELETE_FAILED",
-            f"删除远端分支 origin/{branch_name} 失败 (rc={del_rem.returncode}): {del_rem.stdout.strip()}",
+            f"删除远端分支 origin/{branch_name} 失败 (rc={del_rem_rc}): {del_rem_out}",
         )
     if del_loc_rc != 0:
         raise PipelineHaltError(
@@ -703,7 +778,13 @@ def run_merge_stage_1(
             f"删除本地分支 {branch_name} 失败 (rc={del_loc_rc}): {del_loc_out}",
         )
 
-    verify_merge_stage1_cleanup(cfg.repo_root, cfg.worktrees_dir, slug)
+    verify_merge_stage1_cleanup(
+        cfg.repo_root,
+        cfg.worktrees_dir,
+        slug,
+        retry_delay_sec=cfg.retry_git_delay_sec,
+        max_retries=cfg.retry_git_max_retries,
+    )
     return verified_sha, pre_restart_db
 
 

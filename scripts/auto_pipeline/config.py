@@ -25,7 +25,8 @@ TIMEOUT_PLAN_SEC = 3000
 TIMEOUT_IMPL_VERIFY_SEC = 5400
 HARD_TIMEOUT_GRACE_SEC = 60
 RETRY_MODEL_DELAY_SEC = 10.0
-RETRY_GIT_DELAY_SEC = 5.0
+RETRY_GIT_DELAY_SEC = 25.0
+RETRY_GIT_MAX_RETRIES = 5
 
 # 退出码约定
 EXIT_CODE_OK = 0
@@ -129,6 +130,7 @@ class PipelineConfig:
     port_8080: int = 8080
     retry_model_delay_sec: float = RETRY_MODEL_DELAY_SEC
     retry_git_delay_sec: float = RETRY_GIT_DELAY_SEC
+    retry_git_max_retries: int = RETRY_GIT_MAX_RETRIES
     hard_timeout_grace_sec: int = HARD_TIMEOUT_GRACE_SEC
     enable_osascript: bool = True
 
