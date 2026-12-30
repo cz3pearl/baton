@@ -1120,22 +1120,40 @@ public final class Stage5ExecutionEngine {
                 List<CheckPlanEntry> fCPlans = tPlan.fieldChecks(fid);
 
                 if (fq != Quantity.LIST && ("内置值类型".equals(vk) || "引用".equals(vk))) {
-                    List<DeferredCheckEntry> deferred = unitService.runSingleValueOrRefOnConnection(
-                            ctx,
-                            inst,
-                            tDef,
-                            tPlan,
-                            boundParams,
-                            fDef,
-                            fPlan,
-                            modelInstance,
-                            promptVersion,
-                            provider,
-                            backend,
-                            injProb,
-                            true,
-                            null
-                    );
+                    final List<DeferredCheckEntry> deferred;
+                    if (fq == Quantity.REQUIRED) {
+                        deferred = unitService.runLookupChainOnConnection(
+                                ctx,
+                                inst,
+                                tDef,
+                                tPlan,
+                                boundParams,
+                                fDef,
+                                fPlan,
+                                modelInstance,
+                                promptVersion,
+                                provider,
+                                backend,
+                                injProb
+                        ).deferredChecks();
+                    } else {
+                        deferred = unitService.runSingleValueOrRefOnConnection(
+                                ctx,
+                                inst,
+                                tDef,
+                                tPlan,
+                                boundParams,
+                                fDef,
+                                fPlan,
+                                modelInstance,
+                                promptVersion,
+                                provider,
+                                backend,
+                                injProb,
+                                true,
+                                null
+                        );
+                    }
                     InstanceSnapshot afterInst = Objects.requireNonNull(ctx.findComposite(iid));
                     FieldStateSnapshot afterField =
                             Objects.requireNonNull(DependencyPredicates.findFieldState(afterInst, fid));

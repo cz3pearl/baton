@@ -73,6 +73,7 @@ public final class RunCapabilities {
 
     public static final String RUN_EXEC_GROUP = "TC-RUN-EXEC";
     public static final String RUN_RECON_GROUP = "TC-RUN-RECON";
+    public static final String RUN_LOOKUP_GROUP = "TC-RUN-LOOKUP";
 
     private static final JsonNodeFactory NF = JsonNodeFactory.instance;
 
@@ -137,7 +138,7 @@ public final class RunCapabilities {
                 provider,
                 EXECUTE,
                 "启动阶段 5 单环节两阶段闭环执行",
-                List.of(RUN_RECON_GROUP),
+                List.of(RUN_RECON_GROUP, RUN_LOOKUP_GROUP),
                 "见 docs/tests/README.md 三、9（{\"execution\": …, \"root_instance_id\": …, \"rendered_root\": …, \"instances\": […], \"problems\": […], \"unassigned\": […]}，或 FORMAT_* / EXECUTION_ID_INVALID / MATERIAL_POSITION_INVALID / MATERIAL_CONTENT_EMPTY / FAKE_AI_SCRIPT_INVALID / EXECUTION_NOT_FOUND / PLAN_NOT_FOUND / EXECUTION_STATE_INVALID / ENTRY_PARAMS_UNBOUND / MATERIAL_DOC_NOT_FOUND / MATERIAL_RANGE_OUT_OF_BOUNDS / MODEL_INSTANCE_NOT_FOUND / MODEL_INSTANCE_DISABLED / FAKE_AI_NO_MATCH / AI_INVOCATION_FAILED / AI_OUTPUT_INVALID / STORAGE_CONFLICT）"
         );
         registerReconStateful(
@@ -145,7 +146,7 @@ public final class RunCapabilities {
                 provider,
                 RESUME,
                 "从暂停现场增量解锁恢复阶段 5 执行",
-                List.of(RUN_RECON_GROUP),
+                List.of(RUN_RECON_GROUP, RUN_LOOKUP_GROUP),
                 "见 docs/tests/README.md 三、9（{\"execution\": …, \"root_instance_id\": …, \"rendered_root\": …, \"instances\": […], \"problems\": […], \"unassigned\": […]}，或 FORMAT_* / EXECUTION_ID_INVALID / FAKE_AI_SCRIPT_INVALID / EXECUTION_NOT_FOUND / PLAN_NOT_FOUND / EXECUTION_STATE_INVALID / ROOT_INSTANCE_NOT_FOUND / MODEL_INSTANCE_NOT_FOUND / MODEL_INSTANCE_DISABLED / FAKE_AI_NO_MATCH / AI_INVOCATION_FAILED / AI_OUTPUT_INVALID / STORAGE_CONFLICT）"
         );
     }

@@ -179,7 +179,8 @@ public final class ReconStateExpectation implements PostStateVerifier {
             "抽取",
             "选择",
             "定位出处",
-            "列项"
+            "列项",
+            "推断"
     );
 
     private record ExecDocKey(String executionId, int docNo) {
@@ -804,16 +805,27 @@ public final class ReconStateExpectation implements PostStateVerifier {
                 continue;
             }
 
-            if ("未归属".equals(kind) && "已交给设计".equals(outcome)) {
+            if (("未归属".equals(kind) || "派发不足".equals(kind)) && "已交给设计".equals(outcome)) {
                 for (JsonNode x : activeComps) {
                     if (peid.equals(RunStateExpectation.textOrNull(x, "execution_id"))) {
                         for (JsonNode f : x.get("fields")) {
                             if (pid.equals(RunStateExpectation.textOrNull(f, "blocked_by_problem"))) {
                                 return Optional.of(new Mismatch(
-                                        "不变量 5 违反：已交给设计的 '未归属' 问题 " + pid + " 不得阻塞任何字段",
+                                        "不变量 5 违反：已交给设计的 '" + kind + "' 问题 " + pid + " 不得阻塞任何字段",
                                         before,
                                         after
                                 ));
+                            }
+                            if ("列表".equals(RunStateExpectation.textOrNull(f, "quantity")) && f.has("items")) {
+                                for (JsonNode it : f.get("items")) {
+                                    if (pid.equals(RunStateExpectation.textOrNull(it, "blocked_by_problem"))) {
+                                        return Optional.of(new Mismatch(
+                                                "不变量 5 违反：已交给设计的 '" + kind + "' 问题 " + pid + " 不得阻塞任何列表项",
+                                                before,
+                                                after
+                                        ));
+                                    }
+                                }
                             }
                         }
                     }

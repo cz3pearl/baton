@@ -6033,6 +6033,10 @@ class ConsoleSmokeTest {
                 return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
                         NF.objectNode().put("found", false).put("result", "没有"));
             }
+            case "推断" -> {
+                return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                        NF.objectNode().put("found", false).put("result", "没有"));
+            }
             case "选择" -> {
                 return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
                         NF.objectNode().put("found", true).put("selected", "是").put("quote", "正式会员"));

@@ -2113,6 +2113,9 @@ class ExecutionPlanControllerTest {
                 }
                 return StubResponse.chatJson(notFoundReply());
             }
+            case "推断" -> {
+                return StubResponse.chatJson(notFoundReply());
+            }
             case "选择" -> {
                 return StubResponse.chatJson(foundSelect("是", "正式会员"));
             }

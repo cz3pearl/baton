@@ -48,7 +48,8 @@ public final class AiCapabilities {
     public static final String STATE_ATTACHMENT = AiStateExpectation.STATE_ATTACHMENT;
 
     private static final JsonNodeFactory NF = JsonNodeFactory.instance;
-    private static final String AI_GROUP = "TC-AI";
+    public static final String AI_GROUP = "TC-AI";
+    public static final String RUN_LOOKUP_GROUP = "TC-RUN-LOOKUP";
 
     private AiCapabilities() {
     }
@@ -80,7 +81,7 @@ public final class AiCapabilities {
                 provider,
                 CALL,
                 "单次 AI 调用（含去实例标识缓存复用与留痕）",
-                List.of(AI_GROUP),
+                List.of(AI_GROUP, RUN_LOOKUP_GROUP),
                 "见 docs/tests/README.md 三、8（{\"call_kind\": …, \"model_instance\": …, \"prompt_version\": …, \"fingerprint\": \"<64位hex>\", \"cache_hit\": bool, \"output\": <规范化输出>}，或 FORMAT_* / EXECUTION_ID_INVALID / INSTANCE_POSITION_INVALID / AI_CALL_KIND_UNSUPPORTED / FAKE_AI_SCRIPT_INVALID / EXECUTION_NOT_FOUND / MODEL_INSTANCE_NOT_FOUND / MODEL_INSTANCE_DISABLED / FAKE_AI_NO_MATCH / AI_INVOCATION_FAILED / AI_OUTPUT_INVALID）"
         );
         registerStateful(
@@ -88,7 +89,7 @@ public final class AiCapabilities {
                 provider,
                 CALL_SEQUENCE,
                 "连续 AI 调用序列（脚本按序消费、重试与缓存留痕）",
-                List.of(AI_GROUP),
+                List.of(AI_GROUP, RUN_LOOKUP_GROUP),
                 "见 docs/tests/README.md 三、8（{\"results\": [<AiCallResult>…]}，或 FORMAT_* / EXECUTION_ID_INVALID / INSTANCE_POSITION_INVALID / AI_CALL_KIND_UNSUPPORTED / FAKE_AI_SCRIPT_INVALID / EXECUTION_NOT_FOUND / MODEL_INSTANCE_NOT_FOUND / MODEL_INSTANCE_DISABLED / FAKE_AI_NO_MATCH / AI_INVOCATION_FAILED / AI_OUTPUT_INVALID）"
         );
     }

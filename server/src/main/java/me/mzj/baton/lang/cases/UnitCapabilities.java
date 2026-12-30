@@ -21,6 +21,7 @@ import me.mzj.baton.lang.run.state.RunStateExporter;
 import me.mzj.baton.lang.run.state.RunStateSeeder;
 import me.mzj.baton.lang.unit.CompositeFieldResult;
 import me.mzj.baton.lang.unit.ListFieldResult;
+import me.mzj.baton.lang.unit.LookupResult;
 import me.mzj.baton.lang.unit.ReconstructResult;
 import me.mzj.baton.lang.unit.RefFieldResult;
 import me.mzj.baton.lang.unit.RegenerateResult;
@@ -61,6 +62,7 @@ public final class UnitCapabilities {
     public static final String REGENERATE = UnitErrorCode.CAP_REGENERATE;
     public static final String RENDER = UnitErrorCode.CAP_RENDER;
     public static final String RECONSTRUCT = UnitErrorCode.CAP_RECONSTRUCT;
+    public static final String LOOKUP = UnitErrorCode.CAP_LOOKUP;
 
     /** 附件名：{@code {"before": 状态快照, "after": 状态快照}}。 */
     public static final String STATE_ATTACHMENT = UnitStateExpectation.STATE_ATTACHMENT;
@@ -72,6 +74,7 @@ public final class UnitCapabilities {
     public static final String RUN_REGEN_GROUP = "TC-RUN-REGEN";
     public static final String RENDER_GROUP = "TC-RENDER";
     public static final String RUN_RECON_GROUP = "TC-RUN-RECON";
+    public static final String RUN_LOOKUP_GROUP = "TC-RUN-LOOKUP";
 
     private static final JsonNodeFactory NF = JsonNodeFactory.instance;
 
@@ -204,6 +207,21 @@ public final class UnitCapabilities {
                 null,
                 null,
                 ReconStateExpectation.forCapability(RECONSTRUCT)
+        ));
+
+        CapabilityHandler lookupHandler = (input, ctx) -> runStateful(LOOKUP, input, ctx, provider);
+        builder.register(new RegisteredCapability(
+                CapabilityLayer.RUNTIME_UNIT,
+                LOOKUP,
+                "单值必填内置值字段与单值必填引用字段三步查找链（本实例查找、逐层祖先回查与单次推断）运行单元",
+                InputFormat.JSON,
+                "见 docs/tests/README.md 三、10（{\"instance\": …, \"resolution\": …, \"deferred_checks\": […], \"problems\": […]}，或 FORMAT_* / INSTANCE_ID_INVALID / IDENTIFIER_INVALID / PARAM_BINDING_INVALID / FAKE_AI_SCRIPT_INVALID / INSTANCE_NOT_FOUND / INSTANCE_IMMUTABLE / FIELD_NOT_DECLARED / FIELD_KIND_MISMATCH / FIELD_NOT_PENDING / DEPENDENCY_NOT_READY / INSTANCE_MATERIAL_EMPTY / MODEL_INSTANCE_NOT_FOUND / MODEL_INSTANCE_DISABLED / FAKE_AI_NO_MATCH / AI_INVOCATION_FAILED / AI_OUTPUT_INVALID / STORAGE_CONFLICT）",
+                List.of(RUN_LOOKUP_GROUP),
+                lookupHandler,
+                null,
+                null,
+                null,
+                UnitStateExpectation.forCapability(LOOKUP)
         ));
     }
 
@@ -372,6 +390,10 @@ public final class UnitCapabilities {
             if (RECONSTRUCT.equals(capability)) {
                 ReconstructResult result = service.reconstructFromJson(body, hasState);
                 return ok(ReconStateExporter.toReconstructResultJson(result));
+            }
+            if (LOOKUP.equals(capability)) {
+                LookupResult result = service.lookupFromJson(body, hasState);
+                return ok(UnitStateExporter.toLookupResultJson(result));
             }
             throw new IllegalStateException("未知的第 7 层运行单元能力: " + capability);
         } catch (UnitException ex) {
