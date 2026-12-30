@@ -1,0 +1,113 @@
+{
+  "format": "baton-delivery/1",
+  "step": "6.1",
+  "summary": "实现单值必填字段缺失时的逐层祖先回查（三项回查核验与上报派发不足）、单次推断与推断核验、来源不成立流转及第8层执行接入，58条TC-RUN-LOOKUP用例全部通过。",
+  "case_groups": [
+    "TC-RUN-LOOKUP"
+  ],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "capability",
+      "title": "回查归属核验、推断与推断核验三类AI调用契约",
+      "description": "在第6层注册“回查核验（归属）”、“推断”（支持抽取式与选择式双形态，强制params与prior_fields跨集合名称唯一、basis_fields与options跨输入核对及非空evidence_quotes）与“推断核验”三类无状态调用契约，实现实例位置去标识指纹剥离与缓存复用。",
+      "capabilities": [
+        "ai.call",
+        "ai.call_sequence"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-RUN-LOOKUP-001",
+          "look_for": "传入filled_fields、candidate_quote与sibling_items调用“回查核验（归属）”，返回conclusion为“是”及不含双引号的reason，写入ai_cache与SUCCESS调用日志。"
+        },
+        {
+          "case": "TC-RUN-LOOKUP-003",
+          "look_for": "抽取型“推断”输入schedule#end_at，返回found:true、value为“2026-06-10”、basis_fields为[“开始”]、2条evidence_quotes与含双引号的reasoning并通过校验。"
+        },
+        {
+          "case": "TC-RUN-LOOKUP-004",
+          "look_for": "选择型“推断”连续覆盖值枚举选择、引用候选项跨实例位置剥离[id]命中预置ai_cache（cache_hit:true）以及found:false返回“没有”三类分支。"
+        },
+        {
+          "case": "TC-RUN-LOOKUP-005",
+          "look_for": "“推断核验”覆盖空basis_fields:[]返回结论“否”，以及inferred_value与basis_fields含实例位置时跨实例去标识命中ai_cache返回“是”。"
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "kind": "capability",
+      "title": "单值必填字段三步查找链运行单元",
+      "description": "实现unit.lookup运行单元：在本实例抽取或选择未找到（含首轮不清楚重试后未找到）时，沿活跃祖先链自近向远逐层回查并依次执行唯一、未被路径复合列表兄弟项占用、AI归属三项回查核验及字段校验（通过则并入素材、记“原文（回查）”并上报“派发不足”交设计，核验不通过记“来源不成立”继续查找）；回查未果后执行1次推断与推断核验，逆向追溯basis_positions落库或转交用户置“待引导”。",
+      "capabilities": [
+        "unit.lookup"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-RUN-LOOKUP-016",
+          "look_for": "子实例person#is_member本实例缺失记p1，向父实例team回查通过三项核验后追加“回查并入”素材、落库“原文（回查）”，p1自动解决并上报p2“派发不足”（已交给设计）。"
+        },
+        {
+          "case": "TC-RUN-LOOKUP-021",
+          "look_for": "父实例回查引文“会员：是”命中2处触发核验①失败，记录带2处evidence的p2“来源不成立”（不唯一），继续向祖父project回查唯一命中并采纳，resolution为“原文（回查）”。"
+        },
+        {
+          "case": "TC-RUN-LOOKUP-022",
+          "look_for": "父实例回查出处与活跃兄弟列表项素材区间重叠触发核验②失败，记录p2“来源不成立”（已被占用），随后转入第3步单次推断并通过推断核验，resolution为“推断”。"
+        },
+        {
+          "case": "TC-RUN-LOOKUP-027",
+          "look_for": "task#planned_finish经推断与推断核验通过，basis_fields同时将本实例“标题”与父传参“截止时间”逆向映射为task/title与milestone/due写入basis_positions。"
+        },
+        {
+          "case": "TC-RUN-LOOKUP-029",
+          "look_for": "“推断”产出候选值但“推断核验”返回“否”，记录found_at为“推断核验”的p2“来源不成立”（推断不成立）并直接转交用户，字段置为“待引导”。"
+        }
+      ]
+    },
+    {
+      "id": "F3",
+      "kind": "capability",
+      "title": "执行引擎与增量恢复接入6.1缺失回查推断链",
+      "description": "第8层run.execute与run.resume在推进单值必填内置值字段与单值必填引用字段时自动接入三步查找链（可选字段保持单步查找）：上报给设计的“派发不足”不阻塞实例与执行完结，“推断”纳入还原检查失效监控集合，查找耗尽置“待引导”暂停于“执行中”并支持用户补充后增量续跑完结。",
+      "capabilities": [
+        "run.execute",
+        "run.resume"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-RUN-LOOKUP-031",
+          "look_for": "team@1端到端执行：members[2]#is_member向根回查补齐并上报p3“派发不足”（已交给设计不阻塞完结），leader经引用选择推断补齐，全树完成还原检查流转至“已结束 / 完成”。"
+        },
+        {
+          "case": "TC-RUN-LOOKUP-033",
+          "look_for": "六层portfolio@1端到端执行：tasks[2]#planned_finish经核验②排除兄弟占用后跨两层回查成功，tasks[2]#assignee经跨3跳回查未果后推断选定沈括，流转至“已结束 / 完成”。"
+        },
+        {
+          "case": "TC-RUN-LOOKUP-034",
+          "look_for": "members[1]#is_member回查父实例归属不符记p2“来源不成立”且推断返回found:false，p2追加步骤转交用户置字段为“待引导”，其余分支照常完结，执行停在“执行中”。"
+        },
+        {
+          "case": "TC-RUN-LOOKUP-035",
+          "look_for": "承接034暂停现场补充确认members[1]#is_member后调用run.resume：不重跑既有已通过校验，完成受影响实例终态还原检查并将执行流转至“已结束 / 完成”。"
+        }
+      ]
+    },
+    {
+      "id": "F4",
+      "kind": "document",
+      "title": "推断、推断核验与回查归属核验v1提示词模板",
+      "description": "在类路径baton/prompts下新增推断（infer）、推断核验（verify_inference）与回查核验归属（verify_lookback_attribution）三份v1.txt默认提示词模板。",
+      "files": [
+        "server/src/main/resources/baton/prompts/infer/v1.txt",
+        "server/src/main/resources/baton/prompts/verify_inference/v1.txt",
+        "server/src/main/resources/baton/prompts/verify_lookback_attribution/v1.txt"
+      ]
+    }
+  ],
+  "not_included": [
+    "不实现步骤6.2的“生成引导问题”契约、V14人工注解表迁移及unit.guide_question、run.answer_local、run.mark_missing_temp",
+    "不实现步骤6.3的“影响范围判定”契约、多段引文quotes扩展及unit.impact_scope、run.answer_with_impact",
+    "不实现步骤6.4的run.confirm_missing_temp及含受阻或暂缺字段的三分支结束判定，不新增HTTP接口或前端改动"
+  ]
+}
