@@ -19,10 +19,13 @@ import java.util.List;
  * {@code /db/migration/V9__run_material_doc_schema.sql}、
  * {@code /db/migration/V10__run_instance_schema.sql}、
  * {@code /db/migration/V11__run_problem_schema.sql}、
- * {@code /db/migration/V12__ai_call_framework_schema.sql} 与
- * {@code /db/migration/V13__run_unassigned_schema.sql} 建表脚本（供 H2 内存沙盒与测试建表共用）。
+ * {@code /db/migration/V12__ai_call_framework_schema.sql}、
+ * {@code /db/migration/V13__run_unassigned_schema.sql} 与
+ * {@code /db/migration/V14__run_annotation_schema.sql} 建表脚本（供 H2 内存沙盒与测试建表共用）。
  */
 public final class TypeLibrarySchemaRunner {
+
+    public static final String V14_MIGRATION_PATH = "/db/migration/V14__run_annotation_schema.sql";
 
     private static final String V1_RESOURCE = "/db/migration/V1__baseline_schema.sql";
     private static final String V5_RESOURCE = "/db/migration/V5__type_library_schema.sql";
@@ -42,6 +45,7 @@ public final class TypeLibrarySchemaRunner {
     private static final List<String> V11_STATEMENTS = loadStatements(V11_RESOURCE);
     private static final List<String> V12_STATEMENTS = loadStatements(V12_RESOURCE);
     private static final List<String> V13_STATEMENTS = loadStatements(V13_RESOURCE);
+    private static final List<String> V14_STATEMENTS = loadStatements(V14_MIGRATION_PATH);
 
     private TypeLibrarySchemaRunner() {
     }
@@ -80,6 +84,10 @@ public final class TypeLibrarySchemaRunner {
 
     public static void executeV13Schema(Connection conn) throws SQLException {
         executeStatements(conn, V13_STATEMENTS);
+    }
+
+    public static void executeV14Schema(Connection conn) throws SQLException {
+        executeStatements(conn, V14_STATEMENTS);
     }
 
     public static void executeV5AndV7Schema(Connection conn) throws SQLException {
@@ -131,6 +139,11 @@ public final class TypeLibrarySchemaRunner {
     public static void executeV1V5V7V8V9V10V11V12AndV13Schema(Connection conn) throws SQLException {
         executeV1V5V7V8V9V10V11AndV12Schema(conn);
         executeV13Schema(conn);
+    }
+
+    public static void executeV1V5V7V8V9V10V11V12V13AndV14Schema(Connection conn) throws SQLException {
+        executeV1V5V7V8V9V10V11V12AndV13Schema(conn);
+        executeV14Schema(conn);
     }
 
     private static void executeStatements(Connection conn, List<String> statements) throws SQLException {

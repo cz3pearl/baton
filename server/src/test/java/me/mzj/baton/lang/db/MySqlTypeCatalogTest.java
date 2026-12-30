@@ -14,6 +14,7 @@ import me.mzj.baton.lang.cases.TypeLibrarySchemaRunner;
 import me.mzj.baton.lang.library.state.LibraryStateExporter;
 import me.mzj.baton.lang.library.state.LibraryStateSeeder;
 import me.mzj.baton.lang.model.BuiltinTypes;
+import me.mzj.baton.lang.unit.RunAnnotationConstraintVerification;
 import me.mzj.baton.typelibrary.ConcurrentDraftReadVerifier;
 import me.mzj.baton.typelibrary.ConcurrentFinalizeCascadeVerifier;
 import me.mzj.baton.typelibrary.TypeLibraryApiException;
@@ -99,7 +100,7 @@ public class MySqlTypeCatalogTest {
                 }
             }
             dropExistingTypeAndRunTablesIfPresent(conn);
-            TypeLibrarySchemaRunner.executeV1V5V7V8V9V10V11V12AndV13Schema(conn);
+            TypeLibrarySchemaRunner.executeV1V5V7V8V9V10V11V12V13AndV14Schema(conn);
         }
         return new CheckMySqlContext(ds, dbName);
     }
@@ -223,6 +224,16 @@ public class MySqlTypeCatalogTest {
     void reverseConstraintTestsRejectNonWhitelistedConstraintsAndResistValueCollisionOnRealMySql() throws Exception {
         String summary = ConstraintReverseVerification.verifyAll(mysqlDataSource, "MySQL");
         assertThat(summary).contains("MySQL 反向约束核对全部通过");
+        System.out.println("[MySqlTypeCatalogTest] " + summary);
+    }
+
+    @Test
+    void v14RunAnnotationPhysicalConstraintsMatchH2OnRealMySqlInnoDb() throws Exception {
+        String summary = RunAnnotationConstraintVerification.verifyAll(
+                mysqlDataSource,
+                "MySQL (" + targetDbName + ")"
+        );
+        assertThat(summary).contains("V14 run_annotation 物理约束反向核对全部通过");
         System.out.println("[MySqlTypeCatalogTest] " + summary);
     }
 
@@ -991,6 +1002,8 @@ public class MySqlTypeCatalogTest {
 
     public static void dropExistingTypeAndRunTablesIfPresent(Connection conn) throws SQLException {
         List<String> dropOrder = List.of(
+                "run_annotation_evidence",
+                "run_annotation",
                 "run_unassigned",
                 "run_value_source",
                 "run_field_value",

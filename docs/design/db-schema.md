@@ -145,7 +145,8 @@ type_literal_ref ──► type_check / type_field_check / type_field_arg（三�
 | `run_problem_step` | 问题的处理经过 | 问题；顺序；处理动作；结果 | 4.4 |
 | `ai_cache` | AI 调用缓存 | 指纹（唯一）；调用种类；提示词模板版本；模型实例；固定输入；输出。`ai_call_log` 增加调用种类、指纹、是否命中缓存、关联的执行 | 4.5 |
 | `run_unassigned` | 未归属信息 | 实例；素材位置；被哪一层的字段覆盖而消去 | 5.8 |
-| `run_annotation` | 人工注解 | 提问的实例；对应的问题；回答文档；影响范围判定的结论；传递终点实例 | 6.2、6.3 |
+| `run_annotation` | 人工注解 | 所属执行与单调注解序号（`a1, a2...`）；提问当时的复合实例与字段标识符；对应待引导问题；用户补充素材文档；提问原文；影响范围判定三态（`DEFAULT_LOCAL` / `NO_PROPAGATE` / `PROPAGATED`）、传递终点祖先实例与理由；重生成原起点与新建起点实例（只增不删，无 `updated_at`） | 6.2 建表（6.3 填充影响范围判定） |
+| `run_annotation_evidence` | 人工注解上浮依据片段 | 所属注解与执行；片段顺序；用户补充素材文档；`1` 基双闭 Unicode 码点起止区间 `[start_pos, end_pos]` | 6.2 建表（6.3 填充 `PROPAGATED` 依据） |
 | `run_dynamic_type` | 动态类型 | 定义它的实例和字段标识符（两者唯一，即身份）；定义数据实例；可读名；执行安排快照 | 7.1 |
 | `run_chain`、`run_stage`、`run_stage_arg` | 执行链 | 链名；环节标识、顺序、入口类型版本；依据参数标识符及来源原文（如 `{plan.projects}`） | 8.1；届时 `run_execution` 增加所属环节 |
 
@@ -161,6 +162,25 @@ type_literal_ref ──► type_check / type_field_check / type_field_arg（三�
 - **代价是不能用 SQL 直接查计划的内部。** 执行查看页（3.4）解析快照后显示。
 
 快照的格式在 3.0 设计测试用例时定，带格式版本号。动态类型的执行安排（7.1）同样存快照。
+
+### 4. 人工注解表与同执行复合外键（`V14`，步骤 `6.2`）
+
+迁移 `V14__run_annotation_schema.sql` 遵循 `R1`–`R7`（位置由外键沿父链实时派生、零 JSON 大字段存结构化事实、`1` 基双闭 Unicode 码点区间、只增不删无 `updated_at`、全部外键零 `ON DELETE` / `ON UPDATE` 级联动作），一次性建齐步骤 `6.2` 与 `6.3` 所需结构：
+
+1. **三张父表 `(id, execution_id)` 复合唯一约束补齐**：
+   - 在 `run_material_doc`、`run_instance`、`run_problem` 上分别新增 `uk_run_material_doc_id_exec`、`uk_run_instance_id_exec`、`uk_run_problem_id_exec`（均为 `UNIQUE (id, execution_id)`），使 MySQL 8 InnoDB 与 H2 `MODE=MySQL` 双引擎均可直接建立跨表同执行复合外键，从物理层彻底阻断跨执行串单引用。
+2. **`run_annotation`（14 列 + 主键 + 13 条命名约束）**：
+   - 列：`id`、`execution_id`、`annotation_no`（执行内从 `1` 单调递增，导出标识 `a1, a2...`）、`asking_instance_id`、`asking_field_ident VARCHAR(128)`、`problem_id`、`material_doc_id`、`question_text TEXT`、`impact_status VARCHAR(24)`（`DEFAULT_LOCAL` / `NO_PROPAGATE` / `PROPAGATED`）、`target_instance_id`、`impact_reason TEXT`、`regen_start_instance_id`、`new_start_instance_id`、`created_at`；
+   - 唯一约束：`uk_run_annotation_id_exec (id, execution_id)`（供子表同执行复合外键引用）、`uk_run_annotation_exec_no (execution_id, annotation_no)`、`uk_run_annotation_exec_doc (execution_id, material_doc_id)`（同一份用户补充文档最多绑定一条人工注解）；
+   - 无级联外键：`fk_run_annotation_execution (execution_id)`，以及 6 条带 `, execution_id` 的同执行复合外键 `fk_run_annotation_asking_inst`、`fk_run_annotation_problem`、`fk_run_annotation_doc`、`fk_run_annotation_target_inst`、`fk_run_annotation_regen_start`、`fk_run_annotation_new_start`；
+   - 检查约束：`chk_run_annotation_no`（`annotation_no >= 1`）、`chk_run_annotation_impact`（`DEFAULT_LOCAL` 要求终点与理由均空；`NO_PROPAGATE` 要求终点空且理由非空；`PROPAGATED` 要求终点与理由均非空且 `target_instance_id <> asking_instance_id`）、`chk_run_annotation_regen_pair`（`regen_start_instance_id` 与 `new_start_instance_id` 同时为空或同时非空且互不相等）。
+3. **`run_annotation_evidence`（7 列 + 主键 + 5 条命名约束）**：
+   - 列：`id`、`annotation_id`、`execution_id`、`seq`、`material_doc_id`、`start_pos`、`end_pos`；
+   - 命名约束：`uk_run_annotation_ev_seq (annotation_id, seq)`、2 条无级联同执行复合外键 `fk_run_annotation_ev_ann (annotation_id, execution_id)` 与 `fk_run_annotation_ev_doc (material_doc_id, execution_id)`、`chk_run_annotation_ev_seq (seq >= 1)`、`chk_run_annotation_ev_range (start_pos >= 1 AND end_pos >= start_pos)`。
+4. **库表物理约束与程序层核对分工及清理顺序**：
+   - 数据库物理保证：同执行归属、注解序号与补充文档唯一、`impact_status` 三态列配对与禁自传递、重生成起点新旧成对不相等、依据片段序号与区间下界关系、无级联防误删父行；
+   - 程序层保证：`material_doc_id` 的 `source_kind = 'USER_SUPPLEMENT'`、`asking_instance_id` 为业务 `COMPOSITE` 实例且 `asking_field_ident` 为其声明字段、`target_instance_id` 为沿 `parent_instance_id` 向上的严格业务复合祖先、`run_annotation_evidence` 仅在 `PROPAGATED` 时写入且 `material_doc_id` 等于父注解 `material_doc_id`、`end_pos <= char_count`；
+   - 测试清表顺序：因外键全部无 `ON DELETE` 级联，清理运行表时须先 `DELETE FROM run_annotation_evidence`、再 `DELETE FROM run_annotation`，随后再按外键子表到父表清理 `run_unassigned`、`run_problem*`、`run_instance*`、`run_material_doc`、`run_plan`、`run_execution`、`run_ident`。
 
 ---
 

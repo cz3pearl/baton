@@ -32,6 +32,12 @@ public final class TypeLibraryTestCleaner {
             if (tables.contains("ai_cache")) {
                 stmt.executeUpdate("DELETE FROM ai_cache");
             }
+            if (tables.contains("run_annotation_evidence")) {
+                stmt.executeUpdate("DELETE FROM run_annotation_evidence");
+            }
+            if (tables.contains("run_annotation")) {
+                stmt.executeUpdate("DELETE FROM run_annotation");
+            }
             if (tables.contains("run_unassigned")) {
                 stmt.executeUpdate("DELETE FROM run_unassigned");
             }

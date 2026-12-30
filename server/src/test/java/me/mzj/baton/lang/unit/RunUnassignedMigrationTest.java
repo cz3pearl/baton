@@ -40,8 +40,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  *   <li>静态逐字一致性核对：{@code V13} 磁盘文件与类路径资源逐字节一致；原文不写死任何带版本号的规范或计划文件名；
  *       剥除 {@code --} 行注释与空白归一化后与 {@code docs/tests/README.md} 第三节第 9 小节（二）SQL 代码块逐字一致；
  *       仅含唯一一条 {@code CREATE TABLE run_unassigned}，含全部 10 条命名约束且外键无任何级联删除/更新；</li>
- *   <li>Flyway 运行态核对：{@code @SpringBootTest} 下 {@code flyway_schema_history} 最新版本为 {@code '13'}、
- *       {@code description = 'run unassigned schema'}、{@code success = TRUE}，{@code run_unassigned} 精确 14 列且初始 0 行，
+ *   <li>Flyway 运行态核对：{@code @SpringBootTest} 下 {@code flyway_schema_history} 中 {@code version = '13'}、
+ *       {@code description = 'run unassigned schema'}、{@code success = TRUE} 且失败迁移记录数为 {@code 0}，{@code run_unassigned} 精确 14 列且初始 0 行，
  *       既有全部运行表、10 张 {@code type_*} 表种子与 7 张基线/旧概念表数据完好无损；</li>
  *   <li>H2 沙盒物理约束反向核对与历史方法兼容核对：在 {@link H2SandboxDatabase} 上调用
  *       {@link RunUnassignedConstraintVerification#verifyAll(Connection, String)} 全量通过，并验证
@@ -168,16 +168,20 @@ class RunUnassignedMigrationTest {
 
     @Test
     void flywayAppliesV13CleanlyAndPreservesAllExistingRunTypeAndLegacyTables() throws Exception {
-        Map<String, Object> latestMigration = jdbcTemplate.queryForMap("""
+        Map<String, Object> v13Migration = jdbcTemplate.queryForMap("""
                 SELECT "version", "description", "success"
                 FROM "flyway_schema_history"
-                WHERE "version" IS NOT NULL
-                ORDER BY "installed_rank" DESC
-                LIMIT 1
+                WHERE "version" = '13'
                 """);
-        assertThat(latestMigration.get("version")).isEqualTo("13");
-        assertThat(latestMigration.get("description")).isEqualTo("run unassigned schema");
-        assertThat(latestMigration.get("success")).isEqualTo(Boolean.TRUE);
+        assertThat(v13Migration.get("version")).isEqualTo("13");
+        assertThat(v13Migration.get("description")).isEqualTo("run unassigned schema");
+        assertThat(v13Migration.get("success")).isEqualTo(Boolean.TRUE);
+
+        Integer failedMigrations = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM \"flyway_schema_history\" WHERE \"success\" = FALSE",
+                Integer.class
+        );
+        assertThat(failedMigrations).isZero();
 
         assertThat(readTableColumnNamesLower(dataSource, "run_unassigned"))
                 .hasSize(14)
