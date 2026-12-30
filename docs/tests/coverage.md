@@ -2,7 +2,7 @@
 
 > 由 `docs/tests/tools/casecheck.py --write` 根据用例文件生成，不要手改。
 > 行是规范条目，格子是第五节要求的各种情况；每个格子列出覆盖它的用例编号。
-共 34 组、2783 个用例、1892 个格子。
+共 35 组、2860 个用例、1910 个格子。
 
 
 ## TC-AI AI 调用框架、假 AI 脚本与留痕缓存
@@ -1801,6 +1801,53 @@
 | 错误.run.mark_missing_temp第0至2层错误（7项，含provided_by带双引号）独立单点反例 | 073、074、075、076、077、078、079 |
 | 错误.run.mark_missing_temp第3层前置错误（9项）与调用期/存储错误（4项，含provided_by超255列宽STORAGE_CONFLICT）独立单点反例 | 080、081、082、083、084、085、086、087、088、089、090、091、092 |
 | 顺序.run.mark_missing_temp跨层检查优先级 | 093 |
+
+## TC-RUN-IMPACT 影响范围判定与复合多段出处精准派发
+
+用例 77 个，格子 18 个，空格 0 个。
+
+### IMPACT_AI_AND_QUOTES_CONTRACTS “影响范围判定”与复合多段 quotes AI 调用契约、祖先链前缀校验与跨执行缓存重绑定（五、4–5；五、13；六；DEC-20261229-01；计划 6.3）
+
+| 情况 | 用例 |
+|---|---|
+| 正例.影响范围判定propagate:false与propagate:true固定输入输出、祖先链严格前缀校验及跨执行ai_cache命中自动重绑定target_position | 001、002 |
+| 错误.影响范围判定输入违规（instances链非严格祖先前缀）与输出违规（根实例len==1返回propagate:true、target_position指向提问实例自身或链外位置、evidence_quotes为空、reason含双引号） | 003、004、005、006、007 |
+| 正例.定位出处、列项、列全核验与字段校验（自然语言）多段quotes及同列表单段quote与多段quotes混排契约 | 008、009、010 |
+| 错误.定位出处、列项、列全核验与字段校验（自然语言）同时传quote与quotes或quotes为空数组报AI_OUTPUT_INVALID/FORMAT_VALUE_INVALID | 011、012 |
+
+### MULTI_QUOTES_DISPATCH_UNITS 第 7 层复合单值与复合列表多段 quotes 跨文档精准派发、出处种类归类与重复区间拦截（一、3；五、2；五、4–5；DEC-20261229-01；计划 6.3）
+
+| 情况 | 用例 |
+|---|---|
+| 正例.unit.composite_field多段quotes（同文档不连续两段及跨RAW_DATA+USER_SUPPLEMENT两份文档）创建子实例、落地前NL字段校验换行拼接绑定及source.kind按是否含用户补充精确归类 | 013、014 |
+| 正例.unit.list_field复合列表单段quote与多段quotes混排派发、列全核验保真传入quote/quotes及各子实例仅接收自身素材区间 | 015、016 |
+| 错误.定位出处或列项同一项多段quotes定位到重复material_position区间时判AI_OUTPUT_INVALID | 017、018 |
+
+### IMPACT_SCOPE_UNIT unit.impact_scope 祖先链收集、不传递/上浮至父与多跳根、依据唯一定位与注解落表（五、13；R3；R7；计划 6.3）
+
+| 情况 | 用例 |
+|---|---|
+| 正例.根实例与子实例判定propagate:false落表NO_PROPAGATE注解（无target与regen字段，不改executions/material_docs/instances） | 019、020 |
+| 正例.子实例判定propagate:true上浮至直接父实例（team）与多跳根实例（portfolio）并在[answer_doc]内唯一定位多条evidence_positions落表PROPAGATED注解 | 021、022 |
+| 正例.unit.impact_scope跨执行命中预置ai_cache自动重绑定target_position至当前执行祖先ID并复核answer_doc引文定位 | 023、024 |
+
+### ANSWER_WITH_IMPACT_E2E run.answer_with_impact 端到端闭环：默认本地重建 vs 上浮祖先向下重建、多段 quotes 防兄弟广播串味与缓存复用（五、13–16；六；DEC-20261229-01；计划 6.3）
+
+| 情况 | 用例 |
+|---|---|
+| 正例.影响范围判定NO_PROPAGATE时仅并入提问实例并以提问实例为起点重建完结（父与兄弟实例零作废） | 025 |
+| 正例.影响范围判定PROPAGATED至父实例（team@1新增成员或变更负责人线索）与多跳祖先（portfolio@1/project@1补充组织或截止日）：同步并入提问实例与终点祖先素材，从终点祖先向下重建完结 | 026、027 |
+| 正例.多段quotes防全子树广播串味核心验证：team@1中members[2]回答上浮至team重建时，列项对members[1]仍派发单段src/d1引文使members[1]全部字段100%命中ai_cache不消费新脚本，仅members[2]接收[src/d1/...,src/d2/...]多段出处完成补充 | 028、029 |
+| 边界.上浮祖先重建后原提问槽位仍产生未结待引导新问题时以cause_problem_id串联原问题并支持下一轮续问 | 030、031 |
+
+### IMPACT_ERRORS_AND_ORDER unit.impact_scope（21 项）与 run.answer_with_impact（23 项）全部错误码单点反例与优先级（docs/tests/README.md 三、10；计划 6.3）
+
+| 情况 | 用例 |
+|---|---|
+| 错误.unit.impact_scope第0至2层（9项）与第3层（12项，含answer_doc带起止片段、非用户补充文档、uk_run_annotation_exec_doc冲突及answer_doc内引文找不到/歧义）全部21项错误码单点反例 | 032、033、034、035、036、037、038、039、040、041、042、043、044、045、046、047、048、049、050、051、052 |
+| 顺序.unit.impact_scope跨层检查优先级 | 053 |
+| 错误.run.answer_with_impact第0至2层（9项）与第3层（14项）全部23项错误码独立单点反例 | 054、055、056、057、058、059、060、061、062、063、064、065、066、067、068、069、070、071、072、073、074、075、076 |
+| 顺序.run.answer_with_impact跨层检查优先级 | 077 |
 
 ## TC-RUN-LIST 列表列项、列全核验、重新列项与引用选择
 

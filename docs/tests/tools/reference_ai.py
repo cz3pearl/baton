@@ -460,20 +460,21 @@ def _validate_previous_problem(pp, allow_candidate_sources=False):
     return out
 
 
-def _validate_binding_value(v):
+def _validate_binding_value(v, allow_multiline_quote=False):
+    str_ok = SRC._is_valid_doc_content if allow_multiline_quote else _non_blank_no_control
     if isinstance(v, str):
-        if not _non_blank_no_control(v):
+        if not str_ok(v):
             raise M.Bad("FORMAT_VALUE_INVALID")
         return v
     if isinstance(v, list):
         for el in v:
-            if not _non_blank_no_control(el):
+            if not str_ok(el):
                 raise M.Bad("FORMAT_VALUE_INVALID")
         return list(v)
     raise M.Bad("FORMAT_VALUE_INVALID")
 
 
-def _validate_nl_bindings(arr, allow_empty):
+def _validate_nl_bindings(arr, allow_empty, allow_multiline_quote=False):
     if not isinstance(arr, list) or (not allow_empty and not arr):
         raise M.Bad("FORMAT_VALUE_INVALID")
     out = []
@@ -491,7 +492,7 @@ def _validate_nl_bindings(arr, allow_empty):
         seen_refs.add(ref)
         if not _plain_text_ok(item["name"], quotes=False):
             raise M.Bad("FORMAT_VALUE_INVALID")
-        cv = _validate_binding_value(item["value"])
+        cv = _validate_binding_value(item["value"], allow_multiline_quote=allow_multiline_quote)
         out.append(OrderedDict([
             ("ref", ref),
             ("name", item["name"]),
@@ -1002,6 +1003,7 @@ def _validate_input_nl_field_check(raw_inp):
     cur = raw_inp["current"]
     if scope in ("本身", "每项"):
         canon_cur = _validate_current_single(cur)
+        is_pre_child_comp = ("value" not in canon_cur)
     else:
         _check_dict_keys(cur, {"items"}, {"items"}, allowed_empty_list_keys=("items",))
         raw_cur_items = cur["items"]
@@ -1011,8 +1013,11 @@ def _validate_input_nl_field_check(raw_inp):
         if len({("value" in ci) for ci in canon_cur_items}) > 1:
             raise M.Bad("FORMAT_VALUE_INVALID")
         canon_cur = OrderedDict([("items", canon_cur_items)])
+        is_pre_child_comp = (len(canon_cur_items) == 0 or "value" not in canon_cur_items[0])
 
-    canon_bindings = _validate_nl_bindings(raw_inp["bindings"], allow_empty=True)
+    canon_bindings = _validate_nl_bindings(
+        raw_inp["bindings"], allow_empty=True, allow_multiline_quote=is_pre_child_comp
+    )
     return OrderedDict([
         ("field", canon_field),
         ("scope", scope),
