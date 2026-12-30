@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Baton · 需求管理与模型调用控制台</title>
   <link rel="icon" href="data:," />
-  <link rel="stylesheet" href="./styles.css?v=20261229-509" />
+  <link rel="stylesheet" href="./styles.css?v=20261231-602" />
 </head>
 <body>
   <header class="topbar">
@@ -594,6 +594,58 @@
             </div>
           </div>
 
+          <!-- B14 人工引导问答与记暂缺面板（步骤 6.2） -->
+          <div id="exec-guide-box" class="exec-runtime-block exec-guide-box hidden">
+            <div id="exec-guide-queue-header" class="exec-guide-queue-header">
+              <div id="exec-guide-target-summary" class="exec-guide-target-summary"></div>
+              <div class="exec-action-controls-bar">
+                <label for="exec-guide-model-select" class="inline-field-label">调用模型实例</label>
+                <select id="exec-guide-model-select" class="filter-select exec-model-select" aria-label="引导与回答模型实例"></select>
+                <button type="button" id="btn-exec-guide-question" class="btn btn-primary">生成引导问题</button>
+              </div>
+            </div>
+
+            <div id="exec-guide-question-card" class="exec-guide-question-card">
+              <div id="exec-guide-question-empty-hint" class="muted-note">
+                点击上方“生成引导问题”，按实例位置先序针对当前这一小项生成自然语言问题（仅记 AI 调用账本，不改业务运行表）；生成后可在下方输入补充回答并触发本实例重新生成。
+              </div>
+              <div id="exec-guide-question-active-wrap" class="exec-guide-question-active-wrap hidden">
+                <div class="exec-guide-question-meta">
+                  <span class="exec-guide-question-label">当前引导问题</span>
+                  <span id="exec-guide-fill-mode-badge"></span>
+                </div>
+                <div id="exec-guide-question-text" class="exec-guide-question-text"></div>
+              </div>
+              <div id="exec-guide-asked-history" class="exec-guide-asked-history hidden"></div>
+              <div id="exec-guide-options-bar" class="exec-guide-options-bar hidden"></div>
+
+              <div class="exec-guide-answer-form">
+                <div class="exec-guide-answer-head">
+                  <label for="exec-guide-answer-textarea" class="inline-field-label">补充回答正文（将登记为“用户补充”新素材文档与人工注解）</label>
+                  <span id="exec-guide-answer-cp-count" class="badge badge-off mono">Unicode 码点：0 字符</span>
+                </div>
+                <textarea id="exec-guide-answer-textarea" class="mono exec-raw-doc-textarea" rows="3" placeholder="请先点击上方“生成引导问题”，再在此输入补充回答正文..."></textarea>
+                <div class="exec-action-controls-bar">
+                  <button type="button" id="btn-exec-submit-answer" class="btn btn-primary" disabled>提交回答并重新生成</button>
+                </div>
+              </div>
+            </div>
+
+            <form id="exec-guide-missing-form" class="exec-guide-missing-form" onsubmit="return false;">
+              <div class="exec-guide-missing-head">
+                <strong>暂时给不出时记为暂缺</strong>
+                <span class="muted-note">将该问题及当前关联待引导字段置为“暂缺”（不可含换行、控制字符或英文双引号），受阻塞下游字段自动按计划依赖级联暂缺。</span>
+              </div>
+              <div class="exec-guide-missing-controls">
+                <label for="exec-missing-provided-by" class="inline-field-label">由谁提供</label>
+                <input type="text" id="exec-missing-provided-by" class="filter-input exec-missing-input" placeholder="如：组织人事部" />
+                <label for="exec-missing-provide-when" class="inline-field-label">何时提供</label>
+                <input type="text" id="exec-missing-provide-when" class="filter-input exec-missing-input" placeholder="如：2027-01-20前" />
+                <button type="button" id="btn-exec-submit-missing-temp" class="btn" disabled>记为暂缺</button>
+              </div>
+            </form>
+          </div>
+
           <!-- B9 素材原文与 1-based Unicode 码点精确高亮区 -->
           <div id="exec-materials-box" class="exec-runtime-block">
             <div class="exec-runtime-block-head">
@@ -663,6 +715,7 @@
                   <option value="OPEN">未结（无结局）</option>
                   <option value="REDONE">已重做</option>
                   <option value="已解决（自动）">已解决（自动）</option>
+                  <option value="已解决（用户补充）">已解决（用户补充）</option>
                   <option value="HAND_TO_USER">转人工（交给用户）</option>
                   <option value="HAND_TO_DESIGN">交给设计</option>
                   <option value="暂缺">暂缺</option>
@@ -671,6 +724,15 @@
               </div>
             </div>
             <div id="exec-problems-list" class="exec-problems-list"></div>
+          </div>
+
+          <!-- B15 人工注解记录区（步骤 6.2） -->
+          <div id="exec-annotations-box" class="exec-runtime-block">
+            <div class="exec-runtime-block-head">
+              <h3 class="concept-section-title">人工注解记录（run_annotation）</h3>
+              <span id="exec-annotations-count" class="badge badge-off">共 0 条</span>
+            </div>
+            <div id="exec-annotations-list" class="exec-annotations-list"></div>
           </div>
 
           <!-- B13 AI 调用记录区 -->
@@ -1704,7 +1766,7 @@
   <script src="./type-library-form-model.js?v=20261215-210"></script>
   <script src="./type-library.js?v=20261218-304"></script>
   <script src="./type-library-designs.js?v=20261216-211"></script>
-  <script src="./executions.js?v=20261229-509"></script>
+  <script src="./executions.js?v=20261231-602"></script>
   <script src="./concepts.js?v=20261215-210"></script>
   <script src="./progress.js?v=20261221-p3"></script>
   <script src="./workbench.js?v=20261221-p3"></script>

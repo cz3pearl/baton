@@ -2916,6 +2916,206 @@ mark.exec-source-mark {
   background: #fefce8 !important;
 }
 
+/* ---------- 执行页签：人工引导问答与记暂缺面板 B14 & 人工注解记录区 B15 (Plan 6.2) ---------- */
+
+.exec-guide-box {
+  border-color: #fcd34d;
+  background: #fffdf5;
+  gap: 12px;
+}
+
+.exec-guide-queue-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 10px;
+  border-bottom: 1px dashed #fcd34d;
+}
+
+.exec-guide-target-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 420px;
+}
+
+.exec-guide-target-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13.5px;
+}
+
+.exec-guide-reason-text {
+  font-size: 13px;
+  color: var(--body);
+  word-break: break-word;
+}
+
+.exec-guide-question-card {
+  border: 1px solid #fde68a;
+  border-radius: 8px;
+  background: #ffffff;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.exec-guide-question-active-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.exec-guide-question-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.exec-guide-question-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #92400e;
+}
+
+.exec-guide-question-text {
+  background: #fffbeb;
+  border-left: 3px solid #f59e0b;
+  border-radius: 6px;
+  padding: 10px 12px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.6;
+  word-break: break-word;
+}
+
+.exec-guide-asked-history {
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 12px;
+  font-size: 12.5px;
+  color: var(--body);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.exec-guide-asked-list {
+  margin: 0 0 0 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.exec-guide-options-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  background: #f0f9ff;
+  border: 1px solid #bae6fd;
+  border-radius: 6px;
+  padding: 8px 12px;
+}
+
+.exec-guide-option-btn {
+  background: #ffffff;
+  border-color: #7dd3fc;
+  color: #0369a1;
+  font-weight: 500;
+}
+
+.exec-guide-option-btn:hover:not(:disabled) {
+  background: #e0f2fe;
+  border-color: #38bdf8;
+}
+
+.exec-guide-answer-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.exec-guide-answer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.exec-guide-missing-form {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #f8fafc;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.exec-guide-missing-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.exec-guide-missing-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.exec-missing-input {
+  width: 220px;
+}
+
+.exec-annotations-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.exec-annotation-card {
+  border: 1px solid #bfdbfe;
+  border-radius: 8px;
+  background: #f8fbff;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.exec-annotation-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.exec-annotation-row {
+  font-size: 13px;
+  color: var(--body);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  word-break: break-word;
+}
+
 /* ---------- 构建进度页签 (Build Progress, Plan P.3) & 验证台反向标注 B6 ---------- */
 
 .prog-overview-view,

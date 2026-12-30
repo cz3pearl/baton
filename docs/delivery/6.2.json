@@ -1,0 +1,173 @@
+{
+  "format": "baton-delivery/1",
+  "step": "6.2",
+  "summary": "实现引导问题生成、按位置先序一次问一小项、补充回答登记素材与人工注解并默认从本实例重生成、给不出时记暂缺与级联，以及执行页一问一答面板，93条TC-RUN-GUIDE用例全部通过。",
+  "case_groups": [
+    "TC-RUN-GUIDE"
+  ],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "capability",
+      "title": "生成引导问题AI调用契约与去标识指纹",
+      "description": "在第6层注册“生成引导问题”无状态调用契约：严格校验填写期交用户的6类问题投影、抽取式与选择式字段描述及候选项、已追问问题列表；强制选择式输出原样回传输入options，并对问题位置与引用选项标签执行去实例标识指纹归一化。",
+      "capabilities": [
+        "ai.call",
+        "ai.call_sequence"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-RUN-GUIDE-001",
+          "look_for": "抽取式内置值字段person#name携带type.base与空asked_questions调用“生成引导问题”，返回含双引号填写示例的question并写入ai_cache。"
+        },
+        {
+          "case": "TC-RUN-GUIDE-003",
+          "look_for": "选择式调用覆盖值枚举字符串options与引用{key,label}对象options，跨实例位置剥离[id]后第二次调用直接命中ai_cache（cache_hit:true）。"
+        },
+        {
+          "case": "TC-RUN-GUIDE-005",
+          "look_for": "选择模式下模型输出重排或篡改候选options顺序时被跨输入校验拦截，记录FAILED日志并返回错误码AI_OUTPUT_INVALID。"
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "kind": "capability",
+      "title": "按位置先序选取待引导项并生成引导问题",
+      "description": "实现unit.guide_question单元：按实例S4字段交错深入子实例的前序遍历（同锚点字段级优先于实例级、再按problem_no升序）定位首条活跃待引导问题；沿cause_problem_id谱系收集已落库注解的asked_questions并按轮次轮询多字段问题，0候选引用自动降级开放题，仅记AI账本不改业务表。",
+      "capabilities": [
+        "unit.guide_question"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-RUN-GUIDE-009",
+          "look_for": "team#leader（p1）、members[1]#is_member（p2）与members[2]#name（p3）并存时，按S4字段交错前序优先选中members[1]#is_member生成引导问题。"
+        },
+        {
+          "case": "TC-RUN-GUIDE-012",
+          "look_for": "多字段矛盾谱系中a1已问过start_at后，下次引导沿cause_problem_id自动轮询推进至end_at，并将a1问题原文放入asked_questions。"
+        },
+        {
+          "case": "TC-RUN-GUIDE-014",
+          "look_for": "引用字段task#assignee的候选列表为空（0项）时，自动降级为fill_mode为“抽取”的开放式引导问题且不携带options。"
+        }
+      ]
+    },
+    {
+      "id": "F3",
+      "kind": "capability",
+      "title": "补充回答登记注解并默认从本实例重新生成",
+      "description": "实现run.answer_local：在单连接排他锁事务内将用户回答登记为“用户补充”素材文档并并入提问实例，默认以DEFAULT_LOCAL从提问实例触发无冲突作废重建、跨层祖先下游重置与两阶段推进，写入run_annotation并按结构槽位结算原待引导问题（消除则记“已解决（用户补充）”，衍生新问题则串联cause_problem_id）。",
+      "capabilities": [
+        "run.answer_local"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-RUN-GUIDE-016",
+          "look_for": "省略problem_id对person#is_member补充回答后登记src/d2（用户补充）、记注解a1、重建实例r02并将p1结案为“已解决（用户补充）”，执行流转为“已结束 / 完成”。"
+        },
+        {
+          "case": "TC-RUN-GUIDE-018",
+          "look_for": "对复合列表子实例members[2]#name补充回答仅局部作废重建members[2]（兄弟members[1]零作废零重跑），父team原位换绑复核后全树完结。"
+        },
+        {
+          "case": "TC-RUN-GUIDE-020",
+          "look_for": "多字段矛盾首轮回答修正start_at后仍与end_at冲突，新问题p2以cause_problem_id关联p1，p1记录“用户补充”步骤保持未结，执行停在“执行中”供下一轮续答。"
+        },
+        {
+          "case": "TC-RUN-GUIDE-023",
+          "look_for": "三层复合树底层回答重建触发中间层兄弟字段复核失败并向顶层传播作废旧子节点，同时另一解锁分支命中暂缺入边机械级联置为“暂缺”。"
+        }
+      ]
+    },
+    {
+      "id": "F4",
+      "kind": "capability",
+      "title": "待引导问题记为暂缺与跨层不动点暂缺级联",
+      "description": "实现run.mark_missing_temp：在单连接事务内作废清理目标问题关联字段已有旧子节点与旧值，原子将问题结局与关联字段置为“暂缺”并记录提供人与提供时机；沿活跃树依赖与跨层传参边执行不动点暂缺级联（多暂缺源按计划依赖声明序取首项，空可选正常短路），推进其余就绪分支并返回missing_fields与deferred_checks。",
+      "capabilities": [
+        "run.mark_missing_temp"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-RUN-GUIDE-024",
+          "look_for": "person#is_member记为暂缺后终态还原检查自动排除该字段，rendered_root输出“（待补：是否会员）”占位，执行保持“执行中”。"
+        },
+        {
+          "case": "TC-RUN-GUIDE-028",
+          "look_for": "team#members记为暂缺后，同层引用它的leader、deputies与跨层传参依赖{team.members}的project#milestones一并级联置为“暂缺”并原样继承说明。"
+        },
+        {
+          "case": "TC-RUN-GUIDE-029",
+          "look_for": "project#milestones同时面对两条暂缺入边时，严格按计划dependencies声明顺序继承第一条入边{team.members}的提供人与提供时机。"
+        }
+      ]
+    },
+    {
+      "id": "F5",
+      "kind": "api",
+      "title": "业务引导提问、补充回答与记暂缺HTTP接口",
+      "description": "在ExecutionPlanController新增引导提问、提交回答、记为暂缺三个POST接口，并在GET /api/executions/runtime等运行态快照中扩展annotations切片；共用TypeLibraryLock公平锁、expected_current与problem_id确认依据防串位，将业务可达错误码无default穷举映射扩至34项。",
+      "endpoints": [
+        "POST /api/executions/guide-question",
+        "POST /api/executions/answer",
+        "POST /api/executions/mark-missing-temp",
+        "GET /api/executions/runtime"
+      ],
+      "tryouts": [
+        {
+          "test": "me.mzj.baton.web.ExecutionPlanControllerTest#guideQuestionAnswerAndMarkMissingTempEndToEndAndErrorContracts",
+          "look_for": "覆盖引导提问、选择/抽取回答局部重生成、记暂缺级联、含🚀补充文档Unicode码点对齐、34项错误码映射、测试键禁入及中途502留痕续跑。"
+        },
+        {
+          "test": "me.mzj.baton.web.ExecutionPlanConcurrencyTest#concurrentAnswerAndMarkMissingTempWithRuntimeReadsNeverTear",
+          "look_for": "多线程并发提交同一待引导问题的回答或记暂缺严格1胜1报409冲突，伴随高频GET /runtime读取零死锁且快照引用闭合。"
+        },
+        {
+          "test": "me.mzj.baton.execution.MySqlExecutionRuntimeTest#guideAnswerAndMarkMissingTempPassOnRealMySql",
+          "look_for": "在真实临时MySQL InnoDB上验证引导提问、补充回答写run_annotation、记暂缺级联及并发互斥与H2完全一致。"
+        }
+      ]
+    },
+    {
+      "id": "F6",
+      "kind": "page",
+      "title": "执行页人工引导一问一答、记暂缺与注解记录区",
+      "description": "在“执行”页签详情运行态区域新增B14人工引导问答与记暂缺面板（按位置先序展示首条待引导项、生成引导问题、选择项快捷填入、提交回答重生成、填写提供人与提供时机记为暂缺）及B15人工注解记录区（展示注解卡片并与B9用户补充原文高亮、B10/B11新旧实例及B12问题双向联动）。",
+      "page": {
+        "tab": "executions",
+        "location": "“执行”页签单条执行详情运行态区（B14 引导问答与记暂缺面板、B15 人工注解记录区）"
+      },
+      "tryouts": [
+        {
+          "steps": [
+            "在“执行”页签启动一条含缺失或矛盾问题的执行使其停在“执行中”暂停态，查看B14首条待引导问题摘要",
+            "在B14点击“生成引导问题”查看自然语言问题（选择型可点击候选快捷填入），输入回答点击“提交回答并重新生成”",
+            "在B15人工注解记录区点击新增注解a1的补充文档芯片src/d2与重生成新旧实例按钮，验证B9原文高亮与实例定位",
+            "对另一条待引导问题在B14填写提供人与提供时机并点击“记为暂缺”，查看字段暂缺占位与下游级联状态"
+          ],
+          "look_for": "生成问题、提交回答与记暂缺均显示视野内完成提示条；B9新增“用户补充”文档且Unicode码点高亮精准，B15记录DEFAULT_LOCAL注解，问题结案后自动推进下一项或完结至“已结束 / 完成”",
+          "test": "me.mzj.baton.web.ConsoleSmokeTest#step62ExecutionGuideAnswerAndMissingTempFlow"
+        }
+      ]
+    },
+    {
+      "id": "F7",
+      "kind": "document",
+      "title": "V14人工注解表迁移、提示词模板与接口页面设计文档",
+      "description": "新增Flyway迁移V14__run_annotation_schema.sql（建立父表复合唯一键与run_annotation、run_annotation_evidence表）和generate_guide_question/v1.txt默认提示词模板，同步更新库表、执行接口与执行页面三份设计文档。",
+      "files": [
+        "server/src/main/resources/db/migration/V14__run_annotation_schema.sql",
+        "server/src/main/resources/baton/prompts/generate_guide_question/v1.txt",
+        "docs/design/db-schema.md",
+        "docs/design/execution-plan-api.md",
+        "docs/design/execution-plan-pages.md"
+      ]
+    }
+  ],
+  "not_included": [
+    "不实现步骤6.3的“影响范围判定”契约、向上层祖先传播重生成（unit.impact_scope、run.answer_with_impact）及多段引文quotes扩展",
+    "不实现步骤6.4的暂缺人工确认结束（run.confirm_missing_temp）及无待引导且含受阻字段自动收口为“已结束 / 未完成”分支",
+    "不实现阶段7动态类型定义收敛与阶段8多环节执行链绑定及跨环节重跑"
+  ]
+}

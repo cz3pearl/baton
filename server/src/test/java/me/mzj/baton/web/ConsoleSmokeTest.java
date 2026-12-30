@@ -6087,6 +6087,623 @@ class ConsoleSmokeTest {
         throw new IllegalStateException("options 中未找到候选项 [" + labelPrefix + "]: " + options);
     }
 
+    @Test
+    @Order(27)
+    void step62ExecutionGuideAnswerAndMissingTempFlow() throws Exception {
+        resetTypeTablesToBuiltinsOnly();
+        String baseUrl = "http://127.0.0.1:" + port;
+        HttpClient http = HttpClient.newHttpClient();
+
+        Long origDefaultInstanceId = null;
+        Long tempProviderId = null;
+        Long tempInstanceId = null;
+
+        JsonNode initialInstances = httpGetJson200(http, baseUrl, "/api/ai/instances");
+        if (initialInstances.isArray()) {
+            for (JsonNode inst : initialInstances) {
+                if (inst.path("isDefault").asBoolean(false) && inst.hasNonNull("id")) {
+                    origDefaultInstanceId = inst.get("id").asLong();
+                    break;
+                }
+            }
+        }
+
+        try (ExecutionPlanConcurrencyTest.LocalOpenAiStub stub =
+                     new ExecutionPlanConcurrencyTest.LocalOpenAiStub(ConsoleSmokeTest::handleSmoke62GuidePrompt)) {
+            ObjectNode createProvReq = NF.objectNode();
+            createProvReq.put("configKey", "smoke-62-openai-prov");
+            createProvReq.put("name", "冒烟 6.2 本地确定性 OpenAI 桩通道");
+            createProvReq.put("providerType", "openai");
+            createProvReq.put("baseUrl", stub.baseUrl());
+            createProvReq.put("apiKey", "smoke-62-local-api-key-123456");
+            createProvReq.put("clearApiKey", false);
+            createProvReq.put("timeoutSeconds", 30);
+            createProvReq.put("maxTokens", 2048);
+            createProvReq.put("enabled", true);
+            createProvReq.put("description", "步骤 6.2 仅连接 127.0.0.1:0 回环桩，零外网调用");
+            JsonNode createdProv = httpPostJsonStatus(
+                    http, baseUrl, "/api/ai/providers", JSON.writeValueAsString(createProvReq), 201);
+            tempProviderId = createdProv.get("id").asLong();
+
+            ObjectNode createInstReq = NF.objectNode();
+            createInstReq.put("instanceKey", "smoke-62-openai-default");
+            createInstReq.put("name", "冒烟 6.2 默认可用模型");
+            createInstReq.put("providerConfigId", tempProviderId);
+            createInstReq.put("modelId", "gpt-4o-mini-stub");
+            createInstReq.put("isDefault", true);
+            createInstReq.put("enabled", true);
+            createInstReq.put("description", "步骤 6.2 页面冒烟测试临时默认可用实例");
+            JsonNode createdInst = httpPostJsonStatus(
+                    http, baseUrl, "/api/ai/instances", JSON.writeValueAsString(createInstReq), 201);
+            tempInstanceId = createdInst.get("id").asLong();
+            assertThat(createdInst.path("isDefault").asBoolean()).isTrue();
+            assertThat(createdInst.path("available").asBoolean()).isTrue();
+
+            Path repoRoot = findRepoRoot();
+            importAndFinalizeDesignFileViaHttp(http, baseUrl, repoRoot.resolve("docs/design/types/samples.json"));
+
+            try (BrowserContext context = browser.newContext(
+                    new Browser.NewContextOptions().setViewportSize(1440, 900));
+                 Page page = context.newPage()) {
+                SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+                SoftAssertions soft = new SoftAssertions();
+                AtomicReference<JsonNode> lastGuideReq = new AtomicReference<>();
+                AtomicReference<JsonNode> lastAnswerReq = new AtomicReference<>();
+                AtomicReference<JsonNode> lastMissingReq = new AtomicReference<>();
+
+                page.onRequest(req -> {
+                    if (!"POST".equalsIgnoreCase(req.method())) {
+                        return;
+                    }
+                    String url = req.url();
+                    String postData = req.postData();
+                    if (postData == null || postData.isBlank()) {
+                        return;
+                    }
+                    try {
+                        if (url.endsWith("/api/executions/guide-question")) {
+                            lastGuideReq.set(JSON.readTree(postData));
+                        } else if (url.endsWith("/api/executions/answer")) {
+                            lastAnswerReq.set(JSON.readTree(postData));
+                        } else if (url.endsWith("/api/executions/mark-missing-temp")) {
+                            lastMissingReq.set(JSON.readTree(postData));
+                        }
+                    } catch (Exception ex) {
+                        throw new RuntimeException("解析 6.2 POST 请求体失败", ex);
+                    }
+                });
+
+                try {
+                    page.navigate(baseUrl + "/index.html#executions");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
+
+                    // ==================== 1. 未启动态 B14 隐藏、B15 空态核对，启动后停在暂停态 B14 与 #exec-resume-form 共存 ====================
+                    page.locator("#exec-entry-select").selectOption("def/sample/basic/person@1");
+                    clickAndSettle(tracker, page.locator("#btn-exec-preview"));
+                    page.locator("#exec-stage-input").fill("person_guide_s1");
+                    clickAndSettle(tracker, page.locator("#btn-exec-prepare"));
+
+                    String personExecId = page.locator("#exec-detail-title").innerText().trim().replace("执行 ", "");
+                    assertThat(page.locator("#exec-guide-box").isVisible())
+                            .as("已就绪未启动态必须隐藏 #exec-guide-box")
+                            .isFalse();
+                    assertThat(page.locator("#exec-annotations-box").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-annotations-box").innerText())
+                            .contains("尚无人工注解记录。")
+                            .contains("共 0 条");
+
+                    page.locator("#exec-raw-docs-list textarea.exec-raw-doc-textarea[data-doc-idx='0']")
+                            .fill("🚀会员核查卡：沈清澜，27岁，身高1.68米，会员身份尚未登记。");
+                    clickAndSettle(tracker, page.locator("#btn-exec-start"));
+
+                    assertThat(page.locator("#exec-detail-badges").innerText()).contains("执行中");
+                    assertThat(page.locator("#exec-action-box").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-resume-form").isVisible())
+                            .as("暂停态 #exec-resume-form 必须与 B14 #exec-guide-box 同时可见")
+                            .isTrue();
+                    assertThat(page.locator("#btn-exec-resume").isVisible()).isTrue();
+                    assertThat(page.locator("#btn-exec-resume").isDisabled()).isFalse();
+                    assertThat(page.locator("#exec-guide-box").isVisible()).isTrue();
+
+                    JsonNode pausedPersonRt = httpGetJson200(
+                            http, baseUrl, "/api/executions/runtime?execution_id=" + urlEnc(personExecId));
+                    String activeProbId = pausedPersonRt.path("problems")
+                            .get(pausedPersonRt.path("problems").size() - 1)
+                            .path("problem_id")
+                            .asText();
+
+                    assertThat(page.locator("#exec-guide-queue-header").innerText())
+                            .contains("待引导共 1 项 · 一次一小项（按位置先序）")
+                            .contains(activeProbId)
+                            .contains("是否会员")
+                            .contains("#is_member");
+                    assertThat(page.locator("#btn-exec-guide-question").innerText().trim())
+                            .isEqualTo("生成引导问题");
+
+                    // ==================== 2. 禁用防呆与引导提问 502 错误态自动回刷核对 ====================
+                    assertThat(page.locator("#btn-exec-submit-answer").isDisabled())
+                            .as("未生成引导问题前 #btn-exec-submit-answer 必须禁用")
+                            .isTrue();
+                    page.locator("#exec-guide-answer-textarea").fill("尚未生成问题时提前填入文本");
+                    assertThat(page.locator("#btn-exec-submit-answer").isDisabled())
+                            .as("未生成引导问题时即便输入回答文本 #btn-exec-submit-answer 仍须禁用")
+                            .isTrue();
+                    page.locator("#exec-guide-answer-textarea").fill("");
+
+                    assertThat(page.locator("#btn-exec-submit-missing-temp").isDisabled())
+                            .as("提供人与提供时机为空时 #btn-exec-submit-missing-temp 必须禁用")
+                            .isTrue();
+                    page.locator("#exec-missing-provided-by").fill("含\"英文双引号\"部门");
+                    page.locator("#exec-missing-provide-when").fill("明日");
+                    assertThat(page.locator("#btn-exec-submit-missing-temp").isDisabled())
+                            .as("提供人含英文双引号时 #btn-exec-submit-missing-temp 必须禁用")
+                            .isTrue();
+                    page.locator("#exec-missing-provided-by").fill("");
+                    page.locator("#exec-missing-provide-when").fill("");
+
+                    // 注入一次 /guide-question 模型网关 HTTP 500 -> 502 回刷留痕核对
+                    AtomicInteger guideFailOnce = new AtomicInteger();
+                    stub.setHandler(req -> {
+                        if ("生成引导问题".equals(req.callKind()) && guideFailOnce.incrementAndGet() == 1) {
+                            return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.httpError(
+                                    500, "模拟引导提问首次网关 HTTP 500 故障");
+                        }
+                        return handleSmoke62GuidePrompt(req);
+                    });
+
+                    tracker.setSuppressNon2xxRecording(true);
+                    try {
+                        page.locator("#btn-exec-guide-question").click();
+                        tracker.waitForSettled();
+                    } finally {
+                        tracker.setSuppressNon2xxRecording(false);
+                    }
+                    tracker.assertHealthy();
+
+                    assertThat(page.locator("#exec-detail-toast").isVisible())
+                            .as("引导提问 502 失败时 #exec-detail-toast 必须保持隐藏")
+                            .isFalse();
+                    assertThat(page.locator("#exec-action-error").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-action-error").innerText()).contains("AI_INVOCATION_FAILED");
+                    assertThat(page.locator("#exec-ai-logs-box").innerText())
+                            .contains("生成引导问题")
+                            .contains("FAILED");
+                    assertThat(page.locator("#btn-exec-submit-answer").isDisabled()).isTrue();
+
+                    // ==================== 3. 点击生成引导问题、选择项快捷填入、附加含 🚀 回答提交完结与 B15 跨区块联动 ====================
+                    stub.setHandler(ConsoleSmokeTest::handleSmoke62GuidePrompt);
+                    lastGuideReq.set(null);
+                    clickAndSettle(tracker, page.locator("#btn-exec-guide-question"));
+
+                    JsonNode capturedGuide = lastGuideReq.get();
+                    assertThat(capturedGuide).isNotNull();
+                    assertThat(capturedGuide.path("execution_id").asText()).isEqualTo(personExecId);
+                    assertThat(capturedGuide.path("expected_current").path("stage").asText())
+                            .isEqualTo("person_guide_s1");
+                    assertThat(capturedGuide.path("expected_current").path("entry_type").asText())
+                            .isEqualTo("def/sample/basic/person@1");
+                    assertThat(capturedGuide.path("expected_current").path("status").asText()).isEqualTo("执行中");
+
+                    assertThat(page.locator("#exec-action-error").isVisible()).isFalse();
+                    softAssertSingleVisibleExecToastInViewport(
+                            page,
+                            soft,
+                            "生成引导问题 " + personExecId,
+                            "已为问题 " + activeProbId + "（字段 #is_member）生成引导问题。"
+                    );
+                    assertThat(page.locator("#btn-exec-guide-question").innerText().trim())
+                            .isEqualTo("重新生成引导问题");
+                    String expectedQuestion = "请确认沈清澜是否为正式会员（可选“是”或“否”）。";
+                    assertThat(page.locator("#exec-guide-question-text").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-guide-question-text").innerText().trim())
+                            .isEqualTo(expectedQuestion);
+                    assertThat(page.locator("#exec-guide-fill-mode-badge").innerText().trim()).isEqualTo("选择");
+
+                    // 回答为空或纯空白时提交按钮保持禁用
+                    assertThat(page.locator("#btn-exec-submit-answer").isDisabled()).isTrue();
+                    page.locator("#exec-guide-answer-textarea").fill("   \t  ");
+                    assertThat(page.locator("#btn-exec-submit-answer").isDisabled()).isTrue();
+
+                    // 点击选择型候选项快捷填入按钮
+                    assertThat(page.locator("#exec-guide-options-bar").isVisible()).isTrue();
+                    Locator optBtns = page.locator("#exec-guide-options-bar button.exec-guide-option-btn");
+                    assertThat(optBtns.count()).isEqualTo(2);
+                    clickAndSettle(tracker,
+                            page.locator("#exec-guide-options-bar button.exec-guide-option-btn[data-option-fill='是']"));
+                    assertThat(page.locator("#exec-guide-answer-textarea").inputValue()).isEqualTo("是");
+                    assertThat(page.locator("#exec-guide-answer-cp-count").innerText())
+                            .isEqualTo("Unicode 码点：1 字符");
+                    assertThat(page.locator("#btn-exec-submit-answer").isDisabled()).isFalse();
+
+                    // 附加含四字节表情 🚀 的补充说明并提交回答（避免重复出现 src/d1 姓名导致引文多处命中）
+                    String answerWithEmoji = "是 —— 🚀人事复核补充：该申请人员已办结正式会员登记🚀。";
+                    int expectedAnswerCp = answerWithEmoji.codePointCount(0, answerWithEmoji.length());
+                    assertThat(answerWithEmoji.length()).isGreaterThan(expectedAnswerCp);
+                    page.locator("#exec-guide-answer-textarea").fill(answerWithEmoji);
+                    assertThat(page.locator("#exec-guide-answer-cp-count").innerText())
+                            .isEqualTo("Unicode 码点：" + expectedAnswerCp + " 字符");
+
+                    lastAnswerReq.set(null);
+                    clickAndSettle(tracker, page.locator("#btn-exec-submit-answer"));
+
+                    JsonNode capturedAns = lastAnswerReq.get();
+                    assertThat(capturedAns).as("POST /api/executions/answer 请求体必须被拦截到").isNotNull();
+                    assertThat(capturedAns.path("execution_id").asText()).isEqualTo(personExecId);
+                    assertThat(capturedAns.path("expected_current").path("stage").asText())
+                            .isEqualTo("person_guide_s1");
+                    assertThat(capturedAns.path("expected_current").path("entry_type").asText())
+                            .isEqualTo("def/sample/basic/person@1");
+                    assertThat(capturedAns.path("expected_current").path("status").asText()).isEqualTo("执行中");
+                    assertThat(capturedAns.path("problem_id").asText()).isEqualTo(activeProbId);
+                    assertThat(capturedAns.path("asking_field").asText()).isEqualTo("is_member");
+                    assertThat(capturedAns.path("question_text").asText()).isEqualTo(expectedQuestion);
+                    assertThat(capturedAns.path("answer_text").asText()).isEqualTo(answerWithEmoji);
+
+                    softAssertSingleVisibleExecToastInViewport(
+                            page,
+                            soft,
+                            "提交补充回答并完结 " + personExecId,
+                            "已提交补充回答（登记 src/d2、人工注解 a1）并完成运行（状态：已结束，结局：完成）。"
+                    );
+                    assertThat(page.locator("#exec-detail-badges").innerText())
+                            .contains("已结束")
+                            .contains("完成");
+                    assertThat(page.locator("#exec-guide-box").isVisible())
+                            .as("执行流转至已结束态后 B14 #exec-guide-box 必须自动隐藏")
+                            .isFalse();
+                    assertThat(page.locator("#exec-action-box").isVisible()).isFalse();
+
+                    JsonNode donePersonRt = httpGetJson200(
+                            http, baseUrl, "/api/executions/runtime?execution_id=" + urlEnc(personExecId));
+                    String rebuiltRootId = donePersonRt.path("active_root_instance_id").asText();
+                    assertThat(rebuiltRootId).isNotBlank().isNotEqualTo(personExecId);
+
+                    // B9 新增 src/d2（用户补充）
+                    Locator d2Card = page.locator("#exec-materials-box .exec-material-doc-card[data-doc='src/d2']");
+                    assertThat(d2Card.isVisible()).isTrue();
+                    assertThat(d2Card.innerText())
+                            .contains("src/d2")
+                            .contains("用户补充")
+                            .contains(expectedAnswerCp + " 字符（Unicode 码点）");
+
+                    // B15 新增 a1 卡片及跨 B9 / B11 / B10 / B12 联动
+                    assertThat(page.locator("#exec-annotations-count").innerText().trim()).isEqualTo("共 1 条");
+                    Locator a1Card = page.locator(
+                            "#exec-annotations-box .exec-annotation-card[data-annotation-id='a1']");
+                    assertThat(a1Card.isVisible()).isTrue();
+                    assertThat(a1Card.innerText())
+                            .contains("a1")
+                            .contains("默认本实例重生成（DEFAULT_LOCAL）")
+                            .contains(activeProbId)
+                            .contains("src/d2（用户补充）")
+                            .contains("#is_member")
+                            .contains(expectedQuestion)
+                            .contains(personExecId)
+                            .contains(rebuiltRootId);
+
+                    // 点击 B15 a1 的 src/d2 芯片 -> B9 整篇按 Unicode 码点高亮含 🚀 原文
+                    clickAndSettle(tracker, a1Card.locator("button.exec-pos-chip[data-material-pos='src/d2']"));
+                    Locator d2Marks = d2Card.locator("mark.exec-source-mark");
+                    assertThat(d2Marks.count()).isEqualTo(1);
+                    assertThat(d2Marks.first().textContent()).isEqualTo(answerWithEmoji);
+
+                    // 再点击 B10 重建实例 #is_member 字段提取出处芯片（位于首枚 🚀 之后、含末尾 🚀 的 "正式会员登记🚀"）
+                    Locator rebuiltIsMemberChip = page.locator(
+                            "#exec-instances-box .exec-inst-node[data-instance-id='" + rebuiltRootId
+                                    + "'] tr[data-field-ident='is_member'] button.exec-pos-chip[data-material-pos]")
+                            .first();
+                    clickAndSettle(tracker, rebuiltIsMemberChip);
+                    assertThat(d2Marks.count()).isEqualTo(1);
+                    assertThat(d2Marks.first().textContent())
+                            .as("src/d2 中 🚀 之后的补充提取出处按 Unicode 码点切分必须零偏移精确等于“正式会员登记🚀”")
+                            .isEqualTo("正式会员登记🚀");
+
+                    // 点击 B15 a1 的旧起点实例 regen_start_instance_id -> 自动展开 B11 已作废卡片并高亮
+                    clickAndSettle(tracker,
+                            a1Card.locator("button[data-jump-instance-id='" + personExecId + "']").first());
+                    Locator voidedOrigCard = page.locator(
+                            "#exec-voided-instances-wrap .exec-voided-inst-card[data-voided-instance-id='" + personExecId + "']");
+                    assertThat((Boolean) voidedOrigCard.evaluate("el => el.open")).isTrue();
+                    assertThat((Boolean) voidedOrigCard.evaluate(
+                            "el => el.classList.contains('exec-jump-target-highlight')")).isTrue();
+
+                    // 点击 B15 a1 的新建实例 new_start_instance_id -> 跳转高亮 B10 活跃实例节点
+                    clickAndSettle(tracker,
+                            a1Card.locator("button[data-jump-instance-id='" + rebuiltRootId + "']"));
+                    Locator rebuiltNode = page.locator(
+                            "#exec-instances-box .exec-inst-node[data-instance-id='" + rebuiltRootId + "']");
+                    assertThat((Boolean) rebuiltNode.evaluate(
+                            "el => el.classList.contains('exec-jump-target-highlight')")).isTrue();
+
+                    // B12 结案为“已解决（用户补充）”及新增筛选项 + B15 关联问题跳转联动
+                    page.locator("#exec-problem-filter").selectOption("已解决（用户补充）");
+                    tracker.waitForSettled();
+                    assertThat(page.locator("#exec-problems-box .exec-problem-card").count()).isEqualTo(1);
+                    assertThat(page.locator("#exec-problems-box .exec-problem-card[data-problem-id='" + activeProbId + "']")
+                            .innerText()).contains("已解决（用户补充）");
+
+                    page.locator("#exec-problem-filter").selectOption("HAND_TO_DESIGN");
+                    tracker.waitForSettled();
+                    assertThat(page.locator("#exec-problems-box .exec-problem-card").count()).isZero();
+
+                    clickAndSettle(tracker, a1Card.locator("button[data-jump-problem='" + activeProbId + "']"));
+                    assertThat(page.locator("#exec-problem-filter").inputValue()).isEmpty();
+                    assertThat((Boolean) page.locator(
+                            "#exec-problems-box .exec-problem-card[data-problem-id='" + activeProbId + "']")
+                            .evaluate("el => el.classList.contains('exec-jump-target-highlight')")).isTrue();
+
+                    // ==================== 4. 另一暂停执行记为暂缺（#btn-exec-submit-missing-temp）：下游级联置暂缺且执行保持执行中 ====================
+                    clickAndSettle(tracker, page.locator("#btn-exec-back"));
+                    page.locator("#exec-entry-select").selectOption("def/sample/list/team@1");
+                    clickAndSettle(tracker, page.locator("#btn-exec-preview"));
+                    page.locator("#exec-stage-input").fill("team_miss_smoke");
+                    clickAndSettle(tracker, page.locator("#btn-exec-prepare"));
+                    String missExecId = page.locator("#exec-detail-title").innerText().trim().replace("执行 ", "");
+
+                    page.locator("#exec-raw-docs-list textarea.exec-raw-doc-textarea[data-doc-idx='0']")
+                            .fill("🚀筹备团队卡：远航攻坚组，成员名单待定，标签归属研发。");
+                    clickAndSettle(tracker, page.locator("#btn-exec-start"));
+
+                    assertThat(page.locator("#exec-detail-badges").innerText()).contains("执行中");
+                    assertThat(page.locator("#exec-resume-form").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-guide-box").isVisible()).isTrue();
+                    // 切换执行后引导问题卡片与输入框已自动重置
+                    assertThat(page.locator("#exec-guide-question-text").isVisible()).isFalse();
+                    assertThat(page.locator("#exec-guide-answer-textarea").inputValue()).isEmpty();
+
+                    JsonNode missPausedRt = httpGetJson200(
+                            http, baseUrl, "/api/executions/runtime?execution_id=" + urlEnc(missExecId));
+                    String missProbId = missPausedRt.path("problems")
+                            .get(missPausedRt.path("problems").size() - 1)
+                            .path("problem_id")
+                            .asText();
+                    assertThat(page.locator("#exec-guide-queue-header").innerText())
+                            .contains(missProbId)
+                            .contains("#members");
+
+                    page.locator("#exec-missing-provided-by").fill("组织人事部");
+                    page.locator("#exec-missing-provide-when").fill("2027-01-20前");
+                    assertThat(page.locator("#btn-exec-submit-missing-temp").isDisabled()).isFalse();
+
+                    lastMissingReq.set(null);
+                    clickAndSettle(tracker, page.locator("#btn-exec-submit-missing-temp"));
+
+                    JsonNode capturedMiss = lastMissingReq.get();
+                    assertThat(capturedMiss).as("POST /api/executions/mark-missing-temp 请求体必须被拦截到").isNotNull();
+                    assertThat(capturedMiss.path("execution_id").asText()).isEqualTo(missExecId);
+                    assertThat(capturedMiss.path("expected_current").path("stage").asText())
+                            .isEqualTo("team_miss_smoke");
+                    assertThat(capturedMiss.path("expected_current").path("entry_type").asText())
+                            .isEqualTo("def/sample/list/team@1");
+                    assertThat(capturedMiss.path("expected_current").path("status").asText()).isEqualTo("执行中");
+                    assertThat(capturedMiss.path("problem_id").asText()).isEqualTo(missProbId);
+                    assertThat(capturedMiss.path("provided_by").asText()).isEqualTo("组织人事部");
+                    assertThat(capturedMiss.path("provide_when").asText()).isEqualTo("2027-01-20前");
+
+                    softAssertSingleVisibleExecToastInViewport(
+                            page,
+                            soft,
+                            "待引导问题记为暂缺 " + missExecId,
+                            "已将问题 " + missProbId + " 记为暂缺（由 组织人事部 于 2027-01-20前 提供；剩余待引导 0 项）。"
+                    );
+                    assertThat(page.locator("#exec-detail-badges").innerText())
+                            .contains("执行中")
+                            .doesNotContain("已结束");
+                    // 已无剩余活跃待引导项时 B14 自动隐藏，#exec-resume-form 保持可见
+                    assertThat(page.locator("#exec-guide-box").isVisible()).isFalse();
+                    assertThat(page.locator("#exec-resume-form").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-annotations-box").innerText()).contains("尚无人工注解记录。");
+
+                    for (String cascadedField : List.of("members", "leader", "deputies")) {
+                        Locator fRow = page.locator(
+                                "#exec-instances-box .exec-inst-fields-table tr[data-field-ident='" + cascadedField + "']");
+                        assertThat(fRow.innerText())
+                                .contains("暂缺")
+                                .contains("提供人：组织人事部")
+                                .contains("时机：2027-01-20前");
+                    }
+                    assertThat(page.locator("#exec-rendered-root-box").innerText())
+                            .contains("（待补：成员）")
+                            .contains("（待补：负责人）")
+                            .contains("（待补：副手）")
+                            .contains("标签：研发");
+
+                    // ==================== 5. 提交回答中途 502 错误回刷留痕、纯 502 中断无待引导时 B14 自动隐藏及续跑完结 ====================
+                    clickAndSettle(tracker, page.locator("#btn-exec-back"));
+                    page.locator("#exec-entry-select").selectOption("def/sample/basic/person@1");
+                    clickAndSettle(tracker, page.locator("#btn-exec-preview"));
+                    page.locator("#exec-stage-input").fill("ans_502_smoke");
+                    clickAndSettle(tracker, page.locator("#btn-exec-prepare"));
+
+                    page.locator("#exec-raw-docs-list textarea.exec-raw-doc-textarea[data-doc-idx='0']")
+                            .fill("🚀回刷核验卡：顾怀瑾，31岁，会员身份尚未登记。");
+                    clickAndSettle(tracker, page.locator("#btn-exec-start"));
+                    assertThat(page.locator("#exec-guide-box").isVisible()).isTrue();
+
+                    clickAndSettle(tracker, page.locator("#btn-exec-guide-question"));
+                    clickAndSettle(tracker,
+                            page.locator("#exec-guide-options-bar button.exec-guide-option-btn[data-option-fill='是']"));
+                    page.locator("#exec-guide-answer-textarea")
+                            .fill("是 —— 🚀补充核实：该申请人员已完成正式会员登记🚀。");
+
+                    AtomicInteger answerVerifyFailOnce = new AtomicInteger();
+                    stub.setHandler(req -> {
+                        if ("列全核验".equals(req.callKind()) && answerVerifyFailOnce.incrementAndGet() == 1) {
+                            return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.httpError(
+                                    500, "模拟提交回答重生成期间列全核验 HTTP 500 故障");
+                        }
+                        return handleSmoke62GuidePrompt(req);
+                    });
+
+                    tracker.setSuppressNon2xxRecording(true);
+                    try {
+                        page.locator("#btn-exec-submit-answer").click();
+                        tracker.waitForSettled();
+                    } finally {
+                        tracker.setSuppressNon2xxRecording(false);
+                    }
+                    tracker.assertHealthy();
+
+                    assertThat(page.locator("#exec-detail-toast").isVisible())
+                            .as("提交回答 502 失败时 #exec-detail-toast 必须保持隐藏")
+                            .isFalse();
+                    assertThat(page.locator("#exec-action-error").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-action-error").innerText()).contains("AI_INVOCATION_FAILED");
+                    // 自动回刷后：B9 已可见 src/d2（用户补充），B13 可见 FAILED 日志，纯 502 中断无待引导问题故 B14 隐藏而 #exec-resume-form 可见
+                    assertThat(page.locator("#exec-materials-box .exec-material-doc-card[data-doc='src/d2']").isVisible())
+                            .isTrue();
+                    assertThat(page.locator("#exec-voided-instances-wrap .exec-voided-inst-card").count())
+                            .isEqualTo(1);
+                    assertThat(page.locator("#exec-annotations-box").innerText()).contains("尚无人工注解记录。");
+                    assertThat(page.locator("#exec-guide-box").isVisible())
+                            .as("纯 502 中断无活跃待引导项时 #exec-guide-box 必须隐藏")
+                            .isFalse();
+                    assertThat(page.locator("#exec-resume-form").isVisible()).isTrue();
+
+                    stub.setHandler(ConsoleSmokeTest::handleSmoke62GuidePrompt);
+                    clickAndSettle(tracker, page.locator("#btn-exec-resume"));
+                    assertThat(page.locator("#exec-detail-badges").innerText())
+                            .contains("已结束")
+                            .contains("完成");
+
+                    tracker.assertHealthy();
+                    soft.assertAll();
+                } catch (Throwable t) {
+                    throw failWithScreenshot(page, tracker, "step62-execution-guide-answer-missing-temp", t);
+                }
+            }
+        } finally {
+            try {
+                resetTypeTablesToBuiltinsOnly();
+            } finally {
+                if (origDefaultInstanceId != null) {
+                    try {
+                        httpPostJsonStatus(
+                                http, baseUrl, "/api/ai/instances/" + origDefaultInstanceId + "/default", "{}", 200);
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (tempInstanceId != null) {
+                    try {
+                        httpDeleteExpect204(http, baseUrl, "/api/ai/instances/" + tempInstanceId);
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (tempProviderId != null) {
+                    try {
+                        httpDeleteExpect204(http, baseUrl, "/api/ai/providers/" + tempProviderId);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }
+    }
+
+    private static ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse handleSmoke62GuidePrompt(
+            ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubRequest req
+    ) {
+        JsonNode in = req.input();
+        StringBuilder allMatsBuilder = new StringBuilder();
+        for (JsonNode m : in.path("materials")) {
+            allMatsBuilder.append(m.asText("")).append('\n');
+        }
+        String allMats = allMatsBuilder.toString();
+
+        switch (req.callKind()) {
+            case "生成引导问题" -> {
+                ObjectNode out = NF.objectNode();
+                String fname = in.path("field").path("name").asText("");
+                if ("是否会员".equals(fname)) {
+                    out.put("question", "请确认沈清澜是否为正式会员（可选“是”或“否”）。");
+                } else {
+                    out.put("question", "请补充提供字段“" + fname + "”的准确信息。");
+                }
+                if ("选择".equals(in.path("field").path("fill_mode").asText(""))
+                        && in.path("field").has("options")) {
+                    out.set("options", in.path("field").get("options").deepCopy());
+                }
+                return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(out);
+            }
+            case "抽取" -> {
+                String fname = in.path("field").path("name").asText("");
+                return switch (fname) {
+                    case "团队名称" -> ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode().put("found", true).put("value", "远航攻坚组").put("quote", "远航攻坚组"));
+                    case "姓名" -> allMats.contains("顾怀瑾")
+                            ? ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode().put("found", true).put("value", "顾怀瑾").put("quote", "顾怀瑾"))
+                            : ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode().put("found", true).put("value", "沈清澜").put("quote", "沈清澜"));
+                    case "年龄" -> allMats.contains("31岁")
+                            ? ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode().put("found", true).put("value", "31").put("quote", "31岁"))
+                            : ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode().put("found", true).put("value", "27").put("quote", "27岁"));
+                    case "身高" -> allMats.contains("1.68米")
+                            ? ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode().put("found", true).put("value", "1.68").put("quote", "1.68米"))
+                            : ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode().put("found", false).put("result", "没有"));
+                    case "生日", "账户余额" ->
+                            ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                                    NF.objectNode().put("found", false).put("result", "没有"));
+                    default -> throw new IllegalStateException("smoke62 未知抽取字段: " + fname);
+                };
+            }
+            case "选择" -> {
+                String fname = in.path("field").path("name").asText("");
+                return switch (fname) {
+                    case "是否会员" -> allMats.contains("正式会员登记🚀")
+                            ? ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode().put("found", true).put("selected", "是").put("quote", "正式会员登记🚀"))
+                            : ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode().put("found", false).put("result", "没有"));
+                    case "标签" -> ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode().put("found", true).put("selected", "研发").put("quote", "研发"));
+                    default -> throw new IllegalStateException("smoke62 未知选择字段: " + fname);
+                };
+            }
+            case "推断" -> {
+                return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                        NF.objectNode().put("found", false).put("result", "没有"));
+            }
+            case "列项" -> {
+                String fname = in.path("field").path("name").asText("");
+                return switch (fname) {
+                    case "成员", "昵称" -> ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            smoke59ListItemsReply(List.of()));
+                    case "标签" -> ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            smoke59ListItemsReply(List.of("标签归属研发")));
+                    default -> throw new IllegalStateException("smoke62 未知列项字段: " + fname);
+                };
+            }
+            case "列全核验" -> {
+                return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                        NF.objectNode().put("complete", true).put("has_duplicate", false).put("reason", "列表项核验通过"));
+            }
+            case "字段校验（自然语言）" -> {
+                ObjectNode out = NF.objectNode();
+                out.put("conclusion", "是");
+                out.set("evidence_quotes", NF.arrayNode());
+                out.put("reason", "校验通过");
+                return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(out);
+            }
+            case "类型校验（自然语言）" -> {
+                return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                        NF.objectNode().put("conclusion", "是").put("reason", "无冲突"));
+            }
+            case "还原检查" -> {
+                ObjectNode out = NF.objectNode();
+                out.set("covered", NF.arrayNode());
+                out.set("omitted", NF.arrayNode());
+                out.set("unassigned", NF.arrayNode());
+                return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(out);
+            }
+            default -> throw new IllegalStateException("smoke62 未知调用种类: " + req.callKind());
+        }
+    }
+
     private static JsonNode httpPostJsonStatus(
             HttpClient http,
             String baseUrl,
