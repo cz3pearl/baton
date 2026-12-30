@@ -177,14 +177,14 @@ public final class ExecutionPlanErrorMapper {
     }
 
     /**
-     * 返回 `/api/executions/*` 全部 29 项业务可达错误码名称不可变有序集合。
+     * 返回 `/api/executions/*` 全部 34 项业务可达错误码名称不可变有序集合。
      */
     public static Set<String> allReachableCodes() {
         return ALL_REACHABLE_CODES;
     }
 
     /**
-     * 按字符串错误码反查期望的 HTTP 状态码（供接口测试交叉核对 29 项业务可达错误码映射；
+     * 按字符串错误码反查期望的 HTTP 状态码（供接口测试交叉核对 34 项业务可达错误码映射；
      * 传入 4 项测试专用错误码时显式抛 {@link IllegalStateException}，未知字符串抛 {@link IllegalArgumentException}）。
      */
     public static HttpStatus statusOfCode(String errorCode) {

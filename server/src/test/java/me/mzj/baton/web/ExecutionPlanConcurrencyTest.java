@@ -251,6 +251,75 @@ public class ExecutionPlanConcurrencyTest {
         assertThat(summary).contains("并发双启动互斥、跨模块运行态读写零死锁零撕裂与 V9 快照不变性全部通过");
     }
 
+    @Test
+    void concurrentAnswerAndMarkMissingTempWithRuntimeReadsNeverTear() throws Exception {
+        CrossModuleRuntimeConcurrencyVerifier.RuntimeConcurrencyClient mockMvcRuntimeClient =
+                new CrossModuleRuntimeConcurrencyVerifier.RuntimeConcurrencyClient() {
+                    @Override
+                    public CrossModuleExecutionConcurrencyVerifier.ApiCallResult postJson(String path, ObjectNode body)
+                            throws Exception {
+                        byte[] raw = MAPPER.writeValueAsBytes(body);
+                        MvcResult res = mockMvc.perform(post(path)
+                                        .contentType(MediaType.APPLICATION_JSON)
+                                        .content(raw))
+                                .andReturn();
+                        return parseMvcResult(res);
+                    }
+
+                    @Override
+                    public CrossModuleExecutionConcurrencyVerifier.ApiCallResult putJson(String path, ObjectNode body)
+                            throws Exception {
+                        byte[] raw = MAPPER.writeValueAsBytes(body);
+                        MvcResult res = mockMvc.perform(put(path)
+                                        .contentType(MediaType.APPLICATION_JSON)
+                                        .content(raw))
+                                .andReturn();
+                        return parseMvcResult(res);
+                    }
+
+                    @Override
+                    public CrossModuleExecutionConcurrencyVerifier.ApiCallResult getExecutions(String status)
+                            throws Exception {
+                        var req = get("/api/executions");
+                        if (status != null) {
+                            req = req.param("status", status);
+                        }
+                        return parseMvcResult(mockMvc.perform(req).andReturn());
+                    }
+
+                    @Override
+                    public CrossModuleExecutionConcurrencyVerifier.ApiCallResult getExecutionDetail(String executionId)
+                            throws Exception {
+                        return parseMvcResult(mockMvc.perform(get("/api/executions/detail")
+                                .param("execution_id", executionId)).andReturn());
+                    }
+
+                    @Override
+                    public CrossModuleExecutionConcurrencyVerifier.ApiCallResult getExecutionPlan(String executionId)
+                            throws Exception {
+                        return parseMvcResult(mockMvc.perform(get("/api/executions/plan")
+                                .param("execution_id", executionId)).andReturn());
+                    }
+
+                    @Override
+                    public CrossModuleExecutionConcurrencyVerifier.ApiCallResult getExecutionRuntime(String executionId)
+                            throws Exception {
+                        return parseMvcResult(mockMvc.perform(get("/api/executions/runtime")
+                                .param("execution_id", executionId)).andReturn());
+                    }
+                };
+
+        String summary = CrossModuleRuntimeConcurrencyVerifier.verifyConcurrentGuideAnswerAndMissingTemp(
+                dataSource,
+                mockMvcRuntimeClient,
+                baseUrl -> registerDefaultOpenAiStubModel(aiConfigManagementService, baseUrl),
+                3,
+                "H2(MockMvc)"
+        );
+        System.out.println("[ExecutionPlanConcurrencyTest] " + summary);
+        assertThat(summary).contains("并发回答与记暂缺严格 1 胜 1 报 409、运行态快照读取零死锁零撕裂");
+    }
+
     public static void registerDefaultOpenAiStubModel(
             AiConfigManagementService managementService,
             String stubBaseUrl
@@ -954,6 +1023,36 @@ public class ExecutionPlanConcurrencyTest {
                             return errorNode(ex.status().value(), ex.errorCode(), ex.getMessage());
                         }
                     }
+                    if ("/api/executions/guide-question".equals(path)) {
+                        try {
+                            return new CrossModuleExecutionConcurrencyVerifier.ApiCallResult(
+                                    200,
+                                    execService.guideQuestion(raw)
+                            );
+                        } catch (ExecutionPlanApiException ex) {
+                            return errorNode(ex.status().value(), ex.errorCode(), ex.getMessage());
+                        }
+                    }
+                    if ("/api/executions/answer".equals(path)) {
+                        try {
+                            return new CrossModuleExecutionConcurrencyVerifier.ApiCallResult(
+                                    200,
+                                    execService.answer(raw)
+                            );
+                        } catch (ExecutionPlanApiException ex) {
+                            return errorNode(ex.status().value(), ex.errorCode(), ex.getMessage());
+                        }
+                    }
+                    if ("/api/executions/mark-missing-temp".equals(path)) {
+                        try {
+                            return new CrossModuleExecutionConcurrencyVerifier.ApiCallResult(
+                                    200,
+                                    execService.markMissingTemp(raw)
+                            );
+                        } catch (ExecutionPlanApiException ex) {
+                            return errorNode(ex.status().value(), ex.errorCode(), ex.getMessage());
+                        }
+                    }
                     return base.postJson(path, body);
                 }
 
@@ -1425,6 +1524,7 @@ public class ExecutionPlanConcurrencyTest {
                         "instances",
                         "problems",
                         "unassigned",
+                        "annotations",
                         "ai_call_summary",
                         "ai_call_logs"
                 );
@@ -1436,9 +1536,11 @@ public class ExecutionPlanConcurrencyTest {
                         "instances",
                         "problems",
                         "unassigned",
+                        "annotations",
                         "ai_call_summary",
                         "ai_call_logs"
                 );
+                assertThat(rt.get("annotations")).isEmpty();
             }
 
             JsonNode exec = rt.get("execution");
@@ -1446,6 +1548,7 @@ public class ExecutionPlanConcurrencyTest {
             String execStatus = exec.path("status").asText();
 
             Map<Integer, Integer> docCharCountByNo = new HashMap<>();
+            Map<Integer, String> docSourceByNo = new HashMap<>();
             int expectedDocNo = 1;
             for (JsonNode doc : rt.get("material_docs")) {
                 int docNo = doc.path("doc_no").asInt();
@@ -1455,6 +1558,7 @@ public class ExecutionPlanConcurrencyTest {
                 int charCount = doc.path("char_count").asInt();
                 assertThat(content.codePointCount(0, content.length())).isEqualTo(charCount);
                 docCharCountByNo.put(docNo, charCount);
+                docSourceByNo.put(docNo, doc.path("source").asText());
             }
 
             JsonNode typeMeta = rt.get("type_metadata");
@@ -1541,6 +1645,98 @@ public class ExecutionPlanConcurrencyTest {
                 } else if ("已上报".equals(uStatus)) {
                     assertThat(u.path("eliminated").asBoolean()).isFalse();
                     assertThat(problemIds).contains(u.path("reported_problem_id").asText());
+                }
+            }
+
+            Set<String> seenAnnotationDocs = new HashSet<>();
+            int expectedAnnNo = 1;
+            for (JsonNode ann : rt.get("annotations")) {
+                int annNo = ann.path("annotation_no").asInt();
+                assertThat(annNo).isEqualTo(expectedAnnNo++);
+                assertThat(ann.path("annotation_id").asText()).isEqualTo("a" + annNo);
+                assertThat(ann.path("execution_id").asText()).isEqualTo(execId);
+
+                String impactStatus = ann.path("impact_status").asText();
+                assertThat(impactStatus).isIn("DEFAULT_LOCAL", "NO_PROPAGATE", "PROPAGATED");
+                boolean hasRegen = ann.has("regen_start_instance_id");
+                assertThat(ann.has("new_start_instance_id")).isEqualTo(hasRegen);
+
+                List<String> expectedAnnKeys = new ArrayList<>(List.of(
+                        "annotation_id",
+                        "annotation_no",
+                        "execution_id",
+                        "asking_instance_id",
+                        "asking_position",
+                        "asking_field",
+                        "problem_id",
+                        "material_doc",
+                        "question_text",
+                        "impact_status"
+                ));
+                if ("PROPAGATED".equals(impactStatus)) {
+                    expectedAnnKeys.add("target_instance_id");
+                    expectedAnnKeys.add("target_position");
+                    expectedAnnKeys.add("evidence_positions");
+                }
+                if ("NO_PROPAGATE".equals(impactStatus) || "PROPAGATED".equals(impactStatus)) {
+                    expectedAnnKeys.add("impact_reason");
+                }
+                if (hasRegen) {
+                    expectedAnnKeys.add("regen_start_instance_id");
+                    expectedAnnKeys.add("new_start_instance_id");
+                }
+                assertThat(fieldNames(ann)).containsExactlyElementsOf(expectedAnnKeys);
+
+                String askingInstId = ann.path("asking_instance_id").asText();
+                JsonNode askingInst = instancesById.get(askingInstId);
+                assertThat(askingInst).as("annotation asking_instance_id 须存在: " + askingInstId).isNotNull();
+                assertThat(ann.path("asking_position").asText()).isEqualTo(askingInst.path("position").asText());
+                String askingField = ann.path("asking_field").asText();
+                assertThat(typeMeta.path(askingInst.path("type").asText()).path("fields").has(askingField))
+                        .as("annotation asking_field 须已在提问类型声明: " + askingField)
+                        .isTrue();
+
+                assertThat(problemIds).contains(ann.path("problem_id").asText());
+
+                String matDocPos = ann.path("material_doc").asText();
+                MaterialPosition parsedAnnDoc = MaterialPosition.parse(matDocPos);
+                assertThat(parsedAnnDoc.hasRange()).isFalse();
+                assertThat(docCharCountByNo).containsKey(parsedAnnDoc.doc());
+                assertThat(docSourceByNo.get(parsedAnnDoc.doc())).isEqualTo("用户补充");
+                assertThat(seenAnnotationDocs.add(matDocPos))
+                        .as("同执行内 material_doc 在 annotations 中须唯一: " + matDocPos)
+                        .isTrue();
+                assertThat(ann.path("question_text").asText()).isNotBlank();
+
+                if ("PROPAGATED".equals(impactStatus)) {
+                    String targetInstId = ann.path("target_instance_id").asText();
+                    assertThat(targetInstId).isNotEqualTo(askingInstId);
+                    JsonNode targetInst = instancesById.get(targetInstId);
+                    assertThat(targetInst).isNotNull();
+                    assertThat(ann.path("target_position").asText()).isEqualTo(targetInst.path("position").asText());
+                    assertThat(ann.path("evidence_positions")).isNotEmpty();
+                    for (JsonNode ev : ann.get("evidence_positions")) {
+                        MaterialPosition evMp = MaterialPosition.parse(ev.asText());
+                        assertThat(evMp.hasRange()).isTrue();
+                        assertThat(evMp.doc()).isEqualTo(parsedAnnDoc.doc());
+                        assertValidMaterialPos(ev.asText(), docCharCountByNo);
+                    }
+                    assertThat(ann.path("impact_reason").asText()).isNotBlank();
+                } else if ("NO_PROPAGATE".equals(impactStatus)) {
+                    assertThat(ann.path("impact_reason").asText()).isNotBlank();
+                }
+
+                if (hasRegen) {
+                    String regenStartId = ann.path("regen_start_instance_id").asText();
+                    String newStartId = ann.path("new_start_instance_id").asText();
+                    assertThat(regenStartId).isNotEqualTo(newStartId);
+                    String expectedRegenStart = "PROPAGATED".equals(impactStatus)
+                            ? ann.path("target_instance_id").asText()
+                            : askingInstId;
+                    assertThat(regenStartId).isEqualTo(expectedRegenStart);
+                    assertThat(instancesById).containsKey(regenStartId);
+                    assertThat(instancesById).containsKey(newStartId);
+                    assertThat(instancesById.get(regenStartId).path("voided").asBoolean()).isTrue();
                 }
             }
 
@@ -1907,6 +2103,442 @@ public class ExecutionPlanConcurrencyTest {
             if (res.status() != 200) {
                 throw new IllegalStateException(op + " 期望 HTTP 200，实际 " + res.status() + ": " + res.body());
             }
+        }
+
+        /**
+         * 步骤 6.2 双线程并发竞争同一待引导问题提交 {@code /answer} 或 {@code /mark-missing-temp}（覆盖双 answer 问题级防串位、
+         * 双 mark-missing-temp 与 answer vs mark-missing-temp 混合竞争），伴随后台高频 {@code GET /runtime} 一致性只读快照核验。
+         */
+        public static String verifyConcurrentGuideAnswerAndMissingTemp(
+                DataSource dataSource,
+                RuntimeConcurrencyClient client,
+                StubModelSeeder modelSeeder,
+                int roundsPerMode,
+                String engineLabel
+        ) throws Exception {
+            try (LocalOpenAiStub stub = new LocalOpenAiStub(
+                    CrossModuleRuntimeConcurrencyVerifier::handleGuideConcurrencyPrompt
+            )) {
+                resetCleanTablesAndSeedGuideTypesAndModel(dataSource, client, modelSeeder, stub.baseUrl());
+
+                var prevRes = client.postJson(
+                        "/api/executions/preview",
+                        MAPPER.createObjectNode().put("entry_type", "def/gconc/pair@1")
+                );
+                expect200(prevRes, "guideConc.preview");
+                String planJson = prevRes.body().path("plan_json").asText();
+
+                AtomicInteger totalRuntimeReads = new AtomicInteger();
+                AtomicInteger problemGuard409Count = new AtomicInteger();
+                AtomicInteger stateChanged409Count = new AtomicInteger();
+
+                for (int mode = 1; mode <= 3; mode++) {
+                    for (int r = 1; r <= roundsPerMode; r++) {
+                        String stage = "gconc_m" + mode + "_r" + r;
+                        var prepRes = client.postJson(
+                                "/api/executions/prepare",
+                                buildPrepareBody(stage, "def/gconc/pair@1", planJson)
+                        );
+                        expect200(prepRes, "guideConc.prepare");
+                        String execId = prepRes.body().path("execution").path("execution_id").asText();
+
+                        // 模式 1：slot_a 与 slot_b 均缺失 -> 回答 slot_a 后执行仍保持 "执行中"，落后线程必命中 409 PROBLEM_NOT_AWAITING_GUIDE
+                        // 模式 2 & 3：仅 slot_a 缺失，slot_b 已提供 -> 双 mark-missing-temp 或 answer vs mark-missing-temp 竞争
+                        String initialDoc = (mode == 1)
+                                ? "🚀双槽并发单_" + r + "：甲槽待补，乙槽待补。"
+                                : "🚀单槽并发单_" + r + "：甲槽待补，乙值《乙已确认_" + r + "》。";
+
+                        ObjectNode startReq = MAPPER.createObjectNode();
+                        startReq.put("execution_id", execId);
+                        startReq.set("expected_current", MAPPER.createObjectNode()
+                                .put("stage", stage)
+                                .put("entry_type", "def/gconc/pair@1")
+                                .put("status", "已就绪"));
+                        ArrayNode rawDocs = MAPPER.createArrayNode();
+                        rawDocs.add(initialDoc);
+                        startReq.set("raw_docs", rawDocs);
+
+                        var startRes = client.postJson("/api/executions/start", startReq);
+                        expect200(startRes, "guideConc.start");
+                        assertThat(startRes.body().path("execution").path("status").asText()).isEqualTo("执行中");
+                        assertRuntimeSnapshotReferentialClosure(startRes.body());
+
+                        ObjectNode guideReq = MAPPER.createObjectNode();
+                        guideReq.put("execution_id", execId);
+                        guideReq.set("expected_current", MAPPER.createObjectNode()
+                                .put("stage", stage)
+                                .put("entry_type", "def/gconc/pair@1")
+                                .put("status", "执行中"));
+                        var guideRes = client.postJson("/api/executions/guide-question", guideReq);
+                        expect200(guideRes, "guideConc.guideQuestion");
+                        JsonNode guideNode = guideRes.body().path("guide");
+                        String targetProbId = guideNode.path("problem_id").asText();
+                        String targetField = guideNode.path("asking_field").asText();
+                        String questionText = guideNode.path("question").asText();
+                        assertThat(targetField).isEqualTo("slot_a");
+                        assertRuntimeSnapshotReferentialClosure(guideRes.body().path("runtime"));
+
+                        AtomicBoolean writersDone = new AtomicBoolean(false);
+                        CyclicBarrier gate = new CyclicBarrier(3);
+                        ExecutorService pool = Executors.newFixedThreadPool(3);
+                        try {
+                            final int currentMode = mode;
+                            final int currentRound = r;
+
+                            Future<CrossModuleExecutionConcurrencyVerifier.ApiCallResult> f1 = pool.submit(() -> {
+                                gate.await(15, TimeUnit.SECONDS);
+                                if (currentMode == 2) {
+                                    return client.postJson(
+                                            "/api/executions/mark-missing-temp",
+                                            buildMarkMissingBody(
+                                                    execId, stage, "def/gconc/pair@1", "执行中",
+                                                    targetProbId, "甲组法务_" + currentRound, "本周五前"
+                                            )
+                                    );
+                                }
+                                return client.postJson(
+                                        "/api/executions/answer",
+                                        buildAnswerBody(
+                                                execId, stage, "def/gconc/pair@1", "执行中",
+                                                targetProbId, targetField, questionText,
+                                                "🚀补充回答A：甲值【甲胜出A_" + currentRound + "】。"
+                                        )
+                                );
+                            });
+
+                            Future<CrossModuleExecutionConcurrencyVerifier.ApiCallResult> f2 = pool.submit(() -> {
+                                gate.await(15, TimeUnit.SECONDS);
+                                if (currentMode == 1) {
+                                    return client.postJson(
+                                            "/api/executions/answer",
+                                            buildAnswerBody(
+                                                    execId, stage, "def/gconc/pair@1", "执行中",
+                                                    targetProbId, targetField, questionText,
+                                                    "🚀补充回答B：甲值【甲胜出B_" + currentRound + "】。"
+                                            )
+                                    );
+                                }
+                                return client.postJson(
+                                        "/api/executions/mark-missing-temp",
+                                        buildMarkMissingBody(
+                                                execId, stage, "def/gconc/pair@1", "执行中",
+                                                targetProbId, "乙组财务_" + currentRound, "下周一前"
+                                        )
+                                );
+                            });
+
+                            Future<Void> readerFuture = pool.submit(() -> {
+                                gate.await(15, TimeUnit.SECONDS);
+                                int localReads = 0;
+                                while (!writersDone.get() || localReads < 4) {
+                                    var rtRes = client.getExecutionRuntime(execId);
+                                    expect200(rtRes, "guideConc.runtimeRead");
+                                    assertRuntimeSnapshotReferentialClosure(rtRes.body());
+                                    localReads++;
+                                    totalRuntimeReads.incrementAndGet();
+                                }
+                                return null;
+                            });
+
+                            CrossModuleExecutionConcurrencyVerifier.ApiCallResult r1;
+                            CrossModuleExecutionConcurrencyVerifier.ApiCallResult r2;
+                            try {
+                                r1 = f1.get(30, TimeUnit.SECONDS);
+                                r2 = f2.get(30, TimeUnit.SECONDS);
+                            } finally {
+                                writersDone.set(true);
+                            }
+                            readerFuture.get(30, TimeUnit.SECONDS);
+
+                            boolean w1 = r1.status() == 200;
+                            boolean w2 = r2.status() == 200;
+                            assertThat(w1 ^ w2)
+                                    .as("mode=" + mode + " round=" + r + ": 并发写必须严格 1 胜 1 败，实际 ("
+                                            + r1.status() + ", " + r2.status() + ")")
+                                    .isTrue();
+
+                            var winner = w1 ? r1 : r2;
+                            var loser = w1 ? r2 : r1;
+                            assertThat(loser.status()).isEqualTo(409);
+                            String errCode = loser.body().path("error").asText();
+                            assertThat(errCode).isIn(
+                                    "PROBLEM_NOT_AWAITING_GUIDE",
+                                    ExecutionPlanApiErrorCode.EXECUTION_STATE_CHANGED.name()
+                            );
+                            if ("PROBLEM_NOT_AWAITING_GUIDE".equals(errCode)) {
+                                problemGuard409Count.incrementAndGet();
+                            } else {
+                                stateChanged409Count.incrementAndGet();
+                            }
+
+                            assertRuntimeSnapshotReferentialClosure(winner.body());
+                            var finalRt = client.getExecutionRuntime(execId);
+                            expect200(finalRt, "guideConc.finalRuntime");
+                            assertRuntimeSnapshotReferentialClosure(finalRt.body());
+
+                            if (mode == 1) {
+                                // 双 answer 在多待引导项执行上竞争：执行仍为 "执行中"，落后线程必命中 PROBLEM_NOT_AWAITING_GUIDE，且严格只写 1 条注解
+                                assertThat(errCode).isEqualTo("PROBLEM_NOT_AWAITING_GUIDE");
+                                assertThat(finalRt.body().path("execution").path("status").asText()).isEqualTo("执行中");
+                                assertThat(finalRt.body().path("annotations")).hasSize(1);
+                                assertThat(finalRt.body().path("material_docs")).hasSize(2);
+                            } else if (mode == 2) {
+                                // 双 mark-missing-temp 竞争：执行保持 "执行中"，落后线程必命中 PROBLEM_NOT_AWAITING_GUIDE，annotations 为空，下游 derived_note 级联暂缺
+                                assertThat(errCode).isEqualTo("PROBLEM_NOT_AWAITING_GUIDE");
+                                assertThat(finalRt.body().path("execution").path("status").asText()).isEqualTo("执行中");
+                                assertThat(finalRt.body().path("annotations")).isEmpty();
+                                JsonNode activeRoot = finalRt.body().path("instances").get(0);
+                                String winProvBy = w1 ? ("甲组法务_" + r) : ("乙组财务_" + r);
+                                for (JsonNode fld : activeRoot.path("fields")) {
+                                    String fn = fld.path("field").asText();
+                                    if ("slot_a".equals(fn) || "derived_ref".equals(fn)) {
+                                        assertThat(fld.path("status").asText()).isEqualTo("暂缺");
+                                        assertThat(fld.path("provided_by").asText()).isEqualTo(winProvBy);
+                                    }
+                                }
+                            } else {
+                                // mode 3: answer (f1) vs mark-missing-temp (f2)
+                                if (w1) {
+                                    assertThat(finalRt.body().path("execution").path("status").asText())
+                                            .isEqualTo("已结束");
+                                    assertThat(finalRt.body().path("execution").path("outcome").asText())
+                                            .isEqualTo("完成");
+                                    assertThat(finalRt.body().path("annotations")).hasSize(1);
+                                } else {
+                                    assertThat(finalRt.body().path("execution").path("status").asText())
+                                            .isEqualTo("执行中");
+                                    assertThat(finalRt.body().path("annotations")).isEmpty();
+                                }
+                            }
+                        } finally {
+                            pool.shutdownNow();
+                        }
+                    }
+                }
+
+                assertRunIdentContiguousNonEmpty(dataSource);
+                assertThat(problemGuard409Count.get()).isGreaterThanOrEqualTo(roundsPerMode * 2);
+                assertThat(totalRuntimeReads.get()).isPositive();
+
+                return String.format(
+                        "%s 并发回答与记暂缺严格 1 胜 1 报 409、运行态快照读取零死锁零撕裂（共 %d 轮竞争，问题级防串位 409 %d 次，状态变更 409 %d 次，运行态闭合快照核验 %d 次）",
+                        engineLabel,
+                        roundsPerMode * 3,
+                        problemGuard409Count.get(),
+                        stateChanged409Count.get(),
+                        totalRuntimeReads.get()
+                );
+            }
+        }
+
+        private static void resetCleanTablesAndSeedGuideTypesAndModel(
+                DataSource dataSource,
+                RuntimeConcurrencyClient client,
+                StubModelSeeder modelSeeder,
+                String stubBaseUrl
+        ) throws Exception {
+            try (Connection conn = dataSource.getConnection()) {
+                TypeLibraryTestCleaner.clearAllTypeTables(conn);
+                TypeLibraryTestCleaner.clearAiModelTablesIfPresent(conn);
+            }
+            new JdbcTypeCatalog(dataSource).storeBuiltinPackage(BuiltinTypes.packageDef());
+            modelSeeder.seedDefaultStubModel(stubBaseUrl);
+
+            String designName = "引导并发核对设计";
+            expect200(client.postJson(
+                    "/api/type-library/designs",
+                    MAPPER.createObjectNode().put("name", designName)
+            ), "guideConc.createDesign");
+
+            ObjectNode pairEntry = (ObjectNode) MAPPER.readTree("""
+                    {
+                      "identifier": "def/gconc/pair",
+                      "name": "并发引导双槽",
+                      "sentence": "甲槽：{slot_a}，乙槽：{slot_b}[，关联甲项：{derived_ref} | ，无关联]。",
+                      "fields": [
+                        {
+                          "identifier": "slot_a",
+                          "name": "甲槽列表",
+                          "quantity": "列表",
+                          "list_spec": {
+                            "min_items": 1,
+                            "max_items": 3
+                          },
+                          "type": "def/core/text",
+                          "description": "至少一项的甲槽文本列表"
+                        },
+                        {
+                          "identifier": "slot_b",
+                          "name": "乙槽",
+                          "quantity": "必填",
+                          "type": "def/core/text",
+                          "description": "乙槽文本"
+                        },
+                        {
+                          "identifier": "derived_ref",
+                          "name": "关联甲项",
+                          "quantity": "可选",
+                          "ref_target": "slot_a",
+                          "description": "引用甲槽列表中的首项"
+                        }
+                      ]
+                    }
+                    """);
+            ObjectNode draftReq = MAPPER.createObjectNode();
+            draftReq.put("design", designName);
+            draftReq.set("entry", pairEntry);
+            expect200(client.postJson("/api/type-library/drafts", draftReq), "guideConc.createDraft");
+
+            var finRes = client.postJson(
+                    "/api/type-library/designs/finalize",
+                    MAPPER.createObjectNode().put("design", designName)
+            );
+            expect200(finRes, "guideConc.finalize");
+            assertThat(finRes.body().path("finalized").asBoolean()).isTrue();
+        }
+
+        private static LocalOpenAiStub.StubResponse handleGuideConcurrencyPrompt(
+                LocalOpenAiStub.StubRequest req
+        ) {
+            JsonNode in = req.input();
+            String matAll = collectMaterialsJoined(in.path("materials"));
+            switch (req.callKind()) {
+                case "列项" -> {
+                    ArrayNode items = MAPPER.createArrayNode();
+                    for (JsonNode m : in.path("materials")) {
+                        String txt = m.asText("");
+                        int open = txt.indexOf('【');
+                        int close = txt.indexOf('】', open + 1);
+                        if (open >= 0 && close > open) {
+                            items.add(MAPPER.createObjectNode().put("quote", txt.substring(open, close + 1)));
+                        }
+                    }
+                    ObjectNode out = MAPPER.createObjectNode();
+                    out.set("items", items);
+                    return LocalOpenAiStub.StubResponse.chatJson(out);
+                }
+                case "列全核验" -> {
+                    return LocalOpenAiStub.StubResponse.chatJson(MAPPER.createObjectNode()
+                            .put("complete", true)
+                            .put("has_duplicate", false)
+                            .put("reason", "甲槽列项完整无重复"));
+                }
+                case "抽取" -> {
+                    String fname = in.path("field").path("name").asText("");
+                    if ("甲槽列表".equals(fname)) {
+                        String m0 = in.path("materials").path(0).asText("");
+                        int open = m0.indexOf('【');
+                        int close = m0.indexOf('】', open + 1);
+                        if (open >= 0 && close > open) {
+                            String val = m0.substring(open + 1, close);
+                            return LocalOpenAiStub.StubResponse.chatJson(MAPPER.createObjectNode()
+                                    .put("found", true)
+                                    .put("value", val)
+                                    .put("quote", m0.substring(open, close + 1)));
+                        }
+                    }
+                    if ("乙槽".equals(fname)) {
+                        int open = matAll.indexOf('《');
+                        int close = matAll.indexOf('》', open + 1);
+                        if (open >= 0 && close > open) {
+                            String val = matAll.substring(open + 1, close);
+                            return LocalOpenAiStub.StubResponse.chatJson(MAPPER.createObjectNode()
+                                    .put("found", true)
+                                    .put("value", val)
+                                    .put("quote", "《" + val + "》"));
+                        }
+                    }
+                    return LocalOpenAiStub.StubResponse.chatJson(
+                            MAPPER.createObjectNode().put("found", false).put("result", "没有")
+                    );
+                }
+                case "选择" -> {
+                    JsonNode opts = in.path("options");
+                    if (opts != null && opts.isArray() && !opts.isEmpty()) {
+                        String key = opts.get(0).path("key").asText("1");
+                        for (JsonNode m : in.path("materials")) {
+                            String txt = m.asText("");
+                            int open = txt.indexOf('【');
+                            int close = txt.indexOf('】', open + 1);
+                            if (open >= 0 && close > open) {
+                                return LocalOpenAiStub.StubResponse.chatJson(MAPPER.createObjectNode()
+                                        .put("found", true)
+                                        .put("selected", key)
+                                        .put("quote", txt.substring(open, close + 1)));
+                            }
+                        }
+                    }
+                    return LocalOpenAiStub.StubResponse.chatJson(
+                            MAPPER.createObjectNode().put("found", false).put("result", "没有")
+                    );
+                }
+                case "推断" -> {
+                    return LocalOpenAiStub.StubResponse.chatJson(
+                            MAPPER.createObjectNode().put("found", false).put("result", "没有")
+                    );
+                }
+                case "生成引导问题" -> {
+                    String fm = in.path("field").path("fill_mode").asText("");
+                    ObjectNode out = MAPPER.createObjectNode();
+                    out.put("question", "请补充" + in.path("field").path("name").asText("") + "的具体内容。");
+                    if ("选择".equals(fm)) {
+                        out.set("options", in.path("field").path("options").deepCopy());
+                    }
+                    return LocalOpenAiStub.StubResponse.chatJson(out);
+                }
+                case "还原检查" -> {
+                    ObjectNode out = MAPPER.createObjectNode();
+                    out.set("covered", MAPPER.createArrayNode());
+                    out.set("omitted", MAPPER.createArrayNode());
+                    out.set("unassigned", MAPPER.createArrayNode());
+                    return LocalOpenAiStub.StubResponse.chatJson(out);
+                }
+                default -> throw new IllegalStateException("引导并发测试未预期的 AI 调用种类: " + req.callKind());
+            }
+        }
+
+        private static ObjectNode buildAnswerBody(
+                String executionId,
+                String stage,
+                String entryType,
+                String status,
+                String problemId,
+                String askingField,
+                String questionText,
+                String answerText
+        ) {
+            ObjectNode req = MAPPER.createObjectNode();
+            req.put("execution_id", executionId);
+            req.set("expected_current", MAPPER.createObjectNode()
+                    .put("stage", stage)
+                    .put("entry_type", entryType)
+                    .put("status", status));
+            req.put("problem_id", problemId);
+            req.put("asking_field", askingField);
+            req.put("question_text", questionText);
+            req.put("answer_text", answerText);
+            return req;
+        }
+
+        private static ObjectNode buildMarkMissingBody(
+                String executionId,
+                String stage,
+                String entryType,
+                String status,
+                String problemId,
+                String providedBy,
+                String provideWhen
+        ) {
+            ObjectNode req = MAPPER.createObjectNode();
+            req.put("execution_id", executionId);
+            req.set("expected_current", MAPPER.createObjectNode()
+                    .put("stage", stage)
+                    .put("entry_type", entryType)
+                    .put("status", status));
+            req.put("problem_id", problemId);
+            req.put("provided_by", providedBy);
+            req.put("provide_when", provideWhen);
+            return req;
         }
     }
 }

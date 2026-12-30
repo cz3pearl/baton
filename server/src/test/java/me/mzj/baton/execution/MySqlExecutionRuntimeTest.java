@@ -235,6 +235,185 @@ class MySqlExecutionRuntimeTest {
         assertThat(summary).contains("并发双启动互斥、跨模块运行态读写零死锁零撕裂与 V9 快照不变性全部通过");
     }
 
+    @Test
+    void guideAnswerAndMarkMissingTempPassOnRealMySql() throws Exception {
+        TypeLibraryLock sharedLock = new TypeLibraryLock();
+        TypeLibraryService typeService = new TypeLibraryService(mysqlDataSource, sharedLock);
+        ExecutionPlanService execService = new ExecutionPlanService(mysqlDataSource, sharedLock);
+        assertSame(typeService.sharedLock(), execService.sharedLock());
+
+        try (Connection conn = mysqlDataSource.getConnection()) {
+            assertThat(querySingleText(conn, "SELECT @@sql_mode")).contains("STRICT_TRANS_TABLES");
+            assertThat(querySingleText(conn, "SELECT @@transaction_isolation")).isEqualTo("REPEATABLE-READ");
+            TypeLibraryTestCleaner.clearAllTypeTables(conn);
+            TypeLibraryTestCleaner.clearAiModelTablesIfPresent(conn);
+        }
+        new JdbcTypeCatalog(mysqlDataSource).storeBuiltinPackage(BuiltinTypes.packageDef());
+        importAndFinalizeSamplesAndGoal(typeService);
+
+        try (LocalOpenAiStub stub = new LocalOpenAiStub(MySqlExecutionRuntimeTest::handleMySqlGuideTeamPrompt)) {
+            insertStandaloneEncryptedDefaultModel(mysqlDataSource, stub.baseUrl());
+
+            // 1) team@1 子实例 members[2]#name 缺失 -> guideQuestion（业务表零写入）-> 含 🚀 answer 写 run_annotation 并局部重建完结
+            String teamAnswerId = previewAndPrepare(execService, "mysql_guide_team", "def/sample/list/team@1");
+            ObjectNode pausedTeamRt = execService.start(MAPPER.writeValueAsBytes(
+                    buildSingleRawDocStartBody(
+                            teamAnswerId,
+                            "mysql_guide_team",
+                            "def/sample/list/team@1",
+                            "已就绪",
+                            "MySQL🚀先锋团队：组员甲（担任负责人林晓峰🚀，30岁，正式会员）；组员乙（姓名待补，29岁，非会员）。"
+                    )
+            ));
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(pausedTeamRt);
+            assertThat(pausedTeamRt.path("execution").path("status").asText()).isEqualTo("执行中");
+            assertThat(pausedTeamRt.path("annotations")).isEmpty();
+
+            long identBeforeGuide = queryCount("run_ident");
+            long docBeforeGuide = queryCount("run_material_doc");
+            long instBeforeGuide = queryCount("run_instance");
+            long probBeforeGuide = queryCount("run_problem");
+            long annBeforeGuide = queryCount("run_annotation");
+
+            ObjectNode guideResp = execService.guideQuestion(MAPPER.writeValueAsBytes(
+                    buildResumeBody(teamAnswerId, "mysql_guide_team", "def/sample/list/team@1", "执行中")
+            ));
+            assertThat(guideResp.path("guide").path("asking_field").asText()).isEqualTo("name");
+            assertThat(guideResp.path("guide").path("fill_mode").asText()).isEqualTo("抽取");
+            String probId = guideResp.path("guide").path("problem_id").asText();
+            String askingInstId = guideResp.path("guide").path("asking_instance_id").asText();
+            String questionText = guideResp.path("guide").path("question").asText();
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(guideResp.path("runtime"));
+
+            // 验证 guideQuestion 零业务表改动
+            assertThat(queryCount("run_ident")).isEqualTo(identBeforeGuide);
+            assertThat(queryCount("run_material_doc")).isEqualTo(docBeforeGuide);
+            assertThat(queryCount("run_instance")).isEqualTo(instBeforeGuide);
+            assertThat(queryCount("run_problem")).isEqualTo(probBeforeGuide);
+            assertThat(queryCount("run_annotation")).isEqualTo(annBeforeGuide);
+
+            ObjectNode answerReq = NF.objectNode();
+            answerReq.put("execution_id", teamAnswerId);
+            answerReq.set("expected_current", NF.objectNode()
+                    .put("stage", "mysql_guide_team")
+                    .put("entry_type", "def/sample/list/team@1")
+                    .put("status", "执行中"));
+            answerReq.put("problem_id", probId);
+            answerReq.put("asking_field", "name");
+            answerReq.put("question_text", questionText);
+            answerReq.put("answer_text", "🚀MySQL补充回执：第二位组员姓名为陈予安🚀。");
+
+            ObjectNode answeredRt = execService.answer(MAPPER.writeValueAsBytes(answerReq));
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(answeredRt);
+            assertThat(answeredRt.path("execution").path("status").asText()).isEqualTo("已结束");
+            assertThat(answeredRt.path("execution").path("outcome").asText()).isEqualTo("完成");
+            assertThat(answeredRt.path("annotations")).hasSize(1);
+            JsonNode ann0 = answeredRt.path("annotations").get(0);
+            assertThat(ann0.path("annotation_id").asText()).isEqualTo("a1");
+            assertThat(ann0.path("impact_status").asText()).isEqualTo("DEFAULT_LOCAL");
+            assertThat(ann0.path("asking_instance_id").asText()).isEqualTo(askingInstId);
+            assertThat(ann0.path("regen_start_instance_id").asText()).isEqualTo(askingInstId);
+            assertThat(ann0.path("material_doc").asText()).isEqualTo("src/d2");
+            assertThat(queryCount("run_annotation")).isEqualTo(1L);
+
+            String newMemberInstId = ann0.path("new_start_instance_id").asText();
+            JsonNode rebuiltMember = null;
+            for (JsonNode inst : answeredRt.path("instances")) {
+                if (newMemberInstId.equals(inst.path("instance_id").asText())) {
+                    rebuiltMember = inst;
+                    break;
+                }
+            }
+            assertThat(rebuiltMember).isNotNull();
+            JsonNode rebuiltNameRes = rebuiltMember.path("fields").get(0).path("result");
+            assertThat(rebuiltNameRes.path("value").asText()).isEqualTo("陈予安");
+            assertThat(rebuiltNameRes.path("source").path("kind").asText()).isEqualTo("用户补充");
+            String suppPos = rebuiltNameRes.path("source").path("materials").get(0).asText();
+            assertThat(new SrcRuntimeService(mysqlDataSource).readDoc(teamAnswerId, suppPos).text())
+                    .isEqualTo("陈予安🚀");
+
+            // 2) team@1 members 列表缺失 -> markMissingTemp 级联置 leader、deputies 为暂缺，且 256 字符超宽整单回滚
+            String teamMissId = previewAndPrepare(execService, "mysql_miss_team", "def/sample/list/team@1");
+            ObjectNode pausedMissRt = execService.start(MAPPER.writeValueAsBytes(
+                    buildSingleRawDocStartBody(
+                            teamMissId,
+                            "mysql_miss_team",
+                            "def/sample/list/team@1",
+                            "已就绪",
+                            "MySQL🚀空编团队：星火筹备组，成员名单暂未确定，团队标签含研发。"
+                    )
+            ));
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(pausedMissRt);
+            assertThat(pausedMissRt.path("execution").path("status").asText()).isEqualTo("执行中");
+            JsonNode guideMiss = execService.guideQuestion(MAPPER.writeValueAsBytes(
+                    buildResumeBody(teamMissId, "mysql_miss_team", "def/sample/list/team@1", "执行中")
+            ));
+            String missProbId = guideMiss.path("guide").path("problem_id").asText();
+
+            ObjectNode tooLongMissReq = NF.objectNode();
+            tooLongMissReq.put("execution_id", teamMissId);
+            tooLongMissReq.set("expected_current", NF.objectNode()
+                    .put("stage", "mysql_miss_team")
+                    .put("entry_type", "def/sample/list/team@1")
+                    .put("status", "执行中"));
+            tooLongMissReq.put("problem_id", missProbId);
+            tooLongMissReq.put("provided_by", "人".repeat(256));
+            tooLongMissReq.put("provide_when", "下周五前");
+            assertApiError(
+                    () -> execService.markMissingTemp(MAPPER.writeValueAsBytes(tooLongMissReq)),
+                    409,
+                    "STORAGE_CONFLICT"
+            );
+
+            ObjectNode validMissReq = tooLongMissReq.deepCopy();
+            validMissReq.put("provided_by", "人力资源中心");
+            ObjectNode afterMissRt = execService.markMissingTemp(MAPPER.writeValueAsBytes(validMissReq));
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(afterMissRt);
+            assertThat(afterMissRt.path("execution").path("status").asText()).isEqualTo("执行中");
+            assertThat(afterMissRt.path("annotations")).isEmpty();
+            for (JsonNode fld : afterMissRt.path("instances").get(0).path("fields")) {
+                String fn = fld.path("field").asText();
+                if ("members".equals(fn) || "leader".equals(fn) || "deputies".equals(fn)) {
+                    assertThat(fld.path("status").asText()).isEqualTo("暂缺");
+                    assertThat(fld.path("provided_by").asText()).isEqualTo("人力资源中心");
+                    assertThat(fld.path("provide_when").asText()).isEqualTo("下周五前");
+                } else if ("team_name".equals(fn) || "tags".equals(fn)) {
+                    assertThat(fld.path("status").asText()).isEqualTo("已确认");
+                }
+            }
+
+            // 3) DATETIME 字面时间跨 JVM 时区零偏移核对
+            try (Connection conn = mysqlDataSource.getConnection();
+                 Statement stmt = conn.createStatement()) {
+                stmt.executeUpdate("UPDATE run_material_doc SET created_at = '2026-11-20 08:09:10' "
+                        + "WHERE execution_id = (SELECT id FROM run_execution WHERE ident = '" + teamAnswerId + "') "
+                        + "AND doc_no = 2");
+            }
+            TimeZone origTz = TimeZone.getDefault();
+            try {
+                for (String tzId : List.of("UTC", "America/New_York", "Asia/Shanghai")) {
+                    TimeZone.setDefault(TimeZone.getTimeZone(tzId));
+                    ObjectNode tzRt = execService.getExecutionRuntime(teamAnswerId);
+                    assertThat(tzRt.path("material_docs").get(1).path("created_at").asText())
+                            .isEqualTo("2026-11-20T08:09:10");
+                }
+            } finally {
+                TimeZone.setDefault(origTz);
+            }
+        }
+
+        // 4) 真实 MySQL InnoDB 并发 answer / mark-missing-temp 竞争与高频 GET /runtime 零死锁零撕裂
+        String concSummary = CrossModuleRuntimeConcurrencyVerifier.verifyConcurrentGuideAnswerAndMissingTemp(
+                mysqlDataSource,
+                CrossModuleRuntimeConcurrencyVerifier.directServiceClient(typeService, execService),
+                stubBaseUrl -> insertStandaloneEncryptedDefaultModel(mysqlDataSource, stubBaseUrl),
+                3,
+                "MySQL(" + targetDbName + ")"
+        );
+        System.out.println("[MySqlExecutionRuntimeTest] " + concSummary);
+        assertThat(concSummary).contains("并发回答与记暂缺严格 1 胜 1 报 409、运行态快照读取零死锁零撕裂");
+    }
+
     // ==================== 内部辅助 ====================
 
     private static void insertStandaloneEncryptedDefaultModel(DataSource ds, String stubBaseUrl) throws SQLException {
@@ -393,6 +572,123 @@ class MySqlExecutionRuntimeTest {
                 .put("entry_type", entryType)
                 .put("status", status));
         return req;
+    }
+
+    private static ObjectNode buildSingleRawDocStartBody(
+            String executionId,
+            String stage,
+            String entryType,
+            String status,
+            String docContent
+    ) {
+        ObjectNode req = NF.objectNode();
+        req.put("execution_id", executionId);
+        req.set("expected_current", NF.objectNode()
+                .put("stage", stage)
+                .put("entry_type", entryType)
+                .put("status", status));
+        ArrayNode rawDocs = NF.arrayNode();
+        rawDocs.add(docContent);
+        req.set("raw_docs", rawDocs);
+        return req;
+    }
+
+    private static StubResponse handleMySqlGuideTeamPrompt(LocalOpenAiStub.StubRequest req) {
+        JsonNode in = req.input();
+        StringBuilder matJoined = new StringBuilder();
+        for (JsonNode m : in.path("materials")) {
+            matJoined.append(m.asText("")).append('\n');
+        }
+        String matAll = matJoined.toString();
+        String mat0 = in.path("materials").path(0).asText("");
+
+        return switch (req.callKind()) {
+            case "抽取" -> {
+                String fname = in.path("field").path("name").asText("");
+                yield switch (fname) {
+                    case "团队名称" -> matAll.contains("先锋团队")
+                            ? StubResponse.chatJson(NF.objectNode()
+                                    .put("found", true).put("value", "先锋").put("quote", "🚀先锋团队"))
+                            : StubResponse.chatJson(NF.objectNode()
+                                    .put("found", true).put("value", "星火筹备").put("quote", "星火筹备组"));
+                    case "姓名" -> {
+                        if (matAll.contains("陈予安🚀")) {
+                            yield StubResponse.chatJson(NF.objectNode()
+                                    .put("found", true).put("value", "陈予安").put("quote", "陈予安🚀"));
+                        }
+                        if (mat0.contains("林晓峰🚀") && !mat0.contains("组员乙")) {
+                            yield StubResponse.chatJson(NF.objectNode()
+                                    .put("found", true).put("value", "林晓峰").put("quote", "林晓峰🚀"));
+                        }
+                        yield StubResponse.chatJson(NF.objectNode().put("found", false).put("result", "没有"));
+                    }
+                    case "年龄" -> mat0.contains("30岁")
+                            ? StubResponse.chatJson(NF.objectNode()
+                                    .put("found", true).put("value", "30").put("quote", "30岁"))
+                            : (mat0.contains("29岁")
+                                    ? StubResponse.chatJson(NF.objectNode()
+                                            .put("found", true).put("value", "29").put("quote", "29岁"))
+                                    : StubResponse.chatJson(NF.objectNode().put("found", false).put("result", "没有")));
+                    default -> StubResponse.chatJson(NF.objectNode().put("found", false).put("result", "没有"));
+                };
+            }
+            case "选择" -> {
+                String fname = in.path("field").path("name").asText("");
+                yield switch (fname) {
+                    case "是否会员" -> mat0.contains("正式会员")
+                            ? StubResponse.chatJson(NF.objectNode()
+                                    .put("found", true).put("selected", "是").put("quote", "正式会员"))
+                            : StubResponse.chatJson(NF.objectNode()
+                                    .put("found", true).put("selected", "否").put("quote", "非会员"));
+                    case "负责人" -> StubResponse.chatJson(NF.objectNode()
+                            .put("found", true).put("selected", "1").put("quote", "担任负责人林晓峰🚀"));
+                    case "标签" -> StubResponse.chatJson(NF.objectNode()
+                            .put("found", true).put("selected", "研发").put("quote", "研发"));
+                    default -> StubResponse.chatJson(NF.objectNode().put("found", false).put("result", "没有"));
+                };
+            }
+            case "列项" -> {
+                String fname = in.path("field").path("name").asText("");
+                ArrayNode items = NF.arrayNode();
+                if ("成员".equals(fname) && mat0.contains("组员甲")) {
+                    items.add(NF.objectNode().put("quote", "组员甲（担任负责人林晓峰🚀，30岁，正式会员）"));
+                    items.add(NF.objectNode().put("quote", "组员乙（姓名待补，29岁，非会员）"));
+                } else if ("标签".equals(fname) && mat0.contains("团队标签含研发")) {
+                    items.add(NF.objectNode().put("quote", "团队标签含研发"));
+                }
+                ObjectNode out = NF.objectNode();
+                out.set("items", items);
+                yield StubResponse.chatJson(out);
+            }
+            case "列全核验" -> StubResponse.chatJson(NF.objectNode()
+                    .put("complete", true).put("has_duplicate", false).put("reason", "列表项核验完整"));
+            case "推断" -> StubResponse.chatJson(NF.objectNode().put("found", false).put("result", "没有"));
+            case "字段校验（自然语言）" -> {
+                ObjectNode out = NF.objectNode();
+                out.put("conclusion", "是");
+                out.set("evidence_quotes", NF.arrayNode());
+                out.put("reason", "成员归属同一团队");
+                yield StubResponse.chatJson(out);
+            }
+            case "类型校验（自然语言）" -> StubResponse.chatJson(NF.objectNode()
+                    .put("conclusion", "是").put("reason", "无冲突"));
+            case "生成引导问题" -> {
+                ObjectNode out = NF.objectNode();
+                out.put("question", "请补充" + in.path("field").path("name").asText("") + "的具体信息。");
+                if ("选择".equals(in.path("field").path("fill_mode").asText(""))) {
+                    out.set("options", in.path("field").path("options").deepCopy());
+                }
+                yield StubResponse.chatJson(out);
+            }
+            case "还原检查" -> {
+                ObjectNode out = NF.objectNode();
+                out.set("covered", NF.arrayNode());
+                out.set("omitted", NF.arrayNode());
+                out.set("unassigned", NF.arrayNode());
+                yield StubResponse.chatJson(out);
+            }
+            default -> throw new IllegalStateException("MySQL guide 测试未预期调用种类: " + req.callKind());
+        };
     }
 
     @FunctionalInterface

@@ -19,6 +19,7 @@ import me.mzj.baton.lang.model.TypePackageReader.RawString;
 import me.mzj.baton.lang.run.RawDocInput;
 import me.mzj.baton.lang.run.RunErrorCode;
 import me.mzj.baton.lang.run.RunException;
+import me.mzj.baton.lang.run.RunRuntimeService;
 import me.mzj.baton.lang.src.MaterialSourceKind;
 import me.mzj.baton.lang.src.SrcErrorCode;
 import me.mzj.baton.lang.src.SrcException;
@@ -32,13 +33,15 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * 链接、执行计划与阶段 5 执行运行接口请求体严格解析器（计划 3.4 & 5.9，对齐 {@code docs/design/execution-plan-api.md} 第一、三、四、五节）：
+ * 链接、执行计划与阶段 5/6 执行运行接口请求体严格解析器（计划 3.4、5.9 & 6.2，对齐 {@code docs/design/execution-plan-api.md} 第一、三、四、五、六节）：
  * <ul>
  *   <li>同源复用 {@link TypeLibraryRequestParser#decodeStrictUtf8(byte[])} 与
  *       {@link TypePackageReader#parseStrictJson(String)}，拒绝空体、BOM、非法 UTF-8、同一对象内重复键与根后多余内容；</li>
- *   <li>拒绝顶层非对象/空对象、已声明键属性值为 {@code null}/空数组/空对象、以及 {@code state}/{@code step_script}/{@code fake_ai}/{@code prompt_version}
+ *   <li>拒绝顶层非对象/空对象、已声明键属性值为 {@code null}/空数组/空对象、以及
+ *       {@code state}/{@code step_script}/{@code fake_ai}/{@code prompt_version}/{@code root_params}
  *       等任何未知顶层键或未知确认依据子键；</li>
- *   <li>严格按固定参数先后检查词法、确认依据（{@code expected_preview}、{@code expected_current}）、启动素材（{@code raw_docs} / {@code materials}）与可选模型实例标识。</li>
+ *   <li>严格按固定参数先后检查词法、确认依据（{@code expected_preview}、{@code expected_current}）、启动素材（{@code raw_docs} / {@code materials}）、
+ *       待引导问题与补充回答/记暂缺参数及可选模型实例标识。</li>
  * </ul>
  */
 public final class ExecutionPlanRequestParser {
@@ -55,6 +58,25 @@ public final class ExecutionPlanRequestParser {
     private static final Set<String> START_OPTIONAL_KEYS = Set.of("raw_docs", "materials", "model_instance");
     private static final List<String> RESUME_REQUIRED_KEYS = List.of("execution_id", "expected_current");
     private static final Set<String> RESUME_OPTIONAL_KEYS = Set.of("model_instance");
+    private static final List<String> GUIDE_QUESTION_REQUIRED_KEYS = List.of("execution_id", "expected_current");
+    private static final Set<String> GUIDE_QUESTION_OPTIONAL_KEYS = Set.of("model_instance");
+    private static final List<String> ANSWER_REQUIRED_KEYS = List.of(
+            "execution_id",
+            "expected_current",
+            "problem_id",
+            "asking_field",
+            "question_text",
+            "answer_text"
+    );
+    private static final Set<String> ANSWER_OPTIONAL_KEYS = Set.of("model_instance");
+    private static final List<String> MARK_MISSING_TEMP_REQUIRED_KEYS = List.of(
+            "execution_id",
+            "expected_current",
+            "problem_id",
+            "provided_by",
+            "provide_when"
+    );
+    private static final Set<String> MARK_MISSING_TEMP_OPTIONAL_KEYS = Set.of("model_instance");
     private static final List<String> EXPECTED_CURRENT_REQUIRED_KEYS = List.of("stage", "entry_type", "status");
     private static final Set<String> RAW_DOC_OBJECT_ALLOWED_KEYS = Set.of("content", "source");
 
@@ -85,6 +107,34 @@ public final class ExecutionPlanRequestParser {
     public record ResumeRequest(
             String executionId,
             ExpectedCurrent expectedCurrent,
+            String modelInstance
+    ) {
+    }
+
+    public record GuideQuestionRequest(
+            String executionId,
+            ExpectedCurrent expectedCurrent,
+            String modelInstance
+    ) {
+    }
+
+    public record AnswerRequest(
+            String executionId,
+            ExpectedCurrent expectedCurrent,
+            String problemId,
+            String askingField,
+            String questionText,
+            String answerText,
+            String modelInstance
+    ) {
+    }
+
+    public record MarkMissingTempRequest(
+            String executionId,
+            ExpectedCurrent expectedCurrent,
+            String problemId,
+            String providedBy,
+            String provideWhen,
             String modelInstance
     ) {
     }
@@ -238,6 +288,142 @@ public final class ExecutionPlanRequestParser {
         String modelInstance = parseOptionalModelInstance(obj);
 
         return new ResumeRequest(executionId, expectedCurrent, modelInstance);
+    }
+
+    public static GuideQuestionRequest readGuideQuestionRequest(byte[] rawBody) {
+        RawJsonValue root = decodeAndParseStrictJson(rawBody);
+        RawObject obj = validateObjectLayer1(
+                root,
+                GUIDE_QUESTION_REQUIRED_KEYS,
+                GUIDE_QUESTION_OPTIONAL_KEYS,
+                Set.of("expected_current")
+        );
+
+        // 第 2 层 ①：execution_id 实例标识词法
+        String executionId = parseExecutionIdField(obj.get("execution_id"), "execution_id 实例标识词法不合法");
+
+        // 第 2 层 ②：expected_current 子对象结构、键与取值
+        ExpectedCurrent expectedCurrent = parseExpectedCurrentObject(obj.get("expected_current"));
+
+        // 第 2 层 ③：可选 model_instance 词法
+        String modelInstance = parseOptionalModelInstance(obj);
+
+        return new GuideQuestionRequest(executionId, expectedCurrent, modelInstance);
+    }
+
+    public static AnswerRequest readAnswerRequest(byte[] rawBody) {
+        RawJsonValue root = decodeAndParseStrictJson(rawBody);
+        RawObject obj = validateObjectLayer1(
+                root,
+                ANSWER_REQUIRED_KEYS,
+                ANSWER_OPTIONAL_KEYS,
+                Set.of("expected_current")
+        );
+
+        // 第 2 层 ①：execution_id 实例标识词法
+        String executionId = parseExecutionIdField(obj.get("execution_id"), "execution_id 实例标识词法不合法");
+
+        // 第 2 层 ②：expected_current 子对象结构、键与取值
+        ExpectedCurrent expectedCurrent = parseExpectedCurrentObject(obj.get("expected_current"));
+
+        // 第 2 层 ③：problem_id 词法（p<正整数>）
+        String problemId = parseRequiredProblemIdField(obj.get("problem_id"));
+
+        // 第 2 层 ④：asking_field 字段标识符词法
+        String askingField = parseRequiredIdentifierField(obj.get("asking_field"), "asking_field 字段标识符词法不合法");
+
+        // 第 2 层 ⑤：question_text 非空白且无控制字符
+        String questionText = parseRequiredQuestionTextField(obj.get("question_text"));
+
+        // 第 2 层 ⑥：answer_text 非空有效素材文档正文（无 NUL）
+        String answerText = parseRequiredAnswerTextField(obj.get("answer_text"));
+
+        // 第 2 层 ⑦：可选 model_instance 词法
+        String modelInstance = parseOptionalModelInstance(obj);
+
+        return new AnswerRequest(
+                executionId,
+                expectedCurrent,
+                problemId,
+                askingField,
+                questionText,
+                answerText,
+                modelInstance
+        );
+    }
+
+    public static MarkMissingTempRequest readMarkMissingTempRequest(byte[] rawBody) {
+        RawJsonValue root = decodeAndParseStrictJson(rawBody);
+        RawObject obj = validateObjectLayer1(
+                root,
+                MARK_MISSING_TEMP_REQUIRED_KEYS,
+                MARK_MISSING_TEMP_OPTIONAL_KEYS,
+                Set.of("expected_current")
+        );
+
+        // 第 2 层 ①：execution_id 实例标识词法
+        String executionId = parseExecutionIdField(obj.get("execution_id"), "execution_id 实例标识词法不合法");
+
+        // 第 2 层 ②：expected_current 子对象结构、键与取值
+        ExpectedCurrent expectedCurrent = parseExpectedCurrentObject(obj.get("expected_current"));
+
+        // 第 2 层 ③：problem_id 词法（p<正整数>）
+        String problemId = parseRequiredProblemIdField(obj.get("problem_id"));
+
+        // 第 2 层 ④：provided_by 与 provide_when 无换行无双引号非空普通文本
+        RawJsonValue byNode = obj.get("provided_by");
+        RawJsonValue whenNode = obj.get("provide_when");
+        if (!(byNode instanceof RawString byStr) || !(whenNode instanceof RawString whenStr)) {
+            throw new RunException(
+                    RunErrorCode.FORMAT_VALUE_INVALID,
+                    "provided_by 与 provide_when 必须为不含英文双引号的合法非空普通文本"
+            );
+        }
+        RunRuntimeService.validateMissingMetaLayer2(byStr.value(), whenStr.value());
+
+        // 第 2 层 ⑤：可选 model_instance 词法
+        String modelInstance = parseOptionalModelInstance(obj);
+
+        return new MarkMissingTempRequest(
+                executionId,
+                expectedCurrent,
+                problemId,
+                byStr.value(),
+                whenStr.value(),
+                modelInstance
+        );
+    }
+
+    private static String parseRequiredProblemIdField(RawJsonValue node) {
+        if (!(node instanceof RawString str)) {
+            throw new RunException(RunErrorCode.PROBLEM_ID_INVALID, "problem_id 必须是字符串");
+        }
+        RunRuntimeService.requireProblemIdLexical(str.value());
+        return str.value();
+    }
+
+    private static String parseRequiredIdentifierField(RawJsonValue node, String errorMessage) {
+        if (!(node instanceof RawString str)) {
+            throw new RunException(RunErrorCode.IDENTIFIER_INVALID, errorMessage);
+        }
+        RunRuntimeService.requireIdentifierLexical(str.value());
+        return str.value();
+    }
+
+    private static String parseRequiredQuestionTextField(RawJsonValue node) {
+        if (!(node instanceof RawString str)) {
+            throw new RunException(RunErrorCode.FORMAT_VALUE_INVALID, "question_text 必须是字符串");
+        }
+        RunRuntimeService.validateQuestionTextLayer2(str.value());
+        return str.value();
+    }
+
+    private static String parseRequiredAnswerTextField(RawJsonValue node) {
+        if (!(node instanceof RawString str)) {
+            throw new RunException(RunErrorCode.MATERIAL_CONTENT_EMPTY, "answer_text 必须是有效文本字符串");
+        }
+        RunRuntimeService.validateAnswerTextLayer2(str.value());
+        return str.value();
     }
 
     private static String parseExecutionIdField(RawJsonValue node, String errorMessage) {

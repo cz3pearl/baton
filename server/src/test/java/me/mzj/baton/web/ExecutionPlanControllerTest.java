@@ -846,10 +846,11 @@ class ExecutionPlanControllerTest {
             JsonNode preStartRt = getJsonExpectOk("/api/executions/runtime?execution_id=" + pfExecId);
             assertThat(fieldNamesOf(preStartRt)).containsExactly(
                     "execution", "type_metadata", "material_docs", "instances",
-                    "problems", "unassigned", "ai_call_summary", "ai_call_logs"
+                    "problems", "unassigned", "annotations", "ai_call_summary", "ai_call_logs"
             );
             assertThat(preStartRt.path("execution").path("status").asText()).isEqualTo("已就绪");
             assertThat(preStartRt.path("instances")).isEmpty();
+            assertThat(preStartRt.path("annotations")).isEmpty();
             assertThat(preStartRt.path("ai_call_summary").path("total_calls").asInt()).isZero();
 
             String pfDoc1 = "🚀项目集总览：本年度项目集归属星瀚科技统筹推进。核心项目档【🚀天枢引擎专项：由发起组织星瀚科技立项，"
@@ -878,7 +879,8 @@ class ExecutionPlanControllerTest {
             CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(pfGetResp);
             assertThat(fieldNamesOf(pfGetResp)).containsExactly(
                     "execution", "active_root_instance_id", "rendered_root", "type_metadata",
-                    "material_docs", "instances", "problems", "unassigned", "ai_call_summary", "ai_call_logs"
+                    "material_docs", "instances", "problems", "unassigned", "annotations",
+                    "ai_call_summary", "ai_call_logs"
             );
             assertThat(pfGetResp.path("execution").path("status").asText()).isEqualTo("已结束");
             assertThat(pfGetResp.path("execution").path("outcome").asText()).isEqualTo("完成");
@@ -1640,6 +1642,698 @@ class ExecutionPlanControllerTest {
         }
     }
 
+    // ==================== 11. 步骤 6.2 引导提问、补充回答重生成、记暂缺级联、中途 502 续跑与全量错误契约 ====================
+
+    @Test
+    void guideQuestionAnswerAndMarkMissingTempEndToEndAndErrorContracts() throws Exception {
+        importAndFinalizeSamplesAndGoal();
+
+        try (LocalOpenAiStub stub = new LocalOpenAiStub(this::handleStep62GuideTeamAndPersonPrompt)) {
+            ProviderConfigView stubProvider = aiConfigManagementService.createProvider(new ProviderUpsertCommand(
+                    "step62-openai-stub",
+                    "步骤 6.2 本地确定性 OpenAI 桩",
+                    "openai",
+                    stub.baseUrl(),
+                    "step62-stub-api-key-123456",
+                    false,
+                    null,
+                    30,
+                    2048,
+                    true,
+                    "步骤 6.2 测试专用回环通道"
+            ));
+            ModelInstanceView defaultModel = aiConfigManagementService.createInstance(new InstanceUpsertCommand(
+                    "step62-openai-default",
+                    "步骤 6.2 默认启用模型实例",
+                    stubProvider.id(),
+                    "gpt-4o-mini-stub",
+                    true,
+                    true,
+                    "默认启用实例"
+            ));
+
+            // ---------- 1) 复合列表子实例抽取型引导提问（零业务表改动） + 含 🚀 补充回答局部重生成 + 选择型引导提问与回答完结 ----------
+            String teamExecId = previewAndPrepare("team_guide_s1", "def/sample/list/team@1");
+            JsonNode pausedTeamRt = postJsonExpectOk("/api/executions/start", buildStartRawDocsRequest(
+                    teamExecId,
+                    "team_guide_s1",
+                    "def/sample/list/team@1",
+                    "已就绪",
+                    "🚀先锋攻坚团队成立：组员一（担任负责人林晓峰🚀，30岁，正式会员）；组员二（姓名未填，29岁，非会员）。",
+                    null,
+                    null
+            ));
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(pausedTeamRt);
+            assertThat(pausedTeamRt.path("execution").path("status").asText()).isEqualTo("执行中");
+            assertThat(pausedTeamRt.path("annotations")).isEmpty();
+            assertThat(pausedTeamRt.path("instances")).hasSize(3); // team + member1 + member2
+            String member1IdBefore = pausedTeamRt.path("instances").get(1).path("instance_id").asText();
+            String member2IdBefore = pausedTeamRt.path("instances").get(2).path("instance_id").asText();
+            assertThat(pausedTeamRt.path("instances").get(1).path("status").asText()).isEqualTo("已完成");
+            assertThat(pausedTeamRt.path("instances").get(2).path("status").asText()).isEqualTo("处理中");
+
+            Map<String, Long> beforeGuideCounts = snapshotRuntimeTableCounts();
+            JsonNode guideResp1 = postJsonExpectOk(
+                    "/api/executions/guide-question",
+                    buildResumeRequest(teamExecId, "team_guide_s1", "def/sample/list/team@1", "执行中", null)
+            );
+            assertThat(fieldNamesOf(guideResp1)).containsExactly("guide", "runtime");
+            JsonNode guide1 = guideResp1.get("guide");
+            assertThat(fieldNamesOf(guide1)).containsExactly(
+                    "execution_id",
+                    "problem_id",
+                    "asking_instance_id",
+                    "asking_position",
+                    "asking_field",
+                    "fill_mode",
+                    "asked_questions",
+                    "question"
+            );
+            assertThat(guide1.path("execution_id").asText()).isEqualTo(teamExecId);
+            assertThat(guide1.path("asking_instance_id").asText()).isEqualTo(member2IdBefore);
+            assertThat(guide1.path("asking_field").asText()).isEqualTo("name");
+            assertThat(guide1.path("fill_mode").asText()).isEqualTo("抽取");
+            assertThat(guide1.path("asked_questions")).isEmpty();
+            assertThat(guide1.path("question").asText()).isNotBlank();
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(guideResp1.get("runtime"));
+
+            // 验证 POST /api/executions/guide-question 仅写 ai_cache 与 ai_call_log，业务表零改动
+            Map<String, Long> afterGuideCounts = snapshotRuntimeTableCounts();
+            for (String bizTable : List.of(
+                    "run_ident", "run_execution", "run_plan", "run_material_doc",
+                    "run_instance", "run_field_state", "run_field_value",
+                    "run_value_source", "run_problem", "run_unassigned",
+                    "run_annotation", "run_annotation_evidence"
+            )) {
+                assertThat(afterGuideCounts.get(bizTable))
+                        .as("guide-question 不得修改业务表 " + bizTable)
+                        .isEqualTo(beforeGuideCounts.get(bizTable));
+            }
+            assertThat(afterGuideCounts.get("ai_call_log")).isEqualTo(beforeGuideCounts.get("ai_call_log") + 1);
+            assertThat(afterGuideCounts.get("ai_cache")).isEqualTo(beforeGuideCounts.get("ai_cache") + 1);
+
+            String teamProbId = guide1.path("problem_id").asText();
+            String teamQuestionText = guide1.path("question").asText();
+            ObjectNode teamAnswerReq = buildAnswerRequest(
+                    teamExecId,
+                    "team_guide_s1",
+                    "def/sample/list/team@1",
+                    "执行中",
+                    teamProbId,
+                    "name",
+                    teamQuestionText,
+                    "🚀补充登记回执：第二位成员姓名为陈予安🚀。",
+                    null
+            );
+            JsonNode teamAnsweredRt = postJsonExpectOk("/api/executions/answer", teamAnswerReq);
+            JsonNode teamGetAfterAnswer = getJsonExpectOk("/api/executions/runtime?execution_id=" + teamExecId);
+            assertThat(JsonResultComparator.equalsStrict(teamAnsweredRt, teamGetAfterAnswer)).isTrue();
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(teamAnsweredRt);
+
+            assertThat(teamAnsweredRt.path("execution").path("status").asText()).isEqualTo("已结束");
+            assertThat(teamAnsweredRt.path("execution").path("outcome").asText()).isEqualTo("完成");
+            assertThat(teamAnsweredRt.path("active_root_instance_id").asText()).isEqualTo(teamExecId);
+            assertThat(teamAnsweredRt.path("annotations")).hasSize(1);
+            JsonNode annTeam = teamAnsweredRt.path("annotations").get(0);
+            assertThat(fieldNamesOf(annTeam)).containsExactly(
+                    "annotation_id",
+                    "annotation_no",
+                    "execution_id",
+                    "asking_instance_id",
+                    "asking_position",
+                    "asking_field",
+                    "problem_id",
+                    "material_doc",
+                    "question_text",
+                    "impact_status",
+                    "regen_start_instance_id",
+                    "new_start_instance_id"
+            );
+            assertThat(annTeam.path("annotation_id").asText()).isEqualTo("a1");
+            assertThat(annTeam.path("impact_status").asText()).isEqualTo("DEFAULT_LOCAL");
+            assertThat(annTeam.path("asking_instance_id").asText()).isEqualTo(member2IdBefore);
+            assertThat(annTeam.path("regen_start_instance_id").asText()).isEqualTo(member2IdBefore);
+            assertThat(annTeam.path("material_doc").asText()).isEqualTo("src/d2");
+            String member2RebuiltId = annTeam.path("new_start_instance_id").asText();
+            assertThat(member2RebuiltId).isNotEqualTo(member2IdBefore);
+
+            // 验证兄弟子实例 members[1] 零作废保持原标识，仅 members[2] 局部重建，且含 🚀 补充文档码点切片对齐
+            assertThat(teamAnsweredRt.path("instances")).hasSize(4);
+            assertThat(teamAnsweredRt.path("instances").get(1).path("instance_id").asText()).isEqualTo(member1IdBefore);
+            assertThat(teamAnsweredRt.path("instances").get(1).path("voided").asBoolean()).isFalse();
+            assertThat(teamAnsweredRt.path("instances").get(2).path("instance_id").asText()).isEqualTo(member2IdBefore);
+            assertThat(teamAnsweredRt.path("instances").get(2).path("voided").asBoolean()).isTrue();
+            assertThat(teamAnsweredRt.path("instances").get(2).path("void_reason").asText())
+                    .isEqualTo("用户补充回答触发本实例重新生成");
+            JsonNode member2RebuiltNode = teamAnsweredRt.path("instances").get(3);
+            assertThat(member2RebuiltNode.path("instance_id").asText()).isEqualTo(member2RebuiltId);
+            assertThat(member2RebuiltNode.path("voided").asBoolean()).isFalse();
+            assertThat(member2RebuiltNode.path("status").asText()).isEqualTo("已完成");
+            JsonNode rebuiltNameField = findFieldNode(member2RebuiltNode, "name");
+            assertThat(rebuiltNameField.path("result").path("value").asText()).isEqualTo("陈予安");
+            assertThat(rebuiltNameField.path("result").path("source").path("kind").asText()).isEqualTo("用户补充");
+            String suppMatPos = rebuiltNameField.path("result").path("source").path("materials").get(0).asText();
+            assertThat(suppMatPos).startsWith("src/d2/");
+            assertThat(new SrcRuntimeService(dataSource).readDoc(teamExecId, suppMatPos).text())
+                    .isEqualTo("陈予安🚀");
+            assertRuntimeSentencesAndUnicodeSlicesMatchSingleSource(teamExecId, teamAnsweredRt);
+
+            JsonNode settledTeamProb = findProblemById(teamAnsweredRt, teamProbId);
+            assertThat(settledTeamProb.path("outcome").asText()).isEqualTo("已解决（用户补充）");
+
+            // 选择型引导提问（带 options）与回答完结（person@1#is_member 布尔枚举 ["是", "否"]）
+            String selExecId = previewAndPrepare("person_sel_s1", "def/sample/basic/person@1");
+            JsonNode selPausedRt = postJsonExpectOk("/api/executions/start", buildStartRawDocsRequest(
+                    selExecId,
+                    "person_sel_s1",
+                    "def/sample/basic/person@1",
+                    "已就绪",
+                    "🚀人员卡：沈清澜，27岁，会员身份尚未核实。",
+                    null,
+                    null
+            ));
+            assertThat(selPausedRt.path("execution").path("status").asText()).isEqualTo("执行中");
+            JsonNode selGuideResp = postJsonExpectOk(
+                    "/api/executions/guide-question",
+                    buildResumeRequest(selExecId, "person_sel_s1", "def/sample/basic/person@1", "执行中", null)
+            );
+            JsonNode selGuide = selGuideResp.get("guide");
+            assertThat(fieldNamesOf(selGuide)).containsExactly(
+                    "execution_id",
+                    "problem_id",
+                    "asking_instance_id",
+                    "asking_position",
+                    "asking_field",
+                    "fill_mode",
+                    "asked_questions",
+                    "question",
+                    "options"
+            );
+            assertThat(selGuide.path("asking_field").asText()).isEqualTo("is_member");
+            assertThat(selGuide.path("fill_mode").asText()).isEqualTo("选择");
+            assertThat(selGuide.path("options")).hasSize(2);
+            assertThat(selGuide.path("options").get(0).asText()).isEqualTo("是");
+            assertThat(selGuide.path("options").get(1).asText()).isEqualTo("否");
+
+            JsonNode selDoneRt = postJsonExpectOk("/api/executions/answer", buildAnswerRequest(
+                    selExecId,
+                    "person_sel_s1",
+                    "def/sample/basic/person@1",
+                    "执行中",
+                    selGuide.path("problem_id").asText(),
+                    "is_member",
+                    selGuide.path("question").asText(),
+                    "🚀核实结论：该人员确认为正式会员。",
+                    null
+            ));
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(selDoneRt);
+            assertThat(selDoneRt.path("execution").path("status").asText()).isEqualTo("已结束");
+            assertThat(selDoneRt.path("execution").path("outcome").asText()).isEqualTo("完成");
+            assertThat(selDoneRt.path("annotations")).hasSize(1);
+
+            // 多字段矛盾（schedule@1#类型校验4：start_at 与 end_at）两轮谱系轮询引导与回答完结
+            stub.setHandler(this::handleStep62ScheduleContradictionPrompt);
+            String schedExecId = previewAndPrepare("sched_guide_s1", "def/sample/time/schedule@1");
+            JsonNode schedPaused1 = postJsonExpectOk("/api/executions/start", buildStartRawDocsRequest(
+                    schedExecId,
+                    "sched_guide_s1",
+                    "def/sample/time/schedule@1",
+                    "已就绪",
+                    "🚀历史排期：架构复盘会，从2025-05-10开始，到2025-05-12结束，非全天。",
+                    null,
+                    null
+            ));
+            assertThat(schedPaused1.path("execution").path("status").asText()).isEqualTo("执行中");
+            JsonNode schedGuide1 = postJsonExpectOk(
+                    "/api/executions/guide-question",
+                    buildResumeRequest(schedExecId, "sched_guide_s1", "def/sample/time/schedule@1", "执行中", null)
+            ).get("guide");
+            assertThat(schedGuide1.path("asking_field").asText()).isEqualTo("start_at");
+            assertThat(schedGuide1.path("asked_questions")).isEmpty();
+
+            // 第 1 轮回答仅修好 start_at (2026-05-10)，end_at 为 2028-02-01 仍违反 #类型校验4 -> 衍生新问题串联谱系
+            JsonNode schedPaused2 = postJsonExpectOk("/api/executions/answer", buildAnswerRequest(
+                    schedExecId,
+                    "sched_guide_s1",
+                    "def/sample/time/schedule@1",
+                    "执行中",
+                    schedGuide1.path("problem_id").asText(),
+                    "start_at",
+                    schedGuide1.path("question").asText(),
+                    "🚀首轮调整：开始日期改为2026-05-10，结束日期暂填2028-02-01。",
+                    null
+            ));
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(schedPaused2);
+            assertThat(schedPaused2.path("execution").path("status").asText()).isEqualTo("执行中");
+            assertThat(schedPaused2.path("annotations")).hasSize(1);
+
+            // 第 2 轮引导：沿 cause_problem_id 谱系自动推进问 end_at，且 asked_questions 包含 a1 问题原文
+            JsonNode schedGuide2 = postJsonExpectOk(
+                    "/api/executions/guide-question",
+                    buildResumeRequest(schedExecId, "sched_guide_s1", "def/sample/time/schedule@1", "执行中", null)
+            ).get("guide");
+            assertThat(schedGuide2.path("asking_field").asText()).isEqualTo("end_at");
+            assertThat(schedGuide2.path("asked_questions")).hasSize(1);
+            assertThat(schedGuide2.path("asked_questions").get(0).asText())
+                    .isEqualTo(schedGuide1.path("question").asText());
+
+            JsonNode schedDone = postJsonExpectOk("/api/executions/answer", buildAnswerRequest(
+                    schedExecId,
+                    "sched_guide_s1",
+                    "def/sample/time/schedule@1",
+                    "执行中",
+                    schedGuide2.path("problem_id").asText(),
+                    "end_at",
+                    schedGuide2.path("question").asText(),
+                    "🚀二轮确认：结束日期最终改为2026-05-12。",
+                    null
+            ));
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(schedDone);
+            assertThat(schedDone.path("execution").path("status").asText()).isEqualTo("已结束");
+            assertThat(schedDone.path("execution").path("outcome").asText()).isEqualTo("完成");
+            assertThat(schedDone.path("annotations")).hasSize(2);
+            assertThat(schedDone.path("annotations").get(0).path("annotation_id").asText()).isEqualTo("a1");
+            assertThat(schedDone.path("annotations").get(1).path("annotation_id").asText()).isEqualTo("a2");
+
+            // ---------- 2) POST /api/executions/mark-missing-temp 记暂缺级联 + NO_GUIDANCE_PENDING 先于模型检查 ----------
+            stub.setHandler(this::handleStep62GuideTeamAndPersonPrompt);
+            String missExecId = previewAndPrepare("team_miss_s1", "def/sample/list/team@1");
+            JsonNode missPausedRt = postJsonExpectOk("/api/executions/start", buildStartRawDocsRequest(
+                    missExecId,
+                    "team_miss_s1",
+                    "def/sample/list/team@1",
+                    "已就绪",
+                    "🚀筹备团队档：远航筹备组，成员花名册尚未定稿，团队标签归属研发。",
+                    null,
+                    null
+            ));
+            assertThat(missPausedRt.path("execution").path("status").asText()).isEqualTo("执行中");
+            JsonNode missGuide = postJsonExpectOk(
+                    "/api/executions/guide-question",
+                    buildResumeRequest(missExecId, "team_miss_s1", "def/sample/list/team@1", "执行中", null)
+            ).get("guide");
+            assertThat(missGuide.path("asking_field").asText()).isEqualTo("members");
+            String missProbId = missGuide.path("problem_id").asText();
+
+            JsonNode afterMissRt = postJsonExpectOk("/api/executions/mark-missing-temp", buildMarkMissingTempRequest(
+                    missExecId,
+                    "team_miss_s1",
+                    "def/sample/list/team@1",
+                    "执行中",
+                    missProbId,
+                    "组织人事部",
+                    "2027-01-20前",
+                    null
+            ));
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(afterMissRt);
+            assertThat(afterMissRt.path("execution").path("status").asText()).isEqualTo("执行中");
+            assertThat(afterMissRt.path("execution").has("outcome")).isFalse();
+            assertThat(afterMissRt.path("annotations")).isEmpty();
+            assertThat(findProblemById(afterMissRt, missProbId).path("outcome").asText()).isEqualTo("暂缺");
+
+            JsonNode missTeamRoot = afterMissRt.path("instances").get(0);
+            for (String cascadedField : List.of("members", "leader", "deputies")) {
+                JsonNode fNode = findFieldNode(missTeamRoot, cascadedField);
+                assertThat(fNode.path("status").asText()).isEqualTo("暂缺");
+                assertThat(fNode.path("provided_by").asText()).isEqualTo("组织人事部");
+                assertThat(fNode.path("provide_when").asText()).isEqualTo("2027-01-20前");
+            }
+            assertThat(findFieldNode(missTeamRoot, "team_name").path("status").asText()).isEqualTo("已确认");
+            assertThat(findFieldNode(missTeamRoot, "tags").path("status").asText()).isEqualTo("已确认");
+            assertThat(afterMissRt.path("rendered_root").asText())
+                    .contains("（待补：成员）")
+                    .contains("（待补：负责人）")
+                    .contains("（待补：副手）");
+
+            // 此时 missExecId 处于 "执行中" 但已无任何活跃待引导问题：停用默认模型或指定不存在模型调用 /guide-question，
+            // 必须严格先于模型可用性检查返回 409 NO_GUIDANCE_PENDING
+            aiConfigManagementService.updateInstance(defaultModel.id(), new InstanceUpsertCommand(
+                    null, null, null, null, false, false, null
+            ));
+            postJsonExpectError(
+                    "/api/executions/guide-question",
+                    buildResumeRequest(missExecId, "team_miss_s1", "def/sample/list/team@1", "执行中", "non-existent-model"),
+                    409,
+                    "NO_GUIDANCE_PENDING"
+            );
+            aiConfigManagementService.updateInstance(defaultModel.id(), new InstanceUpsertCommand(
+                    null, null, null, null, true, true, null
+            ));
+
+            // ---------- 3) answer 中途 502 留痕后 POST /api/executions/resume 命中 ai_cache 收敛完结 ----------
+            String midwayAnsExecId = previewAndPrepare("ans_mid502_s1", "def/sample/basic/person@1");
+            JsonNode midwayPausedRt = postJsonExpectOk("/api/executions/start", buildStartRawDocsRequest(
+                    midwayAnsExecId,
+                    "ans_mid502_s1",
+                    "def/sample/basic/person@1",
+                    "已就绪",
+                    "🚀中途测试卡：顾怀瑾（昵称阿瑾），31岁，身高1.79米，会员状态待确认。",
+                    null,
+                    null
+            ));
+            assertThat(midwayPausedRt.path("execution").path("status").asText()).isEqualTo("执行中");
+            JsonNode midwayGuide = postJsonExpectOk(
+                    "/api/executions/guide-question",
+                    buildResumeRequest(midwayAnsExecId, "ans_mid502_s1", "def/sample/basic/person@1", "执行中", null)
+            ).get("guide");
+            String midwayProbId = midwayGuide.path("problem_id").asText();
+
+            AtomicInteger midwayVerifyFailOnce = new AtomicInteger();
+            stub.setHandler(req -> {
+                if ("列全核验".equals(req.callKind()) && midwayVerifyFailOnce.incrementAndGet() == 1) {
+                    return StubResponse.httpError(500, "模拟 answer 重生成列表核验首次 HTTP 500 故障");
+                }
+                return handleStep62GuideTeamAndPersonPrompt(req);
+            });
+
+            postJsonExpectError(
+                    "/api/executions/answer",
+                    buildAnswerRequest(
+                            midwayAnsExecId,
+                            "ans_mid502_s1",
+                            "def/sample/basic/person@1",
+                            "执行中",
+                            midwayProbId,
+                            "is_member",
+                            midwayGuide.path("question").asText(),
+                            "🚀补充确认：本人确认为正式会员。",
+                            null
+                    ),
+                    502,
+                    "AI_INVOCATION_FAILED"
+            );
+
+            JsonNode afterAnswer502Rt = getJsonExpectOk("/api/executions/runtime?execution_id=" + midwayAnsExecId);
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(afterAnswer502Rt);
+            assertThat(afterAnswer502Rt.path("execution").path("status").asText()).isEqualTo("执行中");
+            assertThat(afterAnswer502Rt.path("material_docs")).hasSize(2);
+            assertThat(afterAnswer502Rt.path("material_docs").get(1).path("source").asText()).isEqualTo("用户补充");
+            assertThat(afterAnswer502Rt.path("annotations")).as("answer 中途 502 未收敛时 annotations 须保持为空").isEmpty();
+            assertThat(afterAnswer502Rt.path("instances")).hasSize(2);
+            assertThat(afterAnswer502Rt.path("instances").get(0).path("voided").asBoolean()).isTrue();
+            assertThat(afterAnswer502Rt.path("instances").get(1).path("voided").asBoolean()).isFalse();
+            assertThat(afterAnswer502Rt.path("ai_call_summary").path("failed_calls").asInt()).isEqualTo(1);
+            int cacheHitsBeforeResume = afterAnswer502Rt.path("ai_call_summary").path("cache_hit_calls").asInt();
+
+            int httpCallsBeforeResume = stub.totalHttpCalls();
+            JsonNode resumedAfterAnswer502 = postJsonExpectOk(
+                    "/api/executions/resume",
+                    buildResumeRequest(midwayAnsExecId, "ans_mid502_s1", "def/sample/basic/person@1", "执行中", null)
+            );
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(resumedAfterAnswer502);
+            assertThat(resumedAfterAnswer502.path("execution").path("status").asText()).isEqualTo("已结束");
+            assertThat(resumedAfterAnswer502.path("execution").path("outcome").asText()).isEqualTo("完成");
+            assertThat(findProblemById(resumedAfterAnswer502, midwayProbId).path("outcome").asText())
+                    .isEqualTo("已解决（用户补充）");
+            assertThat(resumedAfterAnswer502.path("ai_call_summary").path("cache_hit_calls").asInt())
+                    .isGreaterThan(cacheHitsBeforeResume);
+            List<StubRequest> deltaResumeCalls = stub.capturedRequests()
+                    .subList(httpCallsBeforeResume, stub.capturedRequests().size());
+            assertThat(deltaResumeCalls)
+                    .extracting(StubRequest::callKind)
+                    .doesNotContain("选择", "列项");
+
+            // ---------- 4) 3 个新接口的全量第 1–3 层错误码反例、测试专用键禁入与 401 鉴权拦截 ----------
+            stub.setHandler(this::handleStep62GuideTeamAndPersonPrompt);
+            String errPausedId = previewAndPrepare("err_guide_s1", "def/sample/basic/person@1");
+            JsonNode errPausedRt = postJsonExpectOk("/api/executions/start", buildStartRawDocsRequest(
+                    errPausedId,
+                    "err_guide_s1",
+                    "def/sample/basic/person@1",
+                    "已就绪",
+                    "🚀反例基准卡：莫言川，25岁，会员身份待确认。",
+                    null,
+                    null
+            ));
+            assertThat(errPausedRt.path("execution").path("status").asText()).isEqualTo("执行中");
+            String activeErrProbId = errPausedRt.path("problems")
+                    .get(errPausedRt.path("problems").size() - 1)
+                    .path("problem_id")
+                    .asText();
+
+            String plannedOnlyId = previewAndPrepare("err_planned_s1", "def/sample/basic/person@1");
+            String createdNoPlanId = new LinkRuntimeService(dataSource)
+                    .createExecution("err_created_s1", "def/sample/basic/person@1")
+                    .executionId();
+            String noRootRunningId = previewAndPrepare("err_noroot_s1", "def/sample/basic/person@1");
+            markExecutionRunningDirectly(noRootRunningId);
+            String dynRunningId = previewAndPrepare("err_dyn_s1", "def/goal/goal@1");
+            markExecutionRunningDirectly(dynRunningId);
+            String paramRunningId = previewAndPrepare("err_param_s1", "def/sample/param/task@1");
+            new SrcRuntimeService(dataSource).registerDoc(paramRunningId, "原始数据", "未绑定参数测试", null);
+            markExecutionRunningDirectly(paramRunningId);
+            new InstRuntimeService(dataSource).createRoot(paramRunningId, List.of("src/d1"));
+
+            Map<String, Long> errBaseline = snapshotRuntimeTableCounts();
+
+            // 4a) 底层字节、严格 JSON 与测试专用键禁入（state / step_script / fake_ai / prompt_version / root_params）
+            List<String> newPaths = List.of(
+                    "/api/executions/guide-question",
+                    "/api/executions/answer",
+                    "/api/executions/mark-missing-temp"
+            );
+            for (String path : newPaths) {
+                postBytesExpectError(path, new byte[0], 400, "FORMAT_STRUCTURE_INVALID");
+                postBytesExpectError(path, new byte[]{(byte) 0xFF, (byte) 0xFE}, 400, "FORMAT_STRUCTURE_INVALID");
+                postBytesExpectError(path, new byte[]{(byte) 0xEF, (byte) 0xBB, (byte) 0xBF, '{', '}'},
+                        400, "FORMAT_STRUCTURE_INVALID");
+                for (String nonObj : List.of("[]", "\"x\"", "123", "null", "{}")) {
+                    postRawExpectError(path, nonObj, 400, "FORMAT_STRUCTURE_INVALID");
+                }
+            }
+            for (String forbiddenKey : List.of(
+                    "state", "step_script", "fake_ai", "prompt_version", "root_params", "unknown_extra"
+            )) {
+                ObjectNode gBad = buildResumeRequest(
+                        errPausedId, "err_guide_s1", "def/sample/basic/person@1", "执行中", null
+                );
+                gBad.put(forbiddenKey, "forbidden");
+                postJsonExpectError("/api/executions/guide-question", gBad, 400, "FORMAT_KEY_UNKNOWN");
+
+                ObjectNode aBad = buildAnswerRequest(
+                        errPausedId, "err_guide_s1", "def/sample/basic/person@1", "执行中",
+                        activeErrProbId, "is_member", "请问是否会员？", "是会员", null
+                );
+                aBad.put(forbiddenKey, "forbidden");
+                postJsonExpectError("/api/executions/answer", aBad, 400, "FORMAT_KEY_UNKNOWN");
+
+                ObjectNode mBad = buildMarkMissingTempRequest(
+                        errPausedId, "err_guide_s1", "def/sample/basic/person@1", "执行中",
+                        activeErrProbId, "法务部", "下周三前", null
+                );
+                mBad.put(forbiddenKey, "forbidden");
+                postJsonExpectError("/api/executions/mark-missing-temp", mBad, 400, "FORMAT_KEY_UNKNOWN");
+            }
+            assertThat(snapshotRuntimeTableCounts()).isEqualTo(errBaseline);
+
+            // 4b) 必填键缺失与第 2 层参数词法反例（400）
+            postRawExpectError("/api/executions/guide-question",
+                    "{\"execution_id\":\"" + errPausedId + "\"}", 400, "FORMAT_KEY_MISSING");
+            postRawExpectError("/api/executions/answer",
+                    "{\"execution_id\":\"" + errPausedId + "\",\"expected_current\":{\"stage\":\"err_guide_s1\",\"entry_type\":\"def/sample/basic/person@1\",\"status\":\"执行中\"},"
+                            + "\"asking_field\":\"is_member\",\"question_text\":\"问题\",\"answer_text\":\"回答\"}",
+                    400, "FORMAT_KEY_MISSING");
+            postRawExpectError("/api/executions/answer",
+                    "{\"execution_id\":\"" + errPausedId + "\",\"expected_current\":{\"stage\":\"err_guide_s1\",\"entry_type\":\"def/sample/basic/person@1\",\"status\":\"执行中\"},"
+                            + "\"problem_id\":\"" + activeErrProbId + "\",\"question_text\":\"问题\",\"answer_text\":\"回答\"}",
+                    400, "FORMAT_KEY_MISSING");
+            postRawExpectError("/api/executions/mark-missing-temp",
+                    "{\"execution_id\":\"" + errPausedId + "\",\"expected_current\":{\"stage\":\"err_guide_s1\",\"entry_type\":\"def/sample/basic/person@1\",\"status\":\"执行中\"},"
+                            + "\"provided_by\":\"法务部\",\"provide_when\":\"明日\"}",
+                    400, "FORMAT_KEY_MISSING");
+
+            postJsonExpectError("/api/executions/guide-question",
+                    buildResumeRequest("1bad", "err_guide_s1", "def/sample/basic/person@1", "执行中", null),
+                    400, "EXECUTION_ID_INVALID");
+            for (String badProbId : List.of("\"1\"", "\"p0\"", "\"p01\"", "\"p_1\"", "123")) {
+                postRawExpectError("/api/executions/answer",
+                        "{\"execution_id\":\"" + errPausedId + "\",\"expected_current\":{\"stage\":\"err_guide_s1\",\"entry_type\":\"def/sample/basic/person@1\",\"status\":\"执行中\"},"
+                                + "\"problem_id\":" + badProbId + ",\"asking_field\":\"is_member\",\"question_text\":\"问题\",\"answer_text\":\"回答\"}",
+                        400, "PROBLEM_ID_INVALID");
+                postRawExpectError("/api/executions/mark-missing-temp",
+                        "{\"execution_id\":\"" + errPausedId + "\",\"expected_current\":{\"stage\":\"err_guide_s1\",\"entry_type\":\"def/sample/basic/person@1\",\"status\":\"执行中\"},"
+                                + "\"problem_id\":" + badProbId + ",\"provided_by\":\"法务部\",\"provide_when\":\"明日\"}",
+                        400, "PROBLEM_ID_INVALID");
+            }
+            for (String badField : List.of("\"1bad\"", "\"BadField\"", "\"a-b\"", "123")) {
+                postRawExpectError("/api/executions/answer",
+                        "{\"execution_id\":\"" + errPausedId + "\",\"expected_current\":{\"stage\":\"err_guide_s1\",\"entry_type\":\"def/sample/basic/person@1\",\"status\":\"执行中\"},"
+                                + "\"problem_id\":\"" + activeErrProbId + "\",\"asking_field\":" + badField + ",\"question_text\":\"问题\",\"answer_text\":\"回答\"}",
+                        400, "IDENTIFIER_INVALID");
+            }
+            postJsonExpectError("/api/executions/answer",
+                    buildAnswerRequest(errPausedId, "err_guide_s1", "def/sample/basic/person@1", "执行中",
+                            activeErrProbId, "is_member", "   \t  ", "回答", null),
+                    400, "FORMAT_VALUE_INVALID");
+            postJsonExpectError("/api/executions/answer",
+                    buildAnswerRequest(errPausedId, "err_guide_s1", "def/sample/basic/person@1", "执行中",
+                            activeErrProbId, "is_member", "含换行\n问题", "回答", null),
+                    400, "FORMAT_VALUE_INVALID");
+            postJsonExpectError("/api/executions/answer",
+                    buildAnswerRequest(errPausedId, "err_guide_s1", "def/sample/basic/person@1", "执行中",
+                            activeErrProbId, "is_member", "合法问题", "   \n\t  ", null),
+                    400, "MATERIAL_CONTENT_EMPTY");
+            postJsonExpectError("/api/executions/answer",
+                    buildAnswerRequest(errPausedId, "err_guide_s1", "def/sample/basic/person@1", "执行中",
+                            activeErrProbId, "is_member", "合法问题", "含空字符\u0000正文", null),
+                    400, "MATERIAL_CONTENT_EMPTY");
+            postJsonExpectError("/api/executions/mark-missing-temp",
+                    buildMarkMissingTempRequest(errPausedId, "err_guide_s1", "def/sample/basic/person@1", "执行中",
+                            activeErrProbId, "含\"双引号\"部门", "下周", null),
+                    400, "FORMAT_VALUE_INVALID");
+            postJsonExpectError("/api/executions/mark-missing-temp",
+                    buildMarkMissingTempRequest(errPausedId, "err_guide_s1", "def/sample/basic/person@1", "执行中",
+                            activeErrProbId, "法务部", "含换行\n时间", null),
+                    400, "FORMAT_VALUE_INVALID");
+            postJsonExpectError("/api/executions/guide-question",
+                    buildResumeRequest(errPausedId, "err_guide_s1", "def/sample/basic/person@1", "执行中", "-bad-model"),
+                    400, "FORMAT_VALUE_INVALID");
+            assertThat(snapshotRuntimeTableCounts()).isEqualTo(errBaseline);
+
+            // 4c) 第 3 层门卫、问题防串位、字段归属与存储冲突回滚反例（404 / 409 / 400）
+            postJsonExpectError("/api/executions/guide-question",
+                    buildResumeRequest("r99", "err_guide_s1", "def/sample/basic/person@1", "执行中", null),
+                    404, "EXECUTION_NOT_FOUND");
+            postJsonExpectError("/api/executions/answer",
+                    buildAnswerRequest("r99", "err_guide_s1", "def/sample/basic/person@1", "执行中",
+                            "p1", "is_member", "问题", "回答", null),
+                    404, "EXECUTION_NOT_FOUND");
+            postJsonExpectError("/api/executions/mark-missing-temp",
+                    buildMarkMissingTempRequest("r99", "err_guide_s1", "def/sample/basic/person@1", "执行中",
+                            "p1", "法务部", "明日", null),
+                    404, "EXECUTION_NOT_FOUND");
+
+            // expected_current 失配优先于 PLAN_NOT_FOUND / EXECUTION_STATE_INVALID 返回 409 EXECUTION_STATE_CHANGED
+            postJsonExpectError("/api/executions/guide-question",
+                    buildResumeRequest(createdNoPlanId, "err_created_s1", "def/sample/basic/person@1", "执行中", null),
+                    409, "EXECUTION_STATE_CHANGED");
+            postJsonExpectError("/api/executions/answer",
+                    buildAnswerRequest(plannedOnlyId, "err_planned_s1", "def/sample/basic/person@1", "执行中",
+                            "p1", "is_member", "问题", "回答", null),
+                    409, "EXECUTION_STATE_CHANGED");
+            postJsonExpectError("/api/executions/mark-missing-temp",
+                    buildMarkMissingTempRequest(selExecId, "person_sel_s1", "def/sample/basic/person@1", "执行中",
+                            "p1", "法务部", "明日", null),
+                    409, "EXECUTION_STATE_CHANGED");
+
+            // 无计划 "已创建" 态携带匹配 expected_current -> 404 PLAN_NOT_FOUND
+            postJsonExpectError("/api/executions/guide-question",
+                    buildResumeRequest(createdNoPlanId, "err_created_s1", "def/sample/basic/person@1", "已创建", null),
+                    404, "PLAN_NOT_FOUND");
+            // "已就绪" 或 "已结束" 态携带匹配 expected_current -> 409 EXECUTION_STATE_INVALID
+            postJsonExpectError("/api/executions/guide-question",
+                    buildResumeRequest(plannedOnlyId, "err_planned_s1", "def/sample/basic/person@1", "已就绪", null),
+                    409, "EXECUTION_STATE_INVALID");
+            postJsonExpectError("/api/executions/answer",
+                    buildAnswerRequest(selExecId, "person_sel_s1", "def/sample/basic/person@1", "已结束",
+                            "p1", "is_member", "问题", "回答", null),
+                    409, "EXECUTION_STATE_INVALID");
+            postJsonExpectError("/api/executions/mark-missing-temp",
+                    buildMarkMissingTempRequest(selExecId, "person_sel_s1", "def/sample/basic/person@1", "已结束",
+                            "p1", "法务部", "明日", null),
+                    409, "EXECUTION_STATE_INVALID");
+
+            // 动态类型计划、未绑定入口参数与无存活根实例
+            postJsonExpectError("/api/executions/guide-question",
+                    buildResumeRequest(dynRunningId, "err_dyn_s1", "def/goal/goal@1", "执行中", null),
+                    409, "DYNAMIC_TYPE_NOT_SUPPORTED");
+            postJsonExpectError("/api/executions/guide-question",
+                    buildResumeRequest(paramRunningId, "err_param_s1", "def/sample/param/task@1", "执行中", null),
+                    409, "ENTRY_PARAMS_UNBOUND");
+            postJsonExpectError("/api/executions/guide-question",
+                    buildResumeRequest(noRootRunningId, "err_noroot_s1", "def/sample/basic/person@1", "执行中", null),
+                    409, "ROOT_INSTANCE_NOT_FOUND");
+
+            // 问题不存在、非活跃待引导、字段未声明、字段不属于目标问题待引导字段集合（且先于模型检查）
+            postJsonExpectError("/api/executions/answer",
+                    buildAnswerRequest(errPausedId, "err_guide_s1", "def/sample/basic/person@1", "执行中",
+                            "p99", "is_member", "问题", "回答", "non-existent-model"),
+                    404, "PROBLEM_NOT_FOUND");
+            postJsonExpectError("/api/executions/mark-missing-temp",
+                    buildMarkMissingTempRequest(errPausedId, "err_guide_s1", "def/sample/basic/person@1", "执行中",
+                            "p99", "法务部", "明日", "non-existent-model"),
+                    404, "PROBLEM_NOT_FOUND");
+            // 若 errPausedRt 存在被接替的 p1（cause_problem_id -> p2），传 p1 必报 409 PROBLEM_NOT_AWAITING_GUIDE
+            if (errPausedRt.path("problems").size() >= 2) {
+                String supersededProbId = errPausedRt.path("problems").get(0).path("problem_id").asText();
+                postJsonExpectError("/api/executions/answer",
+                        buildAnswerRequest(errPausedId, "err_guide_s1", "def/sample/basic/person@1", "执行中",
+                                supersededProbId, "is_member", "问题", "回答", "non-existent-model"),
+                        409, "PROBLEM_NOT_AWAITING_GUIDE");
+                postJsonExpectError("/api/executions/mark-missing-temp",
+                        buildMarkMissingTempRequest(errPausedId, "err_guide_s1", "def/sample/basic/person@1", "执行中",
+                                supersededProbId, "法务部", "明日", "non-existent-model"),
+                        409, "PROBLEM_NOT_AWAITING_GUIDE");
+            }
+            postJsonExpectError("/api/executions/answer",
+                    buildAnswerRequest(errPausedId, "err_guide_s1", "def/sample/basic/person@1", "执行中",
+                            activeErrProbId, "no_such_field", "问题", "回答", "non-existent-model"),
+                    404, "FIELD_NOT_DECLARED");
+            postJsonExpectError("/api/executions/answer",
+                    buildAnswerRequest(errPausedId, "err_guide_s1", "def/sample/basic/person@1", "执行中",
+                            activeErrProbId, "name", "问题", "回答", "non-existent-model"),
+                    400, "FORMAT_VALUE_INVALID");
+
+            // 模型不存在 / 无默认 / 停用 / 256 字符超列宽
+            for (String missingModel : List.of("fake-default", "no-such-model")) {
+                postJsonExpectError("/api/executions/guide-question",
+                        buildResumeRequest(errPausedId, "err_guide_s1", "def/sample/basic/person@1", "执行中", missingModel),
+                        404, "MODEL_INSTANCE_NOT_FOUND");
+                postJsonExpectError("/api/executions/answer",
+                        buildAnswerRequest(errPausedId, "err_guide_s1", "def/sample/basic/person@1", "执行中",
+                                activeErrProbId, "is_member", "问题", "回答", missingModel),
+                        404, "MODEL_INSTANCE_NOT_FOUND");
+                postJsonExpectError("/api/executions/mark-missing-temp",
+                        buildMarkMissingTempRequest(errPausedId, "err_guide_s1", "def/sample/basic/person@1", "执行中",
+                                activeErrProbId, "法务部", "明日", missingModel),
+                        404, "MODEL_INSTANCE_NOT_FOUND");
+            }
+            postJsonExpectError("/api/executions/mark-missing-temp",
+                    buildMarkMissingTempRequest(errPausedId, "err_guide_s1", "def/sample/basic/person@1", "执行中",
+                            activeErrProbId, "法".repeat(256), "明日", null),
+                    409, "STORAGE_CONFLICT");
+            assertThat(snapshotRuntimeTableCounts()).isEqualTo(errBaseline);
+
+            // 4d) guide-question 选择模式输出篡改 options 顺序 -> 502 AI_OUTPUT_INVALID（业务表零改动，仅记 FAILED 日志）
+            stub.setHandler(req -> {
+                if ("生成引导问题".equals(req.callKind())) {
+                    ObjectNode tampered = NF.objectNode();
+                    tampered.put("question", "篡改候选项顺序的违规回复");
+                    ArrayNode reversed = NF.arrayNode();
+                    reversed.add("否");
+                    reversed.add("是");
+                    tampered.set("options", reversed);
+                    return StubResponse.chatJson(tampered);
+                }
+                return handleStep62GuideTeamAndPersonPrompt(req);
+            });
+            postJsonExpectError(
+                    "/api/executions/guide-question",
+                    buildResumeRequest(errPausedId, "err_guide_s1", "def/sample/basic/person@1", "执行中", null),
+                    502,
+                    "AI_OUTPUT_INVALID"
+            );
+            Map<String, Long> afterBadGuideOut = snapshotRuntimeTableCounts();
+            assertThat(afterBadGuideOut.get("run_annotation")).isEqualTo(errBaseline.get("run_annotation"));
+            assertThat(afterBadGuideOut.get("ai_cache")).isEqualTo(errBaseline.get("ai_cache"));
+            assertThat(afterBadGuideOut.get("ai_call_log")).isEqualTo(errBaseline.get("ai_call_log") + 1);
+
+            // 4e) ApiTokenAuthFilter 对 3 个新接口的 401 鉴权拦截
+            String prevToken = securityProperties.getApiToken();
+            try {
+                securityProperties.setApiToken("step-62-guide-token");
+                for (String path : newPaths) {
+                    mockMvc.perform(post(path)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content("{}"))
+                            .andExpect(status().isUnauthorized());
+                }
+            } finally {
+                securityProperties.setApiToken(prevToken);
+            }
+        }
+    }
+
     // ==================== 阶段 5 确定性本地 OpenAI 桩响应与单源核对辅助 ====================
 
     private String previewAndPrepare(String stage, String entryType) throws Exception {
@@ -1706,6 +2400,235 @@ class ExecutionPlanControllerTest {
         return req;
     }
 
+    private static ObjectNode buildAnswerRequest(
+            String executionId,
+            String expectedStage,
+            String expectedEntryType,
+            String expectedStatus,
+            String problemId,
+            String askingField,
+            String questionText,
+            String answerText,
+            String modelInstanceOrNull
+    ) {
+        ObjectNode req = NF.objectNode();
+        req.put("execution_id", executionId);
+        req.set("expected_current", NF.objectNode()
+                .put("stage", expectedStage)
+                .put("entry_type", expectedEntryType)
+                .put("status", expectedStatus));
+        req.put("problem_id", problemId);
+        req.put("asking_field", askingField);
+        req.put("question_text", questionText);
+        req.put("answer_text", answerText);
+        if (modelInstanceOrNull != null) {
+            req.put("model_instance", modelInstanceOrNull);
+        }
+        return req;
+    }
+
+    private static ObjectNode buildMarkMissingTempRequest(
+            String executionId,
+            String expectedStage,
+            String expectedEntryType,
+            String expectedStatus,
+            String problemId,
+            String providedBy,
+            String provideWhen,
+            String modelInstanceOrNull
+    ) {
+        ObjectNode req = NF.objectNode();
+        req.put("execution_id", executionId);
+        req.set("expected_current", NF.objectNode()
+                .put("stage", expectedStage)
+                .put("entry_type", expectedEntryType)
+                .put("status", expectedStatus));
+        req.put("problem_id", problemId);
+        req.put("provided_by", providedBy);
+        req.put("provide_when", provideWhen);
+        if (modelInstanceOrNull != null) {
+            req.put("model_instance", modelInstanceOrNull);
+        }
+        return req;
+    }
+
+    private static JsonNode findProblemById(JsonNode rt, String problemId) {
+        for (JsonNode p : rt.path("problems")) {
+            if (problemId.equals(p.path("problem_id").asText())) {
+                return p;
+            }
+        }
+        throw new IllegalStateException("未找到问题记录: " + problemId);
+    }
+
+    private StubResponse handleStep62GuideTeamAndPersonPrompt(StubRequest req) {
+        JsonNode in = req.input();
+        StringBuilder joined = new StringBuilder();
+        for (JsonNode m : in.path("materials")) {
+            joined.append(m.asText("")).append('\n');
+        }
+        String matAll = joined.toString();
+        String mat0 = in.path("materials").path(0).asText("");
+
+        return switch (req.callKind()) {
+            case "抽取" -> {
+                String fname = in.path("field").path("name").asText("");
+                yield switch (fname) {
+                    case "团队名称" -> matAll.contains("先锋攻坚团队")
+                            ? StubResponse.chatJson(foundExtract("先锋攻坚", "🚀先锋攻坚团队成立"))
+                            : StubResponse.chatJson(foundExtract("远航筹备", "远航筹备组"));
+                    case "姓名" -> {
+                        if (matAll.contains("陈予安🚀")) {
+                            yield StubResponse.chatJson(foundExtract("陈予安", "陈予安🚀"));
+                        }
+                        if (mat0.contains("林晓峰🚀") && !mat0.contains("组员二")) {
+                            yield StubResponse.chatJson(foundExtract("林晓峰", "林晓峰🚀"));
+                        }
+                        if (mat0.contains("沈清澜")) {
+                            yield StubResponse.chatJson(foundExtract("沈清澜", "沈清澜"));
+                        }
+                        if (mat0.contains("顾怀瑾")) {
+                            yield StubResponse.chatJson(foundExtract("顾怀瑾", "顾怀瑾"));
+                        }
+                        if (mat0.contains("莫言川")) {
+                            yield StubResponse.chatJson(foundExtract("莫言川", "莫言川"));
+                        }
+                        yield StubResponse.chatJson(notFoundReply());
+                    }
+                    case "年龄" -> {
+                        for (String age : List.of("30", "29", "27", "31", "25")) {
+                            if (mat0.contains(age + "岁")) {
+                                yield StubResponse.chatJson(foundExtract(age, age + "岁"));
+                            }
+                        }
+                        yield StubResponse.chatJson(notFoundReply());
+                    }
+                    case "身高" -> mat0.contains("身高1.79米")
+                            ? StubResponse.chatJson(foundExtract("1.79", "身高1.79米"))
+                            : StubResponse.chatJson(notFoundReply());
+                    case "昵称" -> mat0.contains("阿瑾")
+                            ? StubResponse.chatJson(foundExtract("阿瑾", "阿瑾"))
+                            : StubResponse.chatJson(notFoundReply());
+                    default -> StubResponse.chatJson(notFoundReply());
+                };
+            }
+            case "选择" -> {
+                String fname = in.path("field").path("name").asText("");
+                yield switch (fname) {
+                    case "是否会员" -> {
+                        if (matAll.contains("正式会员")) {
+                            yield StubResponse.chatJson(foundSelect("是", "正式会员"));
+                        }
+                        if (matAll.contains("非会员")) {
+                            yield StubResponse.chatJson(foundSelect("否", "非会员"));
+                        }
+                        yield StubResponse.chatJson(notFoundReply());
+                    }
+                    case "负责人" -> StubResponse.chatJson(
+                            foundSelect(selectMemberKey(in.path("options"), "林晓峰", 1), "担任负责人林晓峰🚀")
+                    );
+                    case "标签" -> StubResponse.chatJson(foundSelect("研发", "研发"));
+                    default -> StubResponse.chatJson(notFoundReply());
+                };
+            }
+            case "列项" -> {
+                String fname = in.path("field").path("name").asText("");
+                if ("成员".equals(fname) && mat0.contains("组员一")) {
+                    yield StubResponse.chatJson(listItemsReply(List.of(
+                            "组员一（担任负责人林晓峰🚀，30岁，正式会员）",
+                            "组员二（姓名未填，29岁，非会员）"
+                    )));
+                }
+                if ("标签".equals(fname) && mat0.contains("团队标签归属研发")) {
+                    yield StubResponse.chatJson(listItemsReply(List.of("团队标签归属研发")));
+                }
+                if ("昵称".equals(fname) && mat0.contains("昵称阿瑾")) {
+                    yield StubResponse.chatJson(listItemsReply(List.of("阿瑾")));
+                }
+                yield StubResponse.chatJson(listItemsReply(List.of()));
+            }
+            case "列全核验" -> StubResponse.chatJson(NF.objectNode()
+                    .put("complete", true)
+                    .put("has_duplicate", false)
+                    .put("reason", "列表项核验通过"));
+            case "推断" -> StubResponse.chatJson(notFoundReply());
+            case "字段校验（自然语言）" -> {
+                ObjectNode out = NF.objectNode();
+                out.put("conclusion", "是");
+                out.set("evidence_quotes", NF.arrayNode());
+                out.put("reason", "成员均归属同一团队");
+                yield StubResponse.chatJson(out);
+            }
+            case "类型校验（自然语言）" -> StubResponse.chatJson(NF.objectNode()
+                    .put("conclusion", "是")
+                    .put("reason", "无矛盾"));
+            case "生成引导问题" -> {
+                String fm = in.path("field").path("fill_mode").asText("");
+                ObjectNode out = NF.objectNode();
+                out.put("question", "请确认字段" + in.path("field").path("name").asText("") + "的具体信息。");
+                if ("选择".equals(fm)) {
+                    out.set("options", in.path("field").path("options").deepCopy());
+                }
+                yield StubResponse.chatJson(out);
+            }
+            case "还原检查" -> {
+                ObjectNode out = NF.objectNode();
+                out.set("covered", NF.arrayNode());
+                out.set("omitted", NF.arrayNode());
+                out.set("unassigned", NF.arrayNode());
+                yield StubResponse.chatJson(out);
+            }
+            default -> throw new IllegalStateException("step62 guide 测试未知调用种类: " + req.callKind());
+        };
+    }
+
+    private StubResponse handleStep62ScheduleContradictionPrompt(StubRequest req) {
+        JsonNode in = req.input();
+        StringBuilder joined = new StringBuilder();
+        for (JsonNode m : in.path("materials")) {
+            joined.append(m.asText("")).append('\n');
+        }
+        String matAll = joined.toString();
+
+        return switch (req.callKind()) {
+            case "抽取" -> {
+                String fname = in.path("field").path("name").asText("");
+                yield switch (fname) {
+                    case "事件名称" -> StubResponse.chatJson(foundExtract("架构复盘会", "架构复盘会"));
+                    case "开始" -> matAll.contains("开始日期改为2026-05-10")
+                            ? StubResponse.chatJson(foundExtract("2026-05-10", "2026-05-10"))
+                            : StubResponse.chatJson(foundExtract("2025-05-10", "2025-05-10"));
+                    case "结束" -> {
+                        if (matAll.contains("结束日期最终改为2026-05-12")) {
+                            yield StubResponse.chatJson(foundExtract("2026-05-12", "结束日期最终改为2026-05-12"));
+                        }
+                        if (matAll.contains("结束日期暂填2028-02-01")) {
+                            yield StubResponse.chatJson(foundExtract("2028-02-01", "2028-02-01"));
+                        }
+                        yield StubResponse.chatJson(foundExtract("2025-05-12", "2025-05-12"));
+                    }
+                    default -> StubResponse.chatJson(notFoundReply());
+                };
+            }
+            case "选择" -> StubResponse.chatJson(foundSelect("否", "非全天"));
+            case "推断" -> StubResponse.chatJson(notFoundReply());
+            case "生成引导问题" -> {
+                String fname = in.path("field").path("name").asText("");
+                int askedCount = in.path("asked_questions").size();
+                yield StubResponse.chatJson(NF.objectNode()
+                        .put("question", "请重新确认日程的" + fname + "日期（已追问" + askedCount + "轮）。"));
+            }
+            case "还原检查" -> {
+                ObjectNode out = NF.objectNode();
+                out.set("covered", NF.arrayNode());
+                out.set("omitted", NF.arrayNode());
+                out.set("unassigned", NF.arrayNode());
+                yield StubResponse.chatJson(out);
+            }
+            default -> throw new IllegalStateException("schedule contradiction 测试未知调用种类: " + req.callKind());
+        };
+    }
+
     private void markExecutionRunningDirectly(String executionId) {
         JdbcTransactions.write(dataSource, conn -> {
             Long rowId = Objects.requireNonNull(LinkRuntimeService.findExecutionRowIdByIdent(conn, executionId));
@@ -1726,6 +2649,8 @@ class ExecutionPlanControllerTest {
                 "run_value_source",
                 "run_problem",
                 "run_unassigned",
+                "run_annotation",
+                "run_annotation_evidence",
                 "ai_call_log",
                 "ai_cache"
         )) {

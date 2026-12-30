@@ -17,10 +17,12 @@ import me.mzj.baton.lang.inst.InstRuntimeService;
 import me.mzj.baton.lang.inst.InstanceMaterialSource;
 import me.mzj.baton.lang.inst.InstanceNodeKind;
 import me.mzj.baton.lang.inst.InstanceSnapshot;
+import me.mzj.baton.lang.lex.InstancePosition;
 import me.mzj.baton.lang.lex.LexChars;
 import me.mzj.baton.lang.lex.LexErrorCode;
 import me.mzj.baton.lang.lex.LexException;
 import me.mzj.baton.lang.lex.MaterialPosition;
+import me.mzj.baton.lang.lex.PathSegment;
 import me.mzj.baton.lang.library.state.StateRejectedException;
 import me.mzj.baton.lang.link.ExecutionRecord;
 import me.mzj.baton.lang.link.ExecutionStatus;
@@ -36,7 +38,9 @@ import me.mzj.baton.lang.model.Quantity;
 import me.mzj.baton.lang.prob.ProbErrorCode;
 import me.mzj.baton.lang.prob.ProbException;
 import me.mzj.baton.lang.prob.ProbRuntimeService;
+import me.mzj.baton.lang.prob.ProblemHandTo;
 import me.mzj.baton.lang.prob.ProblemKind;
+import me.mzj.baton.lang.prob.ProblemPositionKind;
 import me.mzj.baton.lang.prob.ProblemSnapshot;
 import me.mzj.baton.lang.prob.ResolveProblemInput;
 import me.mzj.baton.lang.run.PlanSnapshotIndex.CheckPlanEntry;
@@ -959,6 +963,10 @@ public final class RunRuntimeService {
                     "guard.resolveModelProvider 返回了 null"
             );
 
+            List<DanglingVoidedUserProblem> danglingVoidedProblems =
+                    findDanglingVoidedUserProblemsBeforeResume(ctx);
+            int prevProbCount = ctx.queryProblems().size();
+
             Stage5ExecutionEngine engine = new Stage5ExecutionEngine(
                     ctx,
                     unitService,
@@ -969,6 +977,23 @@ public final class RunRuntimeService {
                     true
             );
             RunExecuteResult execResult = engine.runToCompletionOrPause();
+
+            if (!danglingVoidedProblems.isEmpty()) {
+                settleDanglingVoidedUserProblemsAfterResume(ctx, danglingVoidedProblems, prevProbCount);
+                engine.finalizeExecutionCompletionIfDone();
+                InstanceSnapshot latestRoot = Objects.requireNonNull(
+                        ctx.findActiveRootInstance(),
+                        "继续执行完成后未找到存活根实例: " + executionId
+                );
+                execResult = new RunExecuteResult(
+                        ctx.execution(),
+                        latestRoot.instanceId(),
+                        InstanceSentenceRenderer.renderCompositeInstance(ctx, latestRoot.instanceId()),
+                        ctx.queryAllCompositesOrdered(),
+                        ctx.queryProblems(),
+                        RunUnassignedRepository.querySnapshotsOfExecutionOrdered(conn, lockedExecRowId)
+                );
+            }
             return resultReader.read(conn, lockedExecRowId, execResult);
         });
     }
@@ -1853,6 +1878,214 @@ public final class RunRuntimeService {
     // ==================== 结构槽位问题结算与暂缺/暂缓校验汇总（对齐 reference_run.py） ====================
 
     private record StructuralSlotSegment(String parentField, Integer itemSeq) {
+    }
+
+    private record DanglingVoidedUserProblem(
+            ProblemSnapshot problem,
+            List<StructuralSlotSegment> slot,
+            boolean isFieldLevel,
+            String field,
+            ProblemKind kind
+    ) {
+    }
+
+    private static List<DanglingVoidedUserProblem> findDanglingVoidedUserProblemsBeforeResume(
+            ExecutionScheduleContext ctx
+    ) {
+        List<ProblemSnapshot> allProbs = ctx.queryProblems();
+        if (allProbs.isEmpty()) {
+            return List.of();
+        }
+        Set<String> supersededIds = new HashSet<>();
+        for (ProblemSnapshot p : allProbs) {
+            if (p.causeProblemId() != null) {
+                supersededIds.add(p.causeProblemId());
+            }
+        }
+        List<DanglingVoidedUserProblem> out = new ArrayList<>();
+        for (ProblemSnapshot p : allProbs) {
+            if (p.outcome() != null
+                    || p.handTo() != ProblemHandTo.USER
+                    || supersededIds.contains(p.problemId())
+                    || p.positionKind() != ProblemPositionKind.INSTANCE) {
+                continue;
+            }
+            InstancePosition parsedPos = InstancePosition.parse(p.position());
+            InstanceSnapshot hostInst;
+            String probFid;
+            if (parsedPos.path().isEmpty()) {
+                hostInst = ctx.findComposite(parsedPos.root());
+                probFid = null;
+            } else {
+                List<PathSegment> segs = parsedPos.path();
+                PathSegment last = segs.get(segs.size() - 1);
+                String parentIdent = segs.size() == 1
+                        ? parsedPos.root()
+                        : segs.get(segs.size() - 2).id();
+                if (!last.hasId()) {
+                    hostInst = ctx.findComposite(parentIdent);
+                    probFid = last.field();
+                } else {
+                    InstanceSnapshot maybeComp = ctx.findComposite(last.id());
+                    if (maybeComp != null) {
+                        hostInst = maybeComp;
+                        probFid = null;
+                    } else {
+                        hostInst = ctx.findComposite(parentIdent);
+                        probFid = last.field();
+                    }
+                }
+            }
+            if (hostInst != null && hostInst.voided()) {
+                out.add(new DanglingVoidedUserProblem(
+                        p,
+                        compositeStructuralSlot(ctx, hostInst),
+                        probFid != null,
+                        probFid,
+                        p.kind()
+                ));
+            }
+        }
+        return List.copyOf(out);
+    }
+
+    private static void settleDanglingVoidedUserProblemsAfterResume(
+            ExecutionScheduleContext ctx,
+            List<DanglingVoidedUserProblem> danglingOldEntries,
+            int prevProbCount
+    ) throws SQLException {
+        List<ProblemSnapshot> allProbsNow = ctx.queryProblems();
+        Map<String, ProblemSnapshot> probById = new LinkedHashMap<>(allProbsNow.size());
+        for (ProblemSnapshot p : allProbsNow) {
+            probById.put(p.problemId(), p);
+        }
+        Set<String> postCutProbIds = new HashSet<>();
+        for (int i = prevProbCount; i < allProbsNow.size(); i++) {
+            postCutProbIds.add(allProbsNow.get(i).problemId());
+        }
+
+        record NewRootCandidate(
+                ProblemSnapshot tip,
+                ProblemSnapshot root,
+                int rootNo,
+                List<StructuralSlotSegment> slot,
+                boolean isFieldLevel,
+                String field,
+                ProblemKind tipKind
+        ) {
+        }
+
+        List<NewRootCandidate> unclaimedCands = new ArrayList<>();
+        Set<String> seenRoots = new HashSet<>();
+        for (AwaitingGuideProblemInfo newInfo : GuideTargetSelector.listActiveAwaitingGuideProblems(ctx)) {
+            ProblemSnapshot pTip = newInfo.problem();
+            ProblemSnapshot curP = pTip;
+            while (curP.causeProblemId() != null && probById.containsKey(curP.causeProblemId())) {
+                ProblemSnapshot cause = probById.get(curP.causeProblemId());
+                if (cause.outcome() != null) {
+                    break;
+                }
+                curP = cause;
+            }
+            ProblemSnapshot pNewRoot = curP;
+            if (pNewRoot.causeProblemId() != null || !seenRoots.add(pNewRoot.problemId())) {
+                continue;
+            }
+            // 只认领当前活跃实例树上（含上次重建半途或本次 resume 新产出）的未认领问题根
+            if (!postCutProbIds.contains(pTip.problemId()) && newInfo.hostInstance().voided()) {
+                continue;
+            }
+            unclaimedCands.add(new NewRootCandidate(
+                    pTip,
+                    pNewRoot,
+                    pNewRoot.problemNo(),
+                    compositeStructuralSlot(ctx, newInfo.hostInstance()),
+                    newInfo.isFieldLevel(),
+                    newInfo.isFieldLevel() ? newInfo.anchorField() : null,
+                    pTip.kind()
+            ));
+        }
+        unclaimedCands.sort(Comparator.comparingInt(NewRootCandidate::rootNo));
+
+        danglingOldEntries = new ArrayList<>(danglingOldEntries);
+        danglingOldEntries.sort(Comparator.comparingInt(e -> e.problem().problemNo()));
+
+        for (int idxOld = 0; idxOld < danglingOldEntries.size(); idxOld++) {
+            DanglingVoidedUserProblem oldE = danglingOldEntries.get(idxOld);
+            ProblemSnapshot pOld = oldE.problem();
+
+            List<NewRootCandidate> sameSlot = new ArrayList<>();
+            for (NewRootCandidate c : unclaimedCands) {
+                if (c.rootNo() > pOld.problemNo() && Objects.equals(c.slot(), oldE.slot())) {
+                    sameSlot.add(c);
+                }
+            }
+            Set<String> remainingFieldClaimsOnSlot = new HashSet<>();
+            for (int rIdx = idxOld + 1; rIdx < danglingOldEntries.size(); rIdx++) {
+                DanglingVoidedUserProblem rem = danglingOldEntries.get(rIdx);
+                if (rem.isFieldLevel() && Objects.equals(rem.slot(), oldE.slot())) {
+                    remainingFieldClaimsOnSlot.add(rem.field());
+                }
+            }
+
+            NewRootCandidate chosen = null;
+            if (oldE.isFieldLevel()) {
+                for (NewRootCandidate c : sameSlot) {
+                    if (c.isFieldLevel() && Objects.equals(c.field(), oldE.field())) {
+                        chosen = c;
+                        break;
+                    }
+                }
+            } else {
+                for (NewRootCandidate c : sameSlot) {
+                    if (!c.isFieldLevel() && c.tipKind() == oldE.kind()) {
+                        chosen = c;
+                        break;
+                    }
+                }
+                if (chosen == null) {
+                    for (NewRootCandidate c : sameSlot) {
+                        if (!c.isFieldLevel()) {
+                            chosen = c;
+                            break;
+                        }
+                    }
+                }
+                if (chosen == null) {
+                    for (NewRootCandidate c : sameSlot) {
+                        if (!remainingFieldClaimsOnSlot.contains(c.field())) {
+                            chosen = c;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (chosen != null) {
+                unclaimedCands.remove(chosen);
+                ProblemSnapshot pNewRoot = chosen.root();
+                ctx.linkCauseProblemOnConnection(pNewRoot.problemId(), pOld.problemId());
+                ctx.appendProblemStepOnConnection(
+                        pOld.problemId(),
+                        "用户补充",
+                        "用户补充回答后重新生成，仍有待引导问题 " + pNewRoot.problemId()
+                );
+            } else {
+                ctx.appendProblemStepOnConnection(
+                        pOld.problemId(),
+                        "用户补充解决",
+                        "用户补充回答后重新生成，问题已消除"
+                );
+                ctx.resolveProblemOnConnection(new ResolveProblemInput(
+                        ctx.executionId(),
+                        pOld.problemId(),
+                        "用户补充解决",
+                        null,
+                        null,
+                        null
+                ));
+            }
+        }
     }
 
     private static List<StructuralSlotSegment> compositeStructuralSlot(

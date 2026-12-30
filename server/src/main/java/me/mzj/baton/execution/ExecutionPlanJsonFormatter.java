@@ -15,8 +15,12 @@ import me.mzj.baton.lang.model.CompositeTypeDef;
 import me.mzj.baton.lang.model.FieldDef;
 import me.mzj.baton.lang.prob.ProblemSnapshot;
 import me.mzj.baton.lang.prob.state.ProbStateExporter;
+import me.mzj.baton.lang.run.state.GuideStateExporter;
 import me.mzj.baton.lang.run.state.ReconStateExporter;
 import me.mzj.baton.lang.src.SrcRuntimeService.ExecutionMaterialDocSnapshot;
+import me.mzj.baton.lang.unit.AnnotationRowSnapshot;
+import me.mzj.baton.lang.unit.GuideQuestionResult;
+import me.mzj.baton.lang.unit.RunAnnotationRepository;
 import me.mzj.baton.lang.unit.UnassignedRowSnapshot;
 
 import java.util.List;
@@ -24,7 +28,7 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * 链接、执行计划与阶段 5 执行运行态 HTTP 接口响应 JSON 构造器（计划 3.4 & 5.9，严格按 {@code docs/design/execution-plan-api.md} 固定键序构造，
+ * 链接、执行计划与阶段 5/6 执行运行态 HTTP 接口响应 JSON 构造器（计划 3.4、5.9 & 6.2，严格按 {@code docs/design/execution-plan-api.md} 固定键序构造，
  * 可选无值字段直接省略，绝不写 {@code null}）。
  */
 public final class ExecutionPlanJsonFormatter {
@@ -110,9 +114,25 @@ public final class ExecutionPlanJsonFormatter {
     }
 
     /**
+     * 按顶层固定键序 {@code ["guide", "runtime"]} 构造 {@code POST /api/executions/guide-question} 响应对象
+     * （{@code guide} 与 {@code unit.guide_question} 的 {@code ok} 字段与键序完全同源一致）。
+     */
+    public static ObjectNode formatGuideQuestionResponse(
+            GuideQuestionResult guideResult,
+            ObjectNode runtime
+    ) {
+        Objects.requireNonNull(guideResult, "guideResult");
+        Objects.requireNonNull(runtime, "runtime");
+        ObjectNode out = NF.objectNode();
+        out.set("guide", GuideStateExporter.toGuideQuestionResultJson(guideResult));
+        out.set("runtime", runtime);
+        return out;
+    }
+
+    /**
      * 按顶层固定键序 {@code ["execution", "active_root_instance_id"?, "rendered_root"?, "type_metadata",
-     * "material_docs", "instances", "problems", "unassigned", "ai_call_summary", "ai_call_logs"]}
-     * 构造执行运行态响应对象（无值条件键一律省略，绝不输出 {@code null}）。
+     * "material_docs", "instances", "problems", "unassigned", "annotations", "ai_call_summary", "ai_call_logs"]}
+     * 构造执行运行态响应对象（未启动态固定 9 键，已启动态固定 11 键；无值条件键一律省略，绝不输出 {@code null}）。
      */
     public static ObjectNode formatExecutionRuntime(
             ExecutionMetadataRow executionMeta,
@@ -123,6 +143,7 @@ public final class ExecutionPlanJsonFormatter {
             List<RenderedCompositeInstance> renderedInstances,
             List<ProblemSnapshot> problems,
             List<UnassignedRowSnapshot> unassigned,
+            List<AnnotationRowSnapshot> annotations,
             List<ExecutionAiCallLogSnapshot> aiCallLogs
     ) {
         Objects.requireNonNull(executionMeta, "executionMeta");
@@ -131,6 +152,7 @@ public final class ExecutionPlanJsonFormatter {
         Objects.requireNonNull(renderedInstances, "renderedInstances");
         Objects.requireNonNull(problems, "problems");
         Objects.requireNonNull(unassigned, "unassigned");
+        Objects.requireNonNull(annotations, "annotations");
         Objects.requireNonNull(aiCallLogs, "aiCallLogs");
         if ((activeRootInstanceId == null) != (renderedRoot == null)) {
             throw new IllegalArgumentException("activeRootInstanceId 与 renderedRoot 必须成对同时出现或同时省略");
@@ -174,6 +196,12 @@ public final class ExecutionPlanJsonFormatter {
             unassignedArr.add(ReconStateExporter.toUnassignedJson(row));
         }
         out.set("unassigned", unassignedArr);
+
+        ArrayNode annotationsArr = NF.arrayNode(annotations.size());
+        for (AnnotationRowSnapshot row : annotations) {
+            annotationsArr.add(RunAnnotationRepository.toAnnotationJson(row));
+        }
+        out.set("annotations", annotationsArr);
 
         int totalCalls = aiCallLogs.size();
         int cacheHitCalls = 0;

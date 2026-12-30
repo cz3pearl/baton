@@ -17,7 +17,10 @@ import me.mzj.baton.ai.repository.AiCallLogRepository;
 import me.mzj.baton.ai.repository.ModelInstanceRepository;
 import me.mzj.baton.ai.repository.ProviderConfigRepository;
 import me.mzj.baton.execution.ExecutionPlanJsonFormatter.RenderedCompositeInstance;
+import me.mzj.baton.execution.ExecutionPlanRequestParser.AnswerRequest;
 import me.mzj.baton.execution.ExecutionPlanRequestParser.ExpectedCurrent;
+import me.mzj.baton.execution.ExecutionPlanRequestParser.GuideQuestionRequest;
+import me.mzj.baton.execution.ExecutionPlanRequestParser.MarkMissingTempRequest;
 import me.mzj.baton.execution.ExecutionPlanRequestParser.PrepareRequest;
 import me.mzj.baton.execution.ExecutionPlanRequestParser.PreviewRequest;
 import me.mzj.baton.execution.ExecutionPlanRequestParser.ResumeRequest;
@@ -57,6 +60,8 @@ import me.mzj.baton.lang.run.RunRuntimeService;
 import me.mzj.baton.lang.run.RunRuntimeService.Stage5LockedGuard;
 import me.mzj.baton.lang.src.SrcRuntimeService;
 import me.mzj.baton.lang.src.SrcRuntimeService.ExecutionMaterialDocSnapshot;
+import me.mzj.baton.lang.unit.AnnotationRowSnapshot;
+import me.mzj.baton.lang.unit.RunAnnotationRepository;
 import me.mzj.baton.lang.unit.RunUnassignedRepository;
 import me.mzj.baton.lang.unit.UnassignedRowSnapshot;
 import me.mzj.baton.security.ApiKeyCryptoService;
@@ -348,6 +353,58 @@ public class ExecutionPlanService {
         ));
     }
 
+    public ObjectNode guideQuestion(byte[] rawBody) {
+        GuideQuestionRequest req = translateBusinessErrors(
+                () -> ExecutionPlanRequestParser.readGuideQuestionRequest(rawBody)
+        );
+        Stage5LockedGuard guard = buildStage5LockedGuard(req.executionId(), req.expectedCurrent(), req.modelInstance());
+        return withSharedLockAndTranslate(() -> runRuntimeService.executeGuideQuestionStage5WithGuard(
+                req.executionId(),
+                DEFAULT_PROMPT_VERSION,
+                guard,
+                realModelInvocationBackend,
+                (conn, lockedExecRowId, guideResult) -> ExecutionPlanJsonFormatter.formatGuideQuestionResponse(
+                        guideResult,
+                        readRuntimeViewOnConnection(conn, lockedExecRowId, req.executionId())
+                )
+        ));
+    }
+
+    public ObjectNode answer(byte[] rawBody) {
+        AnswerRequest req = translateBusinessErrors(() -> ExecutionPlanRequestParser.readAnswerRequest(rawBody));
+        Stage5LockedGuard guard = buildStage5LockedGuard(req.executionId(), req.expectedCurrent(), req.modelInstance());
+        return withSharedLockAndTranslate(() -> runRuntimeService.executeAnswerLocalStage5WithGuard(
+                req.executionId(),
+                req.problemId(),
+                req.askingField(),
+                req.questionText(),
+                req.answerText(),
+                DEFAULT_PROMPT_VERSION,
+                guard,
+                realModelInvocationBackend,
+                (conn, lockedExecRowId, answerResult) ->
+                        readRuntimeViewOnConnection(conn, lockedExecRowId, req.executionId())
+        ));
+    }
+
+    public ObjectNode markMissingTemp(byte[] rawBody) {
+        MarkMissingTempRequest req = translateBusinessErrors(
+                () -> ExecutionPlanRequestParser.readMarkMissingTempRequest(rawBody)
+        );
+        Stage5LockedGuard guard = buildStage5LockedGuard(req.executionId(), req.expectedCurrent(), req.modelInstance());
+        return withSharedLockAndTranslate(() -> runRuntimeService.executeMarkMissingTempStage5WithGuard(
+                req.executionId(),
+                req.problemId(),
+                req.providedBy(),
+                req.provideWhen(),
+                DEFAULT_PROMPT_VERSION,
+                guard,
+                realModelInvocationBackend,
+                (conn, lockedExecRowId, missingResult) ->
+                        readRuntimeViewOnConnection(conn, lockedExecRowId, req.executionId())
+        ));
+    }
+
     // ==================== 同连接三阶段前置守卫与运行态聚合读取 ====================
 
     private Stage5LockedGuard buildStage5LockedGuard(
@@ -512,6 +569,8 @@ public class ExecutionPlanService {
                 ProbRuntimeService.queryProblemSnapshotsOfExecutionOrdered(conn, execRowId);
         List<UnassignedRowSnapshot> unassigned =
                 RunUnassignedRepository.querySnapshotsOfExecutionOrdered(conn, execRowId);
+        List<AnnotationRowSnapshot> annotations =
+                RunAnnotationRepository.querySnapshotsOfExecutionOrdered(conn, execRowId);
         List<ExecutionAiCallLogSnapshot> aiCallLogs =
                 AiRuntimeService.queryCallLogsOfExecutionOrdered(conn, execRowId);
 
@@ -524,6 +583,7 @@ public class ExecutionPlanService {
                 renderedInstances,
                 problems,
                 unassigned,
+                annotations,
                 aiCallLogs
         );
     }
