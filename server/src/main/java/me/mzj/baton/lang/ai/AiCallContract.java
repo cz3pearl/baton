@@ -39,4 +39,12 @@ public interface AiCallContract {
      * 复制规范化固定输入，并剥离其中位置路径内的实例标识（将 {@code [<id>]} 抹为 {@code [*]}）以用于缓存指纹计算。
      */
     JsonNode stripInstanceIdsForFingerprint(JsonNode canonicalInput);
+
+    /**
+     * 跨执行命中 {@code ai_cache} 时，按当次真实规范化输入对缓存输出执行实例标识重绑定
+     * （{@code ai_cache} 原缓存记录保持只读不改；无需重绑定的调用种类直接原样返回 {@code cachedOutput}）。
+     */
+    default JsonNode rebindCachedOutput(JsonNode cachedOutput, JsonNode realCanonicalInput) {
+        return cachedOutput;
+    }
 }

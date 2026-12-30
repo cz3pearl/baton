@@ -374,9 +374,11 @@ public final class AiRuntimeService {
      *   <li>{@code cache_hit == false} 时在写入 {@code ai_cache} 之前依次执行双参输出契约校验与 {@code postValidator}，
      *       任一失败均不写 {@code ai_cache}、在同一 {@code conn} 上写 {@code cache_hit = 0, FAILED, reply = rawReply, error_message = 'AI_OUTPUT_INVALID'} 日志并抛 {@link AiErrorCode#AI_OUTPUT_INVALID}，
      *       全部通过后以 JDBC {@link Savepoint} 唯一键安全写入 {@code ai_cache} 并追加 {@code SUCCESS} 日志；</li>
-     *   <li>{@code cache_hit == true} 时在当前范围执行 {@code postValidator} 复核，复核失败不改动既有 {@code ai_cache}、
-     *       写 {@code cache_hit = 1, FAILED, reply = cachedResponseJson, error_message = 'AI_OUTPUT_INVALID'} 日志并抛 {@link AiErrorCode#AI_OUTPUT_INVALID}，
-     *       复核通过写 {@code cache_hit = 1, SUCCESS} 日志并返回。</li>
+     *   <li>{@code cache_hit == true} 时先调用 {@link AiCallContract#rebindCachedOutput} 得到重绑输出 {@code reboundOutput}
+     *       与紧凑规范 JSON {@code reboundReplyJson}，在当前范围对 {@code reboundOutput} 执行 {@code postValidator} 复核；
+     *       复核失败不改动既有 {@code ai_cache}、写 {@code cache_hit = 1, FAILED, reply = reboundReplyJson, error_message = 'AI_OUTPUT_INVALID'}
+     *       日志并抛 {@link AiErrorCode#AI_OUTPUT_INVALID}，复核通过写 {@code cache_hit = 1, SUCCESS, reply = reboundReplyJson}
+     *       日志并返回 {@code reboundOutput}。</li>
      * </ul>
      */
     public AiCallResult callOnConnection(
@@ -422,13 +424,15 @@ public final class AiRuntimeService {
         String fp = AiCacheFingerprints.computeFingerprint(kind, pv, mi, strippedInput);
         String promptText = PromptTemplateLoader.formatDeterministicTracePrompt(kind, pv, realCompactJson);
 
-        // 路径 B：命中 ai_cache，不调用后端；在当前实例素材范围执行 postValidator 复核
+        // 路径 B：命中 ai_cache，不调用后端；先按当次真实输入重绑定缓存输出，再在当前实例素材范围执行 postValidator 复核
         String cachedResponseJson = findCachedResponseJson(conn, fp);
         if (cachedResponseJson != null) {
             JsonNode cachedOutput = StrictJsonParser.parse(cachedResponseJson, AiErrorCode.AI_OUTPUT_INVALID);
+            JsonNode reboundOutput = contract.rebindCachedOutput(cachedOutput, call.realCanonInput());
+            String reboundReplyJson = CanonicalJsonPrinter.printCompactJsonNode(reboundOutput);
             if (postValidator != null) {
                 try {
-                    postValidator.validate(cachedOutput);
+                    postValidator.validate(reboundOutput);
                 } catch (AiException ex) {
                     insertCallLogRow(
                             conn,
@@ -444,7 +448,7 @@ public final class AiRuntimeService {
                             "FAILED",
                             0L,
                             promptText,
-                            cachedResponseJson,
+                            reboundReplyJson,
                             AiErrorCode.AI_OUTPUT_INVALID.name()
                     );
                     throw ex.code() == AiErrorCode.AI_OUTPUT_INVALID
@@ -466,10 +470,10 @@ public final class AiRuntimeService {
                     "SUCCESS",
                     0L,
                     promptText,
-                    cachedResponseJson,
+                    reboundReplyJson,
                     null
             );
-            return new AiCallResult(callKindLabel, mi, pv, fp, true, cachedOutput);
+            return new AiCallResult(callKindLabel, mi, pv, fp, true, reboundOutput);
         }
 
         // 路径 A：未命中缓存，调用后端并计量真实毫秒耗时
@@ -822,8 +826,10 @@ public final class AiRuntimeService {
         // 先查 ai_cache
         String cachedResponseJson = JdbcTransactions.read(dataSource, conn -> findCachedResponseJson(conn, fp));
         if (cachedResponseJson != null) {
-            // 分支 ②：命中 ai_cache，不调用后端，独立写事务追加 1 条 cache_hit = 1, SUCCESS 日志
+            // 分支 ②：命中 ai_cache，不调用后端，按当次真实输入重绑定缓存输出后独立写事务追加 1 条 cache_hit = 1, SUCCESS 日志
             JsonNode cachedOutput = StrictJsonParser.parse(cachedResponseJson, AiErrorCode.AI_OUTPUT_INVALID);
+            JsonNode reboundOutput = contract.rebindCachedOutput(cachedOutput, call.realCanonInput());
+            String reboundReplyJson = CanonicalJsonPrinter.printCompactJsonNode(reboundOutput);
             writeStandaloneLedger(false, conn -> {
                 insertCallLogRow(
                         conn,
@@ -839,12 +845,12 @@ public final class AiRuntimeService {
                         "SUCCESS",
                         0L,
                         promptText,
-                        cachedResponseJson,
+                        reboundReplyJson,
                         null
                 );
                 return null;
             });
-            return new AiCallResult(callKindLabel, mi, pv, fp, true, cachedOutput);
+            return new AiCallResult(callKindLabel, mi, pv, fp, true, reboundOutput);
         }
 
         // 未命中缓存：调用后端并计量真实毫秒耗时

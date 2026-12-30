@@ -63,9 +63,14 @@ public final class LocateSourceCallContract implements AiCallContract {
             "sentence"
     );
 
-    private static final Set<String> OUTPUT_FOUND_TRUE_KEYS = Set.of(
+    private static final Set<String> OUTPUT_FOUND_TRUE_QUOTE_KEYS = Set.of(
             "found",
             "quote"
+    );
+
+    private static final Set<String> OUTPUT_FOUND_TRUE_QUOTES_KEYS = Set.of(
+            "found",
+            "quotes"
     );
 
     private static final Set<String> OUTPUT_FOUND_FALSE_KEYS = Set.of(
@@ -142,20 +147,31 @@ public final class LocateSourceCallContract implements AiCallContract {
         }
 
         if (foundNode.booleanValue()) {
-            if (!hasExactKeys(obj, OUTPUT_FOUND_TRUE_KEYS)) {
-                throw invalidOutput("定位出处输出 found=true 分支键集合必须精确为 {found, quote}");
+            if (hasExactKeys(obj, OUTPUT_FOUND_TRUE_QUOTE_KEYS)) {
+                JsonNode quoteNode = obj.get("quote");
+                if (quoteNode == null
+                        || !quoteNode.isTextual()
+                        || quoteNode.textValue().isEmpty()
+                        || quoteNode.textValue().indexOf('\0') >= 0) {
+                    throw invalidOutput("定位出处输出 quote 必须是长度 >= 1 且不含 NUL 的字符串");
+                }
+                ObjectNode canonOut = NF.objectNode();
+                canonOut.put("found", true);
+                canonOut.put("quote", quoteNode.textValue());
+                return canonOut;
             }
-            JsonNode quoteNode = obj.get("quote");
-            if (quoteNode == null
-                    || !quoteNode.isTextual()
-                    || quoteNode.textValue().isEmpty()
-                    || quoteNode.textValue().indexOf('\0') >= 0) {
-                throw invalidOutput("定位出处输出 quote 必须是长度 >= 1 且不含 NUL 的字符串");
+            if (hasExactKeys(obj, OUTPUT_FOUND_TRUE_QUOTES_KEYS)) {
+                ArrayNode canonQuotes = VerifyLookbackAttributionCallContract.validateQuotesList(
+                        obj.get("quotes"),
+                        AiErrorCode.AI_OUTPUT_INVALID,
+                        "定位出处输出 quotes"
+                );
+                ObjectNode canonOut = NF.objectNode();
+                canonOut.put("found", true);
+                canonOut.set("quotes", canonQuotes);
+                return canonOut;
             }
-            ObjectNode canonOut = NF.objectNode();
-            canonOut.put("found", true);
-            canonOut.put("quote", quoteNode.textValue());
-            return canonOut;
+            throw invalidOutput("定位出处输出 found=true 分支键集合必须精确为 {found, quote} 或 {found, quotes}");
         }
 
         if (!hasExactKeys(obj, OUTPUT_FOUND_FALSE_KEYS)) {

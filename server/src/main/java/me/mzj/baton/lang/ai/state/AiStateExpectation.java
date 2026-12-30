@@ -434,12 +434,12 @@ public final class AiStateExpectation implements PostStateVerifier {
 
             JsonNode cached = cacheByFp.get(fp);
             if (cached != null) {
-                JsonNode cachedOut = cached.get("output");
-                String cachedReply = CanonicalJsonPrinter.printCompactJsonNode(cachedOut);
+                JsonNode reboundOut = contract.rebindCachedOutput(cached.get("output"), realIn);
+                String reboundReply = CanonicalJsonPrinter.printCompactJsonNode(reboundOut);
                 expectedLogs.add(AiStateExporter.buildExportedLogJson(
-                        mi, ptype, mid, ck, pv, fp, true, eid, ipos, "SUCCESS", promptText, cachedReply, null
+                        mi, ptype, mid, ck, pv, fp, true, eid, ipos, "SUCCESS", promptText, reboundReply, null
                 ));
-                simResults.add(new AiCallResult(ck, mi, pv, fp, true, cachedOut).toJson());
+                simResults.add(new AiCallResult(ck, mi, pv, fp, true, reboundOut.deepCopy()).toJson());
                 continue;
             }
 

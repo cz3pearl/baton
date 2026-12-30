@@ -6,6 +6,8 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import me.mzj.baton.lang.inst.InstRuntimeService;
 import me.mzj.baton.lang.lex.LexChars;
+import me.mzj.baton.lang.src.SrcException;
+import me.mzj.baton.lang.src.SrcRuntimeService;
 
 import java.util.HashSet;
 import java.util.Iterator;
@@ -56,9 +58,17 @@ public final class FieldCheckNlCallContract implements AiCallContract {
             "整体"
     );
 
-    private static final Set<String> CURRENT_SINGLE_ALLOWED_KEYS = Set.of(
+    private static final Set<String> CURRENT_WITH_VALUE_EXACT_KEYS = Set.of(
             "value",
             "quote"
+    );
+
+    private static final Set<String> CURRENT_SINGLE_QUOTE_EXACT_KEYS = Set.of(
+            "quote"
+    );
+
+    private static final Set<String> CURRENT_MULTI_QUOTES_EXACT_KEYS = Set.of(
+            "quotes"
     );
 
     private static final Set<String> BINDING_EXACT_KEYS = Set.of(
@@ -115,11 +125,13 @@ public final class FieldCheckNlCallContract implements AiCallContract {
             throw invalidInput("check_text 必须是非空白且无控制字符的字符串");
         }
 
-        // 4. current（与 scope 严格联动）
+        // 4. current（与 scope 严格联动，并推导是否处于子实例落地前无 value 的复合校验形态）
         JsonNode curNode = rawInput.get("current");
         ObjectNode canonCurrent;
+        boolean isPreChildComp;
         if ("本身".equals(scope) || "每项".equals(scope)) {
             canonCurrent = validateAndCanonicalizeCurrentSingle(curNode, "current");
+            isPreChildComp = !canonCurrent.has("value");
         } else {
             checkDictKeys(
                     curNode,
@@ -150,10 +162,11 @@ public final class FieldCheckNlCallContract implements AiCallContract {
             }
             canonCurrent = NF.objectNode();
             canonCurrent.set("items", canonItems);
+            isPreChildComp = canonItems.isEmpty() || !canonItems.get(0).has("value");
         }
 
-        // 5. bindings（允许空数组 []）
-        ArrayNode canonBindings = validateAndCanonicalizeBindings(rawInput.get("bindings"));
+        // 5. bindings（允许空数组 []；前置复合校验形态允许换行拼接的多段引文作为绑定值）
+        ArrayNode canonBindings = validateAndCanonicalizeBindings(rawInput.get("bindings"), isPreChildComp);
 
         ObjectNode out = NF.objectNode();
         out.set("field", canonField);
@@ -308,33 +321,72 @@ public final class FieldCheckNlCallContract implements AiCallContract {
     }
 
     private static ObjectNode validateAndCanonicalizeCurrentSingle(JsonNode cur, String label) {
-        checkDictKeys(
-                cur,
-                CURRENT_SINGLE_ALLOWED_KEYS,
-                List.of("quote"),
-                Set.of(),
-                AiErrorCode.FORMAT_VALUE_INVALID,
-                label
-        );
-        ObjectNode out = NF.objectNode();
+        if (cur == null || !cur.isObject() || cur.isEmpty()) {
+            throw invalidInput(label + " 必须是非空 JSON 对象");
+        }
         if (cur.has("value")) {
+            checkDictKeys(
+                    cur,
+                    CURRENT_WITH_VALUE_EXACT_KEYS,
+                    List.of("value", "quote"),
+                    Set.of(),
+                    AiErrorCode.FORMAT_VALUE_INVALID,
+                    label
+            );
             JsonNode valNode = cur.get("value");
             if (valNode == null
                     || !valNode.isTextual()
                     || !InstRuntimeService.isPlainTextValid(valNode.textValue(), true)) {
                 throw invalidInput(label + ".value 必须是非空白且无控制字符的字符串");
             }
+            JsonNode quoteNode = cur.get("quote");
+            if (quoteNode == null || !quoteNode.isTextual() || !isValidQuoteString(quoteNode.textValue())) {
+                throw invalidInput(label + ".quote 必须是长度 >= 1 且不含 NUL 的字符串");
+            }
+            ObjectNode out = NF.objectNode();
             out.put("value", valNode.textValue());
+            out.put("quote", quoteNode.textValue());
+            return out;
         }
-        JsonNode quoteNode = cur.get("quote");
-        if (quoteNode == null || !quoteNode.isTextual() || !isValidQuoteString(quoteNode.textValue())) {
-            throw invalidInput(label + ".quote 必须是长度 >= 1 且不含 NUL 的字符串");
+        if (cur.size() == 1 && cur.has("quote")) {
+            checkDictKeys(
+                    cur,
+                    CURRENT_SINGLE_QUOTE_EXACT_KEYS,
+                    List.of("quote"),
+                    Set.of(),
+                    AiErrorCode.FORMAT_VALUE_INVALID,
+                    label
+            );
+            JsonNode quoteNode = cur.get("quote");
+            if (quoteNode == null || !quoteNode.isTextual() || !isValidQuoteString(quoteNode.textValue())) {
+                throw invalidInput(label + ".quote 必须是长度 >= 1 且不含 NUL 的字符串");
+            }
+            ObjectNode out = NF.objectNode();
+            out.put("quote", quoteNode.textValue());
+            return out;
         }
-        out.put("quote", quoteNode.textValue());
-        return out;
+        if (cur.size() == 1 && cur.has("quotes")) {
+            checkDictKeys(
+                    cur,
+                    CURRENT_MULTI_QUOTES_EXACT_KEYS,
+                    List.of("quotes"),
+                    Set.of(),
+                    AiErrorCode.FORMAT_VALUE_INVALID,
+                    label
+            );
+            ArrayNode canonQuotes = VerifyLookbackAttributionCallContract.validateQuotesList(
+                    cur.get("quotes"),
+                    AiErrorCode.FORMAT_VALUE_INVALID,
+                    label + ".quotes"
+            );
+            ObjectNode out = NF.objectNode();
+            out.set("quotes", canonQuotes);
+            return out;
+        }
+        throw invalidInput(label + " 必须精确为 {value, quote}、{quote} 或 {quotes} 三种形态之一");
     }
 
-    private static ArrayNode validateAndCanonicalizeBindings(JsonNode bindingsNode) {
+    private static ArrayNode validateAndCanonicalizeBindings(JsonNode bindingsNode, boolean allowMultilineQuote) {
         if (bindingsNode == null || !bindingsNode.isArray()) {
             throw invalidInput("bindings 必须是数组");
         }
@@ -371,8 +423,8 @@ public final class FieldCheckNlCallContract implements AiCallContract {
             JsonNode valNode = item.get("value");
             JsonNode canonVal;
             if (valNode.isTextual()) {
-                if (!InstRuntimeService.isPlainTextValid(valNode.textValue(), true)) {
-                    throw invalidInput(where + ".value 必须是非空白且无控制字符的字符串");
+                if (!isValidBindingValueString(valNode.textValue(), allowMultilineQuote)) {
+                    throw invalidInput(where + ".value 字符串不合法");
                 }
                 canonVal = NF.textNode(valNode.textValue());
             } else if (valNode.isArray()) {
@@ -381,8 +433,8 @@ public final class FieldCheckNlCallContract implements AiCallContract {
                     JsonNode el = valNode.get(j);
                     if (el == null
                             || !el.isTextual()
-                            || !InstRuntimeService.isPlainTextValid(el.textValue(), true)) {
-                        throw invalidInput(where + ".value[" + j + "] 必须是非空白且无控制字符的字符串");
+                            || !isValidBindingValueString(el.textValue(), allowMultilineQuote)) {
+                        throw invalidInput(where + ".value[" + j + "] 字符串不合法");
                     }
                     arr.add(el.textValue());
                 }
@@ -398,6 +450,18 @@ public final class FieldCheckNlCallContract implements AiCallContract {
             out.add(entry);
         }
         return out;
+    }
+
+    private static boolean isValidBindingValueString(String text, boolean allowMultilineQuote) {
+        if (!allowMultilineQuote) {
+            return InstRuntimeService.isPlainTextValid(text, true);
+        }
+        try {
+            SrcRuntimeService.validateAndCountCodePoints(text);
+            return true;
+        } catch (SrcException ex) {
+            return false;
+        }
     }
 
     private static void checkDictKeys(

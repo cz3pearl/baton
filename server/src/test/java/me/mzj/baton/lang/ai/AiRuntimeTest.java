@@ -619,6 +619,48 @@ public class AiRuntimeTest {
                 .doesNotContain(PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)
                 .contains(CanonicalJsonPrinter.printCompactJsonNode(canonGuideQuestionIn));
 
+        // 校验步骤 6.3 新增的 determine_impact_scope/v1.txt 类路径模板加载、头标、唯一占位符与渲染
+        String impactScopeTemplateV1 =
+                PromptTemplateLoader.loadTemplate(AiCallKind.DETERMINE_IMPACT_SCOPE, "v1");
+        assertThat(impactScopeTemplateV1)
+                .startsWith("[baton-prompt/v1] 影响范围判定")
+                .doesNotContain("\0")
+                .contains("\"propagate\"")
+                .contains("\"target_position\"")
+                .contains("\"evidence_quotes\"")
+                .contains("\"reason\"");
+        assertThat(countOccurrences(impactScopeTemplateV1, PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)).isEqualTo(1);
+        JsonNode canonImpactScopeIn =
+                DetermineImpactScopeCallContract.INSTANCE.validateAndCanonicalizeInput(MAPPER.readTree("""
+                        {
+                          "annotation_text": "杜甫不是会员。",
+                          "question_text": "请问杜甫是会员吗？",
+                          "instances": [
+                            {
+                              "position": "inst/s1[r01]/members[r02]",
+                              "type_name": "人",
+                              "type_description": "一个人的基本信息。",
+                              "rendered_sentence": "杜甫，是否会员：（待补：是否会员）。"
+                            },
+                            {
+                              "position": "inst/s1[r01]",
+                              "type_name": "团队",
+                              "rendered_sentence": "云帆团队，成员有杜甫。"
+                            }
+                          ]
+                        }
+                        """));
+        String renderedImpactScopePrompt = PromptTemplateLoader.renderPrompt(
+                AiCallKind.DETERMINE_IMPACT_SCOPE,
+                "v1",
+                canonImpactScopeIn
+        );
+        assertThat(renderedImpactScopePrompt)
+                .startsWith("[baton-prompt/v1] 影响范围判定")
+                .doesNotContain("\0")
+                .doesNotContain(PromptTemplateLoader.INPUT_JSON_PLACEHOLDER)
+                .contains(CanonicalJsonPrinter.printCompactJsonNode(canonImpactScopeIn));
+
         assertThatThrownBy(() -> PromptTemplateLoader.loadTemplate(AiCallKind.EXTRACT, "v999"))
                 .isInstanceOf(AiException.class)
                 .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
@@ -669,12 +711,13 @@ public class AiRuntimeTest {
                         AiCallKind.VERIFY_INFERENCE,
                         AiCallKind.VERIFY_LOOKBACK_ATTRIBUTION,
                         AiCallKind.VERIFY_LIST_COMPLETENESS,
-                        AiCallKind.VERIFY_RECONSTRUCTION
+                        AiCallKind.VERIFY_RECONSTRUCTION,
+                        AiCallKind.DETERMINE_IMPACT_SCOPE
                 );
         assertThatThrownBy(() -> customRegistry.register(stubDynamicDefineContract))
                 .isInstanceOf(IllegalStateException.class);
 
-        // 确认全局默认注册表按枚举顺序精确注册 12 种调用契约，且尚未注册阶段 7 的 DYNAMIC_DEFINE
+        // 确认全局默认注册表按枚举顺序精确注册 13 种调用契约，且尚未注册阶段 7 的 DYNAMIC_DEFINE
         assertThat(AiCallContractRegistry.withDefaultContracts().isFrozen()).isTrue();
         assertThat(AiCallContractRegistry.withDefaultContracts().registeredKinds())
                 .containsExactly(
@@ -689,7 +732,8 @@ public class AiRuntimeTest {
                         AiCallKind.VERIFY_INFERENCE,
                         AiCallKind.VERIFY_LOOKBACK_ATTRIBUTION,
                         AiCallKind.VERIFY_LIST_COMPLETENESS,
-                        AiCallKind.VERIFY_RECONSTRUCTION
+                        AiCallKind.VERIFY_RECONSTRUCTION,
+                        AiCallKind.DETERMINE_IMPACT_SCOPE
                 );
         assertThat(AiCallContractRegistry.withDefaultContracts().isRegistered(AiCallKind.DYNAMIC_DEFINE)).isFalse();
 
@@ -1673,6 +1717,8 @@ public class AiRuntimeTest {
                 "me/mzj/baton/lang/ai/LocateSourceCallContract.class",
                 "me/mzj/baton/lang/ai/ListItemsCallContract.class",
                 "me/mzj/baton/lang/ai/InferCallContract.class",
+                "me/mzj/baton/lang/ai/GenerateGuideQuestionCallContract.class",
+                "me/mzj/baton/lang/ai/DetermineImpactScopeCallContract.class",
                 "me/mzj/baton/lang/ai/FieldCheckNlCallContract.class",
                 "me/mzj/baton/lang/ai/TypeCheckNlCallContract.class",
                 "me/mzj/baton/lang/ai/VerifyInferenceCallContract.class",
@@ -5966,6 +6012,824 @@ public class AiRuntimeTest {
                 .isEqualTo("inst/s1[*]/members[*]");
         assertThat(stripped.path("field").path("options").get(1).path("label").asText())
                 .isEqualTo("inst/s1[*]/deputies[*]");
+    }
+
+    // =========================================================================
+    // 13. 步骤 6.3(1/4) 新增："影响范围判定" 契约、跨执行缓存终点重绑定与多段 quotes 契约扩展测试
+    // =========================================================================
+
+    @Test
+    void tcRunImpactLayer6AiCases001To012PassAndAiStateSeederRejectsInvalidImpactCacheWithAtomicRollback()
+            throws Exception {
+        CaseGroupFile group;
+        try (InputStream in = AiRuntimeTest.class.getResourceAsStream("/lang/TC-RUN-IMPACT.json")) {
+            assertThat(in).as("类路径下必须存在 /lang/TC-RUN-IMPACT.json").isNotNull();
+            group = CaseFileReader.read(in);
+        }
+        assertThat(group.group()).isEqualTo("TC-RUN-IMPACT");
+
+        CaseRunner runner = CaseRunner.createDefault();
+        List<String> executedIds = new ArrayList<>();
+        for (CaseGroupFile.CaseItem item : group.cases()) {
+            if (!AiCapabilities.CALL.equals(item.capability())
+                    && !AiCapabilities.CALL_SEQUENCE.equals(item.capability())) {
+                continue;
+            }
+            executedIds.add(item.id());
+            CaseRunner.CaseRunResult res = runner.runCase(item);
+            assertThat(res.passed())
+                    .as("TC-RUN-IMPACT 第 6 层 AI 用例 " + item.id() + " 执行失败: " + res.failureReason())
+                    .isTrue();
+            assertThat(CanonicalJsonPrinter.printJsonNode(res.actualResponse()))
+                    .as("用例 " + item.id() + " 实际输出每一层对象键序必须与期望逐字节一致")
+                    .isEqualTo(CanonicalJsonPrinter.printJsonNode(item.expect()));
+        }
+        assertThat(executedIds).containsExactly(
+                "TC-RUN-IMPACT-001",
+                "TC-RUN-IMPACT-002",
+                "TC-RUN-IMPACT-003",
+                "TC-RUN-IMPACT-004",
+                "TC-RUN-IMPACT-005",
+                "TC-RUN-IMPACT-006",
+                "TC-RUN-IMPACT-007",
+                "TC-RUN-IMPACT-008",
+                "TC-RUN-IMPACT-009",
+                "TC-RUN-IMPACT-010",
+                "TC-RUN-IMPACT-011",
+                "TC-RUN-IMPACT-012"
+        );
+
+        // AiStateSeeder 预置违规的 "影响范围判定" 或多段 quotes ai_cache 条目必须抛 StateRejectedException 并整库原子回滚
+        for (String badCacheState : List.of(
+                // 影响范围判定：input.instances 非严格祖先链
+                """
+                {
+                  "ai_cache": [
+                    {
+                      "call_kind": "影响范围判定",
+                      "input": {
+                        "annotation_text": "补充文本。",
+                        "question_text": "请问张衡是会员吗？",
+                        "instances": [
+                          { "position": "inst/s1[r01]/members[r02]", "type_name": "人", "rendered_sentence": "张衡。" },
+                          { "position": "inst/s1[r01]/members[r03]", "type_name": "人", "rendered_sentence": "杜甫。" }
+                        ]
+                      },
+                      "output": { "propagate": false, "reason": "不传递" }
+                    }
+                  ]
+                }
+                """,
+                // 影响范围判定：根实例单层链返回 propagate:true
+                """
+                {
+                  "ai_cache": [
+                    {
+                      "call_kind": "影响范围判定",
+                      "input": {
+                        "annotation_text": "补充团队成员。",
+                        "question_text": "请提供成员？",
+                        "instances": [
+                          { "position": "inst/s1[r01]", "type_name": "团队", "rendered_sentence": "云帆团队。" }
+                        ]
+                      },
+                      "output": {
+                        "propagate": true,
+                        "target_position": "inst/s1[r01]",
+                        "evidence_quotes": ["补充团队成员"],
+                        "reason": "根实例非法向上传递"
+                      }
+                    }
+                  ]
+                }
+                """,
+                // 影响范围判定：target_position 指向 instances[0] 提问实例自身
+                """
+                {
+                  "ai_cache": [
+                    {
+                      "call_kind": "影响范围判定",
+                      "input": {
+                        "annotation_text": "张衡是会员。",
+                        "question_text": "请问张衡是会员吗？",
+                        "instances": [
+                          { "position": "inst/s1[r01]/members[r02]", "type_name": "人", "rendered_sentence": "张衡。" },
+                          { "position": "inst/s1[r01]", "type_name": "团队", "rendered_sentence": "云帆团队。" }
+                        ]
+                      },
+                      "output": {
+                        "propagate": true,
+                        "target_position": "inst/s1[r01]/members[r02]",
+                        "evidence_quotes": ["张衡是会员"],
+                        "reason": "终点未严格上浮"
+                      }
+                    }
+                  ]
+                }
+                """,
+                // 定位出处：output 同时携带 quote 与 quotes
+                """
+                {
+                  "ai_cache": [
+                    {
+                      "call_kind": "定位出处",
+                      "input": {
+                        "materials": ["执行团队：云帆团队。"],
+                        "field": { "name": "团队" },
+                        "target_type": { "name": "团队", "sentence": "{team_name}团队。" }
+                      },
+                      "output": {
+                        "found": true,
+                        "quote": "云帆团队",
+                        "quotes": ["云帆团队"]
+                      }
+                    }
+                  ]
+                }
+                """
+        )) {
+            try (H2SandboxDatabase sandbox = H2SandboxDatabase.open(true)) {
+                DataSource ds = sandbox.dataSource();
+                JsonNode parsedState = MAPPER.readTree(badCacheState);
+                assertThatThrownBy(() -> AiStateSeeder.seed(ds, parsedState, true, AiCapabilities.CALL))
+                        .isInstanceOf(StateRejectedException.class);
+                assertThat(AiStateExporter.read(ds)).isEqualTo(AiStateExporter.emptyState());
+                try (Connection conn = ds.getConnection()) {
+                    assertThat(queryLong(conn, "SELECT COUNT(*) FROM type_version WHERE status = 'BUILTIN'"))
+                            .isEqualTo(14L);
+                }
+            }
+        }
+    }
+
+    @Test
+    void determineImpactScopeCallContractValidatesInputsOutputsFingerprintsAndCounterexamples() throws Exception {
+        // 1. 单层根实例与三层严格复合祖先链输入规范重排（打乱键序、多行含双引号与表情 annotation_text、含双引号 question_text 与 rendered_sentence）
+        ObjectNode canonRootOnly = DetermineImpactScopeCallContract.INSTANCE.validateAndCanonicalizeInput(
+                MAPPER.readTree("""
+                        {
+                          "instances": [
+                            {
+                              "rendered_sentence": "云帆团队，负责人\\"张衡\\"。",
+                              "type_name": "团队",
+                              "position": "inst/s1[r01]"
+                            }
+                          ],
+                          "question_text": "请确认\\"云帆\\"团队标签？",
+                          "annotation_text": "第一行补充🚀：\\n标签为\\"研发\\"。"
+                        }
+                        """)
+        );
+        assertThat(actualFieldNames(canonRootOnly))
+                .containsExactly("annotation_text", "question_text", "instances");
+        assertThat(actualFieldNames(canonRootOnly.path("instances").get(0)))
+                .containsExactly("position", "type_name", "rendered_sentence");
+
+        ObjectNode canonThreeLayers = DetermineImpactScopeCallContract.INSTANCE.validateAndCanonicalizeInput(
+                MAPPER.readTree("""
+                        {
+                          "question_text": "请问杜甫是会员吗？",
+                          "instances": [
+                            {
+                              "rendered_sentence": "杜甫，是否会员：（待补：是否会员）。",
+                              "type_description": "一个人的基本信息。",
+                              "position": "inst/s1[r01]/team[r02]/members[r03]",
+                              "type_name": "人"
+                            },
+                            {
+                              "position": "inst/s1[r01]/team[r02]",
+                              "rendered_sentence": "云帆团队，成员有杜甫。",
+                              "type_name": "团队"
+                            },
+                            {
+                              "type_description": "单个业务项目。",
+                              "rendered_sentence": "星河项目，云帆团队负责。",
+                              "type_name": "项目",
+                              "position": "inst/s1[r01]"
+                            }
+                          ],
+                          "annotation_text": "杜甫是会员；另外项目截止期顺延至2026-12-31。"
+                        }
+                        """)
+        );
+        assertThat(actualFieldNames(canonThreeLayers.path("instances").get(0)))
+                .containsExactly("position", "type_name", "type_description", "rendered_sentence");
+        assertThat(actualFieldNames(canonThreeLayers.path("instances").get(1)))
+                .containsExactly("position", "type_name", "rendered_sentence");
+
+        // 2. 去实例标识指纹剥离：仅剥离 instances[*].position 中的 [id] -> [*]
+        ObjectNode stripped = DetermineImpactScopeCallContract.INSTANCE.stripInstanceIdsForFingerprint(canonThreeLayers);
+        assertThat(stripped.path("instances").get(0).path("position").asText())
+                .isEqualTo("inst/s1[*]/team[*]/members[*]");
+        assertThat(stripped.path("instances").get(1).path("position").asText())
+                .isEqualTo("inst/s1[*]/team[*]");
+        assertThat(stripped.path("instances").get(2).path("position").asText())
+                .isEqualTo("inst/s1[*]");
+        assertThat(stripped.path("annotation_text").asText())
+                .isEqualTo(canonThreeLayers.path("annotation_text").asText());
+
+        // 3. 输入反例核对（统一抛 FORMAT_VALUE_INVALID）
+        for (String badInput : List.of(
+                // 字段级位置（末段未带实例标识）
+                """
+                {
+                  "annotation_text": "补充文本",
+                  "question_text": "问题？",
+                  "instances": [
+                    { "position": "inst/s1[r01]/team", "type_name": "团队", "rendered_sentence": "云帆团队。" }
+                  ]
+                }
+                """,
+                // 子字段级位置
+                """
+                {
+                  "annotation_text": "补充文本",
+                  "question_text": "问题？",
+                  "instances": [
+                    { "position": "inst/s1[r01]/members[r02]/name", "type_name": "人", "rendered_sentence": "张三。" }
+                  ]
+                }
+                """,
+                // 非严格祖先链：根在前、子在后（方向颠倒）
+                """
+                {
+                  "annotation_text": "补充文本",
+                  "question_text": "问题？",
+                  "instances": [
+                    { "position": "inst/s1[r01]", "type_name": "团队", "rendered_sentence": "云帆团队。" },
+                    { "position": "inst/s1[r01]/members[r02]", "type_name": "人", "rendered_sentence": "张三。" }
+                  ]
+                }
+                """,
+                // 非严格祖先链：重复相同位置
+                """
+                {
+                  "annotation_text": "补充文本",
+                  "question_text": "问题？",
+                  "instances": [
+                    { "position": "inst/s1[r01]/members[r02]", "type_name": "人", "rendered_sentence": "张三。" },
+                    { "position": "inst/s1[r01]/members[r02]", "type_name": "人", "rendered_sentence": "张三。" }
+                  ]
+                }
+                """,
+                // 非严格祖先链：不同 stage 或不同 root
+                """
+                {
+                  "annotation_text": "补充文本",
+                  "question_text": "问题？",
+                  "instances": [
+                    { "position": "inst/s1[r01]/members[r02]", "type_name": "人", "rendered_sentence": "张三。" },
+                    { "position": "inst/s2[r01]", "type_name": "团队", "rendered_sentence": "云帆团队。" }
+                  ]
+                }
+                """,
+                """
+                {
+                  "annotation_text": "补充文本",
+                  "question_text": "问题？",
+                  "instances": [
+                    { "position": "inst/s1[r01]/members[r02]", "type_name": "人", "rendered_sentence": "张三。" },
+                    { "position": "inst/s1[r09]", "type_name": "团队", "rendered_sentence": "云帆团队。" }
+                  ]
+                }
+                """,
+                // instances 空数组
+                """
+                { "annotation_text": "补充文本", "question_text": "问题？", "instances": [] }
+                """,
+                // annotation_text 纯空白或含 NUL
+                """
+                {
+                  "annotation_text": "   \\n\\t  ",
+                  "question_text": "问题？",
+                  "instances": [{ "position": "inst/s1[r01]", "type_name": "团队", "rendered_sentence": "云帆团队。" }]
+                }
+                """,
+                """
+                {
+                  "annotation_text": "含\\u0000字符",
+                  "question_text": "问题？",
+                  "instances": [{ "position": "inst/s1[r01]", "type_name": "团队", "rendered_sentence": "云帆团队。" }]
+                }
+                """,
+                // question_text 含换行
+                """
+                {
+                  "annotation_text": "补充文本",
+                  "question_text": "第一行\\n第二行？",
+                  "instances": [{ "position": "inst/s1[r01]", "type_name": "团队", "rendered_sentence": "云帆团队。" }]
+                }
+                """,
+                // type_name 含英文双引号
+                """
+                {
+                  "annotation_text": "补充文本",
+                  "question_text": "问题？",
+                  "instances": [{ "position": "inst/s1[r01]", "type_name": "含\\"引号\\"名", "rendered_sentence": "云帆团队。" }]
+                }
+                """,
+                // type_description 含英文双引号
+                """
+                {
+                  "annotation_text": "补充文本",
+                  "question_text": "问题？",
+                  "instances": [{
+                    "position": "inst/s1[r01]",
+                    "type_name": "团队",
+                    "type_description": "含\\"引号\\"说明",
+                    "rendered_sentence": "云帆团队。"
+                  }]
+                }
+                """,
+                // rendered_sentence 含换行
+                """
+                {
+                  "annotation_text": "补充文本",
+                  "question_text": "问题？",
+                  "instances": [{ "position": "inst/s1[r01]", "type_name": "团队", "rendered_sentence": "云帆\\n团队。" }]
+                }
+                """
+        )) {
+            JsonNode parsedBad = MAPPER.readTree(badInput);
+            assertThatThrownBy(() -> DetermineImpactScopeCallContract.INSTANCE.validateAndCanonicalizeInput(parsedBad))
+                    .as("非法影响范围判定输入必须抛 FORMAT_VALUE_INVALID: " + badInput)
+                    .isInstanceOf(AiException.class)
+                    .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
+        }
+
+        // 4. 输出正向规范化与键序核验
+        ObjectNode outNoProp = DetermineImpactScopeCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"reason\":\"仅补充当前子实例信息\",\"propagate\":false}",
+                canonThreeLayers
+        );
+        assertThat(actualFieldNames(outNoProp)).containsExactly("propagate", "reason");
+        assertThat(outNoProp.path("propagate").asBoolean()).isFalse();
+
+        ObjectNode outPropMid = DetermineImpactScopeCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"reason\":\"新增了团队成员\",\"evidence_quotes\":[\"杜甫是会员\"],\"target_position\":\"inst/s1[r01]/team[r02]\",\"propagate\":true}",
+                canonThreeLayers
+        );
+        assertThat(actualFieldNames(outPropMid))
+                .containsExactly("propagate", "target_position", "evidence_quotes", "reason");
+        assertThat(outPropMid.path("target_position").asText()).isEqualTo("inst/s1[r01]/team[r02]");
+
+        // 5. 输出反例核对（统一抛 AI_OUTPUT_INVALID）
+        assertThatThrownBy(() -> DetermineImpactScopeCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"propagate\":true,\"target_position\":\"inst/s1[r01]\",\"evidence_quotes\":[\"标签\"],\"reason\":\"根实例不能再传递\"}",
+                canonRootOnly
+        ))
+                .isInstanceOf(AiException.class)
+                .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.AI_OUTPUT_INVALID));
+
+        for (String badOutput : List.of(
+                // propagate=false 夹带 target_position 或 reason 含双引号
+                "{\"propagate\":false,\"target_position\":\"inst/s1[r01]\",\"reason\":\"不传递\"}",
+                "{\"propagate\":false,\"reason\":\"含\\\"英文双引号\\\"的理由\"}",
+                // propagate=true 但 target_position 指向 instances[0] 自身
+                "{\"propagate\":true,\"target_position\":\"inst/s1[r01]/team[r02]/members[r03]\",\"evidence_quotes\":[\"杜甫\"],\"reason\":\"指向自身\"}",
+                // target_position 指向祖先链外位置或字段级位置
+                "{\"propagate\":true,\"target_position\":\"inst/s1[r01]/team[r99]\",\"evidence_quotes\":[\"杜甫\"],\"reason\":\"链外位置\"}",
+                "{\"propagate\":true,\"target_position\":\"inst/s1[r01]/team\",\"evidence_quotes\":[\"杜甫\"],\"reason\":\"字段级位置\"}",
+                // evidence_quotes 为空数组、含空串或含 NUL
+                "{\"propagate\":true,\"target_position\":\"inst/s1[r01]\",\"evidence_quotes\":[],\"reason\":\"无引文\"}",
+                "{\"propagate\":true,\"target_position\":\"inst/s1[r01]\",\"evidence_quotes\":[\"\"],\"reason\":\"空串引文\"}",
+                "{\"propagate\":true,\"target_position\":\"inst/s1[r01]\",\"evidence_quotes\":[\"甲\\u0000乙\"],\"reason\":\"含NUL引文\"}",
+                // propagate=true 的 reason 含英文双引号或缺少必填键
+                "{\"propagate\":true,\"target_position\":\"inst/s1[r01]\",\"evidence_quotes\":[\"杜甫\"],\"reason\":\"含\\\"双引号\\\"\"}",
+                "{\"propagate\":true,\"target_position\":\"inst/s1[r01]\",\"reason\":\"缺少引文键\"}"
+        )) {
+            assertThatThrownBy(() -> DetermineImpactScopeCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                    badOutput,
+                    canonThreeLayers
+            ))
+                    .as("非法影响范围判定输出必须抛 AI_OUTPUT_INVALID: " + badOutput)
+                    .isInstanceOf(AiException.class)
+                    .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.AI_OUTPUT_INVALID));
+        }
+    }
+
+    @Test
+    void crossExecutionImpactScopeCacheHitRebindsTargetPositionInStandaloneAndSingleConnectionDualBranches()
+            throws Exception {
+        try (H2SandboxDatabase sandbox = H2SandboxDatabase.open(true)) {
+            DataSource ds = sandbox.dataSource();
+            AiStateSeeder.seed(
+                    ds,
+                    MAPPER.readTree("""
+                            {
+                              "finalized": [%s],
+                              "allocated_ids": ["r01", "r50", "r60", "r70"],
+                              "executions": [
+                                { "execution_id": "r01", "stage": "s1", "entry_type": "def/ai_demo/entry@1", "status": "执行中" },
+                                { "execution_id": "r50", "stage": "s1", "entry_type": "def/ai_demo/entry@1", "status": "执行中" },
+                                { "execution_id": "r60", "stage": "s1", "entry_type": "def/ai_demo/entry@1", "status": "执行中" },
+                                { "execution_id": "r70", "stage": "s1", "entry_type": "def/ai_demo/entry@1", "status": "执行中" }
+                              ]
+                            }
+                            """.formatted(DEMO_ENTRY_V1)),
+                    true,
+                    AiCapabilities.CALL
+            );
+
+            AiRuntimeService aiService = new AiRuntimeService(ds);
+            SrcRuntimeService srcService = new SrcRuntimeService(ds);
+            AtomicInteger backendCalls = new AtomicInteger();
+
+            String inputTemplate = """
+                    {
+                      "annotation_text": "杜甫是会员；另外团队同时新增成员王维。",
+                      "question_text": "请问杜甫是会员吗？",
+                      "instances": [
+                        {
+                          "position": "inst/s1[%s]/team[%s]/members[%s]",
+                          "type_name": "人",
+                          "type_description": "一个人的基本信息。",
+                          "rendered_sentence": "杜甫，是否会员：（待补：是否会员）。"
+                        },
+                        {
+                          "position": "inst/s1[%s]/team[%s]",
+                          "type_name": "团队",
+                          "rendered_sentence": "云帆团队，成员有杜甫。"
+                        },
+                        {
+                          "position": "inst/s1[%s]",
+                          "type_name": "项目",
+                          "rendered_sentence": "星河项目，云帆团队负责。"
+                        }
+                      ]
+                    }
+                    """;
+
+            // 1. 执行 r01 首次调用（未命中缓存）：返回指向中间层祖先 inst/s1[r01]/team[r02]，落入 ai_cache
+            AiCallSpec r01Spec = new AiCallSpec(
+                    "影响范围判定",
+                    null,
+                    "v1",
+                    "r01",
+                    "inst/s1[r01]/team[r02]/members[r03]",
+                    MAPPER.readTree(inputTemplate.formatted("r01", "r02", "r03", "r01", "r02", "r01"))
+            );
+            AiCallResult r01Res = aiService.call(r01Spec, ctx -> {
+                backendCalls.incrementAndGet();
+                return new BackendReply.ReplyText("""
+                        {
+                          "propagate": true,
+                          "target_position": "inst/s1[r01]/team[r02]",
+                          "evidence_quotes": ["团队同时新增成员王维"],
+                          "reason": "补充回答新增了团队成员，需上浮至中间层团队实例"
+                        }
+                        """);
+            });
+            assertThat(backendCalls.get()).isEqualTo(1);
+            assertThat(r01Res.cacheHit()).isFalse();
+            assertThat(r01Res.output().path("target_position").asText()).isEqualTo("inst/s1[r01]/team[r02]");
+            String fp = r01Res.fingerprint();
+
+            String originalCachedResponseJson;
+            try (Connection conn = ds.getConnection();
+                 PreparedStatement ps = conn.prepareStatement("SELECT response_json FROM ai_cache WHERE fingerprint = ?")) {
+                ps.setString(1, fp);
+                try (ResultSet rs = ps.executeQuery()) {
+                    assertThat(rs.next()).isTrue();
+                    originalCachedResponseJson = rs.getString(1);
+                }
+            }
+            assertThat(originalCachedResponseJson).contains("\"target_position\":\"inst/s1[r01]/team[r02]\"");
+
+            // 2. 路径一（独立调用 executeSingleInvocation 跨执行缓存命中）：执行 r50 命中缓存，target_position 重绑为 inst/s1[r50]/team[r51]
+            AiCallSpec r50Spec = new AiCallSpec(
+                    "影响范围判定",
+                    null,
+                    "v1",
+                    "r50",
+                    "inst/s1[r50]/team[r51]/members[r52]",
+                    MAPPER.readTree(inputTemplate.formatted("r50", "r51", "r52", "r50", "r51", "r50"))
+            );
+            AiCallResult r50Res = aiService.call(r50Spec, ctx -> {
+                backendCalls.incrementAndGet();
+                throw new AssertionError("命中缓存时不应调用后端");
+            });
+            assertThat(backendCalls.get()).isEqualTo(1);
+            assertThat(r50Res.cacheHit()).isTrue();
+            assertThat(r50Res.fingerprint()).isEqualTo(fp);
+            assertThat(actualFieldNames(r50Res.output()))
+                    .containsExactly("propagate", "target_position", "evidence_quotes", "reason");
+            assertThat(r50Res.output().path("target_position").asText()).isEqualTo("inst/s1[r50]/team[r51]");
+
+            // 3. 路径二（单连接 callOnConnection 跨执行缓存命中的 postValidator SUCCESS 与 FAILED 双分支）
+            try (Connection conn = ds.getConnection()) {
+                boolean origAuto = conn.getAutoCommit();
+                conn.setAutoCommit(false);
+                try {
+                    long r60RowId = queryExecutionRowId(conn, "r60");
+                    long r70RowId = queryExecutionRowId(conn, "r70");
+                    AiRuntimeService.ResolvedModelProvider fakeProv =
+                            AiRuntimeService.checkModelEnabledOnConnection(conn, "fake-default");
+
+                    // (a) 分支 A：r60 补充文档包含依据引文 -> postValidator 接收重绑后的 reboundOutput 并通过，写 cache_hit=true SUCCESS 日志（reply=reboundReplyJson）
+                    lockExecutionRowForUpdate(conn, r60RowId);
+                    srcService.registerDocOnConnection(
+                            conn, r60RowId, "r60", "用户补充", "杜甫是会员；另外团队同时新增成员王维。", null
+                    );
+                    AiCallSpec r60Spec = new AiCallSpec(
+                            "影响范围判定",
+                            null,
+                            "v1",
+                            "r60",
+                            "inst/s1[r60]/team[r61]/members[r62]",
+                            MAPPER.readTree(inputTemplate.formatted("r60", "r61", "r62", "r60", "r61", "r60"))
+                    );
+                    List<String> postValidatedTargets = new ArrayList<>();
+                    AiCallResult r60Res = aiService.callOnConnection(
+                            conn,
+                            r60RowId,
+                            "s1",
+                            r60Spec,
+                            fakeProv,
+                            ctx -> {
+                                throw new AssertionError("callOnConnection 命中缓存时不应调用后端");
+                            },
+                            reboundOut -> {
+                                postValidatedTargets.add(reboundOut.path("target_position").asText());
+                                for (JsonNode q : reboundOut.path("evidence_quotes")) {
+                                    locateQuoteAsPostValidator(
+                                            srcService, conn, r60RowId, "r60", List.of("src/d1"), q.asText()
+                                    );
+                                }
+                            }
+                    );
+                    assertThat(postValidatedTargets).containsExactly("inst/s1[r60]/team[r61]");
+                    assertThat(r60Res.cacheHit()).isTrue();
+                    assertThat(r60Res.output().path("target_position").asText()).isEqualTo("inst/s1[r60]/team[r61]");
+
+                    // (b) 分支 B：r70 补充文档不包含依据引文 -> postValidator 接收重绑后的 reboundOutput 后抛 AI_OUTPUT_INVALID，
+                    //     写 cache_hit=true FAILED 日志且 reply 同样记录重绑后的 reboundReplyJson（含 inst/s1[r70]/team[r71]）
+                    lockExecutionRowForUpdate(conn, r70RowId);
+                    srcService.registerDocOnConnection(
+                            conn, r70RowId, "r70", "用户补充", "这段文档里故意不含原缓存引文。", null
+                    );
+                    AiCallSpec r70Spec = new AiCallSpec(
+                            "影响范围判定",
+                            null,
+                            "v1",
+                            "r70",
+                            "inst/s1[r70]/team[r71]/members[r72]",
+                            MAPPER.readTree(inputTemplate.formatted("r70", "r71", "r72", "r70", "r71", "r70"))
+                    );
+                    List<String> failedPostValidatedTargets = new ArrayList<>();
+                    assertThatThrownBy(() -> aiService.callOnConnection(
+                            conn,
+                            r70RowId,
+                            "s1",
+                            r70Spec,
+                            fakeProv,
+                            ctx -> {
+                                throw new AssertionError("callOnConnection 命中缓存时不应调用后端");
+                            },
+                            reboundOut -> {
+                                failedPostValidatedTargets.add(reboundOut.path("target_position").asText());
+                                for (JsonNode q : reboundOut.path("evidence_quotes")) {
+                                    locateQuoteAsPostValidator(
+                                            srcService, conn, r70RowId, "r70", List.of("src/d1"), q.asText()
+                                    );
+                                }
+                            }
+                    ))
+                            .isInstanceOf(AiException.class)
+                            .satisfies(ex -> assertThat(((AiException) ex).code())
+                                    .isEqualTo(AiErrorCode.AI_OUTPUT_INVALID));
+                    assertThat(failedPostValidatedTargets).containsExactly("inst/s1[r70]/team[r71]");
+
+                    conn.commit();
+                } catch (Throwable t) {
+                    conn.rollback();
+                    throw t;
+                } finally {
+                    conn.setAutoCommit(origAuto);
+                }
+            }
+
+            // 4. 核对全部 4 条 ai_call_logs 的 reply 重绑结果与 ai_cache.response_json 原记录逐字节未变
+            ObjectNode exported = AiStateExporter.read(ds);
+            assertThat(exported.path("ai_cache")).hasSize(1);
+            assertThat(exported.path("ai_cache").get(0).path("output").path("target_position").asText())
+                    .isEqualTo("inst/s1[r01]/team[r02]");
+
+            try (Connection conn = ds.getConnection();
+                 PreparedStatement ps = conn.prepareStatement("SELECT response_json FROM ai_cache WHERE fingerprint = ?")) {
+                ps.setString(1, fp);
+                try (ResultSet rs = ps.executeQuery()) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getString(1))
+                            .as("ai_cache.response_json 原缓存记录必须逐字节保持只读未改")
+                            .isEqualTo(originalCachedResponseJson);
+                }
+            }
+
+            JsonNode logs = exported.path("ai_call_logs");
+            assertThat(logs).hasSize(4);
+
+            // log[0]: r01 首次写入
+            assertThat(logs.get(0).path("execution_id").asText()).isEqualTo("r01");
+            assertThat(logs.get(0).path("cache_hit").asBoolean()).isFalse();
+            assertThat(logs.get(0).path("status").asText()).isEqualTo("SUCCESS");
+            assertThat(logs.get(0).path("reply").asText()).contains("\"target_position\":\"inst/s1[r01]/team[r02]\"");
+
+            // log[1]: r50 独立调用缓存命中重绑定
+            assertThat(logs.get(1).path("execution_id").asText()).isEqualTo("r50");
+            assertThat(logs.get(1).path("cache_hit").asBoolean()).isTrue();
+            assertThat(logs.get(1).path("status").asText()).isEqualTo("SUCCESS");
+            assertThat(logs.get(1).path("reply").asText())
+                    .isEqualTo(CanonicalJsonPrinter.printCompactJsonNode(r50Res.output()))
+                    .contains("\"target_position\":\"inst/s1[r50]/team[r51]\"");
+
+            // log[2]: r60 callOnConnection 缓存命中 + postValidator 通过 -> SUCCESS + reboundReplyJson
+            assertThat(logs.get(2).path("execution_id").asText()).isEqualTo("r60");
+            assertThat(logs.get(2).path("cache_hit").asBoolean()).isTrue();
+            assertThat(logs.get(2).path("status").asText()).isEqualTo("SUCCESS");
+            assertThat(logs.get(2).path("reply").asText())
+                    .contains("\"target_position\":\"inst/s1[r60]/team[r61]\"")
+                    .doesNotContain("r01");
+
+            // log[3]: r70 callOnConnection 缓存命中 + postValidator 失败 -> FAILED + AI_OUTPUT_INVALID + reboundReplyJson
+            assertThat(logs.get(3).path("execution_id").asText()).isEqualTo("r70");
+            assertThat(logs.get(3).path("cache_hit").asBoolean()).isTrue();
+            assertThat(logs.get(3).path("status").asText()).isEqualTo("FAILED");
+            assertThat(logs.get(3).path("error_message").asText()).isEqualTo("AI_OUTPUT_INVALID");
+            assertThat(logs.get(3).path("reply").asText())
+                    .contains("\"target_position\":\"inst/s1[r70]/team[r71]\"")
+                    .doesNotContain("r01");
+        }
+    }
+
+    @Test
+    void multiQuotesBackwardCompatibleExtensionsEnforceMutualExclusionAndPreChildMultilineBindings() throws Exception {
+        // 1. LocateSourceCallContract：found=true 下 quote 与 quotes 严格二选一互斥
+        ObjectNode locateSingle = LocateSourceCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"quote\":\"片段甲\",\"found\":true}"
+        );
+        assertThat(actualFieldNames(locateSingle)).containsExactly("found", "quote");
+
+        ObjectNode locateMulti = LocateSourceCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"quotes\":[\"片段甲\",\"片段乙\"],\"found\":true}"
+        );
+        assertThat(actualFieldNames(locateMulti)).containsExactly("found", "quotes");
+        assertThat(locateMulti.path("quotes")).hasSize(2);
+
+        for (String badLocateOut : List.of(
+                "{\"found\":true,\"quote\":\"甲\",\"quotes\":[\"甲\"]}",
+                "{\"found\":true}",
+                "{\"found\":true,\"quotes\":[]}",
+                "{\"found\":true,\"quotes\":[\"\"]}",
+                "{\"found\":true,\"quotes\":[\"甲\\u0000乙\"]}"
+        )) {
+            assertThatThrownBy(() -> LocateSourceCallContract.INSTANCE.validateAndCanonicalizeOutput(badLocateOut))
+                    .as("定位出处非法多段 quotes 输出必须抛 AI_OUTPUT_INVALID: " + badLocateOut)
+                    .isInstanceOf(AiException.class)
+                    .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.AI_OUTPUT_INVALID));
+        }
+
+        // 2. ListItemsCallContract：items[*] 单键二选一支持 quote / quotes 及同列表混排
+        ObjectNode listMixed = ListItemsCallContract.INSTANCE.validateAndCanonicalizeOutput(
+                "{\"items\":[{\"quote\":\"第一项单段\"},{\"quotes\":[\"第二项片段1\",\"第二项片段2\"]}]}"
+        );
+        assertThat(actualFieldNames(listMixed.path("items").get(0))).containsExactly("quote");
+        assertThat(actualFieldNames(listMixed.path("items").get(1))).containsExactly("quotes");
+
+        for (String badListOut : List.of(
+                "{\"items\":[{\"quote\":\"甲\",\"quotes\":[\"甲\"]}]}",
+                "{\"items\":[{}]}",
+                "{\"items\":[{\"quotes\":[]}]}",
+                "{\"items\":[{\"quotes\":[\"\"]}]}"
+        )) {
+            assertThatThrownBy(() -> ListItemsCallContract.INSTANCE.validateAndCanonicalizeOutput(badListOut))
+                    .as("列项非法多段 quotes 输出必须抛 AI_OUTPUT_INVALID: " + badListOut)
+                    .isInstanceOf(AiException.class)
+                    .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.AI_OUTPUT_INVALID));
+        }
+
+        // 3. VerifyListCompletenessCallContract：输入 items[*] 互斥支持 [index, quote] 与 [index, quotes]
+        ObjectNode completenessMixed = VerifyListCompletenessCallContract.INSTANCE.validateAndCanonicalizeInput(
+                MAPPER.readTree("""
+                        {
+                          "materials": ["原文一", "补充二"],
+                          "field": { "name": "成员" },
+                          "items": [
+                            { "quote": "成员甲", "index": 1 },
+                            { "quotes": ["成员乙一段", "成员乙二段"], "index": 2 }
+                          ]
+                        }
+                        """)
+        );
+        assertThat(actualFieldNames(completenessMixed.path("items").get(0))).containsExactly("index", "quote");
+        assertThat(actualFieldNames(completenessMixed.path("items").get(1))).containsExactly("index", "quotes");
+
+        for (String badCompletenessIn : List.of(
+                """
+                {"materials":["原文"],"field":{"name":"成员"},"items":[{"index":1,"quote":"甲","quotes":["甲"]}]}
+                """,
+                """
+                {"materials":["原文"],"field":{"name":"成员"},"items":[{"index":1}]}
+                """,
+                """
+                {"materials":["原文"],"field":{"name":"成员"},"items":[{"index":1,"quotes":[]}]}
+                """,
+                """
+                {"materials":["原文"],"field":{"name":"成员"},"items":[{"index":1,"quotes":[""]}]}
+                """
+        )) {
+            JsonNode parsedBad = MAPPER.readTree(badCompletenessIn);
+            assertThatThrownBy(() -> VerifyListCompletenessCallContract.INSTANCE.validateAndCanonicalizeInput(parsedBad))
+                    .as("列全核验非法多段 quotes 输入必须抛 FORMAT_VALUE_INVALID: " + badCompletenessIn)
+                    .isInstanceOf(AiException.class)
+                    .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
+        }
+
+        // 4. FieldCheckNlCallContract：current 三种合法形态、scope="整体" 有无 value 统一性，以及前置复合无 value 形态与含 value 形态下 bindings[*].value 换行符放行/拦截对比
+        ObjectNode preChildSelfMultiline = FieldCheckNlCallContract.INSTANCE.validateAndCanonicalizeInput(
+                MAPPER.readTree("""
+                        {
+                          "field": { "name": "团队" },
+                          "scope": "本身",
+                          "check_text": "{team} 归属同一个团队",
+                          "current": { "quotes": ["第一段\\"云帆\\"团队", "第二段负责人张衡"] },
+                          "bindings": [
+                            { "ref": "team", "name": "团队", "value": "第一段\\"云帆\\"团队\\n第二段负责人张衡" }
+                          ]
+                        }
+                        """)
+        );
+        assertThat(actualFieldNames(preChildSelfMultiline.get("current"))).containsExactly("quotes");
+        assertThat(preChildSelfMultiline.path("bindings").get(0).path("value").asText())
+                .isEqualTo("第一段\"云帆\"团队\n第二段负责人张衡");
+
+        ObjectNode preChildWholeMixedQuotes = FieldCheckNlCallContract.INSTANCE.validateAndCanonicalizeInput(
+                MAPPER.readTree("""
+                        {
+                          "field": { "name": "成员" },
+                          "scope": "整体",
+                          "check_text": "{members} 均为团队有效成员",
+                          "current": {
+                            "items": [
+                              { "quote": "成员甲单段" },
+                              { "quotes": ["成员乙一段", "成员乙二段"] }
+                            ]
+                          },
+                          "bindings": [
+                            { "ref": "members", "name": "成员", "value": ["成员甲单段", "成员乙一段\\n成员乙二段"] }
+                          ]
+                        }
+                        """)
+        );
+        assertThat(actualFieldNames(preChildWholeMixedQuotes.path("current").path("items").get(0)))
+                .containsExactly("quote");
+        assertThat(actualFieldNames(preChildWholeMixedQuotes.path("current").path("items").get(1)))
+                .containsExactly("quotes");
+
+        for (String badFieldCheckIn : List.of(
+                // current 同时传 quote 与 quotes
+                """
+                {"field":{"name":"团队"},"scope":"本身","check_text":"校验","current":{"quote":"甲","quotes":["甲"]},"bindings":[]}
+                """,
+                // current 带 value 却配 quotes
+                """
+                {"field":{"name":"团队"},"scope":"本身","check_text":"校验","current":{"value":"甲","quotes":["甲"]},"bindings":[]}
+                """,
+                // current.quotes 为空数组
+                """
+                {"field":{"name":"团队"},"scope":"每项","check_text":"校验","current":{"quotes":[]},"bindings":[]}
+                """,
+                // scope="整体" 下含 value 与无 value (quotes) 混排
+                """
+                {"field":{"name":"成员"},"scope":"整体","check_text":"校验",
+                 "current":{"items":[{"value":"甲","quote":"甲"},{"quotes":["乙1","乙2"]}]},"bindings":[]}
+                """,
+                // 前置复合无 value 形态下 bindings[*].value 虽允许换行，但仍拒绝纯空白或含 NUL
+                """
+                {"field":{"name":"团队"},"scope":"本身","check_text":"校验","current":{"quotes":["甲"]},
+                 "bindings":[{"ref":"team","name":"团队","value":"  \\n\\t  "}]}
+                """,
+                """
+                {"field":{"name":"团队"},"scope":"本身","check_text":"校验","current":{"quotes":["甲"]},
+                 "bindings":[{"ref":"team","name":"团队","value":"甲\\u0000乙"}]}
+                """,
+                // 常规含 value 形态（isPreChildComp == false）下 bindings[*].value 严禁包含换行符（单字符串与数组元素均拦截）
+                """
+                {"field":{"name":"备注"},"scope":"本身","check_text":"校验","current":{"value":"甲","quote":"甲"},
+                 "bindings":[{"ref":"remark","name":"备注","value":"第一行\\n第二行"}]}
+                """,
+                """
+                {"field":{"name":"成员"},"scope":"整体","check_text":"校验",
+                 "current":{"items":[{"value":"甲","quote":"甲"}]},
+                 "bindings":[{"ref":"members","name":"成员","value":["第一行\\n第二行"]}]}
+                """
+        )) {
+            JsonNode parsedBad = MAPPER.readTree(badFieldCheckIn);
+            assertThatThrownBy(() -> FieldCheckNlCallContract.INSTANCE.validateAndCanonicalizeInput(parsedBad))
+                    .as("字段校验（自然语言）非法输入必须抛 FORMAT_VALUE_INVALID: " + badFieldCheckIn)
+                    .isInstanceOf(AiException.class)
+                    .satisfies(ex -> assertThat(((AiException) ex).code()).isEqualTo(AiErrorCode.FORMAT_VALUE_INVALID));
+        }
     }
 
     // =========================================================================

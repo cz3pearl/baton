@@ -66,8 +66,12 @@ public final class ListItemsCallContract implements AiCallContract {
             "items"
     );
 
-    private static final Set<String> ITEM_EXACT_KEYS = Set.of(
+    private static final Set<String> ITEM_SINGLE_QUOTE_KEYS = Set.of(
             "quote"
+    );
+
+    private static final Set<String> ITEM_MULTI_QUOTES_KEYS = Set.of(
+            "quotes"
     );
 
     private ListItemsCallContract() {
@@ -142,19 +146,32 @@ public final class ListItemsCallContract implements AiCallContract {
         ArrayNode canonItems = NF.arrayNode(itemsNode.size());
         for (int i = 0; i < itemsNode.size(); i++) {
             JsonNode it = itemsNode.get(i);
-            if (it == null || !it.isObject() || !hasExactKeys(it, ITEM_EXACT_KEYS)) {
-                throw invalidOutput("列项输出 items[" + i + "] 必须是键集合精确为 {quote} 的 JSON 对象");
+            if (it == null || !it.isObject()) {
+                throw invalidOutput("列项输出 items[" + i + "] 必须是 JSON 对象");
             }
-            JsonNode quoteNode = it.get("quote");
-            if (quoteNode == null
-                    || !quoteNode.isTextual()
-                    || quoteNode.textValue().isEmpty()
-                    || quoteNode.textValue().indexOf('\0') >= 0) {
-                throw invalidOutput("列项输出 items[" + i + "].quote 必须是长度 >= 1 且不含 NUL 的字符串");
+            if (hasExactKeys(it, ITEM_SINGLE_QUOTE_KEYS)) {
+                JsonNode quoteNode = it.get("quote");
+                if (quoteNode == null
+                        || !quoteNode.isTextual()
+                        || quoteNode.textValue().isEmpty()
+                        || quoteNode.textValue().indexOf('\0') >= 0) {
+                    throw invalidOutput("列项输出 items[" + i + "].quote 必须是长度 >= 1 且不含 NUL 的字符串");
+                }
+                ObjectNode canonItem = NF.objectNode();
+                canonItem.put("quote", quoteNode.textValue());
+                canonItems.add(canonItem);
+            } else if (hasExactKeys(it, ITEM_MULTI_QUOTES_KEYS)) {
+                ArrayNode canonQuotes = VerifyLookbackAttributionCallContract.validateQuotesList(
+                        it.get("quotes"),
+                        AiErrorCode.AI_OUTPUT_INVALID,
+                        "列项输出 items[" + i + "].quotes"
+                );
+                ObjectNode canonItem = NF.objectNode();
+                canonItem.set("quotes", canonQuotes);
+                canonItems.add(canonItem);
+            } else {
+                throw invalidOutput("列项输出 items[" + i + "] 必须是仅含 {quote} 或仅含 {quotes} 的单键 JSON 对象");
             }
-            ObjectNode canonItem = NF.objectNode();
-            canonItem.put("quote", quoteNode.textValue());
-            canonItems.add(canonItem);
         }
 
         ObjectNode canonOut = NF.objectNode();

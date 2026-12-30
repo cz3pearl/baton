@@ -47,14 +47,14 @@ public final class VerifyListCompletenessCallContract implements AiCallContract 
             "name"
     );
 
-    private static final Set<String> INPUT_ITEM_EXACT_KEYS = Set.of(
+    private static final Set<String> INPUT_ITEM_ALLOWED_KEYS = Set.of(
             "index",
-            "quote"
+            "quote",
+            "quotes"
     );
 
     private static final List<String> INPUT_ITEM_REQUIRED_KEYS = List.of(
-            "index",
-            "quote"
+            "index"
     );
 
     private static final Set<String> OUTPUT_ALLOWED_KEYS = Set.of(
@@ -140,26 +140,40 @@ public final class VerifyListCompletenessCallContract implements AiCallContract 
             String where = "items[" + i + "]";
             checkDictKeys(
                     it,
-                    INPUT_ITEM_EXACT_KEYS,
+                    INPUT_ITEM_ALLOWED_KEYS,
                     INPUT_ITEM_REQUIRED_KEYS,
                     Set.of(),
                     AiErrorCode.FORMAT_VALUE_INVALID,
                     where
             );
 
+            boolean hasQuote = it.has("quote");
+            boolean hasQuotes = it.has("quotes");
+            if (hasQuote == hasQuotes) {
+                throw invalidInput(where + " 必须且仅能包含 quote 或 quotes 之一");
+            }
+
             JsonNode idxNode = it.get("index");
             if (!isNonBooleanInt(idxNode) || idxNode.intValue() != expectedIdx) {
                 throw invalidInput(where + ".index 必须是精确等于 " + expectedIdx + " 的连续正整数");
             }
 
-            JsonNode quoteNode = it.get("quote");
-            if (quoteNode == null || !quoteNode.isTextual() || !isValidQuoteString(quoteNode.textValue())) {
-                throw invalidInput(where + ".quote 必须是长度 >= 1 且不含 NUL 的字符串");
-            }
-
             ObjectNode canonItem = NF.objectNode();
             canonItem.put("index", expectedIdx);
-            canonItem.put("quote", quoteNode.textValue());
+            if (hasQuote) {
+                JsonNode quoteNode = it.get("quote");
+                if (quoteNode == null || !quoteNode.isTextual() || !isValidQuoteString(quoteNode.textValue())) {
+                    throw invalidInput(where + ".quote 必须是长度 >= 1 且不含 NUL 的字符串");
+                }
+                canonItem.put("quote", quoteNode.textValue());
+            } else {
+                ArrayNode canonQuotes = VerifyLookbackAttributionCallContract.validateQuotesList(
+                        it.get("quotes"),
+                        AiErrorCode.FORMAT_VALUE_INVALID,
+                        where + ".quotes"
+                );
+                canonItem.set("quotes", canonQuotes);
+            }
             canonItems.add(canonItem);
         }
 
