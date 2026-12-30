@@ -2,7 +2,7 @@
 
 > 由 `docs/tests/tools/casecheck.py --write` 根据用例文件生成，不要手改。
 > 行是规范条目，格子是第五节要求的各种情况；每个格子列出覆盖它的用例编号。
-共 33 组、2690 个用例、1871 个格子。
+共 34 组、2783 个用例、1892 个格子。
 
 
 ## TC-AI AI 调用框架、假 AI 脚本与留痕缓存
@@ -1746,6 +1746,61 @@
 | 错误.run.resume_skeleton全部11项错误码独立单点反例（含ROOT_INSTANCE_NOT_FOUND、STEP_SCRIPT_NO_MATCH中途失配与STORAGE_CONFLICT整单回滚） | 040、041、042、043、044、045、046、047、048、049、050 |
 | 错误.run.get_state全部5项错误码独立单点反例 | 051、052、053、054、055 |
 | 顺序.三个骨架能力第0至3层跨层与同层参数检查优先级 | 056、057、058、059、060、061 |
+
+## TC-RUN-GUIDE 引导与回答：引导问题生成、回答局部重生成、整单记为暂缺与依赖级联
+
+用例 93 个，格子 21 个，空格 0 个。
+
+### GUIDE_AI_CONTRACT “生成引导问题” AI 调用固定输入输出契约、选项一致性防篡改与去标识缓存（五、13；六；计划 6.2）
+
+| 情况 | 用例 |
+|---|---|
+| 正例.抽取模式（内置值带type、静态复合/列表省略type及省略description）与选择模式（值枚举及引用key/label）固定输入输出及asked_questions传递 | 001、002、003 |
+| 正例.problem位置与引用选项label去实例标识跨实例命中ai_cache | 003 |
+| 错误.生成引导问题输入违规（FORMAT_VALUE_INVALID）与输出违规（AI_OUTPUT_INVALID：选择模式缺options或篡改/重排options、抽取模式夹带options、question空白） | 004、005、006、007 |
+
+### GUIDE_ORDER_AND_ROUND_ROBIN 活跃树前序 DFS 排序、一次一小项与多字段续问轮询（五、13；计划 6.2）
+
+| 情况 | 用例 |
+|---|---|
+| 正例.同实例按S4字段序、跨父子复合列表按树前序DFS（team->members[1]->members[2]->leader）归组排序及同锚点字段级优先于实例级 | 008、009、010 |
+| 正例.实例级多字段问题（表达式/自然语言矛盾与还原检查遗漏）一次只问一个待引导字段，沿cause_problem_id谱系按run_annotation轮询f1->f2及整轮未消除跨轮回绕f1并累积asked_questions | 011、012、013、014 |
+| 保证.已作废子树与已解决/已被接替问题不进入待引导队列，且unit.guide_question零业务表副作用 | 015 |
+
+### GUIDE_ANSWER_LOCAL 用户回答登记补充文档、DEFAULT_LOCAL 人工注解、本实例重新生成、多级祖先旁支传播与问题结算（一、3；五、13–15；R4；R7；计划 6.2）
+
+| 情况 | 用例 |
+|---|---|
+| 正例.省略或显式指定problem_id+asking_field回答单值/选择/列表问题：登记USER_SUPPLEMENT文档src/dN、并入提问实例素材、记DEFAULT_LOCAL注解aN、从提问实例重建（出处记用户补充）并结算p1为已解决（用户补充）直至已结束/完成 | 016、017、018、019 |
+| 正例.多字段矛盾首答消除其一但同槽位仍余矛盾（或单字段回答仍不合规）时以cause_problem_id串联新问题，续调unit.guide_question问下一字段并二次回答完结 | 020、021、022 |
+| 正例.子实例回答触发重新生成时若中间层祖先未重跑兄弟字段复核校验失败，增量向顶层祖先传播作废下游依赖字段（对齐stage-5.md 4.2第3条） | 023 |
+
+### GUIDE_MARK_MISSING_AND_CASCADE 给不出时整单“记为暂缺”、旧节点作废清理、多跳依赖级联与校验暂缓（五、7；五、14；五、16；G1–G4；计划 6.2）
+
+| 情况 | 用例 |
+|---|---|
+| 正例.单字段与多字段（矛盾/遗漏）未结待引导问题整单记为暂缺，旧提取值与旧子实例/列表项叶子节点先作废清空（voided_by指向宿主实例） | 024、025、026 |
+| 正例.同实例S4依赖（team#members->leader/deputies）与跨层传参依赖（project->milestone->task）多跳机械级联置暂缺，直接沿用首个阻塞暂缺字段的provided_by/provide_when不拼接前缀 | 027、028、029 |
+| 边界.空可选单值路径短路为空（如window为空、$budget_cap为空）正常解锁不误级联暂缺，涉及暂缺的校验暂缓而无关校验与终态还原检查（排除暂缺字段、渲染待补占位）照常推进，执行保持执行中 | 030 |
+
+### GUIDE_UNIT_ERRORS unit.guide_question 全部 17 项错误码单点反例与优先级（docs/tests/README.md 三、10；计划 6.2）
+
+| 情况 | 用例 |
+|---|---|
+| 错误.unit.guide_question第0至2层错误（7项）独立单点反例 | 031、032、033、034、035、036、037 |
+| 错误.unit.guide_question第3层前置错误（6项，含NO_GUIDANCE_PENDING）与调用期/存储错误（4项）独立单点反例 | 038、039、040、041、042、043、044、045、046、047 |
+| 顺序.unit.guide_question跨层检查优先级 | 048 |
+
+### GUIDE_RUN_ERRORS run.answer_local（23 项）与 run.mark_missing_temp（20 项）全部错误码单点反例与优先级（docs/tests/README.md 三、10；计划 6.2）
+
+| 情况 | 用例 |
+|---|---|
+| 错误.run.answer_local第0至2层错误（9项，含无problem_id单传asking_field与answer_text空串）独立单点反例 | 049、050、051、052、053、054、055、056、057 |
+| 错误.run.answer_local第3层前置错误（10项，含NO_GUIDANCE_PENDING、PROBLEM_NOT_AWAITING_GUIDE、FIELD_NOT_DECLARED）与调用期/存储错误（4项）独立单点反例 | 058、059、060、061、062、063、064、065、066、067、068、069、070、071 |
+| 顺序.run.answer_local跨层检查优先级 | 072 |
+| 错误.run.mark_missing_temp第0至2层错误（7项，含provided_by带双引号）独立单点反例 | 073、074、075、076、077、078、079 |
+| 错误.run.mark_missing_temp第3层前置错误（9项）与调用期/存储错误（4项，含provided_by超255列宽STORAGE_CONFLICT）独立单点反例 | 080、081、082、083、084、085、086、087、088、089、090、091、092 |
+| 顺序.run.mark_missing_temp跨层检查优先级 | 093 |
 
 ## TC-RUN-LIST 列表列项、列全核验、重新列项与引用选择
 
