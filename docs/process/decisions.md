@@ -564,3 +564,31 @@
   - `server/src/main/java/me/mzj/baton/lang/unit/UnitRuntimeService.java`、`server/src/main/java/me/mzj/baton/lang/unit/ReconCoordinator.java`
   - `docs/tests/tools/reference_unit.py`、`docs/tests/README.md`、`docs/delivery/5.8.json`、`server/src/test/resources/lang/TC-RUN-RECON.json`
   - `scripts/auto_pipeline/prompts.py`、`scripts/auto_pipeline/tests/test_core_and_guards.py`、`docs/process/review-checklist.md`、`docs/design/auto-pipeline.md`
+
+---
+
+## DEC-20261230-01：远端 Git 网络操作升级为 25s 间隔连续重试最多 5 次后再停机
+
+- **日期**：`2026-12-30`
+- **事项**：运行 `20261221-085539` 在步骤 `6.0` 的 `DRAFT_PLAN(r2)` 调用返回后核对只读引用护栏（`git ls-remote --heads origin`）时，连续两次在长时间模型起草结束后恰逢 GitHub SSH 端口 22 瞬时抖动，因原框架对远端 Git 命令仅按 `5s` 间隔重试 `1` 次即停机，导致按第 5 类 `GIT_LS_REMOTE_FAILED` 中断
+- **用户原话**：
+  > 我希望这类问题 能够 在后面 大概 过20s 或者 30s重试几次 再HALT 【2. 当前步骤与阶段】 (运行目录: /Users/miao/baton-runs/20261221-085539)
+  >   • 当前步骤 : 6.0 — 阶段 6（异常修补与人工交互）测试用例设计与评审  (需求单: REQ-20261229-006, 模式: run)
+  >   • 运行状态 : HALTED_FOR_USER  |  当前阶段: DRAFT_PLAN (阶段 2（第一阶段）：实施者只读调研并起草设计方案)
+  >   • 轮次计数 : 方案修订 1/2 轮  |  代码修正 0/2 轮  |  基线 main: 8b0b7cc8b9be
+  >   • 停机原因 : [类别 5 · GIT_LS_REMOTE_FAILED] git ls-remote --heads origin 重试 1 次后仍失败: ssh: connect to host github.com port 22: Undefined error: 0
+  > fatal: Could not read from remote repository.
+  >
+  > Please make sure you have the correct access rights
+  > and the repository exists.
+- **结论**：
+  1. **远端 Git 网络操作多轮间隔重试参数（`RETRY_GIT_DELAY_SEC = 25.0`、`RETRY_GIT_MAX_RETRIES = 5`）**：
+     - 将框架中访问 `origin` 远端的全部 Git 网络操作（`git ls-remote --heads origin`、`git fetch origin --prune`、`MERGE_STAGE_1` 的 `git push origin main`、远端步骤分支删除 `git push origin --delete` 及清理复核 `git ls-remote`）统一升级为遇瞬时 SSH/网络报错或 `60s` 子进程超时按 **`25s` 间隔连续重试最多 `5` 次**（共最多 `6` 次尝试，覆盖约 2 分钟以上的网络抖动窗口）；
+     - 同一进程内 `agy -p` 模型调用的重试预算保持不变（满足安全条件时按 `10s` 间隔重试 `1` 次，其中只读阶段 `_can_retry` 快照复核同样复用上述远端 Git 重试策略，防止瞬时断网被误判为 `DIRTY_STATE_NO_RETRY`）；
+     - 仅当 `5` 次重试全部耗尽仍失败时，才按第 5 类停下并发送本机通知。
+  2. **续跑恢复**：本决定合入推送 `main`、跑通 `--selftest` 并关闭本轮需求单后，以独立新会话执行 `--resume latest` 自动同步最新 `main` 基线并从 `6.0` `DRAFT_PLAN(r2)` 继续推进阶段 6。
+- **影响的文件**：
+  - `docs/process/decisions.md`
+  - `scripts/auto_pipeline/config.py`、`scripts/auto_pipeline/guards.py`、`scripts/auto_pipeline/merger.py`、`scripts/auto-pipeline.py`
+  - `scripts/auto_pipeline/tests/test_core_and_guards.py`、`scripts/auto_pipeline/tests/test_pipeline_and_merger.py`
+  - `docs/design/auto-pipeline.md`、`AGENTS.md`
