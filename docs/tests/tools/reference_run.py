@@ -1499,7 +1499,7 @@ class ExecutionEngine:
                     is_comp_f = (f_plan_map[fid]["value_kind"] == "静态复合类型")
                     if is_comp_f:
                         rt._record_and_hand_post_landed_composite_check_failure(eid, field_pos, fc_payload)
-                        self._reset_downstream_fields_on_blocked_field(inst, t_plan, fid)
+                        self._reset_downstream_fields_across_ancestors(inst, {fid})
                         return True
 
                     p1 = rt._record_problem_internal(
@@ -1507,7 +1507,8 @@ class ExecutionEngine:
                     )
                     if (not fc_payload["no_retry_rel_time"]
                             and not rt.has_completed_terminal_reconstruct(inst)
-                            and rt.can_locally_reextract_unused_fields(inst, t_plan, [fid])):
+                            and rt.can_locally_reextract_unused_fields(inst, t_plan, [fid])
+                            and not self.has_active_ancestor_consumer(inst, {fid})):
                         f_plan = f_plan_map[fid]
                         retry_act = "重新选择" if f_plan["fill_mode"] == "选择" else "重新抽取"
                         inst["fields"][fid] = {
@@ -1536,6 +1537,8 @@ class ExecutionEngine:
                             rt._append_step_internal(eid, p1["problem_id"], retry_act, "自动重试通过")
                             rt._resolve_problem_internal(eid, p1["problem_id"], "自动解决")
                             self._invalidate_checks_for_changed_fields(inst, {fid})
+                        else:
+                            self._reset_downstream_fields_across_ancestors(inst, {fid})
                     else:
                         step_msg = (
                             "相对时间先后无法确定，不自动重试，直接请用户确认"
@@ -1543,7 +1546,7 @@ class ExecutionEngine:
                             else "暂缓字段校验解锁后未通过，不原地重试，转交用户引导"
                         )
                         rt._hand_problem_directly(eid, p1, "交给用户", step_msg, [field_pos])
-                        self._reset_downstream_fields_on_blocked_field(inst, t_plan, fid)
+                        self._reset_downstream_fields_across_ancestors(inst, {fid})
                     return True
 
                 if newly_exec:
@@ -1573,34 +1576,183 @@ class ExecutionEngine:
 
         return False
 
-    def _reset_downstream_fields_on_blocked_field(self, inst, t_plan, blocked_fid):
-        """当已确认字段在解锁/复核校验后变为 '待引导' 时，若后序有依赖它的已落地字段，将其旧子节点作废并重置回 '待处理'。"""
+    def has_active_ancestor_consumer(self, inst, target_fids):
+        """沿 parent_instance_id 向上核查各级活跃祖先在挂载字段之后的已触碰字段是否通过 plan.dependencies 消费 target_fids。"""
         rt = self.rt
+        target_set = set(target_fids)
+        chain_up = [inst]
+        cur_pid = inst["parent_instance_id"]
+        while cur_pid is not None:
+            p_row = rt._find_composite_instance(cur_pid)
+            if p_row is None or p_row["voided"] or p_row["type"] in INST.R6_BUILTIN_COMPOSITES:
+                break
+            chain_up.append(p_row)
+            cur_pid = p_row["parent_instance_id"]
+
+        for anc_depth in range(1, len(chain_up)):
+            anc = chain_up[anc_depth]
+            anc_tp = self.tp_map[anc["type"]]
+            anc_f_plan_map = {f["identifier"]: f for f in anc_tp["fields"]}
+            mount_segs = [chain_up[d]["parent_field"] for d in range(anc_depth - 1, -1, -1)]
+            origin_fid = mount_segs[0]
+            origin_fo_idx = anc_tp["field_order"].index(origin_fid)
+
+            for f_after in anc_tp["field_order"][origin_fo_idx + 1:]:
+                f_rec = anc["fields"][f_after]
+                was_touched = (
+                    f_rec["status"] != "待处理"
+                    or f_rec.get("result") is not None
+                    or bool(f_rec.get("items"))
+                )
+                if not was_touched:
+                    continue
+                for dep in anc_tp["dependencies"]:
+                    if dep["to_field"] != f_after or dep["from_kind"] != "字段":
+                        continue
+                    fp = dep["from_path"]
+                    if len(fp) > len(mount_segs) and fp[:len(mount_segs)] == mount_segs:
+                        if fp[len(mount_segs)] in target_set:
+                            return True
+                    elif len(fp) <= len(mount_segs) and fp == mount_segs[:len(fp)]:
+                        if dep["kind"] == "传参":
+                            tf_p = anc_f_plan_map[f_after]
+                            is_by_val = True
+                            if tf_p["value_kind"] == "静态复合类型":
+                                t_tp = self.tp_map[tf_p["target"]]
+                                pm_o = next(p for p in t_tp["params"] if p["identifier"] == dep["to_param"])
+                                is_by_val = (pm_o["passing_mode"] == "按值")
+                            if is_by_val:
+                                return True
+        return False
+
+    def _reset_downstream_fields_across_ancestors(self, inst, blocked_fids):
+        """当 inst 上字段 blocked_fids 在解锁/复核校验后变为 '待引导'（或 '受阻'）时：
+        不仅作废重置同实例 S4 后序依赖字段，还沿 parent_instance_id 向各级活跃祖先增量作废并重置依赖该子树的后序已落地字段。
+        """
+        rt = self.rt
+        t_plan = self.tp_map[inst["type"]]
         fo = t_plan["field_order"]
-        b_idx = fo.index(blocked_fid)
-        cascade = {blocked_fid}
-        newly_voided = []
-        for dep_f in fo[b_idx + 1:]:
+        affected_here = {f for f in blocked_fids if f in fo}
+        if not affected_here:
+            return
+
+        rt._session_reconstructed.discard(inst["ident"])
+        rt._terminal_covered_cache.pop(inst["ident"], None)
+        rt._reconstruct_invalidated.add(inst["ident"])
+
+        min_idx = min(fo.index(f) for f in affected_here)
+        newly_voided_here = []
+        for dep_f in fo[min_idx + 1:]:
+            if dep_f in affected_here:
+                continue
             if any(
-                d["to_field"] == dep_f and d["from_kind"] == "字段" and d["from_field"] in cascade
+                d["to_field"] == dep_f and d["from_kind"] == "字段" and d["from_field"] in affected_here
                 for d in t_plan["dependencies"]
             ):
-                cascade.add(dep_f)
+                affected_here.add(dep_f)
                 drec = inst["fields"][dep_f]
                 if drec["status"] != "待处理" or drec.get("result") is not None or drec.get("items"):
                     rt._void_field_existing_children_for_propagation(
-                        inst, dep_f, "因上游依赖重新生成而作废", newly_voided
+                        inst, dep_f, "因上游依赖重新生成而作废", newly_voided_here, voided_by=inst["ident"]
                     )
                     for cp in t_plan["checks"]:
                         if cp["kind"] == "字段校验" and cp["field"] == dep_f:
                             self.executed_field_checks.discard((inst["ident"], dep_f, cp["at"]))
-        if newly_voided:
+
+        if newly_voided_here:
             voided_ids = set()
-            for r in newly_voided:
+            for r in newly_voided_here:
                 r["voided_by"] = inst["ident"]
                 voided_ids.add(r["ident"])
             self.executed_field_checks = {k for k in self.executed_field_checks if k[0] not in voided_ids}
             self.executed_type_checks = {k for k in self.executed_type_checks if k[0] not in voided_ids}
+
+        self._invalidate_checks_for_changed_fields(inst, affected_here)
+
+        nodes_by_level = [inst]
+        affected_by_level = [set(affected_here)]
+        cur_child = inst
+
+        while cur_child["parent_instance_id"] is not None:
+            anc = rt._find_composite_instance(cur_child["parent_instance_id"])
+            if anc is None or anc["voided"] or anc["type"] in INST.R6_BUILTIN_COMPOSITES:
+                break
+            if anc["status"] == "已完成":
+                anc["status"] = "处理中"
+            rt._session_reconstructed.discard(anc["ident"])
+            rt._terminal_covered_cache.pop(anc["ident"], None)
+            rt._reconstruct_invalidated.add(anc["ident"])
+
+            anc_tp = self.tp_map[anc["type"]]
+            anc_f_plan_map = {f["identifier"]: f for f in anc_tp["fields"]}
+            origin_fid = cur_child["parent_field"]
+            origin_fo_idx = anc_tp["field_order"].index(origin_fid)
+            anc_newly_affected = set()
+            newly_voided_anc = []
+
+            for f_after in anc_tp["field_order"][origin_fo_idx + 1:]:
+                depends = False
+                for dep in anc_tp["dependencies"]:
+                    if dep["to_field"] != f_after or dep["from_kind"] != "字段":
+                        continue
+                    ff = dep["from_field"]
+                    if ff in anc_newly_affected:
+                        depends = True
+                        break
+                    if ff == origin_fid:
+                        fp = dep["from_path"]
+                        if len(fp) == 1:
+                            origin_not_confirmed = (anc["fields"][origin_fid]["status"] != "已确认")
+                            is_by_val = False
+                            if dep["kind"] == "传参":
+                                tf_p = anc_f_plan_map[f_after]
+                                is_by_val = True
+                                if tf_p["value_kind"] == "静态复合类型":
+                                    t_tp = self.tp_map[tf_p["target"]]
+                                    pm_o = next(p for p in t_tp["params"] if p["identifier"] == dep["to_param"])
+                                    is_by_val = (pm_o["passing_mode"] == "按值")
+                            if origin_not_confirmed or is_by_val:
+                                depends = True
+                                break
+                        else:
+                            lvl = len(nodes_by_level) - 1
+                            for seg_k in fp[1:]:
+                                if lvl < 0:
+                                    break
+                                if seg_k in affected_by_level[lvl]:
+                                    depends = True
+                                    break
+                                if lvl > 0 and nodes_by_level[lvl - 1]["parent_field"] == seg_k:
+                                    lvl -= 1
+                                else:
+                                    break
+                            if depends:
+                                break
+
+                if not depends:
+                    continue
+                anc_newly_affected.add(f_after)
+                drec = anc["fields"][f_after]
+                if drec["status"] != "待处理" or drec.get("result") is not None or drec.get("items"):
+                    rt._void_field_existing_children_for_propagation(
+                        anc, f_after, "因上游依赖重新生成而作废", newly_voided_anc, voided_by=anc["ident"]
+                    )
+                    for cp in anc_tp["checks"]:
+                        if cp["kind"] == "字段校验" and cp["field"] == f_after:
+                            self.executed_field_checks.discard((anc["ident"], f_after, cp["at"]))
+
+            if newly_voided_anc:
+                v_ids = set()
+                for r in newly_voided_anc:
+                    r["voided_by"] = anc["ident"]
+                    v_ids.add(r["ident"])
+                self.executed_field_checks = {k for k in self.executed_field_checks if k[0] not in v_ids}
+                self.executed_type_checks = {k for k in self.executed_type_checks if k[0] not in v_ids}
+
+            self._invalidate_checks_for_changed_fields(anc, {origin_fid} | anc_newly_affected)
+            nodes_by_level.append(anc)
+            affected_by_level.append(anc_newly_affected)
+            cur_child = anc
 
     def _handle_type_check_failure_in_engine(self, inst, t_entry, t_plan, bound_params, idx1, tc_res):
         rt = self.rt
@@ -1624,6 +1776,7 @@ class ExecutionEngine:
             )
             for rest_idx in range(1, tc_total + 1):
                 self.executed_type_checks.add((iid, rest_idx))
+            self._reset_downstream_fields_across_ancestors(inst, set(inv2))
             return
 
         p1 = rt._record_problem_internal(
@@ -1632,12 +1785,14 @@ class ExecutionEngine:
 
         # 相对时间无法比较 -> 不重试直交用户
         if tc_res["problem_kind"] == "不清楚":
-            inv_pos = [f"{inst_pos}/{f}" for f in (tc_res["inv_fields"] or t_plan["field_order"])]
+            inv_rel = list(tc_res["inv_fields"] or t_plan["field_order"])
+            inv_pos = [f"{inst_pos}/{f}" for f in inv_rel]
             rt._hand_problem_directly(
                 eid, p1, "交给用户", "相对时间先后无法确定，不自动重试，直接请用户确认", inv_pos
             )
             for rest_idx in range(1, tc_total + 1):
                 self.executed_type_checks.add((iid, rest_idx))
+            self._reset_downstream_fields_across_ancestors(inst, set(inv_rel))
             return
 
         inv_fields = tc_res["inv_fields"]
@@ -1651,11 +1806,13 @@ class ExecutionEngine:
             )
             for rest_idx in range(1, tc_total + 1):
                 self.executed_type_checks.add((iid, rest_idx))
+            self._reset_downstream_fields_across_ancestors(inst, set(t_plan["field_order"]))
             return
 
-        # 尚未完成终态还原检查且涉及字段均为无已处理下游消费者的单值值/引用字段 -> 5.5 单次局部重抽
+        # 尚未完成终态还原检查且涉及字段均为无已处理下游消费者（含跨层祖先消费者）的单值值/引用字段 -> 5.5 单次局部重抽
         if (not rt.has_completed_terminal_reconstruct(inst)
-                and rt.can_locally_reextract_unused_fields(inst, t_plan, inv_fields)):
+                and rt.can_locally_reextract_unused_fields(inst, t_plan, inv_fields)
+                and not self.has_active_ancestor_consumer(inst, set(inv_fields))):
             rechecked_info = {}
             resolved, _ = rt.execute_local_reextract_for_contradiction(
                 self.plan, inst, t_entry, t_plan, bound_params,
@@ -1670,9 +1827,14 @@ class ExecutionEngine:
             for fid_chk, at_chk in rechecked_info.get("verified_field_checks", ()):
                 self.executed_field_checks.add((iid, fid_chk, at_chk))
             failed_other_fid = rechecked_info.get("failed_other_fid")
-            if failed_other_fid is not None:
-                self._reset_downstream_fields_on_blocked_field(inst, t_plan, failed_other_fid)
-            self._invalidate_ancestor_checks_for_subtree(inst)
+            newly_blocked = {
+                f for f in (set(inv_fields) | ({failed_other_fid} if failed_other_fid else set()))
+                if inst["fields"][f]["status"] in ("待引导", "受阻")
+            }
+            if newly_blocked:
+                self._reset_downstream_fields_across_ancestors(inst, newly_blocked)
+            else:
+                self._invalidate_ancestor_checks_for_subtree(inst)
 
             if resolved:
                 for tc_i in rechecked_info.get("deferred_type_checks", ()):
@@ -1702,8 +1864,51 @@ class ExecutionEngine:
         self.contradiction_regen_lineage[new_inst["ident"]] = p1
         self.pending_contradiction_p1[new_inst["ident"]] = p1
 
+    def _cascade_field_to_missing_temp(self, inst, fid, prov_by, prov_when, void_reason="因上游字段暂缺级联而作废"):
+        """将活跃复合实例 inst 的字段 fid 机械级联置为 '暂缺'（若已有旧提取结果或旧子节点则先作废清空），并失效本实例及祖先终态还原检查。"""
+        rt = self.rt
+        if (len(prov_by) > rt._col_width("run_field_state", "missing_provided_by")
+                or len(prov_when) > rt._col_width("run_field_state", "missing_provide_when")):
+            raise M.Bad("STORAGE_CONFLICT")
+        f_rec = inst["fields"][fid]
+        fq = f_rec["quantity"]
+        newly_voided = []
+        if f_rec.get("result") is not None or f_rec.get("items"):
+            rt._void_field_existing_children_for_propagation(
+                inst, fid, void_reason, newly_voided, voided_by=inst["ident"]
+            )
+            v_ids = {r["ident"] for r in newly_voided}
+            for r in newly_voided:
+                r["voided_by"] = inst["ident"]
+            self.executed_field_checks = {k for k in self.executed_field_checks if k[0] not in v_ids}
+            self.executed_type_checks = {k for k in self.executed_type_checks if k[0] not in v_ids}
+
+        new_rec = {
+            "field": fid,
+            "quantity": fq,
+            "status": "暂缺",
+            "blocked_by_problem": None,
+            "provided_by": prov_by,
+            "provide_when": prov_when,
+        }
+        if fq == "列表":
+            new_rec["items"] = []
+        else:
+            new_rec["result"] = None
+        inst["fields"][fid] = new_rec
+
+        t_plan = self.tp_map[inst["type"]]
+        for cp in t_plan["checks"]:
+            if cp["kind"] == "字段校验" and cp["field"] == fid:
+                self.executed_field_checks.discard((inst["ident"], fid, cp["at"]))
+
+        rt._session_reconstructed.discard(inst["ident"])
+        rt._terminal_covered_cache.pop(inst["ident"], None)
+        rt._reconstruct_invalidated.add(inst["ident"])
+        self._invalidate_checks_for_changed_fields(inst, {fid})
+
     def _advance_one_unlocked_pending_field(self):
-        """按活跃实例树 DFS + S4 顺序推进第一个依赖已解锁的静态 '待处理' 字段；若有推进返回 True，否则返回 False。"""
+        """按活跃实例树 DFS + S4 顺序推进第一个依赖已解锁的静态 '待处理' 字段（含规范五、4 第 2 步机械暂缺级联与 6.1 查找链）；若有推进返回 True，否则返回 False。"""
         rt = self.rt
         for inst in self._active_dfs_instances():
             if inst["voided"] or inst["status"] == "已完成":
@@ -1723,19 +1928,35 @@ class ExecutionEngine:
                 vk = f_plan["value_kind"]
                 if vk not in ("内置值类型", "静态复合类型", "引用"):
                     continue
-                if not rt.are_field_dependencies_ready(inst, t_plan, self.tp_map, bound_params, fid):
+
+                dep_cls, missing_info = rt._classify_field_dependencies(
+                    inst, t_plan, self.tp_map, bound_params, fid
+                )
+                if dep_cls == "wait":
                     continue
+                if dep_cls == "cascade_missing":
+                    prov_by, prov_when = missing_info
+                    self.pending_regen_injections.pop((iid, fid), None)
+                    self._cascade_field_to_missing_temp(inst, fid, prov_by, prov_when)
+                    return True
 
                 inj_prob = self.pending_regen_injections.pop((iid, fid), None)
                 fq = f_def["quantity"]
                 f_cplans = [c for c in t_plan["checks"] if c["kind"] == "字段校验" and c["field"] == fid]
 
                 if fq != "列表" and vk in ("内置值类型", "引用"):
-                    deferred = rt._run_single_value_or_ref_core(
-                        self.plan, inst, t_entry, t_plan, bound_params, f_def, f_plan,
-                        self.mi, self.pv, self.provider_info, self.script_slots,
-                        initial_prev_problem=inj_prob,
-                    )
+                    if fq == "必填":
+                        _, deferred = rt._run_lookup_chain_core(
+                            self.plan, self.tp_map, inst, t_entry, t_plan, bound_params, f_def, f_plan,
+                            self.mi, self.pv, self.provider_info, self.script_slots,
+                            initial_prev_problem=inj_prob,
+                        )
+                    else:
+                        deferred = rt._run_single_value_or_ref_core(
+                            self.plan, inst, t_entry, t_plan, bound_params, f_def, f_plan,
+                            self.mi, self.pv, self.provider_info, self.script_slots,
+                            initial_prev_problem=inj_prob,
+                        )
                     if inst["fields"][fid]["status"] == "已确认":
                         def_ats = {d["at"] for d in deferred}
                         for cp in f_cplans:
@@ -1936,7 +2157,23 @@ class ExecutionEngine:
                 has_unsolved_omission=(inst["ident"] in unsolved_omission_insts),
             )
 
-        # 执行状态机结束判定：活跃根实例已完成且本执行无任何未结问题（已由后续 cause_problem_id 问题接替的前序重试问题不计为未结）
+        self._finalize_execution_ending_64()
+
+    def _finalize_execution_ending_64(self):
+        """按 6.4 三分支规则判定执行结束状态：
+        1. 全树无 待处理/待引导/受阻/暂缺 且根已完成、无未结问题 -> 已结束 / 完成；
+        2. 全树无 待处理/待引导 但存在至少 1 个 受阻 字段 -> 已结束 / 未完成；
+        3. 其余情况（存在 待引导，或无 受阻 但含 暂缺） -> 保持 执行中。
+        """
+        rt = self.rt
+        eid = self.eid
+        active_biz = self._active_dfs_instances()
+        all_statuses = [fr["status"] for inst in active_biz for fr in inst["fields"].values()]
+        has_pending = ("待处理" in all_statuses)
+        has_guide = ("待引导" in all_statuses)
+        has_blocked = ("受阻" in all_statuses)
+        has_missing = ("暂缺" in all_statuses)
+
         active_root = _find_active_root_instance(rt, eid)
         exec_probs = rt._problems_by_exec.get(eid, ())
         superseded_pids = {p["cause_problem_id"] for p in exec_probs if p.get("cause_problem_id") is not None}
@@ -1944,9 +2181,22 @@ class ExecutionEngine:
             p["outcome"] is None and p["problem_id"] not in superseded_pids
             for p in exec_probs
         )
-        if active_root is not None and active_root["status"] == "已完成" and not has_unresolved_prob:
+
+        if (not has_pending
+                and not has_guide
+                and not has_blocked
+                and not has_missing
+                and active_root is not None
+                and active_root["status"] == "已完成"
+                and not has_unresolved_prob):
             self.ex["status"] = "已结束"
             self.ex["outcome"] = "完成"
+        elif not has_pending and not has_guide and has_blocked:
+            self.ex["status"] = "已结束"
+            self.ex["outcome"] = "未完成"
+        else:
+            self.ex["status"] = "执行中"
+            self.ex.pop("outcome", None)
 
     def run_to_completion_or_pause(self):
         self._run_phase1_to_fixed_point()
@@ -2069,6 +2319,930 @@ def _run_resume_on_recon_rt(rt, body):
 
 
 # =====================================================================
+# 第 D 级公开能力实现：run.answer_local、run.mark_missing_temp、run.answer_with_impact、run.confirm_missing_temp（6.2–6.4）
+# =====================================================================
+
+def _composite_structural_slot(rt, inst):
+    """计算业务复合实例从根向下的结构槽位路径 tuple((parent_field, item_seq), ...)，严格保留列表项 item_seq。"""
+    segs = []
+    cur = inst
+    while cur["parent_instance_id"] is not None:
+        segs.append((cur["parent_field"], cur["item_seq"]))
+        cur = rt._find_composite_instance(cur["parent_instance_id"])
+        if cur is None:
+            return None
+    segs.reverse()
+    return tuple(segs)
+
+
+def _subtree_contains_missing_temp(rt, comp_inst, seen=None):
+    if comp_inst is None or comp_inst["node_kind"] != "COMPOSITE" or comp_inst["voided"]:
+        return False
+    if seen is None:
+        seen = set()
+    if comp_inst["ident"] in seen:
+        return False
+    nxt = seen | {comp_inst["ident"]}
+    for f_rec in comp_inst["fields"].values():
+        if f_rec["status"] == "暂缺":
+            return True
+        if f_rec["quantity"] != "列表":
+            er = f_rec.get("result")
+            if er is None:
+                continue
+            if er["status"] == "暂缺":
+                return True
+            if er["value_kind"] in ("下层实例", "定义数据"):
+                if _subtree_contains_missing_temp(rt, rt._find_composite_instance(er["child_instance_id"]), nxt):
+                    return True
+            elif er["value_kind"] == "引用":
+                ult, landed = rt._chase_ref_to_ultimate_row(rt._find_any_instance(er["ref_target_id"]), require_active=True)
+                if landed is not None and landed["status"] == "暂缺":
+                    return True
+                if ult is not None and ult["node_kind"] == "COMPOSITE" and _subtree_contains_missing_temp(rt, ult, nxt):
+                    return True
+        else:
+            for it in f_rec["items"]:
+                if it["status"] == "暂缺":
+                    return True
+                if it["value_kind"] == "下层实例":
+                    if _subtree_contains_missing_temp(rt, rt._find_composite_instance(it["child_instance_id"]), nxt):
+                        return True
+                elif it["value_kind"] == "引用":
+                    ult, landed = rt._chase_ref_to_ultimate_row(rt._find_any_instance(it["ref_target_id"]), require_active=True)
+                    if landed is not None and landed["status"] == "暂缺":
+                        return True
+                    if ult is not None and ult["node_kind"] == "COMPOSITE" and _subtree_contains_missing_temp(rt, ult, nxt):
+                        return True
+    return False
+
+
+def _field_touches_missing_temp(rt, inst, fid):
+    if UNIT.is_field_value_ready(rt, inst, fid):
+        return False
+    f_rec = inst["fields"].get(fid)
+    if f_rec is None:
+        return False
+    if f_rec["status"] == "暂缺":
+        return True
+    if f_rec["status"] != "已确认":
+        return False
+    if f_rec["quantity"] != "列表":
+        er = f_rec.get("result")
+        if er is None:
+            return False
+        if er["value_kind"] in ("下层实例", "定义数据"):
+            return _subtree_contains_missing_temp(rt, rt._find_composite_instance(er["child_instance_id"]))
+        if er["value_kind"] == "引用":
+            ult, landed = rt._chase_ref_to_ultimate_row(rt._find_any_instance(er["ref_target_id"]), require_active=True)
+            if landed is not None and landed["status"] == "暂缺":
+                return True
+            if ult is not None and ult["node_kind"] == "COMPOSITE":
+                return _subtree_contains_missing_temp(rt, ult)
+        return False
+    for it in f_rec["items"]:
+        if it["status"] == "暂缺":
+            return True
+        if it["value_kind"] == "下层实例":
+            if _subtree_contains_missing_temp(rt, rt._find_composite_instance(it["child_instance_id"])):
+                return True
+        elif it["value_kind"] == "引用":
+            ult, landed = rt._chase_ref_to_ultimate_row(rt._find_any_instance(it["ref_target_id"]), require_active=True)
+            if landed is not None and landed["status"] == "暂缺":
+                return True
+            if ult is not None and ult["node_kind"] == "COMPOSITE" and _subtree_contains_missing_temp(rt, ult):
+                return True
+    return False
+
+
+def _param_touches_missing_temp(rt, bp):
+    if UNIT.is_param_value_ready(rt, bp):
+        return False
+    if bp["passing_mode"] == "按引用":
+        for iid in bp["item_ids"]:
+            ult, landed = rt._chase_ref_to_ultimate_row(rt._find_any_instance(iid), require_active=True)
+            if landed is not None and landed["status"] == "暂缺":
+                return True
+            if ult is not None and ult["node_kind"] == "COMPOSITE" and _subtree_contains_missing_temp(rt, ult):
+                return True
+    return False
+
+
+def _collect_active_missing_fields_and_deferred_checks(rt, eid, plan, tp_map):
+    """汇总活跃树全部 '暂缺' 字段位置（按实例 S4 字段交织深入子实例的前序遍历）
+    与因 '暂缺' 未能判定的暂缓校验定义位置 at（按活跃实例前序遍历保序去重）。
+    """
+    missing_fields = []
+    for inst, fid in rt.iter_active_field_interleaved_preorder(eid, tp_map):
+        if inst["fields"][fid]["status"] == "暂缺":
+            missing_fields.append(f"{rt._derive_instance_position(inst)}/{fid}")
+
+    active_root = _find_active_root_instance(rt, eid)
+    active_dfs = []
+
+    def _walk_insts(node):
+        if node is None or node["voided"] or node["type"] in INST.R6_BUILTIN_COMPOSITES:
+            return
+        active_dfs.append(node)
+        t_p = tp_map[node["type"]]
+        for f_n in t_p["field_order"]:
+            fr = node["fields"][f_n]
+            if fr["quantity"] != "列表":
+                er = fr.get("result")
+                if er is not None and er["value_kind"] == "下层实例":
+                    _walk_insts(rt._find_composite_instance(er["child_instance_id"]))
+            else:
+                for it in fr["items"]:
+                    if it["value_kind"] == "下层实例":
+                        _walk_insts(rt._find_composite_instance(it["child_instance_id"]))
+
+    _walk_insts(active_root)
+
+    deferred_ats = []
+    seen_ats = set()
+
+    for inst in active_dfs:
+        t_entry = rt._get_composite_type_entry(inst["type"])
+        t_plan = tp_map[inst["type"]]
+        f_def_map = {f["identifier"]: f for f in t_entry["fields"]}
+        bound_params = rt.derive_bound_params_along_ancestors(inst, plan, {})[inst["ident"]]
+
+        # 1. 先按 S4 扫描已确认非空字段上因 '暂缺' 未能判定的 field_checks
+        for fid in t_plan["field_order"]:
+            f_rec = inst["fields"][fid]
+            if f_rec["status"] != "已确认":
+                continue
+            f_def = f_def_map[fid]
+            fq = f_def["quantity"]
+            if fq == "可选" and f_rec.get("result") is None:
+                continue
+            is_comp_f = ("ref_target" not in f_def and f_def["type"] not in RL.SIX_VALUE_BUILTINS)
+            f_cdefs = f_def.get("field_checks", ())
+            f_cplans = [c for c in t_plan["checks"] if c["kind"] == "字段校验" and c["field"] == fid]
+            for cd, cp in zip(f_cdefs, f_cplans):
+                if fq == "列表" and len(f_rec["items"]) == 0 and cp["scope"] == "每项":
+                    continue
+                if cp["form"] == "表达式":
+                    _, f_heads, p_heads = UNIT._extract_expr_referenced_heads(cd["content"])
+                    ref_fids = set(cp["used_fields"])
+                    if is_comp_f or fid in f_heads:
+                        ref_fids.add(fid)
+                    ref_pids = set(p_heads)
+                else:
+                    bps = UNIT._extract_nl_brace_paths(cd["content"])
+                    uses_self_sub = any(s[0] == fid and len(s) >= 2 for _, s in bps)
+                    ref_fids = {s[0] for _, s in bps if not s[0].startswith("$") and s[0] != fid}
+                    if not is_comp_f or uses_self_sub:
+                        ref_fids.add(fid)
+                    ref_pids = {s[0][1:] for _, s in bps if s[0].startswith("$")}
+
+                if (any(_field_touches_missing_temp(rt, inst, uf) for uf in ref_fids)
+                        or any(_param_touches_missing_temp(rt, bound_params[pid]) for pid in ref_pids)):
+                    at = cp["at"]
+                    if at not in seen_ats:
+                        seen_ats.add(at)
+                        deferred_ats.append(at)
+
+        # 2. 再按 1..k 扫描因 '暂缺' 未能满足 is_type_check_ready 的 type_checks
+        tc_defs = t_entry.get("type_checks", ())
+        tc_plans = [c for c in t_plan["checks"] if c["kind"] == "类型校验"]
+        for tcd, tcp in zip(tc_defs, tc_plans):
+            if rt.is_type_check_ready(inst, t_entry, t_plan, bound_params, tcd, tcp):
+                continue
+            if tcp["form"] == "表达式":
+                _, _, p_heads = UNIT._extract_expr_referenced_heads(tcd["content"])
+                ref_fids = set(tcp["used_fields"])
+                ref_pids = set(p_heads)
+            else:
+                bps = UNIT._extract_nl_brace_paths(tcd["content"])
+                if not bps:
+                    ref_fids = set(t_plan["field_order"])
+                    ref_pids = set()
+                else:
+                    ref_fids = {s[0] for _, s in bps if not s[0].startswith("$")}
+                    ref_pids = {s[0][1:] for _, s in bps if s[0].startswith("$")}
+
+            if (any(_field_touches_missing_temp(rt, inst, uf) for uf in ref_fids)
+                    or any(_param_touches_missing_temp(rt, bound_params[pid]) for pid in ref_pids)):
+                at = tcp["at"]
+                if at not in seen_ats:
+                    seen_ats.add(at)
+                    deferred_ats.append(at)
+
+    return missing_fields, deferred_ats
+
+
+def _settle_voided_subtree_user_problems(
+    rt,
+    eid,
+    plan,
+    tp_map,
+    p_orig,
+    pre_active_guide_infos,
+    pre_voided_ids,
+    prev_prob_count,
+):
+    """按从根向下的 ((parent_field, item_seq), ...) 结构槽位路径一对一结算本次被作废子树内全部原未结用户问题（p_orig 及并存的 p_other）。"""
+    newly_voided_ids = {r["ident"] for r in rt.instance_rows if r["voided"]} - pre_voided_ids
+    old_entries = []
+    for info in pre_active_guide_infos:
+        old_host = info["host_inst"]
+        if old_host["ident"] not in newly_voided_ids:
+            continue
+        old_entries.append({
+            "problem": info["problem"],
+            "slot": _composite_structural_slot(rt, old_host),
+            "is_field_level": info["is_field_level"],
+            "field": info["anchor_fid"] if info["is_field_level"] else None,
+            "kind": info["problem"]["kind"],
+        })
+
+    # 先处理当次回答针对的 p_orig，再按 problem_no 升序处理其余 p_other
+    old_entries.sort(
+        key=lambda e: (
+            0 if e["problem"]["problem_id"] == p_orig["problem_id"] else 1,
+            e["problem"]["problem_no"],
+        )
+    )
+
+    new_probs = rt._problems_by_exec.get(eid, ())[prev_prob_count:]
+    new_prob_by_id = {p["problem_id"]: p for p in new_probs}
+
+    unclaimed_cands = []
+    seen_roots = set()
+    for new_info in rt.list_active_awaiting_guide_problems(eid, plan, tp_map):
+        p_tip = new_info["problem"]
+        if p_tip["problem_id"] not in new_prob_by_id:
+            continue
+        cur_p = p_tip
+        while cur_p.get("cause_problem_id") in new_prob_by_id:
+            cur_p = new_prob_by_id[cur_p["cause_problem_id"]]
+        p_new_root = cur_p
+        if p_new_root.get("cause_problem_id") is not None or p_new_root["problem_id"] in seen_roots:
+            continue
+        seen_roots.add(p_new_root["problem_id"])
+        unclaimed_cands.append({
+            "tip": p_tip,
+            "root": p_new_root,
+            "root_no": p_new_root["problem_no"],
+            "slot": _composite_structural_slot(rt, new_info["host_inst"]),
+            "is_field_level": new_info["is_field_level"],
+            "field": new_info["anchor_fid"] if new_info["is_field_level"] else None,
+            "tip_kind": p_tip["kind"],
+        })
+    unclaimed_cands.sort(key=lambda c: c["root_no"])
+
+    for idx_old, old_e in enumerate(old_entries):
+        p_old = old_e["problem"]
+        is_orig = (p_old["problem_id"] == p_orig["problem_id"])
+        same_slot = [c for c in unclaimed_cands if c["slot"] == old_e["slot"]]
+        remaining_field_claims_on_slot = {
+            rem["field"]
+            for rem in old_entries[idx_old + 1:]
+            if rem["slot"] == old_e["slot"] and rem["is_field_level"]
+        }
+
+        chosen_c = None
+        if old_e["is_field_level"]:
+            chosen_c = next(
+                (c for c in same_slot if c["is_field_level"] and c["field"] == old_e["field"]),
+                None,
+            )
+            if chosen_c is None and is_orig:
+                chosen_c = next(
+                    (
+                        c for c in same_slot
+                        if not (c["is_field_level"] and c["field"] in remaining_field_claims_on_slot)
+                    ),
+                    None,
+                )
+        else:
+            chosen_c = next(
+                (c for c in same_slot if not c["is_field_level"] and c["tip_kind"] == old_e["kind"]),
+                None,
+            )
+            if chosen_c is None:
+                chosen_c = next((c for c in same_slot if not c["is_field_level"]), None)
+            if chosen_c is None:
+                chosen_c = next(
+                    (
+                        c for c in same_slot
+                        if c["field"] not in remaining_field_claims_on_slot
+                    ),
+                    None,
+                )
+
+        if chosen_c is not None:
+            unclaimed_cands.remove(chosen_c)
+            p_new_root = chosen_c["root"]
+            p_new_root["cause_problem_id"] = p_old["problem_id"]
+            rt._append_step_internal(
+                eid,
+                p_old["problem_id"],
+                "用户补充",
+                f"用户补充回答后重新生成，仍有待引导问题 {p_new_root['problem_id']}",
+            )
+        else:
+            rt._append_step_internal(
+                eid,
+                p_old["problem_id"],
+                "用户补充解决",
+                "用户补充回答后重新生成，问题已消除",
+            )
+            rt._resolve_problem_internal(eid, p_old["problem_id"], "用户补充解决")
+
+
+def _validate_answer_layer1_to_3(rt, body):
+    """run.answer_local 与 run.answer_with_impact 共用的第 1–3 层前置校验与目标问题/字段解析。"""
+    INST._check_body_layer1_inst(
+        body,
+        required=("execution_id", "question_text", "answer_text", "fake_ai"),
+        optional=("problem_id", "asking_field", "model_instance", "prompt_version"),
+        allow_empty=False,
+        has_state=rt._has_state,
+    )
+    # 第 2 层：① execution_id -> ② problem_id -> ③ asking_field & 配对 -> ④ question_text -> ⑤ answer_text -> ⑥ model/prompt -> ⑦ fake_ai
+    eid = rt._require_exec_id_lex(body["execution_id"])
+    explicit_pid = None
+    if "problem_id" in body:
+        explicit_pid, _ = rt._require_prob_id_lex(body["problem_id"])
+    explicit_af = None
+    if "asking_field" in body:
+        explicit_af = rt._require_ident_lex(body["asking_field"])
+        if explicit_pid is None:
+            raise M.Bad("FORMAT_VALUE_INVALID")
+    q_txt = body["question_text"]
+    if not AI._non_blank_no_control(q_txt):
+        raise M.Bad("FORMAT_VALUE_INVALID")
+    ans_txt = body["answer_text"]
+    if not SRC._is_valid_doc_content(ans_txt):
+        raise M.Bad("MATERIAL_CONTENT_EMPTY")
+    mi, pv = rt._validate_model_and_prompt_layer2(body)
+    canon_script = rt._validate_fake_ai_layer2(body)
+
+    # 第 3 层：① EXECUTION_NOT_FOUND -> ② PLAN_NOT_FOUND -> ③ EXECUTION_STATE_INVALID
+    #        -> ④ ROOT_INSTANCE_NOT_FOUND -> ⑤ 目标问题与字段解析 -> ⑥ MODEL_INSTANCE_*
+    ex = rt._find_execution(eid)
+    if ex is None:
+        raise M.Bad("EXECUTION_NOT_FOUND")
+    plan = ex.get("plan")
+    if plan is None:
+        raise M.Bad("PLAN_NOT_FOUND")
+    if ex["status"] != "执行中":
+        raise M.Bad("EXECUTION_STATE_INVALID")
+    active_root = _find_active_root_instance(rt, eid)
+    if active_root is None:
+        raise M.Bad("ROOT_INSTANCE_NOT_FOUND")
+
+    tp_map = UNIT.UnitAiRuntime._type_plan_map(plan)
+    if active_root["type"] not in tp_map or tp_map[active_root["type"]]["params"]:
+        raise CaseStateError(f"活跃根实例 {active_root['ident']} 类型与执行计划不匹配或入口含未绑定参数")
+
+    if explicit_pid is None:
+        selected = rt.select_next_awaiting_guide_target(eid, plan, tp_map)
+        if selected is None:
+            raise M.Bad("NO_GUIDANCE_PENDING")
+        p_orig = selected["problem"]
+        asking_inst = selected["host_inst"]
+        chosen_af = selected["asking_field"]
+    else:
+        p_orig = rt._find_problem_in_exec(eid, explicit_pid)
+        if p_orig is None:
+            raise M.Bad("PROBLEM_NOT_FOUND")
+        p_info = rt.resolve_awaiting_guide_problem_info(eid, plan, tp_map, p_orig)
+        if p_info is None:
+            raise M.Bad("PROBLEM_NOT_AWAITING_GUIDE")
+        asking_inst = p_info["host_inst"]
+        ask_tp = tp_map[asking_inst["type"]]
+        if explicit_af is not None:
+            if explicit_af not in ask_tp["field_order"]:
+                raise M.Bad("FIELD_NOT_DECLARED")
+            if explicit_af not in p_info["fields"]:
+                raise M.Bad("FORMAT_VALUE_INVALID")
+            chosen_af = explicit_af
+        else:
+            chosen_af, _ = rt._select_field_and_history_for_problem(eid, p_orig, p_info["fields"])
+
+    if len(chosen_af) > UNIT._annotation_col_width("asking_field_ident"):
+        raise M.Bad("STORAGE_CONFLICT")
+    provider_info = rt._check_model_enabled_layer3(mi)
+
+    return {
+        "eid": eid,
+        "ex": ex,
+        "plan": plan,
+        "tp_map": tp_map,
+        "p_orig": p_orig,
+        "asking_inst": asking_inst,
+        "asking_field": chosen_af,
+        "question_text": q_txt,
+        "answer_text": ans_txt,
+        "mi": mi,
+        "pv": pv,
+        "provider_info": provider_info,
+        "canon_script": canon_script,
+    }
+
+
+def _run_answer_local_on_guide_rt(rt, body):
+    ctx = _validate_answer_layer1_to_3(rt, body)
+    eid = ctx["eid"]
+    ex = ctx["ex"]
+    plan = ctx["plan"]
+    tp_map = ctx["tp_map"]
+    p_orig = ctx["p_orig"]
+    asking_inst = ctx["asking_inst"]
+    chosen_af = ctx["asking_field"]
+
+    pre_voided_ids = {r["ident"] for r in rt.instance_rows if r["voided"]}
+    prev_prob_count = len(rt._problems_by_exec.get(eid, ()))
+    pre_guide_infos = rt.list_active_awaiting_guide_problems(eid, plan, tp_map)
+
+    reg = rt.register_doc({
+        "execution_id": eid,
+        "source": "用户补充",
+        "content": ctx["answer_text"],
+    })
+    if "error" in reg:
+        return reg
+    answer_doc = reg["ok"]["doc"]["doc"]
+
+    am = rt.append_material({
+        "instance_id": asking_inst["ident"],
+        "position": answer_doc,
+        "source": "用户补充",
+    })
+    if "error" in am:
+        return am
+
+    script_slots = AI.AiRuntime._prepare_runtime_script_slots(ctx["canon_script"])
+    engine = ExecutionEngine(
+        rt, ex, plan, ctx["mi"], ctx["pv"], ctx["provider_info"], script_slots, is_resume=True
+    )
+    new_start_inst = engine._regenerate_instance_for_engine(
+        asking_inst,
+        start_void_reason="用户补充回答触发本实例重新生成",
+        inject_fields=None,
+        inject_prob_snap=None,
+    )
+
+    engine._run_phase1_to_fixed_point()
+    engine._run_phase2_reconstruct_and_complete()
+    ann_snap = rt._record_annotation_internal(
+        eid=eid,
+        asking_inst=asking_inst,
+        asking_field=chosen_af,
+        problem_id=p_orig["problem_id"],
+        material_doc=answer_doc,
+        question_text=ctx["question_text"],
+        impact_status="DEFAULT_LOCAL",
+        regen_start_id=asking_inst["ident"],
+        new_start_id=new_start_inst["ident"],
+    )
+    _settle_voided_subtree_user_problems(
+        rt, eid, plan, tp_map, p_orig, pre_guide_infos, pre_voided_ids, prev_prob_count
+    )
+    engine._finalize_execution_ending_64()
+
+    active_root = _find_active_root_instance(rt, eid)
+    assert active_root is not None
+    rendered_root = RENDER.render_instance(rt, active_root["ident"])
+    insts_out, probs_out = _export_exec_instances_and_problems(rt, eid)
+    una_out = rt._export_unassigned_for_exec(eid)
+    anns_out = rt._export_annotations_for_exec(eid)
+
+    return {"ok": OrderedDict([
+        ("execution", RL._canon_execution_snapshot(ex, include_plan=False)),
+        ("annotation", ann_snap),
+        ("root_instance_id", active_root["ident"]),
+        ("rendered_root", rendered_root),
+        ("instances", insts_out),
+        ("problems", probs_out),
+        ("unassigned", una_out),
+        ("annotations", anns_out),
+    ])}
+
+
+def _run_answer_with_impact_on_guide_rt(rt, body):
+    ctx = _validate_answer_layer1_to_3(rt, body)
+    eid = ctx["eid"]
+    ex = ctx["ex"]
+    plan = ctx["plan"]
+    tp_map = ctx["tp_map"]
+    p_orig = ctx["p_orig"]
+    asking_inst = ctx["asking_inst"]
+    chosen_af = ctx["asking_field"]
+
+    pre_voided_ids = {r["ident"] for r in rt.instance_rows if r["voided"]}
+    prev_prob_count = len(rt._problems_by_exec.get(eid, ()))
+    pre_guide_infos = rt.list_active_awaiting_guide_problems(eid, plan, tp_map)
+
+    script_slots = AI.AiRuntime._prepare_runtime_script_slots(ctx["canon_script"])
+
+    reg = rt.register_doc({
+        "execution_id": eid,
+        "source": "用户补充",
+        "content": ctx["answer_text"],
+    })
+    if "error" in reg:
+        return reg
+    answer_doc = reg["ok"]["doc"]["doc"]
+
+    am_ask = rt.append_material({
+        "instance_id": asking_inst["ident"],
+        "position": answer_doc,
+        "source": "用户补充",
+    })
+    if "error" in am_ask:
+        return am_ask
+
+    imp_out, ev_positions, target_inst = rt.invoke_impact_scope_ai_for_answer(
+        asking_inst,
+        answer_doc,
+        ctx["answer_text"],
+        ctx["question_text"],
+        ctx["mi"],
+        ctx["pv"],
+        ctx["provider_info"],
+        script_slots,
+    )
+
+    if imp_out["propagate"] is True:
+        if target_inst["status"] == "已完成":
+            target_inst["status"] = "处理中"
+        if answer_doc not in rt._instance_material_positions(target_inst):
+            am_tgt = rt.append_material({
+                "instance_id": target_inst["ident"],
+                "position": answer_doc,
+                "source": "用户补充",
+            })
+            if "error" in am_tgt:
+                return am_tgt
+        regen_start_inst = target_inst
+        void_rsn = "影响范围判定向上传递触发终点祖先重新生成"
+        imp_status = "PROPAGATED"
+    else:
+        regen_start_inst = asking_inst
+        void_rsn = "用户补充回答触发本实例重新生成"
+        imp_status = "NO_PROPAGATE"
+
+    engine = ExecutionEngine(
+        rt, ex, plan, ctx["mi"], ctx["pv"], ctx["provider_info"], script_slots, is_resume=True
+    )
+    new_start_inst = engine._regenerate_instance_for_engine(
+        regen_start_inst,
+        start_void_reason=void_rsn,
+        inject_fields=None,
+        inject_prob_snap=None,
+    )
+
+    engine._run_phase1_to_fixed_point()
+    engine._run_phase2_reconstruct_and_complete()
+    ann_snap = rt._record_annotation_internal(
+        eid=eid,
+        asking_inst=asking_inst,
+        asking_field=chosen_af,
+        problem_id=p_orig["problem_id"],
+        material_doc=answer_doc,
+        question_text=ctx["question_text"],
+        impact_status=imp_status,
+        target_inst=(target_inst if imp_status == "PROPAGATED" else None),
+        evidence_positions=(ev_positions if imp_status == "PROPAGATED" else None),
+        impact_reason=imp_out["reason"],
+        regen_start_id=regen_start_inst["ident"],
+        new_start_id=new_start_inst["ident"],
+    )
+    _settle_voided_subtree_user_problems(
+        rt, eid, plan, tp_map, p_orig, pre_guide_infos, pre_voided_ids, prev_prob_count
+    )
+    engine._finalize_execution_ending_64()
+
+    active_root = _find_active_root_instance(rt, eid)
+    assert active_root is not None
+    rendered_root = RENDER.render_instance(rt, active_root["ident"])
+    insts_out, probs_out = _export_exec_instances_and_problems(rt, eid)
+    una_out = rt._export_unassigned_for_exec(eid)
+    anns_out = rt._export_annotations_for_exec(eid)
+
+    return {"ok": OrderedDict([
+        ("execution", RL._canon_execution_snapshot(ex, include_plan=False)),
+        ("annotation", ann_snap),
+        ("root_instance_id", active_root["ident"]),
+        ("rendered_root", rendered_root),
+        ("instances", insts_out),
+        ("problems", probs_out),
+        ("unassigned", una_out),
+        ("annotations", anns_out),
+    ])}
+
+
+def _run_mark_missing_temp_on_guide_rt(rt, body):
+    INST._check_body_layer1_inst(
+        body,
+        required=("execution_id", "provided_by", "provide_when", "fake_ai"),
+        optional=("problem_id", "model_instance", "prompt_version"),
+        allow_empty=False,
+        has_state=rt._has_state,
+    )
+    # 第 2 层：① execution_id -> ② problem_id -> ③ provided_by/provide_when -> ④ model/prompt -> ⑤ fake_ai
+    eid = rt._require_exec_id_lex(body["execution_id"])
+    explicit_pid = None
+    if "problem_id" in body:
+        explicit_pid, _ = rt._require_prob_id_lex(body["problem_id"])
+    prov_by = body["provided_by"]
+    prov_when = body["provide_when"]
+    if not INST._plain_text_ok(prov_by, quotes=False) or not INST._plain_text_ok(prov_when, quotes=False):
+        return {"error": "FORMAT_VALUE_INVALID"}
+    mi, pv = rt._validate_model_and_prompt_layer2(body)
+    canon_script = rt._validate_fake_ai_layer2(body)
+
+    # 第 3 层：① EXECUTION_NOT_FOUND -> ② PLAN_NOT_FOUND -> ③ EXECUTION_STATE_INVALID
+    #        -> ④ ROOT_INSTANCE_NOT_FOUND -> ⑤ 目标问题解析 -> ⑥ MODEL_INSTANCE_* -> ⑦ VARCHAR(255) 列宽预检
+    ex = rt._find_execution(eid)
+    if ex is None:
+        return {"error": "EXECUTION_NOT_FOUND"}
+    plan = ex.get("plan")
+    if plan is None:
+        return {"error": "PLAN_NOT_FOUND"}
+    if ex["status"] != "执行中":
+        return {"error": "EXECUTION_STATE_INVALID"}
+    active_root = _find_active_root_instance(rt, eid)
+    if active_root is None:
+        return {"error": "ROOT_INSTANCE_NOT_FOUND"}
+
+    tp_map = UNIT.UnitAiRuntime._type_plan_map(plan)
+    if active_root["type"] not in tp_map or tp_map[active_root["type"]]["params"]:
+        raise CaseStateError(f"活跃根实例 {active_root['ident']} 类型与执行计划不匹配或入口含未绑定参数")
+
+    if explicit_pid is None:
+        selected = rt.select_next_awaiting_guide_target(eid, plan, tp_map)
+        if selected is None:
+            return {"error": "NO_GUIDANCE_PENDING"}
+        p_target = selected["problem"]
+        host_inst = selected["host_inst"]
+        target_fields = list(selected["fields"])
+    else:
+        p_target = rt._find_problem_in_exec(eid, explicit_pid)
+        if p_target is None:
+            return {"error": "PROBLEM_NOT_FOUND"}
+        p_info = rt.resolve_awaiting_guide_problem_info(eid, plan, tp_map, p_target)
+        if p_info is None:
+            return {"error": "PROBLEM_NOT_AWAITING_GUIDE"}
+        host_inst = p_info["host_inst"]
+        target_fields = list(p_info["fields"])
+
+    provider_info = rt._check_model_enabled_layer3(mi)
+    if (len(prov_by) > rt._col_width("run_field_state", "missing_provided_by")
+            or len(prov_when) > rt._col_width("run_field_state", "missing_provide_when")):
+        return {"error": "STORAGE_CONFLICT"}
+
+    script_slots = AI.AiRuntime._prepare_runtime_script_slots(canon_script)
+    engine = ExecutionEngine(rt, ex, plan, mi, pv, provider_info, script_slots, is_resume=True)
+
+    # 1. 先作废并清空 F(p_target) 关联字段已有的旧子节点或旧提取结果（voided_by = host_inst.ident）
+    host_pos = rt._derive_instance_position(host_inst)
+    for fid in target_fields:
+        f_rec = host_inst["fields"][fid]
+        fq = f_rec["quantity"]
+        newly_voided = []
+        if f_rec.get("result") is not None or f_rec.get("items"):
+            rt._void_field_existing_children_for_propagation(
+                host_inst, fid, "字段记为暂缺而作废旧节点", newly_voided, voided_by=host_inst["ident"]
+            )
+            v_ids = {r["ident"] for r in newly_voided}
+            for r in newly_voided:
+                r["voided_by"] = host_inst["ident"]
+            engine.executed_field_checks = {k for k in engine.executed_field_checks if k[0] not in v_ids}
+            engine.executed_type_checks = {k for k in engine.executed_type_checks if k[0] not in v_ids}
+        # 恢复为无值的 '待引导' 供 prob.resolve(action='记为暂缺') 原子写入暂缺状态
+        clean_rec = {
+            "field": fid,
+            "quantity": fq,
+            "status": "待引导",
+            "blocked_by_problem": None,
+            "provided_by": None,
+            "provide_when": None,
+        }
+        if fq == "列表":
+            clean_rec["items"] = []
+        else:
+            clean_rec["result"] = None
+        host_inst["fields"][fid] = clean_rec
+
+    # 2. 为 p_target 追加步骤并整单记为暂缺
+    f_positions = [f"{host_pos}/{fid}" for fid in target_fields]
+    rt._append_step_internal(
+        eid,
+        p_target["problem_id"],
+        "记为暂缺",
+        f"用户确认暂时无法提供（由{prov_by}于{prov_when}提供），已记为暂缺",
+    )
+    resv = rt.resolve({
+        "execution_id": eid,
+        "problem_id": p_target["problem_id"],
+        "action": "记为暂缺",
+        "involved_fields": f_positions,
+        "provided_by": prov_by,
+        "provide_when": prov_when,
+    })
+    if "error" in resv:
+        return resv
+    prob_snap = resv["ok"]["problem"]
+
+    rt._session_reconstructed.discard(host_inst["ident"])
+    rt._terminal_covered_cache.pop(host_inst["ident"], None)
+    rt._reconstruct_invalidated.add(host_inst["ident"])
+    engine._invalidate_checks_for_changed_fields(host_inst, set(target_fields))
+
+    # 3. 沿活跃树 plan.dependencies 与父子传参边执行机械不动点暂缺级联（含已确认下游字段）
+    while True:
+        cascaded_any = False
+        for inst in engine._active_dfs_instances():
+            if inst["voided"]:
+                continue
+            t_plan = tp_map[inst["type"]]
+            bound_params = engine._bound_params(inst)
+            for fid in t_plan["field_order"]:
+                cur_st = inst["fields"][fid]["status"]
+                if cur_st == "暂缺":
+                    continue
+                dep_cls, missing_info = rt._classify_field_dependencies(
+                    inst, t_plan, tp_map, bound_params, fid
+                )
+                if dep_cls == "cascade_missing":
+                    if inst["status"] == "已完成":
+                        inst["status"] = "处理中"
+                    c_by, c_when = missing_info
+                    engine._cascade_field_to_missing_temp(
+                        inst, fid, c_by, c_when, void_reason="因上游字段暂缺级联而作废"
+                    )
+                    cascaded_any = True
+        if not cascaded_any:
+            break
+
+    # 4. 继续推进其余就绪分支与终态还原检查，并执行 6.4 结束判定
+    engine._run_phase1_to_fixed_point()
+    engine._run_phase2_reconstruct_and_complete()
+
+    missing_fields, deferred_checks = _collect_active_missing_fields_and_deferred_checks(
+        rt, eid, plan, tp_map
+    )
+    active_root = _find_active_root_instance(rt, eid)
+    assert active_root is not None
+    rendered_root = RENDER.render_instance(rt, active_root["ident"])
+    insts_out, probs_out = _export_exec_instances_and_problems(rt, eid)
+    una_out = rt._export_unassigned_for_exec(eid)
+    anns_out = rt._export_annotations_for_exec(eid)
+
+    return {"ok": OrderedDict([
+        ("execution", RL._canon_execution_snapshot(ex, include_plan=False)),
+        ("problem", prob_snap),
+        ("missing_fields", missing_fields),
+        ("deferred_checks", deferred_checks),
+        ("root_instance_id", active_root["ident"]),
+        ("rendered_root", rendered_root),
+        ("instances", insts_out),
+        ("problems", probs_out),
+        ("unassigned", una_out),
+        ("annotations", anns_out),
+    ])}
+
+
+def _run_confirm_missing_temp_on_guide_rt(rt, body):
+    # 第 1 层：仅允许 expected_deferred_checks 为空数组 []（expected_missing_fields 不可为空数组）
+    if not body:
+        return {"error": "FORMAT_STRUCTURE_INVALID"}
+    for k, v in body.items():
+        if v is None or v == {}:
+            return {"error": "FORMAT_STRUCTURE_INVALID"}
+        if v == [] and k != "expected_deferred_checks":
+            return {"error": "FORMAT_STRUCTURE_INVALID"}
+    req_keys = ("execution_id", "decision", "expected_missing_fields", "expected_deferred_checks")
+    if not rt._has_state and "state" in body:
+        return {"error": "FORMAT_KEY_UNKNOWN"}
+    if not set(body.keys()) <= set(req_keys):
+        return {"error": "FORMAT_KEY_UNKNOWN"}
+    for rk in req_keys:
+        if rk not in body:
+            return {"error": "FORMAT_KEY_MISSING"}
+
+    # 第 2 层：① execution_id -> ② decision -> ③ expected_missing_fields -> ④ expected_deferred_checks
+    eid = rt._require_exec_id_lex(body["execution_id"])
+    decision = body["decision"]
+    if not isinstance(decision, str) or decision not in ("确认完成", "放弃"):
+        return {"error": "FORMAT_VALUE_INVALID"}
+
+    exp_missing = body["expected_missing_fields"]
+    if not isinstance(exp_missing, list):
+        return {"error": "FORMAT_STRUCTURE_INVALID"}
+    for mp in exp_missing:
+        if not isinstance(mp, str) or "error" in L.instance_position(mp):
+            return {"error": "INSTANCE_POSITION_INVALID"}
+    seen_m = set()
+    for mp in exp_missing:
+        p_ok = L.instance_position(mp)["ok"]
+        if not p_ok["path"] or "id" in p_ok["path"][-1] or mp in seen_m:
+            return {"error": "FORMAT_VALUE_INVALID"}
+        seen_m.add(mp)
+
+    exp_deferred = body["expected_deferred_checks"]
+    if not isinstance(exp_deferred, list):
+        return {"error": "FORMAT_STRUCTURE_INVALID"}
+    for dp_str in exp_deferred:
+        if not isinstance(dp_str, str) or "error" in L.def_position(dp_str):
+            return {"error": "DEF_POSITION_INVALID"}
+    seen_d = set()
+    for dp_str in exp_deferred:
+        d_ok = L.def_position(dp_str)["ok"]
+        mem = d_ok.get("member")
+        if mem is None or ("type_check" not in mem and "field_check" not in mem) or dp_str in seen_d:
+            return {"error": "FORMAT_VALUE_INVALID"}
+        seen_d.add(dp_str)
+
+    # 第 3 层：① EXECUTION_NOT_FOUND -> ② PLAN_NOT_FOUND -> ③ ex.status != '执行中'
+    #        -> ④ ROOT_INSTANCE_NOT_FOUND -> ⑤ 活跃树收敛与暂缺存在性门卫 -> ⑥ MISSING_CONFIRMATION_STALE
+    ex = rt._find_execution(eid)
+    if ex is None:
+        return {"error": "EXECUTION_NOT_FOUND"}
+    plan = ex.get("plan")
+    if plan is None:
+        return {"error": "PLAN_NOT_FOUND"}
+    if ex["status"] != "执行中":
+        return {"error": "EXECUTION_STATE_INVALID"}
+    active_root = _find_active_root_instance(rt, eid)
+    if active_root is None:
+        return {"error": "ROOT_INSTANCE_NOT_FOUND"}
+
+    tp_map = UNIT.UnitAiRuntime._type_plan_map(plan)
+    active_postorder = []
+
+    def _collect_postorder(node):
+        if node is None or node["voided"] or node["type"] in INST.R6_BUILTIN_COMPOSITES:
+            return
+        t_p = tp_map[node["type"]]
+        for fn in t_p["field_order"]:
+            fr = node["fields"][fn]
+            if fr["quantity"] != "列表":
+                er = fr.get("result")
+                if er is not None and er["value_kind"] == "下层实例":
+                    _collect_postorder(rt._find_composite_instance(er["child_instance_id"]))
+            else:
+                for it in fr["items"]:
+                    if it["value_kind"] == "下层实例":
+                        _collect_postorder(rt._find_composite_instance(it["child_instance_id"]))
+        active_postorder.append(node)
+
+    _collect_postorder(active_root)
+
+    for inst in active_postorder:
+        if any(fr["status"] in ("待处理", "待引导", "受阻") for fr in inst["fields"].values()):
+            return {"error": "EXECUTION_STATE_INVALID"}
+        if not rt.has_completed_terminal_reconstruct(inst):
+            return {"error": "EXECUTION_STATE_INVALID"}
+
+    exec_probs = rt._problems_by_exec.get(eid, ())
+    superseded_pids = {p["cause_problem_id"] for p in exec_probs if p.get("cause_problem_id") is not None}
+    if any(p["outcome"] is None and p["problem_id"] not in superseded_pids for p in exec_probs):
+        return {"error": "EXECUTION_STATE_INVALID"}
+
+    actual_missing, actual_deferred = _collect_active_missing_fields_and_deferred_checks(
+        rt, eid, plan, tp_map
+    )
+    if not actual_missing:
+        return {"error": "EXECUTION_STATE_INVALID"}
+
+    if set(exp_missing) != set(actual_missing) or set(exp_deferred) != set(actual_deferred):
+        return {"error": "MISSING_CONFIRMATION_STALE"}
+
+    if decision == "确认完成":
+        for inst in active_postorder:
+            inst["status"] = "已完成"
+        ex["status"] = "已结束"
+        ex["outcome"] = "完成"
+    else:
+        ex["status"] = "已结束"
+        ex["outcome"] = "未完成"
+
+    rendered_root = RENDER.render_instance(rt, active_root["ident"])
+    insts_out, probs_out = _export_exec_instances_and_problems(rt, eid)
+    una_out = rt._export_unassigned_for_exec(eid)
+    anns_out = rt._export_annotations_for_exec(eid)
+
+    return {"ok": OrderedDict([
+        ("execution", RL._canon_execution_snapshot(ex, include_plan=False)),
+        ("decision", decision),
+        ("confirmed_missing_fields", actual_missing),
+        ("confirmed_deferred_checks", actual_deferred),
+        ("root_instance_id", active_root["ident"]),
+        ("rendered_root", rendered_root),
+        ("instances", insts_out),
+        ("problems", probs_out),
+        ("unassigned", una_out),
+        ("annotations", anns_out),
+    ])}
+
+
+# =====================================================================
 # 统一事务执行包装与后状态核对（execute_with_state / verify_post_state / run）
 # =====================================================================
 
@@ -2081,7 +3255,17 @@ LEVEL_C_RUN_FUNCS = {
     "run.execute": _run_execute_on_recon_rt,
     "run.resume": _run_resume_on_recon_rt,
 }
-ALL_RUN_CAPABILITIES = set(LEVEL_A_RUN_METHODS.keys()) | set(LEVEL_C_RUN_FUNCS.keys())
+LEVEL_D_RUN_FUNCS = {
+    "run.answer_local": _run_answer_local_on_guide_rt,
+    "run.mark_missing_temp": _run_mark_missing_temp_on_guide_rt,
+    "run.answer_with_impact": _run_answer_with_impact_on_guide_rt,
+    "run.confirm_missing_temp": _run_confirm_missing_temp_on_guide_rt,
+}
+ALL_RUN_CAPABILITIES = (
+    set(LEVEL_A_RUN_METHODS.keys())
+    | set(LEVEL_C_RUN_FUNCS.keys())
+    | set(LEVEL_D_RUN_FUNCS.keys())
+)
 
 
 def execute_with_state(capability, inp):
@@ -2090,7 +3274,13 @@ def execute_with_state(capability, inp):
         raise ValueError(f"未知能力：{capability}")
 
     is_level_a = (capability in LEVEL_A_RUN_METHODS)
-    rt_cls = SkeletonRuntime if is_level_a else UNIT.ReconRuntime
+    is_level_d = (capability in LEVEL_D_RUN_FUNCS)
+    if is_level_a:
+        rt_cls = SkeletonRuntime
+    elif is_level_d:
+        rt_cls = UNIT.GuideRuntime
+    else:
+        rt_cls = UNIT.ReconRuntime
 
     if not isinstance(inp, dict):
         rt = rt_cls(state=None, capability=capability)
@@ -2108,6 +3298,8 @@ def execute_with_state(capability, inp):
     try:
         if is_level_a:
             res = getattr(rt, LEVEL_A_RUN_METHODS[capability])(body)
+        elif is_level_d:
+            res = LEVEL_D_RUN_FUNCS[capability](rt, body)
         else:
             res = LEVEL_C_RUN_FUNCS[capability](rt, body)
     except UNIT._AiInvocationAbort as ab:
@@ -2124,7 +3316,7 @@ def execute_with_state(capability, inp):
 
 
 def exported_after_to_loadable_state(after, level="A"):
-    """将 export_state() 导出的快照转换为对应运行态分级（'A' | 'B' | 'C'）可直接装入的前置 state 对象。"""
+    """将 export_state() 导出的快照转换为对应运行态分级（'A' | 'B' | 'C' | 'D'）可直接装入的前置 state 对象。"""
     doc_allow = {"execution_id", "doc", "doc_no", "source", "content", "replaces_doc"}
     inst_allow = {
         "instance_id", "execution_id", "type",
@@ -2160,7 +3352,7 @@ def exported_after_to_loadable_state(after, level="A"):
             for p in after["problems"]
         ]),
     ])
-    if level in ("B", "C"):
+    if level in ("B", "C", "D"):
         if after.get("model_instances"):
             st["model_instances"] = copy.deepcopy(after["model_instances"])
         real_inp_by_fp = {}
@@ -2172,17 +3364,21 @@ def exported_after_to_loadable_state(after, level="A"):
                     real_inp_by_fp[fp] = AI._strict_json_loads(ptxt.split("\n", 1)[1], "AI_OUTPUT_INVALID")
                 except M.Bad:
                     pass
-        st["ai_cache"] = [
-            OrderedDict([
+        cache_out = []
+        for c in after.get("ai_cache", ()):
+            chosen_in = copy.deepcopy(
+                real_inp_by_fp.get(c["fingerprint"], c.get("input", c.get("canonical_input")))
+            )
+            chosen_out = AI._rebind_cached_output_for_call(c["call_kind"], c["output"], chosen_in)
+            cache_out.append(OrderedDict([
                 ("call_kind", c["call_kind"]),
                 ("prompt_version", c["prompt_version"]),
                 ("model_instance", c["model_instance"]),
                 ("fingerprint", c["fingerprint"]),
-                ("input", copy.deepcopy(real_inp_by_fp.get(c["fingerprint"], c.get("input", c.get("canonical_input"))))),
-                ("output", copy.deepcopy(c["output"])),
-            ])
-            for c in after.get("ai_cache", ())
-        ]
+                ("input", chosen_in),
+                ("output", chosen_out),
+            ]))
+        st["ai_cache"] = cache_out
         log_allow = {
             "instance_key", "provider_type", "model_id",
             "call_kind", "prompt_version", "fingerprint", "cache_hit",
@@ -2193,7 +3389,7 @@ def exported_after_to_loadable_state(after, level="A"):
             OrderedDict((k, copy.deepcopy(v)) for k, v in lg.items() if k in log_allow)
             for lg in after.get("ai_call_logs", ())
         ]
-    if level == "C":
+    if level in ("C", "D"):
         una_allow = {
             "instance_id", "seq", "position", "status",
             "eliminated_by_instance_id", "eliminated_by_field", "reported_problem_id",
@@ -2201,6 +3397,19 @@ def exported_after_to_loadable_state(after, level="A"):
         st["unassigned"] = [
             OrderedDict((k, copy.deepcopy(v)) for k, v in u.items() if k in una_allow)
             for u in after.get("unassigned", ())
+        ]
+    if level == "D":
+        ann_allow = {
+            "annotation_id", "annotation_no", "execution_id",
+            "asking_instance_id", "asking_position", "asking_field",
+            "problem_id", "material_doc", "question_text",
+            "impact_status", "target_instance_id", "target_position",
+            "evidence_positions", "impact_reason",
+            "regen_start_instance_id", "new_start_instance_id",
+        }
+        st["annotations"] = [
+            OrderedDict((k, copy.deepcopy(v)) for k, v in a.items() if k in ann_allow)
+            for a in after.get("annotations", ())
         ]
     return st
 
@@ -2238,7 +3447,11 @@ def verify_post_state(capability, inp, res, before, after):
     if active_root is None or ok.get("root_instance_id") != active_root["instance_id"]:
         return f"{capability} 的顶层 root_instance_id ({ok.get('root_instance_id')}) 与存活根实例不一致"
 
-    if capability in ("run.execute", "run.resume"):
+    if capability in (
+        "run.execute", "run.resume",
+        "run.answer_local", "run.mark_missing_temp",
+        "run.answer_with_impact", "run.confirm_missing_temp",
+    ):
         render_state = exported_after_to_loadable_state(after, level="A")
         r_res, _, _ = RENDER.execute_with_state(
             "unit.render",

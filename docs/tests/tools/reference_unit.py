@@ -38,10 +38,15 @@ FIELD_LEVEL_AI_CALLS = frozenset({
     "列项",
     "列全核验",
     "字段校验（自然语言）",
+    "回查核验（归属）",
+    "推断",
+    "推断核验",
+    "生成引导问题",
 })
 INSTANCE_LEVEL_AI_CALLS = frozenset({
     "类型校验（自然语言）",
     "还原检查",
+    "影响范围判定",
 })
 INVOCATION_AI_ERRORS = frozenset({
     "FAKE_AI_NO_MATCH",
@@ -114,6 +119,55 @@ STAGE58_COLUMN_WIDTHS = _load_stage58_column_widths(README_PATH)
 
 def _unassigned_col_width(col):
     return STAGE58_COLUMN_WIDTHS["run_unassigned"][col]
+
+
+def _load_stage62_column_widths(readme_path):
+    """从 docs/tests/README.md 第三节第 10 小节步骤 6.2 的 SQL 代码块机械读取 run_annotation 的 VARCHAR(N) 列宽。"""
+    with open(readme_path, encoding="utf-8") as fh:
+        readme = fh.read()
+    section_pos = readme.find("### 10. 异常修补与人工交互（计划 6.1–6.4）")
+    assert section_pos >= 0, f"未能在 {readme_path} 找到第三节第 10 小节标题"
+    anchor = "1. **步骤 `6.2` 建表与补加唯一键：`run_annotation`、`run_annotation_evidence`**"
+    pos = readme.find(anchor, section_pos)
+    assert pos >= 0, f"未能在 {readme_path} 找到步骤 6.2 run_annotation 建表锚点"
+    fence_start = "```sql\n"
+    s = readme.find(fence_start, pos)
+    assert s > pos, f"未能在 {readme_path} 步骤 6.2 锚点后找到 SQL 代码块"
+    s += len(fence_start)
+    e = readme.find("\n```", s)
+    assert e > s, f"未能在 {readme_path} 完整提取步骤 6.2 SQL 代码块"
+    ddl = readme[s:e]
+
+    widths = {}
+    for m in re.finditer(r"CREATE TABLE (\w+)\s*\((.*?)\)\s*ENGINE=", ddl, re.S):
+        tname, body = m.group(1), m.group(2)
+        cols = {
+            cm.group(1): int(cm.group(2))
+            for cm in re.finditer(r"^\s*(\w+)\s+VARCHAR\((\d+)\)", body, re.M)
+        }
+        if cols:
+            widths[tname] = cols
+
+    assert "run_annotation" in widths, f"未能从 {readme_path} 准确解析 run_annotation 列宽：{set(widths.keys())}"
+    assert {"asking_field_ident", "impact_status"} <= set(widths["run_annotation"].keys())
+    return widths
+
+
+STAGE62_COLUMN_WIDTHS = _load_stage62_column_widths(README_PATH)
+
+
+def _annotation_col_width(col):
+    return STAGE62_COLUMN_WIDTHS["run_annotation"][col]
+
+
+def _dedup_preserve_order(items):
+    seen = set()
+    out = []
+    for it in items:
+        if it not in seen:
+            seen.add(it)
+            out.append(it)
+    return out
 
 
 def _intervals_cover_closed_range(intervals, target_start, target_end):
@@ -507,6 +561,7 @@ class UnitAiRuntime(PROB.ProbRuntime):
         prompt_version,
         provider_info,
         script_slots,
+        allow_ambiguous_lookback_quote=False,
     ):
         """发起一次第 7/8 层 AI 调用，返回 (canon_output, located_info, cache_hit)。
         - instance_position > 512 在调用前抛 M.Bad('STORAGE_CONFLICT')；
@@ -522,7 +577,7 @@ class UnitAiRuntime(PROB.ProbRuntime):
             assert field_ident is None, f"实例级调用 {call_kind} 不应提供 field_ident"
             log_ipos = inst_pos
         else:
-            raise AssertionError(f"未知的阶段 5 AI 调用种类：{call_kind!r}")
+            raise AssertionError(f"未知的第 7/8 层 AI 调用种类：{call_kind!r}")
 
         if len(log_ipos) > AI.AI_COLUMN_WIDTHS["ai_call_log"]["instance_position"]:
             raise M.Bad("STORAGE_CONFLICT")
@@ -549,14 +604,74 @@ class UnitAiRuntime(PROB.ProbRuntime):
                 raise M.Bad("AI_OUTPUT_INVALID")
             return loc_res["ok"]["position"]
 
+        def _locate_all_in_scope(qt):
+            if not isinstance(qt, str) or qt == "" or "\x00" in qt:
+                raise M.Bad("AI_OUTPUT_INVALID")
+            seen_hits = set()
+            ordered_positions = []
+            qlen = len(qt)
+            for item in scope_positions:
+                doc, mp = self._validate_material_in_exec(eid, item)
+                seg_start = mp.get("start", 1)
+                seg_end = mp.get("end", doc["char_count"])
+                slice_text = doc["content"][seg_start - 1 : seg_end]
+                pos = 0
+                while True:
+                    idx = slice_text.find(qt, pos)
+                    if idx == -1:
+                        break
+                    abs_start = seg_start + idx
+                    abs_end = abs_start + qlen - 1
+                    hit_key = (doc["doc_no"], abs_start, abs_end)
+                    if hit_key not in seen_hits:
+                        seen_hits.add(hit_key)
+                        ordered_positions.append(f"src/d{doc['doc_no']}/{abs_start}~{abs_end}")
+                    pos = idx + 1
+            if not ordered_positions:
+                raise M.Bad("AI_OUTPUT_INVALID")
+            return ordered_positions
+
         def _post_validator(canon_out):
-            if call_kind in ("抽取", "选择", "定位出处"):
+            if call_kind in ("抽取", "选择"):
                 if canon_out["found"] is True:
-                    located_holder["pos"] = _locate_one(canon_out["quote"])
+                    if allow_ambiguous_lookback_quote:
+                        matched = _locate_all_in_scope(canon_out["quote"])
+                        located_holder["matched_positions"] = matched
+                        located_holder["pos"] = matched[0]
+                    else:
+                        p = _locate_one(canon_out["quote"])
+                        located_holder["matched_positions"] = [p]
+                        located_holder["pos"] = p
+                else:
+                    located_holder["matched_positions"] = []
+                    located_holder["pos"] = None
+            elif call_kind == "定位出处":
+                if canon_out["found"] is True:
+                    if "quote" in canon_out:
+                        p = _locate_one(canon_out["quote"])
+                        located_holder["pos"] = p
+                        located_holder["positions"] = [p]
+                    else:
+                        ps = [_locate_one(q) for q in canon_out["quotes"]]
+                        if len(ps) != len(set(ps)):
+                            raise M.Bad("AI_OUTPUT_INVALID")
+                        located_holder["pos"] = ps[0]
+                        located_holder["positions"] = ps
                 else:
                     located_holder["pos"] = None
+                    located_holder["positions"] = []
             elif call_kind == "列项":
-                located_holder["item_positions"] = [_locate_one(it["quote"]) for it in canon_out["items"]]
+                item_pos_lists = []
+                for it in canon_out["items"]:
+                    if "quote" in it:
+                        item_pos_lists.append([_locate_one(it["quote"])])
+                    else:
+                        ps = [_locate_one(q) for q in it["quotes"]]
+                        if len(ps) != len(set(ps)):
+                            raise M.Bad("AI_OUTPUT_INVALID")
+                        item_pos_lists.append(ps)
+                located_holder["item_position_lists"] = item_pos_lists
+                located_holder["item_positions"] = [ps[0] for ps in item_pos_lists]
             elif call_kind == "列全核验":
                 ev_positions = []
                 for m_it in canon_out.get("missing_items", ()):
@@ -568,6 +683,20 @@ class UnitAiRuntime(PROB.ProbRuntime):
                 located_holder["evidence_positions"] = [
                     _locate_one(qt) for qt in canon_out.get("evidence_quotes", ())
                 ]
+            elif call_kind == "推断":
+                if canon_out["found"] is True:
+                    located_holder["evidence_positions"] = _dedup_preserve_order([
+                        _locate_one(qt) for qt in canon_out["evidence_quotes"]
+                    ])
+                else:
+                    located_holder["evidence_positions"] = []
+            elif call_kind == "影响范围判定":
+                if canon_out["propagate"] is True:
+                    located_holder["evidence_positions"] = _dedup_preserve_order([
+                        _locate_one(qt) for qt in canon_out["evidence_quotes"]
+                    ])
+                else:
+                    located_holder["evidence_positions"] = []
             elif call_kind == "还原检查":
                 cov_locs = []
                 for c_it in canon_out["covered"]:
@@ -1216,6 +1345,289 @@ class UnitAiRuntime(PROB.ProbRuntime):
                     if not self._check_path_confirmed_to_end(inst, fp, require_end_value_ready=True, allow_empty_short_circuit=True):
                         return False
         return True
+
+    def _inspect_composite_subtree_tri_or_missing(self, comp_inst, tp_map, _seen=None):
+        """检查复合实例子树是否存在未决三态（待处理/待引导/受阻）或暂缺字段。
+        返回 ('undecided', None) | ('missing', (provided_by, provide_when)) | ('ready', None)。
+        终点子树按实例 S4 字段交织深入子实例的前序遍历取首个 '暂缺' 字段说明。
+        """
+        if comp_inst is None or comp_inst["node_kind"] != "COMPOSITE" or comp_inst["voided"]:
+            return ("undecided", None)
+        if _seen is None:
+            _seen = set()
+        if comp_inst["ident"] in _seen:
+            return ("ready", None)
+        next_seen = _seen | {comp_inst["ident"]}
+
+        t_plan = tp_map.get(comp_inst["type"])
+        f_order = (
+            t_plan["field_order"]
+            if t_plan is not None
+            else list(comp_inst["fields"].keys())
+        )
+        first_missing = None
+        for fid in f_order:
+            f_rec = comp_inst["fields"][fid]
+            st = f_rec["status"]
+            if st in ("待处理", "待引导", "受阻"):
+                return ("undecided", None)
+            if st == "暂缺":
+                if first_missing is None:
+                    first_missing = (f_rec["provided_by"], f_rec["provide_when"])
+                continue
+            # st == '已确认'，立即按字段交织前序递归深入关联/引用子实例
+            if f_rec["quantity"] != "列表":
+                er = f_rec.get("result")
+                if er is None:
+                    continue
+                if er["value_kind"] in ("下层实例", "定义数据"):
+                    sub_st, sub_info = self._inspect_composite_subtree_tri_or_missing(
+                        self._find_composite_instance(er["child_instance_id"]), tp_map, next_seen
+                    )
+                    if sub_st == "undecided":
+                        return ("undecided", None)
+                    if sub_st == "missing" and first_missing is None:
+                        first_missing = sub_info
+                elif er["value_kind"] == "引用":
+                    ult_row, landed = self._chase_ref_to_ultimate_row(
+                        self._find_any_instance(er["ref_target_id"]), require_active=True
+                    )
+                    if ult_row is None or landed is None:
+                        return ("undecided", None)
+                    if landed["status"] in ("待处理", "待引导", "受阻"):
+                        return ("undecided", None)
+                    if landed["status"] == "暂缺":
+                        if first_missing is None:
+                            first_missing = (landed["provided_by"], landed["provide_when"])
+                    elif ult_row["node_kind"] == "COMPOSITE":
+                        sub_st, sub_info = self._inspect_composite_subtree_tri_or_missing(
+                            ult_row, tp_map, next_seen
+                        )
+                        if sub_st == "undecided":
+                            return ("undecided", None)
+                        if sub_st == "missing" and first_missing is None:
+                            first_missing = sub_info
+            else:
+                for it in f_rec["items"]:
+                    if it["status"] in ("待处理", "待引导", "受阻"):
+                        return ("undecided", None)
+                    if it["status"] == "暂缺":
+                        if first_missing is None:
+                            first_missing = (it["provided_by"], it["provide_when"])
+                        continue
+                    if it["value_kind"] == "下层实例":
+                        sub_st, sub_info = self._inspect_composite_subtree_tri_or_missing(
+                            self._find_composite_instance(it["child_instance_id"]), tp_map, next_seen
+                        )
+                        if sub_st == "undecided":
+                            return ("undecided", None)
+                        if sub_st == "missing" and first_missing is None:
+                            first_missing = sub_info
+                    elif it["value_kind"] == "引用":
+                        ult_row, landed = self._chase_ref_to_ultimate_row(
+                            self._find_any_instance(it["ref_target_id"]), require_active=True
+                        )
+                        if ult_row is None or landed is None:
+                            return ("undecided", None)
+                        if landed["status"] in ("待处理", "待引导", "受阻"):
+                            return ("undecided", None)
+                        if landed["status"] == "暂缺":
+                            if first_missing is None:
+                                first_missing = (landed["provided_by"], landed["provide_when"])
+                        elif ult_row["node_kind"] == "COMPOSITE":
+                            sub_st, sub_info = self._inspect_composite_subtree_tri_or_missing(
+                                ult_row, tp_map, next_seen
+                            )
+                            if sub_st == "undecided":
+                                return ("undecided", None)
+                            if sub_st == "missing" and first_missing is None:
+                                first_missing = sub_info
+
+        if first_missing is not None:
+            return ("missing", first_missing)
+        return ("ready", None)
+
+    def _classify_path_tri_or_missing(self, inst, segs, tp_map, require_end_value_ready, allow_empty_short_circuit):
+        """对字段依赖路径 segs 分类：返回 ('undecided', None) | ('missing', (by, when)) | ('ready', None)。"""
+        cur = inst
+        for idx, seg in enumerate(segs):
+            f_rec = cur["fields"].get(seg)
+            if f_rec is None:
+                return ("undecided", None)
+            st = f_rec["status"]
+            if st in ("待处理", "待引导", "受阻"):
+                return ("undecided", None)
+            if st == "暂缺":
+                return ("missing", (f_rec["provided_by"], f_rec["provide_when"]))
+
+            is_last = (idx == len(segs) - 1)
+            if not is_last:
+                er = f_rec.get("result")
+                if er is None:
+                    return ("ready", None) if allow_empty_short_circuit else ("undecided", None)
+                if er["status"] in ("待处理", "待引导", "受阻"):
+                    return ("undecided", None)
+                if er["status"] == "暂缺":
+                    return ("missing", (er["provided_by"], er["provide_when"]))
+                if er["value_kind"] in ("下层实例", "定义数据"):
+                    cur = self._find_composite_instance(er["child_instance_id"])
+                elif er["value_kind"] == "引用":
+                    cur, _ = self._chase_ref_to_ultimate_row(
+                        self._find_any_instance(er["ref_target_id"]), require_active=True
+                    )
+                else:
+                    return ("undecided", None)
+                if cur is None or cur["node_kind"] != "COMPOSITE" or cur["voided"]:
+                    return ("undecided", None)
+                continue
+
+            if not require_end_value_ready:
+                return ("ready", None)
+            if is_field_value_ready(self, cur, seg):
+                return ("ready", None)
+
+            # require_end_value_ready 为 True 且自身已确认但子树未完结：扫描终点复合/引用子树
+            first_missing = None
+            if f_rec["quantity"] != "列表":
+                er = f_rec.get("result")
+                if er is None:
+                    return ("ready", None)
+                if er["value_kind"] in ("下层实例", "定义数据"):
+                    sub_st, sub_info = self._inspect_composite_subtree_tri_or_missing(
+                        self._find_composite_instance(er["child_instance_id"]), tp_map
+                    )
+                    if sub_st == "undecided":
+                        return ("undecided", None)
+                    if sub_st == "missing":
+                        first_missing = sub_info
+                elif er["value_kind"] == "引用":
+                    ult_row, landed = self._chase_ref_to_ultimate_row(
+                        self._find_any_instance(er["ref_target_id"]), require_active=True
+                    )
+                    if ult_row is None or landed is None or landed["status"] in ("待处理", "待引导", "受阻"):
+                        return ("undecided", None)
+                    if landed["status"] == "暂缺":
+                        first_missing = (landed["provided_by"], landed["provide_when"])
+                    elif ult_row["node_kind"] == "COMPOSITE":
+                        sub_st, sub_info = self._inspect_composite_subtree_tri_or_missing(ult_row, tp_map)
+                        if sub_st == "undecided":
+                            return ("undecided", None)
+                        if sub_st == "missing":
+                            first_missing = sub_info
+            else:
+                for it in f_rec["items"]:
+                    if it["value_kind"] == "下层实例":
+                        sub_st, sub_info = self._inspect_composite_subtree_tri_or_missing(
+                            self._find_composite_instance(it["child_instance_id"]), tp_map
+                        )
+                        if sub_st == "undecided":
+                            return ("undecided", None)
+                        if sub_st == "missing" and first_missing is None:
+                            first_missing = sub_info
+                    elif it["value_kind"] == "引用":
+                        ult_row, landed = self._chase_ref_to_ultimate_row(
+                            self._find_any_instance(it["ref_target_id"]), require_active=True
+                        )
+                        if ult_row is None or landed is None or landed["status"] in ("待处理", "待引导", "受阻"):
+                            return ("undecided", None)
+                        if landed["status"] == "暂缺":
+                            if first_missing is None:
+                                first_missing = (landed["provided_by"], landed["provide_when"])
+                        elif ult_row["node_kind"] == "COMPOSITE":
+                            sub_st, sub_info = self._inspect_composite_subtree_tri_or_missing(ult_row, tp_map)
+                            if sub_st == "undecided":
+                                return ("undecided", None)
+                            if sub_st == "missing" and first_missing is None:
+                                first_missing = sub_info
+
+            if first_missing is not None:
+                return ("missing", first_missing)
+            return ("undecided", None)
+        return ("ready", None)
+
+    def _classify_field_dependencies(self, inst, type_plan, tp_map, bound_params, to_field):
+        """统一依赖三态/暂缺分类器（供 ExecutionEngine 五、4 第 2 步与 run.mark_missing_temp 不动点级联同源共用）：
+        - 若任一入边尚触及 待处理/待引导/受阻 -> 返回 ('wait', None)；
+        - 若全部入边均已脱离三态且存在至少一条 暂缺 阻塞入边 -> 返回 ('cascade_missing', (provided_by, provide_when))（取首个阻塞入边）；
+        - 若全部入边均已解锁就绪（含空可选单值正常短路） -> 返回 ('ready', None)。
+        """
+        field_plan_map = {f["identifier"]: f for f in type_plan["fields"]}
+        tf_plan = field_plan_map[to_field]
+        first_missing_info = None
+
+        for dep in type_plan["dependencies"]:
+            if dep["to_field"] != to_field:
+                continue
+            dk = dep["kind"]
+            fk = dep["from_kind"]
+            fp = dep["from_path"]
+
+            if dk == "动态类型":
+                edge_st, edge_info = self._classify_path_tri_or_missing(
+                    inst, fp, tp_map, require_end_value_ready=False, allow_empty_short_circuit=False
+                )
+            else:
+                is_by_ref = (dk == "引用")
+                if dk == "传参":
+                    if tf_plan["value_kind"] == "静态复合类型":
+                        target_tp = tp_map[tf_plan["target"]]
+                        pm_obj = next(p for p in target_tp["params"] if p["identifier"] == dep["to_param"])
+                        is_by_ref = (pm_obj["passing_mode"] == "按引用")
+                    else:
+                        is_by_ref = False
+
+                if is_by_ref:
+                    if fk == "参数":
+                        edge_st, edge_info = ("ready", None)
+                    else:
+                        edge_st, edge_info = self._classify_path_tri_or_missing(
+                            inst, fp, tp_map, require_end_value_ready=False, allow_empty_short_circuit=True
+                        )
+                else:
+                    if fk == "参数":
+                        bp = bound_params[dep["from_param"]]
+                        if is_param_value_ready(self, bp):
+                            edge_st, edge_info = ("ready", None)
+                        else:
+                            # 按引用列表参数转按值传参：检查各项子树三态/暂缺
+                            p_first_missing = None
+                            p_undecided = False
+                            for iid in bp["item_ids"]:
+                                ult_row, landed = self._chase_ref_to_ultimate_row(
+                                    self._find_any_instance(iid), require_active=True
+                                )
+                                if ult_row is None or landed is None or landed["status"] in ("待处理", "待引导", "受阻"):
+                                    p_undecided = True
+                                    break
+                                if landed["status"] == "暂缺":
+                                    if p_first_missing is None:
+                                        p_first_missing = (landed["provided_by"], landed["provide_when"])
+                                elif ult_row["node_kind"] == "COMPOSITE":
+                                    sub_st, sub_info = self._inspect_composite_subtree_tri_or_missing(ult_row, tp_map)
+                                    if sub_st == "undecided":
+                                        p_undecided = True
+                                        break
+                                    if sub_st == "missing" and p_first_missing is None:
+                                        p_first_missing = sub_info
+                            if p_undecided:
+                                edge_st, edge_info = ("undecided", None)
+                            elif p_first_missing is not None:
+                                edge_st, edge_info = ("missing", p_first_missing)
+                            else:
+                                edge_st, edge_info = ("ready", None)
+                    else:
+                        edge_st, edge_info = self._classify_path_tri_or_missing(
+                            inst, fp, tp_map, require_end_value_ready=True, allow_empty_short_circuit=True
+                        )
+
+            if edge_st == "undecided":
+                return ("wait", None)
+            if edge_st == "missing" and first_missing_info is None:
+                first_missing_info = edge_info
+
+        if first_missing_info is not None:
+            return ("cascade_missing", first_missing_info)
+        return ("ready", None)
 
     def _check_path_confirmed_to_end(self, inst, segs, require_end_value_ready, allow_empty_short_circuit):
         cur = inst
@@ -1986,6 +2398,7 @@ class UnitAiRuntime(PROB.ProbRuntime):
         prompt_version,
         provider_info,
         script_slots,
+        nl_locate_scope=None,
     ):
         """按声明顺序 1..m 判定单值值/引用字段的 field_checks。
         返回 ("ok", deferred_checks) 或 ("fail", fail_info)。
@@ -2101,12 +2514,17 @@ class UnitAiRuntime(PROB.ProbRuntime):
                     ("current", OrderedDict([("value", cur_encoded), ("quote", cand_quote)])),
                     ("bindings", nl_bindings),
                 ])
+                eff_nl_scope = (
+                    self._instance_material_positions(inst)
+                    if nl_locate_scope is None
+                    else list(nl_locate_scope)
+                )
                 nl_out, loc_info, _ = self._invoke_unit_ai(
                     inst,
                     "字段校验（自然语言）",
                     fid,
                     nl_inp,
-                    self._instance_material_positions(inst),
+                    eff_nl_scope,
                     model_instance,
                     prompt_version,
                     provider_info,
@@ -2135,7 +2553,7 @@ class UnitAiRuntime(PROB.ProbRuntime):
         type_plan,
         bound_params,
         field_def,
-        quotes_and_positions,  # 单值: [(quote, pos)]; 列表: [(quote_1, pos_1), ...] (可为 [])
+        quote_items,  # [{"is_multi": bool, "quotes": [str, ...], "positions": [pos, ...]}, ...]
         is_list,
         model_instance,
         prompt_version,
@@ -2155,7 +2573,7 @@ class UnitAiRuntime(PROB.ProbRuntime):
             if c_plan["form"] == "表达式":
                 continue
             cscope = c_plan["scope"]
-            if is_list and len(quotes_and_positions) == 0 and cscope == "每项":
+            if is_list and len(quote_items) == 0 and cscope == "每项":
                 executed_ats.add(c_plan["at"])
                 continue
 
@@ -2185,9 +2603,14 @@ class UnitAiRuntime(PROB.ProbRuntime):
                 fld_meta["description"] = field_def["description"]
 
             if cscope in ("本身", "每项"):
-                targets = quotes_and_positions
-                for qt, _ in targets:
-                    self_ov = {"field": fid, "mode": "pre_comp", "value": qt, "comp_inst": None}
+                for qi in quote_items:
+                    joined_qt = "\n".join(qi["quotes"])
+                    cur_obj = (
+                        OrderedDict([("quotes", list(qi["quotes"]))])
+                        if qi["is_multi"]
+                        else OrderedDict([("quote", qi["quotes"][0])])
+                    )
+                    self_ov = {"field": fid, "mode": "pre_comp", "value": joined_qt, "comp_inst": None}
                     nl_bindings = []
                     for raw_ref, segs in brace_paths:
                         dname, enc_v = self._resolve_path_display_and_encoded_value(
@@ -2198,7 +2621,7 @@ class UnitAiRuntime(PROB.ProbRuntime):
                         ("field", fld_meta),
                         ("scope", cscope),
                         ("check_text", c_def["content"]),
-                        ("current", OrderedDict([("quote", qt)])),
+                        ("current", cur_obj),
                         ("bindings", nl_bindings),
                     ])
                     nl_out, loc_info, _ = self._invoke_unit_ai(
@@ -2223,8 +2646,16 @@ class UnitAiRuntime(PROB.ProbRuntime):
                         }
             else:
                 # 整体
-                all_quotes = [qt for qt, _ in quotes_and_positions]
-                self_ov = {"field": fid, "mode": "pre_comp", "value": all_quotes, "comp_inst": None}
+                all_joined_quotes = ["\n".join(qi["quotes"]) for qi in quote_items]
+                cur_items = [
+                    (
+                        OrderedDict([("quotes", list(qi["quotes"]))])
+                        if qi["is_multi"]
+                        else OrderedDict([("quote", qi["quotes"][0])])
+                    )
+                    for qi in quote_items
+                ]
+                self_ov = {"field": fid, "mode": "pre_comp", "value": all_joined_quotes, "comp_inst": None}
                 nl_bindings = []
                 for raw_ref, segs in brace_paths:
                     dname, enc_v = self._resolve_path_display_and_encoded_value(
@@ -2235,9 +2666,7 @@ class UnitAiRuntime(PROB.ProbRuntime):
                     ("field", fld_meta),
                     ("scope", "整体"),
                     ("check_text", c_def["content"]),
-                    ("current", OrderedDict([
-                        ("items", [OrderedDict([("quote", qt)]) for qt in all_quotes]),
-                    ])),
+                    ("current", OrderedDict([("items", cur_items)])),
                     ("bindings", nl_bindings),
                 ])
                 nl_out, loc_info, _ = self._invoke_unit_ai(
@@ -2885,12 +3314,23 @@ class UnitAiRuntime(PROB.ProbRuntime):
                     )
                 return None, None, None, [], set()
 
-            located_pos = loc_info["pos"]
-            quote_text = ai_out["quote"]
+            located_positions = list(loc_info["positions"])
+            if "quote" in ai_out:
+                quote_item = {
+                    "is_multi": False,
+                    "quotes": [ai_out["quote"]],
+                    "positions": located_positions,
+                }
+            else:
+                quote_item = {
+                    "is_multi": True,
+                    "quotes": list(ai_out["quotes"]),
+                    "positions": located_positions,
+                }
 
             pre_st, pre_payload = self._check_pre_child_composite_nl_field_checks(
                 inst, type_entry, type_plan, bound_params, field_def,
-                [(quote_text, located_pos)], is_list=False,
+                [quote_item], is_list=False,
                 model_instance=model_instance, prompt_version=prompt_version,
                 provider_info=provider_info, script_slots=script_slots,
             )
@@ -2922,14 +3362,14 @@ class UnitAiRuntime(PROB.ProbRuntime):
                 "parent_instance_id": inst["ident"],
                 "field": fid,
                 "type": target_type_name,
-                "materials": [located_pos],
+                "materials": located_positions,
             })
             if "error" in cc_res:
                 raise M.Bad(cc_res["error"])
             child_id = cc_res["ok"]["instance"]["instance_id"]
             child_inst = self._find_composite_instance(child_id)
 
-            child_src_kind = self._normal_extract_source_kind(inst["execution_id"], [located_pos])
+            child_src_kind = self._normal_extract_source_kind(inst["execution_id"], located_positions)
             put_res = self.put_field({
                 "instance_id": inst["ident"],
                 "field": fid,
@@ -2937,7 +3377,7 @@ class UnitAiRuntime(PROB.ProbRuntime):
                 "result": OrderedDict([
                     ("value_kind", "下层实例"),
                     ("child_instance_id", child_id),
-                    ("source", OrderedDict([("kind", child_src_kind), ("materials", [located_pos])])),
+                    ("source", OrderedDict([("kind", child_src_kind), ("materials", located_positions)])),
                     ("status", "已确认"),
                 ]),
             })
@@ -3287,18 +3727,34 @@ class UnitAiRuntime(PROB.ProbRuntime):
                 inst, "列项", fid, list_inp, mat_positions,
                 model_instance, prompt_version, provider_info, script_slots,
             )
-            item_quotes = [it["quote"] for it in list_out["items"]]
-            item_positions = list_loc["item_positions"]
-            k = len(item_positions)
-            cand_sources = list(item_positions) if k >= 1 else None
+            quote_items = []
+            for it, pos_list in zip(list_out["items"], list_loc["item_position_lists"]):
+                if "quote" in it:
+                    quote_items.append({
+                        "is_multi": False,
+                        "quotes": [it["quote"]],
+                        "positions": list(pos_list),
+                    })
+                else:
+                    quote_items.append({
+                        "is_multi": True,
+                        "quotes": list(it["quotes"]),
+                        "positions": list(pos_list),
+                    })
+            k = len(quote_items)
+            cand_sources = [p for qi in quote_items for p in qi["positions"]] if k >= 1 else None
 
             # ② 列全核验（0 项照常核验；同时发现重复与未列全时优先按重复处理）与项数检查
             comp_inp = OrderedDict([
                 ("materials", mat_texts),
                 ("field", copy.deepcopy(fld_meta)),
                 ("items", [
-                    OrderedDict([("index", i), ("quote", qt)])
-                    for i, qt in enumerate(item_quotes, 1)
+                    (
+                        OrderedDict([("index", i), ("quotes", list(qi["quotes"]))])
+                        if qi["is_multi"]
+                        else OrderedDict([("index", i), ("quote", qi["quotes"][0])])
+                    )
+                    for i, qi in enumerate(quote_items, 1)
                 ]),
             ])
             comp_out, comp_loc, _ = self._invoke_unit_ai(
@@ -3309,7 +3765,7 @@ class UnitAiRuntime(PROB.ProbRuntime):
             round_fail = None
             if comp_out["has_duplicate"] is True:
                 dup_indices = sorted({idx for grp in comp_out["duplicate_groups"] for idx in grp})
-                dup_ev = [item_positions[idx - 1] for idx in dup_indices]
+                dup_ev = [p for idx in dup_indices for p in quote_items[idx - 1]["positions"]]
                 round_fail = {
                     "kind": "重复",
                     "found_at": OrderedDict([("kind", "核验"), ("name", "列全核验")]),
@@ -3365,7 +3821,7 @@ class UnitAiRuntime(PROB.ProbRuntime):
                 if is_comp_list:
                     pre_st, pre_payload = self._check_pre_child_composite_nl_field_checks(
                         inst, type_entry, type_plan, bound_params, field_def,
-                        list(zip(item_quotes, item_positions)), is_list=True,
+                        quote_items, is_list=True,
                         model_instance=model_instance, prompt_version=prompt_version,
                         provider_info=provider_info, script_slots=script_slots,
                     )
@@ -3379,8 +3835,9 @@ class UnitAiRuntime(PROB.ProbRuntime):
                     else:
                         executed_ats = pre_payload
                 else:
-                    # 值列表或引用列表：先 1..k 提取/选择与类型检查
-                    for idx_i, (item_qt, item_pos) in enumerate(zip(item_quotes, item_positions), 1):
+                    # 值列表或引用列表：先 1..k 提取/选择与类型检查（多段 quotes 按 \n 拼接切片并以该项区间列表为定位 scope）
+                    for idx_i, qi in enumerate(quote_items, 1):
+                        item_pos_list = list(qi["positions"])
                         if is_ref_list and len(ref_candidates) == 0:
                             round_fail = {
                                 "kind": "不清楚",
@@ -3388,14 +3845,14 @@ class UnitAiRuntime(PROB.ProbRuntime):
                                 "judgment": OrderedDict([
                                     ("kind", "判断"),
                                     ("conclusion", "无法选择"),
-                                    ("evidence", [item_pos]),
+                                    ("evidence", item_pos_list),
                                     ("reason", "被引用目标列表为空，无法选择引用项"),
                                 ]),
                                 "no_retry_rel_time": False,
                             }
                             break
 
-                        item_slice = self._slice_material_text(eid, item_pos)
+                        item_slice = "\n".join(self._slice_material_text(eid, p) for p in item_pos_list)
                         if fill_mode == "选择":
                             if is_ref_list:
                                 opts = [
@@ -3413,7 +3870,7 @@ class UnitAiRuntime(PROB.ProbRuntime):
                                 ("options", opts),
                             ])
                             sel_out, sel_loc, _ = self._invoke_unit_ai(
-                                inst, "选择", fid, sel_inp, [item_pos],
+                                inst, "选择", fid, sel_inp, item_pos_list,
                                 model_instance, prompt_version, provider_info, script_slots,
                             )
                             if sel_out["found"] is False:
@@ -3423,7 +3880,7 @@ class UnitAiRuntime(PROB.ProbRuntime):
                                     "judgment": OrderedDict([
                                         ("kind", "判断"),
                                         ("conclusion", "列表项无法提取"),
-                                        ("evidence", [item_pos]),
+                                        ("evidence", item_pos_list),
                                         ("reason", f"第{idx_i}项按其出处无法提取或选择有效值"),
                                     ]),
                                     "no_retry_rel_time": False,
@@ -3469,7 +3926,7 @@ class UnitAiRuntime(PROB.ProbRuntime):
                                 ("prior_fields", self._build_prior_fields_for_extract(inst, type_entry, type_plan, fid)),
                             ])
                             ext_out, ext_loc, _ = self._invoke_unit_ai(
-                                inst, "抽取", fid, ext_inp, [item_pos],
+                                inst, "抽取", fid, ext_inp, item_pos_list,
                                 model_instance, prompt_version, provider_info, script_slots,
                             )
                             if ext_out["found"] is False:
@@ -3479,7 +3936,7 @@ class UnitAiRuntime(PROB.ProbRuntime):
                                     "judgment": OrderedDict([
                                         ("kind", "判断"),
                                         ("conclusion", "列表项无法提取"),
-                                        ("evidence", [item_pos]),
+                                        ("evidence", item_pos_list),
                                         ("reason", f"第{idx_i}项按其出处无法提取或选择有效值"),
                                     ]),
                                     "no_retry_rel_time": False,
@@ -3592,23 +4049,24 @@ class UnitAiRuntime(PROB.ProbRuntime):
             child_tp = tp_map[child_type_name]
             child_insts = []
             er_items = []
-            for seq_i, item_pos in enumerate(item_positions, 1):
+            for seq_i, qi in enumerate(quote_items, 1):
+                item_pos_list = list(qi["positions"])
                 cc_res = self.create_child({
                     "parent_instance_id": inst["ident"],
                     "field": fid,
                     "item_seq": seq_i,
                     "type": child_type_name,
-                    "materials": [item_pos],
+                    "materials": item_pos_list,
                 })
                 if "error" in cc_res:
                     raise M.Bad(cc_res["error"])
                 cid = cc_res["ok"]["instance"]["instance_id"]
                 child_insts.append(self._find_composite_instance(cid))
-                item_src_kind = self._normal_extract_source_kind(inst["execution_id"], [item_pos])
+                item_src_kind = self._normal_extract_source_kind(inst["execution_id"], item_pos_list)
                 er_items.append(OrderedDict([
                     ("value_kind", "下层实例"),
                     ("child_instance_id", cid),
-                    ("source", OrderedDict([("kind", item_src_kind), ("materials", [item_pos])])),
+                    ("source", OrderedDict([("kind", item_src_kind), ("materials", item_pos_list)])),
                     ("status", "已确认"),
                 ]))
 
@@ -4349,6 +4807,77 @@ class UnitAiRuntime(PROB.ProbRuntime):
             f"预置 state 缺少与实例级遗漏问题 ({target_pos}) 匹配的非空 omitted 还原检查 ai_call_logs 记录"
         )
 
+    def _propagate_incremental_affected_to_upper_ancestors(
+        self,
+        ancestors,
+        pre_level_records_by_anc,
+        tp_map,
+        start_upper_idx,
+        initial_child_affected,
+        prop_void_reason,
+        new_start_id,
+        newly_voided_rows,
+    ):
+        """当第 anc_idx 层祖先因未重跑兄弟字段复核校验失败新增受影响字段时，立即沿更高层祖先增量传播作废并重置下游字段（对齐 Java UnitRuntimeService.propagateIncrementalAffectedToUpperAncestors）。"""
+        latest_child_affected = set(initial_child_affected)
+        for upper_idx in range(start_upper_idx, len(pre_level_records_by_anc)):
+            upper_inst = ancestors[upper_idx]
+            upper_origin_fid, upper_affected, upper_level_records = pre_level_records_by_anc[upper_idx]
+            upper_tp = tp_map[upper_inst["type"]]
+            prev_size = len(upper_affected)
+            upper_fo = upper_tp["field_order"]
+            upper_origin_fo_idx = upper_fo.index(upper_origin_fid)
+
+            for u_after in upper_fo[upper_origin_fo_idx + 1:]:
+                if u_after in upper_affected:
+                    continue
+                is_affected = False
+                for dep in upper_tp["dependencies"]:
+                    if dep["to_field"] != u_after or dep["from_kind"] != "字段":
+                        continue
+                    ff = dep["from_field"]
+                    if ff not in upper_affected:
+                        continue
+                    if ff == upper_origin_fid:
+                        fp_segs = dep["from_path"]
+                        if len(fp_segs) == 2 and fp_segs[1] not in latest_child_affected:
+                            continue
+                        if len(fp_segs) > 2:
+                            matched_deep = False
+                            for depth_k in range(1, min(len(fp_segs), upper_idx + 1)):
+                                child_anc_idx = upper_idx - depth_k
+                                child_orig, child_aff, _ = pre_level_records_by_anc[child_anc_idx]
+                                seg_k = fp_segs[depth_k]
+                                if depth_k == len(fp_segs) - 1:
+                                    matched_deep = (seg_k in child_aff)
+                                    break
+                                if seg_k != child_orig:
+                                    matched_deep = (seg_k in child_aff)
+                                    break
+                            if not matched_deep:
+                                continue
+                    is_affected = True
+                    break
+                if not is_affected:
+                    continue
+
+                cur_rec = upper_inst["fields"][u_after]
+                was_untouched_pending = (
+                    cur_rec["status"] == "待处理"
+                    and cur_rec.get("result") is None
+                    and not cur_rec.get("items")
+                )
+                if not was_untouched_pending:
+                    self._void_field_existing_children_for_propagation(
+                        upper_inst, u_after, prop_void_reason, newly_voided_rows, voided_by=new_start_id
+                    )
+                upper_affected.add(u_after)
+                upper_level_records[u_after] = "依赖传播"
+
+            if len(upper_affected) == prev_size:
+                break
+            latest_child_affected = set(upper_affected)
+
     def _void_field_existing_children_for_propagation(self, parent_inst, fid, void_reason, newly_voided_rows, voided_by=None):
         """将父实例受依赖传播波及字段下已落地的旧复合子实例子树及旧 LIST_ITEM_LEAF 节点置 voided=True。"""
         f_rec = parent_inst["fields"][fid]
@@ -4374,6 +4903,10 @@ class UnitAiRuntime(PROB.ProbRuntime):
                 row["void_reason"] = void_reason
                 row["voided_by"] = voided_by
                 newly_voided_rows.append(row)
+                if hasattr(self, "_reconstruct_invalidated"):
+                    self._session_reconstructed.discard(row["ident"])
+                    self._terminal_covered_cache.pop(row["ident"], None)
+                    self._reconstruct_invalidated.discard(row["ident"])
 
         # 重置字段状态回 '待处理'
         fq = f_rec["quantity"]
@@ -4600,7 +5133,9 @@ class UnitAiRuntime(PROB.ProbRuntime):
         # 沿活跃祖先链逐层向上重跑受依赖传播字段与受影响校验复核
         regenerated_fields_out = []
 
-        for p_inst, (origin_fid_in_parent, affected_fields, level_records) in zip(ancestors, pre_level_records_by_anc):
+        for anc_idx, (p_inst, (origin_fid_in_parent, affected_fields, level_records)) in enumerate(
+            zip(ancestors, pre_level_records_by_anc)
+        ):
             p_entry = self._get_composite_type_entry(p_inst["type"])
             p_tp = tp_map[p_inst["type"]]
             p_bound = params_by_inst[p_inst["ident"]]
@@ -4698,6 +5233,7 @@ class UnitAiRuntime(PROB.ProbRuntime):
                         else "上层复核字段校验未通过，转交用户引导"
                     )
                     self._hand_problem_directly(eid, prob, "交给用户", step_msg, [sib_pos])
+                    prev_affected_size = len(affected_fields)
                     affected_fields.add(sib_f)
                     # 若有依赖 sib_f 的已落地后序字段，按 S4 传递作废其旧子节点并重置回待处理
                     sib_fo_idx = p_tp["field_order"].index(sib_f)
@@ -4715,6 +5251,17 @@ class UnitAiRuntime(PROB.ProbRuntime):
                                 )
                                 affected_fields.add(dep_f)
                                 level_records[dep_f] = "依赖传播"
+                    if len(affected_fields) > prev_affected_size and anc_idx + 1 < len(pre_level_records_by_anc):
+                        self._propagate_incremental_affected_to_upper_ancestors(
+                            ancestors,
+                            pre_level_records_by_anc,
+                            tp_map,
+                            anc_idx + 1,
+                            set(affected_fields),
+                            prop_void_reason,
+                            new_id,
+                            newly_voided_rows,
+                        )
 
             # 按 1..k 复核 P 上引用了 affected_fields 且满足判定时机与完结就绪的 type_checks
             p_tc_defs = p_entry.get("type_checks", ())
@@ -5411,6 +5958,843 @@ class UnitAiRuntime(PROB.ProbRuntime):
         )
         return _make_regen_response(True, new_inst["ident"], voided_ids, regen_fields)
 
+    # =====================================================================
+    # 6.1 缺失的异常修补：回查与推断（_run_lookup_chain_core 与 unit.lookup）
+    # =====================================================================
+
+    def _mat_pos_to_doc_interval(self, eid, pos_str):
+        doc, mp = self._validate_material_in_exec(eid, pos_str)
+        s = mp.get("start", 1)
+        e = mp.get("end", doc["char_count"])
+        return (doc["doc_no"], s, e)
+
+    def _collect_occupied_sibling_intervals_on_path(self, eid, down_path):
+        """收集 anc -> ... -> inst 向下路径各层复合列表中除本分支外其余活跃兄弟项已占用的 (doc_no, start, end) 区间。"""
+        occupied = []
+        for idx in range(len(down_path) - 1):
+            p_node = down_path[idx]
+            c_node = down_path[idx + 1]
+            pf_name = c_node["parent_field"]
+            pf_rec = p_node["fields"][pf_name]
+            if pf_rec["quantity"] != "列表":
+                continue
+            for it in pf_rec["items"]:
+                if it.get("child_instance_id") == c_node["ident"] or it.get("item_id") == c_node["ident"]:
+                    continue
+                for mp_str in it["source"]["materials"]:
+                    occupied.append(self._mat_pos_to_doc_interval(eid, mp_str))
+                if it["value_kind"] == "下层实例":
+                    sib_inst = self._find_composite_instance(it["child_instance_id"])
+                    if sib_inst is not None and not sib_inst["voided"]:
+                        for m in sib_inst["materials"]:
+                            occupied.append(self._mat_pos_to_doc_interval(eid, m["position"]))
+        return occupied
+
+    def _walk_inst_segs_to_field_position(self, start_inst, segs):
+        cur = start_inst
+        for s in segs[:-1]:
+            if cur is None or cur["node_kind"] != "COMPOSITE" or cur["voided"]:
+                return None
+            er = cur["fields"].get(s, {}).get("result")
+            if er is None:
+                return None
+            if er["value_kind"] in ("下层实例", "定义数据"):
+                cur = self._find_composite_instance(er["child_instance_id"])
+            elif er["value_kind"] == "引用":
+                cur, _ = self._chase_ref_to_ultimate_row(
+                    self._find_any_instance(er["ref_target_id"]), require_active=True
+                )
+            else:
+                return None
+        if cur is None or cur["node_kind"] != "COMPOSITE" or cur["voided"]:
+            return None
+        last_f = segs[-1]
+        if last_f not in cur["fields"]:
+            return None
+        return f"{self._derive_instance_position(cur)}/{last_f}"
+
+    def _trace_param_basis_positions(self, cur_inst, cur_pid, bound_params_or_none, tail_segs=()):
+        """沿活跃父传参链逆向追溯依据参数对应的源实例位置列表（纯字面量参数返回 []）。"""
+        if cur_inst["parent_instance_id"] is not None:
+            p_inst = self._find_composite_instance(cur_inst["parent_instance_id"])
+            if p_inst is not None and not p_inst["voided"] and p_inst["type"] not in INST.R6_BUILTIN_COMPOSITES:
+                p_entry = self._get_composite_type_entry(p_inst["type"])
+                pf_def = next(
+                    (f for f in p_entry["fields"] if f["identifier"] == cur_inst["parent_field"]),
+                    None,
+                )
+                if pf_def is not None:
+                    arg_map = {a["param"]: a["value"] for a in pf_def.get("arguments", ())}
+                    if cur_pid in arg_map:
+                        ast = S.arg_value(arg_map[cur_pid])["ok"]
+                        if "literal" in ast:
+                            return []
+                        segs = list(ast["name"]) + list(tail_segs)
+                        if segs[0].startswith("$"):
+                            return self._trace_param_basis_positions(
+                                p_inst, segs[0][1:], None, tuple(segs[1:])
+                            )
+                        pos = self._walk_inst_segs_to_field_position(p_inst, segs)
+                        return [pos] if pos is not None else []
+
+        if bound_params_or_none is None or cur_pid not in bound_params_or_none:
+            return []
+        bp = bound_params_or_none[cur_pid]
+        if bp["passing_mode"] == "按引用":
+            if tail_segs:
+                return []
+            out = []
+            for iid in bp["item_ids"]:
+                r_row = self._find_any_instance(iid)
+                if r_row is not None and not r_row["voided"]:
+                    out.append(self._derive_instance_position(r_row))
+            return out
+        vd = bp["val_data"]
+        if vd["vkind"] == "inst_comp":
+            c_inst = self._find_composite_instance(vd["instance_id"])
+            if c_inst is None or c_inst["voided"]:
+                return []
+            if not tail_segs:
+                return [self._derive_instance_position(c_inst)]
+            pos = self._walk_inst_segs_to_field_position(c_inst, list(tail_segs))
+            return [pos] if pos is not None else []
+        if vd["vkind"] == "comp_list" and not tail_segs:
+            out = []
+            for x in vd["items"]:
+                if x["vkind"] == "inst_comp":
+                    c_inst = self._find_composite_instance(x["instance_id"])
+                    if c_inst is not None and not c_inst["voided"]:
+                        out.append(self._derive_instance_position(c_inst))
+            return out
+        return []
+
+    def _resolve_inference_basis_positions(self, inst, type_entry, bound_params, basis_field_names):
+        """将 '推断' 输出的中文 basis_fields 按顺序逆向映射为去重保序的 basis_positions。"""
+        inst_pos = self._derive_instance_position(inst)
+        field_by_name = {f["name"]: f["identifier"] for f in type_entry["fields"]}
+        param_by_name = {p["name"]: p["identifier"] for p in type_entry.get("params", ())}
+        positions = []
+        for bname in basis_field_names:
+            if bname in field_by_name:
+                positions.append(f"{inst_pos}/{field_by_name[bname]}")
+            elif bname in param_by_name:
+                pid = param_by_name[bname]
+                positions.extend(self._trace_param_basis_positions(inst, pid, bound_params))
+        return _dedup_preserve_order(positions)
+
+    def _run_lookup_chain_core(
+        self,
+        plan,
+        tp_map,
+        inst,
+        type_entry,
+        type_plan,
+        bound_params,
+        field_def,
+        field_plan,
+        model_instance,
+        prompt_version,
+        provider_info,
+        script_slots,
+        initial_prev_problem=None,
+    ):
+        """执行规范第五章第 5 节单值必填内置值字段 / 单值必填引用字段完整三步查找链（本实例 -> 逐层回查 -> 单次推断）。
+        返回 (resolution, deferred_checks)，其中 resolution 取 '原文' | '用户补充' | '原文（回查）' | '推断' | '待引导'。
+        """
+        eid = inst["execution_id"]
+        fid = field_def["identifier"]
+        fname = field_def["name"]
+        is_ref = ("ref_target" in field_def)
+        fill_mode = field_plan["fill_mode"]
+        retry_action = "重新选择" if fill_mode == "选择" else "重新抽取"
+        inst_pos = self._derive_instance_position(inst)
+        field_pos = f"{inst_pos}/{fid}"
+        f_def_map = {f["identifier"]: f for f in type_entry["fields"]}
+
+        # 被引用目标列表已确认但为 0 项空列表时，直接记 '缺失' 交用户（不调 AI、不回查、不推断）
+        ref_candidates = None
+        if is_ref:
+            ref_candidates = self._get_ref_target_candidates(inst, type_entry, field_def, bound_params)
+            if len(ref_candidates) == 0:
+                p_miss = self._record_problem_internal(
+                    eid,
+                    "缺失",
+                    field_pos,
+                    OrderedDict([("kind", "核验"), ("name", "抽取查找")]),
+                    OrderedDict([
+                        ("kind", "判断"),
+                        ("conclusion", "未找到"),
+                        ("reason", f"被引用目标列表为空，无法填写必填引用字段{fname}"),
+                    ]),
+                )
+                self._hand_problem_directly(
+                    eid, p_miss, "交给用户", "本实例素材未找到内容，转交用户引导补充", [field_pos]
+                )
+                return "待引导", []
+
+        def _build_gen_input_on_mats(mat_texts, prev_prob=None):
+            if fill_mode == "选择":
+                if is_ref:
+                    opts = [
+                        OrderedDict([("key", str(idx)), ("label", lbl)])
+                        for idx, (_, lbl) in enumerate(ref_candidates, 1)
+                    ]
+                else:
+                    opts = self._get_value_select_options(field_def)
+                inp = OrderedDict([
+                    ("materials", mat_texts),
+                    ("field", OrderedDict([
+                        ("name", fname),
+                        ("description", field_def["description"]),
+                    ])),
+                    ("options", opts),
+                ])
+                ck = "选择"
+            else:
+                inp = OrderedDict([
+                    ("materials", mat_texts),
+                    ("field", OrderedDict([
+                        ("name", fname),
+                        ("description", field_def["description"]),
+                        ("type", OrderedDict([("base", field_def["type"])])),
+                    ])),
+                    ("params", self._build_params_for_extract(type_entry, bound_params)),
+                    ("prior_fields", self._build_prior_fields_for_extract(inst, type_entry, type_plan, fid)),
+                ])
+                ck = "抽取"
+            if prev_prob is not None:
+                inp["previous_problem"] = self.project_previous_problem(prev_prob)
+            return ck, inp
+
+        def _extract_cand_from_gen_out(gen_out):
+            if is_ref:
+                sel_idx = int(gen_out["selected"])
+                return "ref", ref_candidates[sel_idx - 1][0]
+            if fill_mode == "选择":
+                return "literal", gen_out["selected"]
+            return "literal", gen_out["value"]
+
+        def _validate_candidate_value(cand_kind, cand_val, cand_quote, ev_for_type_err, nl_scope=None):
+            if cand_kind == "literal" and not INST._valid_builtin_literal_value(
+                field_def["type"], cand_val, allow_quotes=False
+            ):
+                return "fail", {
+                    "found_at": OrderedDict([("kind", "核验"), ("name", "类型检查")]),
+                    "judgment": OrderedDict([
+                        ("kind", "判断"),
+                        ("conclusion", "类型不符"),
+                        ("evidence", list(ev_for_type_err)),
+                        ("reason", "提取内容不符合目标值类型的规范字面量写法"),
+                    ]),
+                    "no_retry_rel_time": False,
+                }
+            return self._check_single_value_or_ref_field_checks(
+                plan, inst, type_entry, type_plan, bound_params, field_def,
+                cand_kind, cand_val, cand_quote,
+                model_instance, prompt_version, provider_info, script_slots,
+                nl_locate_scope=nl_scope,
+            )
+
+        def _write_confirmed_value(cand_kind, cand_val, source_obj):
+            if cand_kind == "literal":
+                er_body = OrderedDict([
+                    ("value_kind", "字面量"),
+                    ("value", cand_val),
+                    ("source", source_obj),
+                    ("status", "已确认"),
+                ])
+            else:
+                er_body = OrderedDict([
+                    ("value_kind", "引用"),
+                    ("ref_target_id", cand_val),
+                    ("source", source_obj),
+                    ("status", "已确认"),
+                ])
+            put_res = self.put_field({
+                "instance_id": inst["ident"],
+                "field": fid,
+                "status": "已确认",
+                "result": er_body,
+            })
+            if "error" in put_res:
+                raise M.Bad(put_res["error"])
+
+        # ---------- 第 1 步：本实例素材提取 / 选择 ----------
+        prev_prob_snap = initial_prev_problem
+        p1_for_retry = None
+        p_cur = None
+
+        for attempt in range(2):
+            is_retry_round = (attempt == 1)
+            mat_positions = self._instance_material_positions(inst)
+            mat_texts = self._instance_material_texts(inst)
+            ck, ai_inp = _build_gen_input_on_mats(mat_texts, prev_prob=prev_prob_snap)
+            ai_out, loc_info, _ = self._invoke_unit_ai(
+                inst, ck, fid, ai_inp, mat_positions,
+                model_instance, prompt_version, provider_info, script_slots,
+            )
+
+            if ai_out["found"] is False:
+                p_cur = self._record_problem_internal(
+                    eid,
+                    "缺失",
+                    field_pos,
+                    OrderedDict([("kind", "核验"), ("name", "抽取查找")]),
+                    OrderedDict([
+                        ("kind", "判断"),
+                        ("conclusion", "未找到"),
+                        ("reason", f"本实例素材中未找到字段{fname}的内容"),
+                    ]),
+                    cause_problem_id=(p1_for_retry["problem_id"] if is_retry_round else None),
+                )
+                if is_retry_round and p1_for_retry is not None:
+                    self._append_step_internal(
+                        eid,
+                        p1_for_retry["problem_id"],
+                        retry_action,
+                        f"自动重试未解决，引出问题 {p_cur['problem_id']}",
+                    )
+                break
+
+            located_pos = loc_info["pos"]
+            quote_text = ai_out["quote"]
+            cand_kind, cand_val = _extract_cand_from_gen_out(ai_out)
+            chk_st, chk_payload = _validate_candidate_value(
+                cand_kind, cand_val, quote_text, [located_pos]
+            )
+            if chk_st == "ok":
+                src_kind = self._normal_extract_source_kind(eid, [located_pos])
+                _write_confirmed_value(
+                    cand_kind,
+                    cand_val,
+                    OrderedDict([("kind", src_kind), ("materials", [located_pos])]),
+                )
+                if p1_for_retry is not None:
+                    self._append_step_internal(eid, p1_for_retry["problem_id"], retry_action, "自动重试通过")
+                    self._resolve_problem_internal(eid, p1_for_retry["problem_id"], "自动解决")
+                return src_kind, chk_payload
+
+            prob = self._record_problem_internal(
+                eid,
+                "不清楚",
+                field_pos,
+                chk_payload["found_at"],
+                chk_payload["judgment"],
+                cause_problem_id=(p1_for_retry["problem_id"] if is_retry_round else None),
+            )
+            if not is_retry_round and chk_payload["no_retry_rel_time"]:
+                self._hand_problem_directly(
+                    eid,
+                    prob,
+                    "交给用户",
+                    "相对时间先后无法确定，不自动重试，直接请用户确认",
+                    [field_pos],
+                )
+                return "待引导", []
+            if not is_retry_round:
+                p1_for_retry = prob
+                prev_prob_snap = prob
+                continue
+            self._finalize_retry_failure_chain(
+                eid, p1_for_retry["problem_id"], retry_action, prob, [field_pos]
+            )
+            return "待引导", []
+
+        assert p_cur is not None
+
+        # ---------- 第 2 步：沿活跃祖先链自近向远逐层回查 ----------
+        chain_up = [inst]
+        cur_pid = inst["parent_instance_id"]
+        while cur_pid is not None:
+            p_row = self._find_composite_instance(cur_pid)
+            if p_row is None or p_row["voided"] or p_row["type"] in INST.R6_BUILTIN_COMPOSITES:
+                break
+            chain_up.append(p_row)
+            cur_pid = p_row["parent_instance_id"]
+
+        for anc_depth in range(1, len(chain_up)):
+            anc = chain_up[anc_depth]
+            anc_pos = self._derive_instance_position(anc)
+            anc_mat_positions = self._instance_material_positions(anc)
+
+            # 微契约 ①：祖先无素材时跳过该层 AI 调用直接继续向上
+            if not anc_mat_positions:
+                self._append_step_internal(
+                    eid, p_cur["problem_id"], "回查", f"祖先实例 {anc_pos} 无素材，跳过该层回查"
+                )
+                continue
+
+            anc_mat_texts = self._instance_material_texts(anc)
+            ck, lk_inp = _build_gen_input_on_mats(anc_mat_texts, prev_prob=None)
+            lk_out, lk_loc, _ = self._invoke_unit_ai(
+                inst, ck, fid, lk_inp, anc_mat_positions,
+                model_instance, prompt_version, provider_info, script_slots,
+                allow_ambiguous_lookback_quote=True,
+            )
+
+            if lk_out["found"] is False:
+                self._append_step_internal(
+                    eid, p_cur["problem_id"], "回查", f"在祖先实例 {anc_pos} 素材中未找到"
+                )
+                continue
+
+            matched_positions = lk_loc["matched_positions"]
+            cand_quote = lk_out["quote"]
+
+            # 回查核验 ①：唯一（机械）
+            if len(matched_positions) >= 2:
+                p_next = self._record_problem_internal(
+                    eid,
+                    "来源不成立",
+                    field_pos,
+                    OrderedDict([("kind", "核验"), ("name", "回查核验")]),
+                    OrderedDict([
+                        ("kind", "判断"),
+                        ("conclusion", "不唯一"),
+                        ("evidence", list(matched_positions)),
+                        ("reason", f"回查引文在祖先实例 {anc_pos} 素材中出现多处，无法唯一定位"),
+                    ]),
+                    cause_problem_id=p_cur["problem_id"],
+                )
+                self._append_step_internal(
+                    eid,
+                    p_cur["problem_id"],
+                    "回查",
+                    f"在祖先实例 {anc_pos} 回查引文不唯一，引出问题 {p_next['problem_id']}",
+                )
+                p_cur = p_next
+                continue
+
+            cand_pos = matched_positions[0]
+            cand_doc_no, cand_s, cand_e = self._mat_pos_to_doc_interval(eid, cand_pos)
+
+            # 回查核验 ②：未被占用（机械）
+            down_path = list(reversed(chain_up[: anc_depth + 1]))
+            occupied_ivs = self._collect_occupied_sibling_intervals_on_path(eid, down_path)
+            is_occupied = any(
+                occ_doc == cand_doc_no and max(cand_s, occ_s) <= min(cand_e, occ_e)
+                for occ_doc, occ_s, occ_e in occupied_ivs
+            )
+            if is_occupied:
+                p_next = self._record_problem_internal(
+                    eid,
+                    "来源不成立",
+                    field_pos,
+                    OrderedDict([("kind", "核验"), ("name", "回查核验")]),
+                    OrderedDict([
+                        ("kind", "判断"),
+                        ("conclusion", "已被占用"),
+                        ("evidence", [cand_pos]),
+                        ("reason", f"回查出处在祖先实例 {anc_pos} 下已被兄弟列表项占用"),
+                    ]),
+                    cause_problem_id=p_cur["problem_id"],
+                )
+                self._append_step_internal(
+                    eid,
+                    p_cur["problem_id"],
+                    "回查",
+                    f"在祖先实例 {anc_pos} 回查出处已被兄弟项占用，引出问题 {p_next['problem_id']}",
+                )
+                p_cur = p_next
+                continue
+
+            # 回查核验 ③：归属（AI，微契约 ②）
+            filled_fields = [
+                OrderedDict([
+                    ("name", f_def_map[ofid]["name"]),
+                    ("value", self.encode_instance_field_for_ai(inst, ofid)),
+                ])
+                for ofid in type_plan["field_order"]
+                if is_field_value_ready(self, inst, ofid)
+            ]
+            nearest_list_child = next(
+                (chain_up[d] for d in range(0, anc_depth) if chain_up[d]["item_seq"] is not None),
+                None,
+            )
+            sibling_items = []
+            if nearest_list_child is not None:
+                list_parent = self._find_composite_instance(nearest_list_child["parent_instance_id"])
+                pf_items = list_parent["fields"][nearest_list_child["parent_field"]]["items"]
+                for it in pf_items:
+                    if it["value_kind"] != "下层实例" or it["child_instance_id"] == nearest_list_child["ident"]:
+                        continue
+                    sib_inst = self._find_composite_instance(it["child_instance_id"])
+                    if sib_inst is None or sib_inst["voided"]:
+                        continue
+                    sib_entry = self._get_composite_type_entry(sib_inst["type"])
+                    sib_tp = tp_map[sib_inst["type"]]
+                    sib_fmap = {f["identifier"]: f for f in sib_entry["fields"]}
+                    sib_fields = [
+                        OrderedDict([
+                            ("name", sib_fmap[sfid]["name"]),
+                            ("value", self.encode_instance_field_for_ai(sib_inst, sfid)),
+                        ])
+                        for sfid in sib_tp["field_order"]
+                        if is_field_value_ready(self, sib_inst, sfid)
+                    ]
+                    sibling_items.append(OrderedDict([("fields", sib_fields)]))
+
+            attr_inp = OrderedDict([
+                ("filled_fields", filled_fields),
+                ("candidate_quote", cand_quote),
+                ("sibling_items", sibling_items),
+            ])
+            attr_out, _, _ = self._invoke_unit_ai(
+                inst, "回查核验（归属）", fid, attr_inp, anc_mat_positions,
+                model_instance, prompt_version, provider_info, script_slots,
+            )
+            if attr_out["conclusion"] == "否":
+                p_next = self._record_problem_internal(
+                    eid,
+                    "来源不成立",
+                    field_pos,
+                    OrderedDict([("kind", "核验"), ("name", "回查核验")]),
+                    OrderedDict([
+                        ("kind", "判断"),
+                        ("conclusion", "归属不符"),
+                        ("evidence", [cand_pos]),
+                        ("reason", attr_out["reason"]),
+                    ]),
+                    cause_problem_id=p_cur["problem_id"],
+                )
+                self._append_step_internal(
+                    eid,
+                    p_cur["problem_id"],
+                    "回查",
+                    f"在祖先实例 {anc_pos} 回查归属核验未通过，引出问题 {p_next['problem_id']}",
+                )
+                p_cur = p_next
+                continue
+
+            # 三项回查核验通过 -> 字面量类型检查与即时字段校验（微契约 ④ 前半）
+            cand_kind, cand_val = _extract_cand_from_gen_out(lk_out)
+            union_nl_scope = _dedup_preserve_order(
+                self._instance_material_positions(inst) + [cand_pos]
+            )
+            chk_st, chk_payload = _validate_candidate_value(
+                cand_kind, cand_val, cand_quote, [cand_pos], nl_scope=union_nl_scope
+            )
+            if chk_st == "fail":
+                p_next = self._record_problem_internal(
+                    eid,
+                    "不清楚",
+                    field_pos,
+                    chk_payload["found_at"],
+                    chk_payload["judgment"],
+                    cause_problem_id=p_cur["problem_id"],
+                )
+                self._append_step_internal(
+                    eid,
+                    p_cur["problem_id"],
+                    "回查",
+                    f"在祖先实例 {anc_pos} 回查内容未通过类型或字段校验，引出问题 {p_next['problem_id']}",
+                )
+                p_cur = p_next
+                continue
+
+            # 回查采纳：并入素材（若尚未存在）、落库原文（回查）、结案 p_cur 并上报派发不足
+            if cand_pos not in self._instance_material_positions(inst):
+                am_res = self.append_material({
+                    "instance_id": inst["ident"],
+                    "position": cand_pos,
+                    "source": "回查并入",
+                })
+                if "error" in am_res:
+                    raise M.Bad(am_res["error"])
+            _write_confirmed_value(
+                cand_kind,
+                cand_val,
+                OrderedDict([("kind", "原文（回查）"), ("materials", [cand_pos])]),
+            )
+            self._append_step_internal(
+                eid,
+                p_cur["problem_id"],
+                "回查",
+                f"在祖先实例 {anc_pos} 回查并通过核验，已并入素材采用",
+            )
+            self._resolve_problem_internal(eid, p_cur["problem_id"], "自动解决")
+            self._record_problem_internal(
+                eid,
+                "派发不足",
+                field_pos,
+                OrderedDict([("kind", "核验"), ("name", "回查核验")]),
+                OrderedDict([
+                    ("kind", "判断"),
+                    ("conclusion", "派发不足"),
+                    ("evidence", [cand_pos]),
+                    ("reason", f"本实例所需素材留在祖先实例 {anc_pos} 未向下派发"),
+                ]),
+                cause_problem_id=p_cur["problem_id"],
+            )
+            return "原文（回查）", chk_payload
+
+        # ---------- 第 3 步：单次推断与推断核验（微契约 ③ 与 ④ 后半） ----------
+        inf_params = self._build_params_for_extract(type_entry, bound_params)
+        inf_priors = [
+            OrderedDict([
+                ("name", f_def_map[ofid]["name"]),
+                ("value", self.encode_instance_field_for_ai(inst, ofid)),
+            ])
+            for ofid in type_plan["field_order"]
+            if ofid != fid and is_field_value_ready(self, inst, ofid)
+        ]
+        encoded_by_name = {
+            item["name"]: item["value"]
+            for item in (inf_params + inf_priors)
+        }
+
+        inst_mat_positions = self._instance_material_positions(inst)
+        inst_mat_texts = self._instance_material_texts(inst)
+        if fill_mode == "选择":
+            if is_ref:
+                opts = [
+                    OrderedDict([("key", str(idx)), ("label", lbl)])
+                    for idx, (_, lbl) in enumerate(ref_candidates, 1)
+                ]
+            else:
+                opts = self._get_value_select_options(field_def)
+            inf_inp = OrderedDict([
+                ("materials", inst_mat_texts),
+                ("field", OrderedDict([
+                    ("name", fname),
+                    ("description", field_def["description"]),
+                ])),
+                ("options", opts),
+                ("params", inf_params),
+                ("prior_fields", inf_priors),
+            ])
+        else:
+            inf_inp = OrderedDict([
+                ("materials", inst_mat_texts),
+                ("field", OrderedDict([
+                    ("name", fname),
+                    ("description", field_def["description"]),
+                    ("type", OrderedDict([("base", field_def["type"])])),
+                ])),
+                ("params", inf_params),
+                ("prior_fields", inf_priors),
+            ])
+
+        inf_out, inf_loc, _ = self._invoke_unit_ai(
+            inst, "推断", fid, inf_inp, inst_mat_positions,
+            model_instance, prompt_version, provider_info, script_slots,
+        )
+        if inf_out["found"] is False:
+            self._append_step_internal(
+                eid, p_cur["problem_id"], "推断", "本实例现有素材与字段无法推断出该字段的值"
+            )
+            self._append_step_internal(
+                eid, p_cur["problem_id"], "交给用户", "回查与推断均未找到内容，转交用户引导补充"
+            )
+            self._resolve_problem_internal(
+                eid, p_cur["problem_id"], "交给用户", involved_fields=[field_pos]
+            )
+            return "待引导", []
+
+        ev_positions = inf_loc["evidence_positions"]
+        cand_kind, cand_val = _extract_cand_from_gen_out(inf_out)
+        if is_ref:
+            inferred_value_for_verify = ref_candidates[int(inf_out["selected"]) - 1][1]
+        else:
+            inferred_value_for_verify = cand_val
+
+        verify_bfs = [
+            OrderedDict([
+                ("name", bname),
+                ("value", copy.deepcopy(encoded_by_name[bname])),
+            ])
+            for bname in inf_out["basis_fields"]
+        ]
+        vinf_inp = OrderedDict([
+            ("field", OrderedDict([
+                ("name", fname),
+                ("description", field_def["description"]),
+            ])),
+            ("inferred_value", inferred_value_for_verify),
+            ("basis_fields", verify_bfs),
+            ("evidence_quotes", list(inf_out["evidence_quotes"])),
+            ("reasoning", inf_out["reasoning"]),
+        ])
+        vinf_out, _, _ = self._invoke_unit_ai(
+            inst, "推断核验", fid, vinf_inp, inst_mat_positions,
+            model_instance, prompt_version, provider_info, script_slots,
+        )
+        if vinf_out["conclusion"] == "否":
+            p_next = self._record_problem_internal(
+                eid,
+                "来源不成立",
+                field_pos,
+                OrderedDict([("kind", "核验"), ("name", "推断核验")]),
+                OrderedDict([
+                    ("kind", "判断"),
+                    ("conclusion", "推断不成立"),
+                    ("evidence", list(ev_positions)),
+                    ("reason", vinf_out["reason"]),
+                ]),
+                cause_problem_id=p_cur["problem_id"],
+            )
+            self._append_step_internal(
+                eid,
+                p_cur["problem_id"],
+                "推断",
+                f"推断未通过核验，引出问题 {p_next['problem_id']}",
+            )
+            self._hand_problem_directly(
+                eid, p_next, "交给用户", "推断结果未通过核验，转交用户引导补充", [field_pos]
+            )
+            return "待引导", []
+
+        # 推断核验通过 -> 字面量类型检查与即时字段校验（不做二次推断）
+        chk_st, chk_payload = _validate_candidate_value(
+            cand_kind,
+            cand_val,
+            inf_out["evidence_quotes"][0],
+            ev_positions,
+            nl_scope=None,
+        )
+        if chk_st == "fail":
+            p_next = self._record_problem_internal(
+                eid,
+                "不清楚",
+                field_pos,
+                chk_payload["found_at"],
+                chk_payload["judgment"],
+                cause_problem_id=p_cur["problem_id"],
+            )
+            self._append_step_internal(
+                eid,
+                p_cur["problem_id"],
+                "推断",
+                f"推断值未通过类型或字段校验，引出问题 {p_next['problem_id']}",
+            )
+            step_msg = (
+                "相对时间先后无法确定，不自动重试，直接请用户确认"
+                if chk_payload["no_retry_rel_time"]
+                else "推断值未通过类型或字段校验，不二次推断，转交用户引导"
+            )
+            self._hand_problem_directly(eid, p_next, "交给用户", step_msg, [field_pos])
+            return "待引导", []
+
+        basis_positions = self._resolve_inference_basis_positions(
+            inst, type_entry, bound_params, inf_out["basis_fields"]
+        )
+        _write_confirmed_value(
+            cand_kind,
+            cand_val,
+            OrderedDict([
+                ("kind", "推断"),
+                ("basis_positions", basis_positions),
+                ("materials", list(ev_positions)),
+            ]),
+        )
+        self._append_step_internal(
+            eid, p_cur["problem_id"], "推断", "推断并通过核验，已采用推断值"
+        )
+        self._resolve_problem_internal(eid, p_cur["problem_id"], "自动解决")
+        return "推断", chk_payload
+
+    def lookup(self, body):
+        INST._check_body_layer1_inst(
+            body,
+            required=("instance_id", "field", "fake_ai"),
+            optional=("params", "model_instance", "prompt_version"),
+            allow_empty=False,
+            has_state=self._has_state,
+        )
+        # 第 2 层：① instance_id -> ② field -> ③ params -> ④ model_instance/prompt_version -> ⑤ fake_ai
+        iid = self._require_inst_id_lex(body["instance_id"])
+        fld = self._require_ident_lex(body["field"])
+        if "params" in body:
+            validate_params_layer2(body["params"])
+        mi, pv = self._validate_model_and_prompt_layer2(body)
+        canon_script = self._validate_fake_ai_layer2(body)
+
+        # 第 3 层：① INSTANCE_NOT_FOUND -> ② INSTANCE_IMMUTABLE -> ③ R6 内置拦截 -> ④ params 语义
+        #        -> ⑤ FIELD_NOT_DECLARED -> ⑥ FIELD_KIND_MISMATCH -> ⑦ FIELD_NOT_PENDING
+        #        -> ⑧ DEPENDENCY_NOT_READY -> ⑨ INSTANCE_MATERIAL_EMPTY -> ⑩ MODEL_INSTANCE_*
+        inst = self._find_composite_instance(iid)
+        if inst is None:
+            return {"error": "INSTANCE_NOT_FOUND"}
+        if inst["status"] == "已完成" or inst["voided"]:
+            return {"error": "INSTANCE_IMMUTABLE"}
+        if inst["type"] in INST.R6_BUILTIN_COMPOSITES:
+            return {"error": "FORMAT_VALUE_INVALID"}
+
+        eid = inst["execution_id"]
+        plan = self._get_or_derive_plan(eid)
+        tp_map = self._type_plan_map(plan)
+        t_entry = self._get_composite_type_entry(inst["type"])
+        t_plan = tp_map[inst["type"]]
+
+        if "params" in body or inst["parent_instance_id"] is None:
+            bound_params = self.validate_and_bind_params_layer3(eid, t_entry, t_plan, body.get("params"))
+        else:
+            # 省略 params 且目标为非根活跃子实例时，若活跃根无未绑定必填参数且上层传参就绪则自动沿祖先链推导
+            try:
+                chain_anc = []
+                cur_a = inst
+                while cur_a is not None:
+                    chain_anc.append(cur_a)
+                    pid_a = cur_a["parent_instance_id"]
+                    cur_a = self._find_composite_instance(pid_a) if pid_a is not None else None
+                chain_anc.reverse()
+                root_a = chain_anc[0]
+                if root_a["voided"] or root_a["parent_instance_id"] is not None:
+                    raise M.Bad("PARAM_BINDING_INVALID")
+                params_by_inst = {
+                    root_a["ident"]: self.validate_and_bind_params_layer3(
+                        eid,
+                        self._get_composite_type_entry(root_a["type"]),
+                        tp_map[root_a["type"]],
+                        None,
+                    )
+                }
+                for a_idx in range(len(chain_anc) - 1):
+                    pa = chain_anc[a_idx]
+                    ca = chain_anc[a_idx + 1]
+                    pa_tp = tp_map[pa["type"]]
+                    if not self.are_field_dependencies_ready(
+                        pa, pa_tp, tp_map, params_by_inst[pa["ident"]], ca["parent_field"]
+                    ):
+                        raise M.Bad("PARAM_BINDING_INVALID")
+                    pa_entry = self._get_composite_type_entry(pa["type"])
+                    pf_def = next(f for f in pa_entry["fields"] if f["identifier"] == ca["parent_field"])
+                    ca_bound, _ = self.compute_child_arguments(
+                        pa, pa_entry, params_by_inst[pa["ident"]], pf_def, tp_map[ca["type"]]
+                    )
+                    params_by_inst[ca["ident"]] = ca_bound
+                bound_params = params_by_inst[inst["ident"]]
+            except M.Bad:
+                bound_params = self.validate_and_bind_params_layer3(eid, t_entry, t_plan, None)
+
+        f_def = next((f for f in t_entry["fields"] if f["identifier"] == fld), None)
+        if f_def is None:
+            return {"error": "FIELD_NOT_DECLARED"}
+        f_plan = next(f for f in t_plan["fields"] if f["identifier"] == fld)
+        if f_def["quantity"] != "必填" or f_plan["value_kind"] not in ("内置值类型", "引用"):
+            return {"error": "FIELD_KIND_MISMATCH"}
+        if inst["fields"][fld]["status"] != "待处理":
+            return {"error": "FIELD_NOT_PENDING"}
+        if not self.are_field_dependencies_ready(inst, t_plan, tp_map, bound_params, fld):
+            return {"error": "DEPENDENCY_NOT_READY"}
+        if not inst["materials"]:
+            return {"error": "INSTANCE_MATERIAL_EMPTY"}
+
+        provider_info = self._check_model_enabled_layer3(mi)
+        script_slots = AI.AiRuntime._prepare_runtime_script_slots(canon_script)
+        prev_prob_count = len(self._problems_by_exec.get(eid, ()))
+
+        resolution, deferred = self._run_lookup_chain_core(
+            plan, tp_map, inst, t_entry, t_plan, bound_params, f_def, f_plan,
+            mi, pv, provider_info, script_slots,
+        )
+        return {"ok": OrderedDict([
+            ("instance", self._snapshot_instance(inst)),
+            ("resolution", resolution),
+            ("deferred_checks", deferred),
+            ("problems", self._new_problems_slice(eid, prev_prob_count)),
+        ])}
+
 
 # =====================================================================
 # 第 C 级运行态：ReconRuntime（计划 5.8 unit.reconstruct 及第 8 层 run.execute/resume）
@@ -5678,7 +7062,7 @@ class ReconRuntime(UnitAiRuntime):
 
         desc_insts = self._active_strict_composite_descendants(inst)
         desc_positions = {self._derive_instance_position(d) for d in desc_insts}
-        gen_call_kinds = ("抽取", "选择", "定位出处", "列项")
+        gen_call_kinds = ("抽取", "选择", "定位出处", "列项", "推断")
         for lg in self.ai_call_logs[last_idx + 1:]:
             if lg.get("execution_id") != eid or lg.get("status") != "SUCCESS":
                 continue
@@ -6324,7 +7708,846 @@ class ReconRuntime(UnitAiRuntime):
 
 
 # =====================================================================
-# 统一事务执行包装与十项强不变量后状态核对（verify_post_state）
+# 第 D 级运行态：GuideRuntime（计划 6.2–6.4 人工注解、引导提问与影响范围判定）
+# =====================================================================
+
+ANNOTATION_IMPACT_STATUSES = ("DEFAULT_LOCAL", "NO_PROPAGATE", "PROPAGATED")
+
+
+class GuideRuntime(ReconRuntime):
+    """阶段 6 第 D 级运行态（V5–V14）：在 ReconRuntime 之上管理 run_annotation 与 run_annotation_evidence 表、
+    字段交织前序未结待引导问题选择、cause_problem_id 谱系轮询续问、unit.guide_question 与 unit.impact_scope。
+    """
+
+    def _allowed_state_keys(self):
+        return super()._allowed_state_keys() | {"annotations"}
+
+    def _load_state(self, state, capability=None, state_present=False):
+        self.annotation_rows = []
+        self._annotations_by_exec = {}
+
+        if state is None:
+            if state_present:
+                raise CaseStateError("state 给出时必须是对象，不能为 null")
+            super()._load_state(None, capability=capability, state_present=False)
+            return
+        if not isinstance(state, dict):
+            raise CaseStateError(f"state 必须是对象：{state!r}")
+
+        allowed = self._allowed_state_keys()
+        if not set(state.keys()) <= allowed:
+            raise CaseStateError(f"state 含未知键：{sorted(set(state.keys()) - allowed)}")
+
+        c_keys = ReconRuntime._allowed_state_keys(self)
+        c_state = {k: v for k, v in state.items() if k in c_keys}
+        super()._load_state(c_state, capability=capability, state_present=True)
+        for ex in self.executions:
+            self._annotations_by_exec[ex["execution_id"]] = []
+        self._load_annotations_state(state.get("annotations", []))
+
+    def _is_strict_composite_ancestor(self, anc_ident, child_inst):
+        cur_pid = child_inst["parent_instance_id"]
+        while cur_pid is not None:
+            if cur_pid == anc_ident:
+                return True
+            p_row = self._find_composite_instance(cur_pid)
+            if p_row is None:
+                return False
+            cur_pid = p_row["parent_instance_id"]
+        return False
+
+    def _load_annotations_state(self, raw_annotations):
+        if not isinstance(raw_annotations, list):
+            raise CaseStateError("state.annotations 必须是数组")
+
+        a_allowed = {
+            "annotation_id", "annotation_no", "execution_id",
+            "asking_instance_id", "asking_position", "asking_field",
+            "problem_id", "material_doc", "question_text",
+            "impact_status", "target_instance_id", "target_position",
+            "evidence_positions", "impact_reason",
+            "regen_start_instance_id", "new_start_instance_id",
+        }
+        a_required = {
+            "execution_id", "asking_instance_id", "asking_field",
+            "problem_id", "material_doc", "question_text", "impact_status",
+        }
+        non_running_execs = {
+            ex["execution_id"]: ex["status"]
+            for ex in self.executions
+            if ex["status"] in ("已创建", "已就绪")
+        }
+        seen_exec_docs = set()
+
+        for idx, ra in enumerate(raw_annotations):
+            where = f"state.annotations[{idx}]"
+            if not isinstance(ra, dict) or not ra:
+                raise CaseStateError(f"{where} 必须是非空对象")
+            for k, v in ra.items():
+                if v is None or v == {} or v == []:
+                    raise CaseStateError(f"{where}.{k} 不能为 null 或空容器")
+            if not set(ra.keys()) <= a_allowed:
+                raise CaseStateError(f"{where} 含未知键：{sorted(set(ra.keys()) - a_allowed)}")
+            if not a_required <= set(ra.keys()):
+                raise CaseStateError(f"{where} 缺少必填键：{sorted(a_required - set(ra.keys()))}")
+
+            eid = ra["execution_id"]
+            if not isinstance(eid, str) or self._find_execution(eid) is None:
+                raise CaseStateError(f"{where}.execution_id 在 state.executions 中不存在：{eid!r}")
+            if eid in non_running_execs:
+                raise CaseStateError(
+                    f"执行 {eid} 状态为 {non_running_execs[eid]!r}，不能预置人工注解记录（{where}）"
+                )
+
+            anns_of_exec = self._annotations_by_exec.setdefault(eid, [])
+            exp_no = len(anns_of_exec) + 1
+            if "annotation_no" in ra:
+                ano = ra["annotation_no"]
+                if not (isinstance(ano, int) and not isinstance(ano, bool) and ano == exp_no):
+                    raise CaseStateError(f"{where}.annotation_no 必须从 1 连续递增，期望 {exp_no}，实际 {ano!r}")
+            exp_aid = f"a{exp_no}"
+            if "annotation_id" in ra and ra["annotation_id"] != exp_aid:
+                raise CaseStateError(f"{where}.annotation_id 期望为 {exp_aid!r}，实际为 {ra['annotation_id']!r}")
+
+            ask_iid = ra["asking_instance_id"]
+            ask_inst = self._find_composite_instance(ask_iid) if isinstance(ask_iid, str) else None
+            if (ask_inst is None
+                    or ask_inst["execution_id"] != eid
+                    or ask_inst["type"] in INST.R6_BUILTIN_COMPOSITES):
+                raise CaseStateError(f"{where}.asking_instance_id 必须是同执行业务 COMPOSITE 实例：{ask_iid!r}")
+            ask_pos = self._derive_instance_position(ask_inst)
+            if "asking_position" in ra and ra["asking_position"] != ask_pos:
+                raise CaseStateError(f"{where}.asking_position 与实例派生位置 {ask_pos!r} 不一致")
+
+            af = ra["asking_field"]
+            ask_entry = self._get_composite_type_entry(ask_inst["type"])
+            if (not isinstance(af, str)
+                    or len(af) > _annotation_col_width("asking_field_ident")
+                    or not any(f["identifier"] == af for f in ask_entry["fields"])):
+                raise CaseStateError(f"{where}.asking_field 非法或未在 {ask_inst['type']} 中声明：{af!r}")
+
+            pid = ra["problem_id"]
+            if not isinstance(pid, str) or self._find_problem_in_exec(eid, pid) is None:
+                raise CaseStateError(f"{where}.problem_id 在同执行中不存在：{pid!r}")
+
+            mdoc = ra["material_doc"]
+            if not isinstance(mdoc, str) or "error" in L.material_position(mdoc):
+                raise CaseStateError(f"{where}.material_doc 词法不合法：{mdoc!r}")
+            mdoc_mp = L.material_position(mdoc)["ok"]
+            if "start" in mdoc_mp:
+                raise CaseStateError(f"{where}.material_doc 必须是整份文档位置：{mdoc!r}")
+            doc_rec = self._find_material_doc(eid, mdoc_mp["doc"])
+            if doc_rec is None or doc_rec["source"] != "用户补充":
+                raise CaseStateError(f"{where}.material_doc 必须指向同执行的 '用户补充' 文档：{mdoc!r}")
+            if (eid, mdoc) in seen_exec_docs:
+                raise CaseStateError(f"{where}.material_doc 违反 uk_run_annotation_exec_doc 唯一性：{mdoc!r}")
+            seen_exec_docs.add((eid, mdoc))
+
+            qtxt = ra["question_text"]
+            if not AI._non_blank_no_control(qtxt):
+                raise CaseStateError(f"{where}.question_text 不合法")
+
+            ist = ra["impact_status"]
+            if (not isinstance(ist, str)
+                    or ist not in ANNOTATION_IMPACT_STATUSES
+                    or len(ist) > _annotation_col_width("impact_status")):
+                raise CaseStateError(f"{where}.impact_status 不合法：{ist!r}")
+
+            tgt_iid = None
+            tgt_pos = None
+            ev_pos_list = None
+            imp_rsn = None
+
+            if ist == "DEFAULT_LOCAL":
+                if any(k in ra for k in ("target_instance_id", "target_position", "evidence_positions", "impact_reason")):
+                    raise CaseStateError(f"{where} DEFAULT_LOCAL 不能携带 target_* / evidence_positions / impact_reason")
+            elif ist == "NO_PROPAGATE":
+                if any(k in ra for k in ("target_instance_id", "target_position", "evidence_positions")):
+                    raise CaseStateError(f"{where} NO_PROPAGATE 不能携带 target_* / evidence_positions")
+                if "impact_reason" not in ra or not INST._plain_text_ok(ra["impact_reason"], quotes=False):
+                    raise CaseStateError(f"{where} NO_PROPAGATE 必须携带合法无双引号普通文本 impact_reason")
+                imp_rsn = ra["impact_reason"]
+            else:
+                for req_p in ("target_instance_id", "evidence_positions", "impact_reason"):
+                    if req_p not in ra:
+                        raise CaseStateError(f"{where} PROPAGATED 缺少必填键 {req_p}")
+                tgt_iid = ra["target_instance_id"]
+                tgt_inst = self._find_composite_instance(tgt_iid) if isinstance(tgt_iid, str) else None
+                if (tgt_inst is None
+                        or tgt_inst["execution_id"] != eid
+                        or tgt_inst["type"] in INST.R6_BUILTIN_COMPOSITES
+                        or not self._is_strict_composite_ancestor(tgt_iid, ask_inst)):
+                    raise CaseStateError(
+                        f"{where}.target_instance_id 必须是提问实例 {ask_iid} 的同执行严格上层业务复合祖先：{tgt_iid!r}"
+                    )
+                tgt_pos = self._derive_instance_position(tgt_inst)
+                if "target_position" in ra and ra["target_position"] != tgt_pos:
+                    raise CaseStateError(f"{where}.target_position 与祖先派生位置 {tgt_pos!r} 不一致")
+                if not INST._plain_text_ok(ra["impact_reason"], quotes=False):
+                    raise CaseStateError(f"{where}.impact_reason 必须是合法无双引号普通文本")
+                imp_rsn = ra["impact_reason"]
+                evs = ra["evidence_positions"]
+                if not isinstance(evs, list) or not evs:
+                    raise CaseStateError(f"{where}.evidence_positions 必须是非空数组")
+                ev_pos_list = []
+                for evp in evs:
+                    if not isinstance(evp, str) or "error" in L.material_position(evp):
+                        raise CaseStateError(f"{where}.evidence_positions 元素词法非法：{evp!r}")
+                    ev_mp = L.material_position(evp)["ok"]
+                    if "start" not in ev_mp or ev_mp["doc"] != mdoc_mp["doc"]:
+                        raise CaseStateError(f"{where}.evidence_positions 元素必须属于 {mdoc} 且带起~止：{evp!r}")
+                    if ev_mp["end"] > doc_rec["char_count"]:
+                        raise CaseStateError(f"{where}.evidence_positions 元素超出文档字符数上限：{evp!r}")
+                    ev_pos_list.append(evp)
+
+            has_rstart = "regen_start_instance_id" in ra
+            has_nstart = "new_start_instance_id" in ra
+            if has_rstart != has_nstart:
+                raise CaseStateError(f"{where} regen_start_instance_id 与 new_start_instance_id 必须成对出现或同时省略")
+            rstart_id = None
+            nstart_id = None
+            if has_rstart:
+                rstart_id = ra["regen_start_instance_id"]
+                nstart_id = ra["new_start_instance_id"]
+                exp_rstart = tgt_iid if ist == "PROPAGATED" else ask_iid
+                if rstart_id != exp_rstart or rstart_id == nstart_id:
+                    raise CaseStateError(f"{where} regen_start_instance_id / new_start_instance_id 配对关系不合法")
+                rs_inst = self._find_composite_instance(rstart_id)
+                ns_inst = self._find_composite_instance(nstart_id) if isinstance(nstart_id, str) else None
+                if rs_inst is None or not rs_inst["voided"]:
+                    raise CaseStateError(f"{where}.regen_start_instance_id 必须指向已作废原起点实例：{rstart_id!r}")
+                if ns_inst is None or ns_inst["execution_id"] != eid or ns_inst["type"] in INST.R6_BUILTIN_COMPOSITES:
+                    raise CaseStateError(f"{where}.new_start_instance_id 必须指向同执行业务复合实例：{nstart_id!r}")
+
+            row = {
+                "id": len(self.annotation_rows) + 1,
+                "execution_id": eid,
+                "annotation_no": exp_no,
+                "annotation_id": exp_aid,
+                "asking_instance_id": ask_iid,
+                "asking_position": ask_pos,
+                "asking_field": af,
+                "problem_id": pid,
+                "material_doc": mdoc,
+                "question_text": qtxt,
+                "impact_status": ist,
+                "target_instance_id": tgt_iid,
+                "target_position": tgt_pos,
+                "evidence_positions": ev_pos_list,
+                "impact_reason": imp_rsn,
+                "regen_start_instance_id": rstart_id,
+                "new_start_instance_id": nstart_id,
+            }
+            self.annotation_rows.append(row)
+            anns_of_exec.append(row)
+
+    def _record_annotation_internal(
+        self,
+        eid,
+        asking_inst,
+        asking_field,
+        problem_id,
+        material_doc,
+        question_text,
+        impact_status,
+        target_inst=None,
+        evidence_positions=None,
+        impact_reason=None,
+        regen_start_id=None,
+        new_start_id=None,
+    ):
+        if len(asking_field) > _annotation_col_width("asking_field_ident"):
+            raise M.Bad("STORAGE_CONFLICT")
+        if len(impact_status) > _annotation_col_width("impact_status"):
+            raise M.Bad("STORAGE_CONFLICT")
+        anns_of_exec = self._annotations_by_exec.setdefault(eid, [])
+        if any(a["material_doc"] == material_doc for a in anns_of_exec):
+            raise M.Bad("STORAGE_CONFLICT")
+        ano = len(anns_of_exec) + 1
+        aid = f"a{ano}"
+        row = {
+            "id": len(self.annotation_rows) + 1,
+            "execution_id": eid,
+            "annotation_no": ano,
+            "annotation_id": aid,
+            "asking_instance_id": asking_inst["ident"],
+            "asking_position": self._derive_instance_position(asking_inst),
+            "asking_field": asking_field,
+            "problem_id": problem_id,
+            "material_doc": material_doc,
+            "question_text": question_text,
+            "impact_status": impact_status,
+            "target_instance_id": target_inst["ident"] if target_inst is not None else None,
+            "target_position": self._derive_instance_position(target_inst) if target_inst is not None else None,
+            "evidence_positions": list(evidence_positions) if evidence_positions is not None else None,
+            "impact_reason": impact_reason,
+            "regen_start_instance_id": regen_start_id,
+            "new_start_instance_id": new_start_id,
+        }
+        self.annotation_rows.append(row)
+        anns_of_exec.append(row)
+        return self._snapshot_annotation_row(row)
+
+    @staticmethod
+    def _snapshot_annotation_row(a):
+        out = OrderedDict([
+            ("annotation_id", a["annotation_id"]),
+            ("annotation_no", a["annotation_no"]),
+            ("execution_id", a["execution_id"]),
+            ("asking_instance_id", a["asking_instance_id"]),
+            ("asking_position", a["asking_position"]),
+            ("asking_field", a["asking_field"]),
+            ("problem_id", a["problem_id"]),
+            ("material_doc", a["material_doc"]),
+            ("question_text", a["question_text"]),
+            ("impact_status", a["impact_status"]),
+        ])
+        if a["impact_status"] == "PROPAGATED":
+            out["target_instance_id"] = a["target_instance_id"]
+            out["target_position"] = a["target_position"]
+            out["evidence_positions"] = list(a["evidence_positions"])
+        if a["impact_status"] in ("NO_PROPAGATE", "PROPAGATED"):
+            out["impact_reason"] = a["impact_reason"]
+        if a["regen_start_instance_id"] is not None:
+            out["regen_start_instance_id"] = a["regen_start_instance_id"]
+            out["new_start_instance_id"] = a["new_start_instance_id"]
+        return out
+
+    def _export_annotations_for_exec(self, eid):
+        return [
+            self._snapshot_annotation_row(a)
+            for a in self._annotations_by_exec.get(eid, ())
+        ]
+
+    def export_state(self):
+        prob_base = PROB.ProbRuntime.export_state(self)
+        ai_snap = self._ai_rt.export_state()
+        anns_out = []
+        for ex in self.executions:
+            for a in self._annotations_by_exec.get(ex["execution_id"], ()):
+                anns_out.append(self._snapshot_annotation_row(a))
+        return OrderedDict([
+            ("library", prob_base["library"]),
+            ("allocated_ids", prob_base["allocated_ids"]),
+            ("executions", prob_base["executions"]),
+            ("material_docs", prob_base["material_docs"]),
+            ("instances", prob_base["instances"]),
+            ("problems", prob_base["problems"]),
+            ("unassigned", [self._snapshot_unassigned_row(u) for u in self.unassigned_rows]),
+            ("annotations", anns_out),
+            ("model_instances", ai_snap["model_instances"]),
+            ("ai_cache", ai_snap["ai_cache"]),
+            ("ai_call_logs", ai_snap["ai_call_logs"]),
+        ])
+
+    # =====================================================================
+    # 6.2 / 6.3 活跃树字段交织前序选择器与谱系轮询器
+    # =====================================================================
+
+    def _find_active_root_in_exec(self, eid):
+        return next(
+            (
+                r for r in self.instance_rows
+                if r["execution_id"] == eid
+                and r["node_kind"] == "COMPOSITE"
+                and r["parent_instance_id"] is None
+                and not r["voided"]
+            ),
+            None,
+        )
+
+    def iter_active_field_interleaved_preorder(self, eid, tp_map):
+        """按实例 S4 字段交织深入子实例的前序遍历（访问 inst/fid 后立即按 1..k 递归深入 fid 绑定的活跃复合子实例，再进入下一 S4 字段）。"""
+        active_root = self._find_active_root_in_exec(eid)
+        if active_root is None:
+            return
+
+        def _walk(inst):
+            if inst is None or inst["voided"] or inst["type"] in INST.R6_BUILTIN_COMPOSITES:
+                return
+            t_plan = tp_map[inst["type"]]
+            for fid in t_plan["field_order"]:
+                yield (inst, fid)
+                f_rec = inst["fields"][fid]
+                if f_rec["quantity"] != "列表":
+                    er = f_rec.get("result")
+                    if er is not None and er["value_kind"] == "下层实例":
+                        c_inst = self._find_composite_instance(er["child_instance_id"])
+                        if c_inst is not None and not c_inst["voided"]:
+                            yield from _walk(c_inst)
+                else:
+                    for it in f_rec["items"]:
+                        if it["value_kind"] == "下层实例":
+                            c_inst = self._find_composite_instance(it["child_instance_id"])
+                            if c_inst is not None and not c_inst["voided"]:
+                                yield from _walk(c_inst)
+
+        yield from _walk(active_root)
+
+    def _resolve_instance_level_problem_fields(self, host_inst, t_entry, t_plan, prob_rec, field_level_claimed_fids):
+        """解析宿主复合实例上实例级未结待引导问题（矛盾 / 遗漏）当前关联的 '待引导' 字段列表（按 S4 顺序）。"""
+        prob_snap = self._snapshot_problem(prob_rec)
+        raw_fids = None
+        if prob_rec["kind"] == "矛盾":
+            try:
+                inv_list, _ = self._lookup_contradiction_involved_fields_from_problem(
+                    host_inst, t_entry, t_plan, prob_snap
+                )
+                raw_fids = inv_list if inv_list else list(t_plan["field_order"])
+            except (M.Bad, CaseStateError):
+                raw_fids = None
+        elif prob_rec["kind"] == "遗漏":
+            try:
+                raw_fids = self._lookup_omission_involved_fields_from_logs(host_inst, t_plan)
+            except CaseStateError:
+                raw_fids = None
+
+        if raw_fids is not None:
+            return [
+                fid for fid in t_plan["field_order"]
+                if fid in raw_fids and host_inst["fields"][fid]["status"] == "待引导"
+            ]
+
+        all_guide = [
+            fid for fid in t_plan["field_order"]
+            if host_inst["fields"][fid]["status"] == "待引导"
+        ]
+        unclaimed = [fid for fid in all_guide if fid not in field_level_claimed_fids]
+        return unclaimed if unclaimed else all_guide
+
+    def list_active_awaiting_guide_problems(self, eid, plan, tp_map):
+        """列出执行 eid 当前活跃树上全部活跃未结 '待引导' 问题元数据列表。"""
+        active_root = self._find_active_root_in_exec(eid)
+        if active_root is None:
+            return []
+        active_tree_ids = {
+            inst["ident"] for inst, _ in self.iter_active_field_interleaved_preorder(eid, tp_map)
+        }
+        all_probs = self._problems_by_exec.get(eid, ())
+        superseded_ids = {
+            p["cause_problem_id"] for p in all_probs if p.get("cause_problem_id") is not None
+        }
+
+        raw_candidates = []
+        field_claimed_by_inst = {}
+        for p in all_probs:
+            if p.get("outcome") is not None or p.get("hand_to") != "用户":
+                continue
+            if p["problem_id"] in superseded_ids or p["position_kind"] != "实例位置":
+                continue
+            row = p.get("instance_row")
+            if row is None:
+                continue
+            fid = p.get("field_ident")
+            if row["node_kind"] == "LIST_ITEM_LEAF":
+                host_inst = self._find_composite_instance(row["parent_instance_id"])
+                prob_fid = row["parent_field"]
+            else:
+                host_inst = row
+                prob_fid = fid
+            if (host_inst is None
+                    or host_inst["voided"]
+                    or host_inst["status"] != "处理中"
+                    or host_inst["ident"] not in active_tree_ids):
+                continue
+            raw_candidates.append((p, host_inst, prob_fid))
+            if prob_fid is not None and host_inst["fields"][prob_fid]["status"] == "待引导":
+                field_claimed_by_inst.setdefault(host_inst["ident"], set()).add(prob_fid)
+
+        results = []
+        for p, host_inst, prob_fid in raw_candidates:
+            t_entry = self._get_composite_type_entry(host_inst["type"])
+            t_plan = tp_map[host_inst["type"]]
+            if prob_fid is not None:
+                if host_inst["fields"][prob_fid]["status"] != "待引导":
+                    continue
+                f_list = [prob_fid]
+                tier = 0
+                anchor_fid = prob_fid
+            else:
+                f_list = self._resolve_instance_level_problem_fields(
+                    host_inst,
+                    t_entry,
+                    t_plan,
+                    p,
+                    field_claimed_by_inst.get(host_inst["ident"], set()),
+                )
+                if not f_list:
+                    continue
+                tier = 1
+                anchor_fid = f_list[0]
+
+            results.append({
+                "problem": p,
+                "host_inst": host_inst,
+                "is_field_level": (prob_fid is not None),
+                "tier": tier,
+                "anchor_fid": anchor_fid,
+                "fields": f_list,
+            })
+        return results
+
+    def resolve_awaiting_guide_problem_info(self, eid, plan, tp_map, prob_rec):
+        for info in self.list_active_awaiting_guide_problems(eid, plan, tp_map):
+            if info["problem"]["problem_id"] == prob_rec["problem_id"]:
+                return info
+        return None
+
+    def select_next_awaiting_guide_target(self, eid, plan, tp_map):
+        """按实例 S4 字段交织深入子实例的前序遍历选取首个未结待引导问题及本轮提问字段与历史问题清单。"""
+        candidates = self.list_active_awaiting_guide_problems(eid, plan, tp_map)
+        if not candidates:
+            return None
+        by_anchor = {}
+        for info in candidates:
+            key = (info["host_inst"]["ident"], info["anchor_fid"])
+            by_anchor.setdefault(key, []).append(info)
+
+        chosen_info = None
+        for inst, fid in self.iter_active_field_interleaved_preorder(eid, tp_map):
+            anc_list = by_anchor.get((inst["ident"], fid))
+            if anc_list:
+                chosen_info = min(anc_list, key=lambda it: (it["tier"], it["problem"]["problem_no"]))
+                break
+        assert chosen_info is not None
+        asking_field, asked_questions = self._select_field_and_history_for_problem(
+            eid, chosen_info["problem"], chosen_info["fields"]
+        )
+        return {
+            "info": chosen_info,
+            "problem": chosen_info["problem"],
+            "host_inst": chosen_info["host_inst"],
+            "fields": chosen_info["fields"],
+            "asking_field": asking_field,
+            "asked_questions": asked_questions,
+        }
+
+    def _select_field_and_history_for_problem(self, eid, prob_rec, f_list):
+        """沿 cause_problem_id 反向追溯完整谱系，收集历史 question_text 并对 f_list 循环轮询选取当次提问字段。"""
+        lineage_pids = set()
+        cur_p = prob_rec
+        while cur_p is not None and cur_p["problem_id"] not in lineage_pids:
+            lineage_pids.add(cur_p["problem_id"])
+            cpid = cur_p.get("cause_problem_id")
+            cur_p = self._find_problem_in_exec(eid, cpid) if cpid is not None else None
+
+        lineage_anns = [
+            ann for ann in self._annotations_by_exec.get(eid, ())
+            if ann["problem_id"] in lineage_pids
+        ]
+        asked_questions = [ann["question_text"] for ann in lineage_anns]
+
+        f_set = set(f_list)
+        asked_in_round = set()
+        for ann in lineage_anns:
+            af = ann["asking_field"]
+            if af in f_set:
+                asked_in_round.add(af)
+                if len(asked_in_round) == len(f_list):
+                    asked_in_round.clear()
+
+        chosen_field = next(f for f in f_list if f not in asked_in_round)
+        return chosen_field, asked_questions
+
+    def invoke_impact_scope_ai_for_answer(
+        self,
+        asking_inst,
+        answer_doc_pos,
+        answer_text,
+        question_text,
+        model_instance,
+        prompt_version,
+        provider_info,
+        script_slots,
+    ):
+        """构造自 asking_inst 向上的活跃业务复合祖先链并调用 '影响范围判定' AI（含 [answer_doc_pos] 内依据定位）。
+        返回 (impact_out, evidence_positions, target_inst_or_None)。
+        """
+        chain = []
+        cur = asking_inst
+        while cur is not None:
+            if cur["voided"] or cur["type"] in INST.R6_BUILTIN_COMPOSITES:
+                break
+            chain.append(cur)
+            pid = cur["parent_instance_id"]
+            cur = self._find_composite_instance(pid) if pid is not None else None
+
+        inst_items = []
+        inst_by_pos = {}
+        for c_inst in chain:
+            c_entry = self._get_composite_type_entry(c_inst["type"])
+            c_pos = self._derive_instance_position(c_inst)
+            inst_by_pos[c_pos] = c_inst
+            item = OrderedDict([
+                ("position", c_pos),
+                ("type_name", c_entry["name"]),
+            ])
+            if "description" in c_entry:
+                item["type_description"] = c_entry["description"]
+            item["rendered_sentence"] = RENDER.render_instance(self, c_inst["ident"])
+            inst_items.append(item)
+
+        ai_inp = OrderedDict([
+            ("annotation_text", answer_text),
+            ("question_text", question_text),
+            ("instances", inst_items),
+        ])
+        imp_out, imp_loc, _ = self._invoke_unit_ai(
+            asking_inst,
+            "影响范围判定",
+            None,
+            ai_inp,
+            [answer_doc_pos],
+            model_instance,
+            prompt_version,
+            provider_info,
+            script_slots,
+        )
+        if imp_out["propagate"] is False:
+            return imp_out, None, None
+        target_inst = inst_by_pos[imp_out["target_position"]]
+        return imp_out, imp_loc["evidence_positions"], target_inst
+
+    # =====================================================================
+    # 公开第 7 层 Level D 能力：unit.guide_question（6.2）与 unit.impact_scope（6.3）
+    # =====================================================================
+
+    def guide_question(self, body):
+        INST._check_body_layer1_inst(
+            body,
+            required=("execution_id", "fake_ai"),
+            optional=("root_params", "model_instance", "prompt_version"),
+            allow_empty=False,
+            has_state=self._has_state,
+        )
+        # 第 2 层：① execution_id -> ② root_params -> ③ model_instance/prompt_version -> ④ fake_ai
+        eid = self._require_exec_id_lex(body["execution_id"])
+        if "root_params" in body:
+            validate_params_layer2(body["root_params"])
+        mi, pv = self._validate_model_and_prompt_layer2(body)
+        canon_script = self._validate_fake_ai_layer2(body)
+
+        # 第 3 层：① EXECUTION_NOT_FOUND -> ② EXECUTION_STATE_INVALID -> ③ ROOT_INSTANCE_NOT_FOUND
+        #        -> ④ root_params 语义核对 -> ⑤ NO_GUIDANCE_PENDING -> ⑥ MODEL_INSTANCE_*
+        ex = self._find_execution(eid)
+        if ex is None:
+            return {"error": "EXECUTION_NOT_FOUND"}
+        if ex["status"] != "执行中":
+            return {"error": "EXECUTION_STATE_INVALID"}
+        active_root = self._find_active_root_in_exec(eid)
+        if active_root is None:
+            return {"error": "ROOT_INSTANCE_NOT_FOUND"}
+
+        plan = self._get_or_derive_plan(eid)
+        tp_map = self._type_plan_map(plan)
+        root_entry = self._get_composite_type_entry(active_root["type"])
+        root_tp = tp_map[active_root["type"]]
+        self.validate_and_bind_params_layer3(eid, root_entry, root_tp, body.get("root_params"))
+
+        selected = self.select_next_awaiting_guide_target(eid, plan, tp_map)
+        if selected is None:
+            return {"error": "NO_GUIDANCE_PENDING"}
+
+        provider_info = self._check_model_enabled_layer3(mi)
+        script_slots = AI.AiRuntime._prepare_runtime_script_slots(canon_script)
+
+        asking_inst = selected["host_inst"]
+        asking_field = selected["asking_field"]
+        asked_questions = selected["asked_questions"]
+        prob_rec = selected["problem"]
+        prob_snap = self._snapshot_problem(prob_rec)
+        asking_pos = self._derive_instance_position(asking_inst)
+
+        params_by_inst = self.derive_bound_params_along_ancestors(
+            asking_inst, plan, body.get("root_params")
+        )
+        asking_bound = params_by_inst[asking_inst["ident"]]
+        ask_entry = self._get_composite_type_entry(asking_inst["type"])
+        ask_tp = tp_map[asking_inst["type"]]
+        f_def = next(f for f in ask_entry["fields"] if f["identifier"] == asking_field)
+        f_plan = next(f for f in ask_tp["fields"] if f["identifier"] == asking_field)
+
+        fq = f_def["quantity"]
+        vk = f_plan["value_kind"]
+        eff_fill_mode = "抽取"
+        eff_options = None
+        eff_base_type = None
+
+        if fq != "列表":
+            if vk == "引用":
+                cands = self._get_ref_target_candidates(asking_inst, ask_entry, f_def, asking_bound)
+                if len(cands) >= 1:
+                    eff_fill_mode = "选择"
+                    eff_options = [
+                        OrderedDict([("key", str(idx)), ("label", lbl)])
+                        for idx, (_, lbl) in enumerate(cands, 1)
+                    ]
+            elif vk == "内置值类型":
+                if f_plan["fill_mode"] == "选择":
+                    eff_fill_mode = "选择"
+                    eff_options = self._get_value_select_options(f_def)
+                else:
+                    eff_fill_mode = "抽取"
+                    eff_base_type = f_def["type"]
+
+        fld_obj = OrderedDict([("name", f_def["name"])])
+        if "description" in f_def:
+            fld_obj["description"] = f_def["description"]
+        fld_obj["fill_mode"] = eff_fill_mode
+        if eff_fill_mode == "抽取":
+            if eff_base_type is not None:
+                fld_obj["type"] = OrderedDict([("base", eff_base_type)])
+        else:
+            fld_obj["options"] = eff_options
+
+        ai_inp = OrderedDict([
+            ("problem", self.project_previous_problem(prob_snap, include_candidate_sources=True)),
+            ("field", fld_obj),
+            ("asked_questions", asked_questions),
+        ])
+        ai_out, _, _ = self._invoke_unit_ai(
+            asking_inst,
+            "生成引导问题",
+            asking_field,
+            ai_inp,
+            self._instance_material_positions(asking_inst),
+            mi,
+            pv,
+            provider_info,
+            script_slots,
+        )
+
+        out = OrderedDict([
+            ("execution_id", eid),
+            ("problem_id", prob_rec["problem_id"]),
+            ("asking_instance_id", asking_inst["ident"]),
+            ("asking_position", asking_pos),
+            ("asking_field", asking_field),
+            ("fill_mode", eff_fill_mode),
+            ("asked_questions", asked_questions),
+            ("question", ai_out["question"]),
+        ])
+        if eff_fill_mode == "选择":
+            out["options"] = ai_out["options"]
+        return {"ok": out}
+
+    def impact_scope(self, body):
+        INST._check_body_layer1_inst(
+            body,
+            required=("instance_id", "problem_id", "answer_doc", "question_text", "fake_ai"),
+            optional=("asking_field", "model_instance", "prompt_version"),
+            allow_empty=False,
+            has_state=self._has_state,
+        )
+        # 第 2 层：① instance_id -> ② problem_id -> ③ asking_field -> ④ answer_doc -> ⑤ question_text -> ⑥ model/prompt -> ⑦ fake_ai
+        iid = self._require_inst_id_lex(body["instance_id"])
+        pid, _ = self._require_prob_id_lex(body["problem_id"])
+        explicit_af = None
+        if "asking_field" in body:
+            explicit_af = self._require_ident_lex(body["asking_field"])
+        ans_doc_pos = body["answer_doc"]
+        if not isinstance(ans_doc_pos, str) or "error" in L.material_position(ans_doc_pos):
+            return {"error": "MATERIAL_POSITION_INVALID"}
+        ans_mp = L.material_position(ans_doc_pos)["ok"]
+        if "start" in ans_mp:
+            return {"error": "FORMAT_VALUE_INVALID"}
+        q_txt = body["question_text"]
+        if not AI._non_blank_no_control(q_txt):
+            return {"error": "FORMAT_VALUE_INVALID"}
+        mi, pv = self._validate_model_and_prompt_layer2(body)
+        canon_script = self._validate_fake_ai_layer2(body)
+
+        # 第 3 层：① INSTANCE_NOT_FOUND -> ② INSTANCE_IMMUTABLE -> ③ R6 内置拦截
+        #        -> ④ PROBLEM_NOT_FOUND -> ⑤ PROBLEM_NOT_AWAITING_GUIDE
+        #        -> ⑥ asking_field -> ⑦ answer_doc -> ⑧ MODEL_INSTANCE_*
+        asking_inst = self._find_composite_instance(iid)
+        if asking_inst is None:
+            return {"error": "INSTANCE_NOT_FOUND"}
+        if asking_inst["status"] == "已完成" or asking_inst["voided"]:
+            return {"error": "INSTANCE_IMMUTABLE"}
+        if asking_inst["type"] in INST.R6_BUILTIN_COMPOSITES:
+            return {"error": "FORMAT_VALUE_INVALID"}
+
+        eid = asking_inst["execution_id"]
+        plan = self._get_or_derive_plan(eid)
+        tp_map = self._type_plan_map(plan)
+        prob_rec = self._find_problem_in_exec(eid, pid)
+        if prob_rec is None:
+            return {"error": "PROBLEM_NOT_FOUND"}
+        p_info = self.resolve_awaiting_guide_problem_info(eid, plan, tp_map, prob_rec)
+        if p_info is None or p_info["host_inst"]["ident"] != iid:
+            return {"error": "PROBLEM_NOT_AWAITING_GUIDE"}
+
+        ask_tp = tp_map[asking_inst["type"]]
+        if explicit_af is not None:
+            if explicit_af not in ask_tp["field_order"]:
+                return {"error": "FIELD_NOT_DECLARED"}
+            if explicit_af not in p_info["fields"]:
+                return {"error": "FORMAT_VALUE_INVALID"}
+            chosen_af = explicit_af
+        else:
+            chosen_af, _ = self._select_field_and_history_for_problem(eid, prob_rec, p_info["fields"])
+
+        doc_rec = self._find_material_doc(eid, ans_mp["doc"])
+        if doc_rec is None:
+            return {"error": "MATERIAL_DOC_NOT_FOUND"}
+        if doc_rec["source"] != "用户补充":
+            return {"error": "FORMAT_VALUE_INVALID"}
+        if any(a["material_doc"] == ans_doc_pos for a in self._annotations_by_exec.get(eid, ())):
+            return {"error": "STORAGE_CONFLICT"}
+        if len(chosen_af) > _annotation_col_width("asking_field_ident"):
+            return {"error": "STORAGE_CONFLICT"}
+
+        provider_info = self._check_model_enabled_layer3(mi)
+        script_slots = AI.AiRuntime._prepare_runtime_script_slots(canon_script)
+
+        imp_out, ev_positions, target_inst = self.invoke_impact_scope_ai_for_answer(
+            asking_inst,
+            ans_doc_pos,
+            doc_rec["content"],
+            q_txt,
+            mi,
+            pv,
+            provider_info,
+            script_slots,
+        )
+        if imp_out["propagate"] is False:
+            ann_snap = self._record_annotation_internal(
+                eid=eid,
+                asking_inst=asking_inst,
+                asking_field=chosen_af,
+                problem_id=pid,
+                material_doc=ans_doc_pos,
+                question_text=q_txt,
+                impact_status="NO_PROPAGATE",
+                impact_reason=imp_out["reason"],
+            )
+            regen_inst = asking_inst
+        else:
+            ann_snap = self._record_annotation_internal(
+                eid=eid,
+                asking_inst=asking_inst,
+                asking_field=chosen_af,
+                problem_id=pid,
+                material_doc=ans_doc_pos,
+                question_text=q_txt,
+                impact_status="PROPAGATED",
+                target_inst=target_inst,
+                evidence_positions=ev_positions,
+                impact_reason=imp_out["reason"],
+            )
+            regen_inst = target_inst
+
+        return {"ok": OrderedDict([
+            ("annotation", ann_snap),
+            ("propagate", imp_out["propagate"]),
+            ("regen_start_instance_id", regen_inst["ident"]),
+            ("regen_start_position", self._derive_instance_position(regen_inst)),
+        ])}
+
+
+# =====================================================================
+# 统一事务执行包装与十一项强不变量后状态核对（verify_post_state）
 # =====================================================================
 
 LEVEL_B_METHODS = {
@@ -6334,22 +8557,41 @@ LEVEL_B_METHODS = {
     "unit.ref_field": "ref_field",
     "unit.type_check": "type_check",
     "unit.regenerate": "regenerate",
+    "unit.lookup": "lookup",
 }
 LEVEL_C_METHODS = {
     "unit.reconstruct": "reconstruct",
 }
-ALL_UNIT_CAPABILITIES = set(LEVEL_B_METHODS.keys()) | set(LEVEL_C_METHODS.keys()) | {"unit.render"}
+LEVEL_D_METHODS = {
+    "unit.guide_question": "guide_question",
+    "unit.impact_scope": "impact_scope",
+}
+ALL_UNIT_CAPABILITIES = (
+    set(LEVEL_B_METHODS.keys())
+    | set(LEVEL_C_METHODS.keys())
+    | set(LEVEL_D_METHODS.keys())
+    | {"unit.render"}
+)
 
 
 def execute_with_state(capability, inp):
     """返回 (结果, 执行前状态快照, 执行后状态快照)；前置 state 不合规时抛出 CaseStateError。"""
     if capability == "unit.render":
         return RENDER.execute_with_state(capability, inp)
-    if capability not in LEVEL_B_METHODS and capability not in LEVEL_C_METHODS:
+    if (capability not in LEVEL_B_METHODS
+            and capability not in LEVEL_C_METHODS
+            and capability not in LEVEL_D_METHODS):
         raise ValueError(f"未知能力：{capability}")
 
-    rt_cls = ReconRuntime if capability in LEVEL_C_METHODS else UnitAiRuntime
-    method_name = LEVEL_B_METHODS.get(capability) or LEVEL_C_METHODS[capability]
+    if capability in LEVEL_D_METHODS:
+        rt_cls = GuideRuntime
+        method_name = LEVEL_D_METHODS[capability]
+    elif capability in LEVEL_C_METHODS:
+        rt_cls = ReconRuntime
+        method_name = LEVEL_C_METHODS[capability]
+    else:
+        rt_cls = UnitAiRuntime
+        method_name = LEVEL_B_METHODS[capability]
 
     if not isinstance(inp, dict):
         rt = rt_cls(state=None, capability=capability)
@@ -6392,6 +8634,10 @@ def verify_stage5_invariants(capability, inp, res, before, after, is_layer8=Fals
         return None if after == before else f"不变量 2 违反：只读能力 {capability} 执行后状态发生了变化"
     if "error" in res and res["error"] not in INVOCATION_AI_ERRORS:
         return None if after == before else f"不变量 2 违反：非 AI 调用期报错 ({res['error']}) 后状态未回滚至 before"
+    if capability == "unit.guide_question":
+        for ro_key in ("allocated_ids", "executions", "material_docs", "instances", "problems", "unassigned", "annotations"):
+            if ro_key in before and after.get(ro_key) != before[ro_key]:
+                return f"不变量 1/2 违反：unit.guide_question 修改了业务运行表 {ro_key}"
 
     # 3. 单调追加与不可篡改守恒（R1, R4, R7, G3）
     b_alloc = before["allocated_ids"]
@@ -6459,6 +8705,25 @@ def verify_stage5_invariants(capability, inp, res, before, after, is_layer8=Fals
         if known_fps != set(cache_by_fp.keys()):
             return "不变量 3 违反：after.ai_cache 中出现了无对应 SUCCESS 日志的孤儿缓存条目"
 
+    if "annotations" in before:
+        b_anns = before["annotations"]
+        a_anns = after["annotations"]
+        if "error" in res:
+            if a_anns != b_anns:
+                return f"不变量 2/3 违反：报错返回 ({res['error']}) 时 annotations 未回滚"
+        else:
+            b_ann_map = {(a["execution_id"], a["annotation_no"]): a for a in b_anns}
+            a_ann_map = {(a["execution_id"], a["annotation_no"]): a for a in a_anns}
+            for ak, ba in b_ann_map.items():
+                if ak not in a_ann_map or a_ann_map[ak] != ba:
+                    return f"不变量 3 违反：既有人工注解 {ak} 被修改或删除（违反 R7）"
+            if capability in ("unit.guide_question", "run.mark_missing_temp", "run.confirm_missing_temp"):
+                if a_anns != b_anns:
+                    return f"不变量 3 违反：{capability} 不应新增或修改 annotations"
+            elif capability in ("unit.impact_scope", "run.answer_local", "run.answer_with_impact"):
+                if len(a_anns) != len(b_anns) + 1:
+                    return f"不变量 3 违反：{capability} 成功返回应恰好新增 1 条人工注解"
+
     # 4. G4 不可变与作废留痕守恒
     b_insts = before["instances"]
     a_insts = after["instances"]
@@ -6507,8 +8772,8 @@ def verify_stage5_invariants(capability, inp, res, before, after, is_layer8=Fals
     for x in active_comps:
         for f_snap in x["fields"]:
             if f_snap["quantity"] == "列表":
-                if f_snap["status"] in ("待处理", "受阻") and f_snap["items"] != []:
-                    return f"不变量 5 违反：实例 {x['instance_id']} 未落地列表字段 {f_snap['field']} (status={f_snap['status']}) 残留非空 items（违反 G1）"
+                if f_snap["status"] in ("待处理", "受阻", "暂缺") and f_snap["items"] != []:
+                    return f"不变量 5 违反：实例 {x['instance_id']} 未落地/暂缺列表字段 {f_snap['field']} (status={f_snap['status']}) 残留非空 items（违反 G1）"
                 for it in f_snap["items"]:
                     if it["value_kind"] in ("字面量", "引用"):
                         active_leaf_map[it["item_id"]] = (x["execution_id"], it)
@@ -6564,9 +8829,9 @@ def verify_stage5_invariants(capability, inp, res, before, after, is_layer8=Fals
                     if not _verify_active_ref_chain(x_eid, rid):
                         return f"不变量 6 违反：活跃实例 {x['instance_id']} 字段 {f_snap['field']} 持有作废或断裂引用 {rid}（违反 G2）"
 
-    # 7. 实例完成与祖先联动守恒（规范五、16）
+    # 7. 实例完成与祖先联动守恒（规范五、16，含 6.4 暂缺人工确认封板扩展）
     b_inst_by_id = {x["instance_id"]: x for x in b_insts}
-    if capability in LEVEL_B_METHODS:
+    if capability in LEVEL_B_METHODS or capability == "unit.impact_scope":
         for x in active_comps:
             b_prev = b_inst_by_id.get(x["instance_id"])
             was_completed = (b_prev is not None and b_prev["status"] == "已完成")
@@ -6580,13 +8845,23 @@ def verify_stage5_invariants(capability, inp, res, before, after, is_layer8=Fals
         if "parent_instance_id" in x:
             active_children_by_parent.setdefault(x["parent_instance_id"], []).append(x)
 
+    is_confirm_complete = (
+        capability == "run.confirm_missing_temp"
+        and "ok" in res
+        and res["ok"].get("decision") == "确认完成"
+    )
+    if capability == "run.confirm_missing_temp" and "ok" in res and res["ok"].get("decision") == "放弃":
+        if after["instances"] != before["instances"]:
+            return "不变量 7 违反：run.confirm_missing_temp(decision='放弃') 不应修改 instances"
+
     for x in active_comps:
         if x["status"] == "已完成":
             b_prev = b_inst_by_id.get(x["instance_id"])
             newly_completed = (b_prev is None or b_prev["status"] != "已完成")
             if newly_completed:
-                if any(f["status"] != "已确认" for f in x["fields"]):
-                    return f"不变量 7 违反：新变为 '已完成' 的实例 {x['instance_id']} 含非 '已确认' 字段"
+                allowed_f_st = {"已确认", "暂缺"} if is_confirm_complete else {"已确认"}
+                if any(f["status"] not in allowed_f_st for f in x["fields"]):
+                    return f"不变量 7 违反：新变为 '已完成' 的实例 {x['instance_id']} 含非法字段状态"
                 for ch in active_children_by_parent.get(x["instance_id"], ()):
                     if ch["status"] != "已完成":
                         return f"不变量 7 违反：新变为 '已完成' 的实例 {x['instance_id']} 存在未完成活跃子实例 {ch['instance_id']}"
@@ -6601,12 +8876,47 @@ def verify_stage5_invariants(capability, inp, res, before, after, is_layer8=Fals
                     return f"不变量 7 违反：子实例 {x['instance_id']} 尚处 '处理中'，其祖先 {cur_pid} 却被置为 '已完成'"
                 cur_pid = anc.get("parent_instance_id")
 
+    if is_confirm_complete:
+        c_eid = inp["execution_id"]
+        c_active = [
+            x for x in active_comps
+            if x["execution_id"] == c_eid and x["type"] not in INST.R6_BUILTIN_COMPOSITES
+        ]
+        if any(x["status"] != "已完成" for x in c_active):
+            return "不变量 7 违反：确认完成后仍存在未封板为 '已完成' 的活跃业务复合实例"
+        missing_count = 0
+        for x in c_active:
+            bx = b_inst_by_id[x["instance_id"]]
+            bf_map = {f["field"]: f for f in bx["fields"]}
+            for f in x["fields"]:
+                if f["status"] == "暂缺":
+                    missing_count += 1
+                    bf = bf_map[f["field"]]
+                    if (bf["status"] != "暂缺"
+                            or f.get("provided_by") != bf.get("provided_by")
+                            or f.get("provide_when") != bf.get("provide_when")):
+                        return f"不变量 7 违反：确认完成篡改了实例 {x['instance_id']} 暂缺字段 {f['field']} 的说明"
+        if missing_count == 0:
+            return "不变量 7 违反：全树无暂缺字段却通过了 run.confirm_missing_temp"
+
+    # 11（前半）. 活跃树上任意 '暂缺' 字段结构守恒
+    for x in active_comps:
+        for f_snap in x["fields"]:
+            if f_snap["status"] == "暂缺":
+                if f_snap["quantity"] == "列表" and f_snap.get("items") != []:
+                    return f"不变量 11 违反：实例 {x['instance_id']} 暂缺列表字段 {f_snap['field']} 携带非空 items"
+                if f_snap["quantity"] != "列表" and "result" in f_snap:
+                    return f"不变量 11 违反：实例 {x['instance_id']} 暂缺单值字段 {f_snap['field']} 携带非空 result"
+                if (not INST._plain_text_ok(f_snap.get("provided_by"), quotes=False)
+                        or not INST._plain_text_ok(f_snap.get("provide_when"), quotes=False)):
+                    return f"不变量 11 违反：实例 {x['instance_id']} 暂缺字段 {f_snap['field']} 缺少合法说明文本"
+
     if "error" in res:
         return None
 
     ok = res["ok"]
 
-    # 8. 执行状态机对齐（第 8 层能力）
+    # 8. 执行状态机对齐（第 8 层能力，覆盖 5.1 骨架口径与 6.4 三分支口径）
     if is_layer8:
         eid = inp["execution_id"]
         after_ex = next((e for e in after["executions"] if e["execution_id"] == eid), None)
@@ -6616,6 +8926,10 @@ def verify_stage5_invariants(capability, inp, res, before, after, is_layer8=Fals
         if ok["execution"] != expected_ex_summary:
             return "不变量 8 违反：ok.execution 与 after.executions 摘要不一致"
         if capability != "run.get_state":
+            exec_active_biz = [
+                x for x in active_comps
+                if x["execution_id"] == eid and x["type"] not in INST.R6_BUILTIN_COMPOSITES
+            ]
             active_root = next(
                 (x for x in active_comps if x["execution_id"] == eid and "parent_instance_id" not in x),
                 None,
@@ -6626,26 +8940,65 @@ def verify_stage5_invariants(capability, inp, res, before, after, is_layer8=Fals
                 "outcome" not in p and p["problem_id"] not in superseded_pids
                 for p in exec_probs
             )
-            has_unconfirmed_field = any(
-                f["status"] != "已确认"
-                for x in active_comps
-                if x["execution_id"] == eid
-                for f in x["fields"]
-            )
-            should_end_complete = (
-                active_root is not None
-                and active_root["status"] == "已完成"
-                and not has_unresolved_prob
-                and not has_unconfirmed_field
-            )
-            is_end_complete = (
-                ok["execution"]["status"] == "已结束" and ok["execution"].get("outcome") == "完成"
-            )
-            if is_end_complete != should_end_complete:
-                return (
-                    f"不变量 8 违反：执行结束状态 ({ok['execution']}) 与活跃根树完成条件 "
-                    f"(should_end_complete={should_end_complete}) 不一致"
+
+            if capability in ("run.answer_local", "run.answer_with_impact"):
+                active_positions = {x["position"] for x in exec_active_biz}
+                for p in exec_probs:
+                    if "outcome" not in p and p["problem_id"] not in superseded_pids and p.get("hand_to") == "用户":
+                        p_pos = p["position"]
+                        on_active = any(
+                            p_pos == ap or p_pos.startswith(ap + "/")
+                            for ap in active_positions
+                        )
+                        if not on_active:
+                            return f"不变量 8 违反：{capability} 后残留宿主已作废的悬空未结用户问题 {p['problem_id']} ({p_pos})"
+
+            if capability in ("run.start_skeleton", "run.resume_skeleton"):
+                has_unconfirmed_field = any(
+                    f["status"] != "已确认"
+                    for x in active_comps
+                    if x["execution_id"] == eid
+                    for f in x["fields"]
                 )
+                should_end_complete = (
+                    active_root is not None
+                    and active_root["status"] == "已完成"
+                    and not has_unresolved_prob
+                    and not has_unconfirmed_field
+                )
+                is_end_complete = (
+                    ok["execution"]["status"] == "已结束" and ok["execution"].get("outcome") == "完成"
+                )
+                if is_end_complete != should_end_complete:
+                    return (
+                        f"不变量 8 违反：骨架执行结束状态 ({ok['execution']}) 与完成条件 "
+                        f"(should_end_complete={should_end_complete}) 不一致"
+                    )
+            elif capability == "run.confirm_missing_temp":
+                exp_outcome = "完成" if ok["decision"] == "确认完成" else "未完成"
+                if ok["execution"]["status"] != "已结束" or ok["execution"].get("outcome") != exp_outcome:
+                    return f"不变量 8 违反：run.confirm_missing_temp 执行终态不符合预期 ({ok['execution']})"
+            else:
+                # 6.4 正式第 8 层推进能力三分支结束判定
+                all_f_statuses = [f["status"] for x in exec_active_biz for f in x["fields"]]
+                has_pending = ("待处理" in all_f_statuses)
+                has_guide = ("待引导" in all_f_statuses)
+                has_blocked = ("受阻" in all_f_statuses)
+                has_missing = ("暂缺" in all_f_statuses)
+
+                if not has_pending and not has_guide and not has_blocked and not has_missing:
+                    if (active_root is None
+                            or active_root["status"] != "已完成"
+                            or has_unresolved_prob
+                            or ok["execution"]["status"] != "已结束"
+                            or ok["execution"].get("outcome") != "完成"):
+                        return f"不变量 8 违反：全树已确认无异常，执行应为 已结束/完成，实际为 {ok['execution']}"
+                elif not has_pending and not has_guide and has_blocked:
+                    if ok["execution"]["status"] != "已结束" or ok["execution"].get("outcome") != "未完成":
+                        return f"不变量 8 违反：全树无待处理/待引导且含受阻字段，执行应为 已结束/未完成，实际为 {ok['execution']}"
+                else:
+                    if ok["execution"]["status"] != "执行中" or "outcome" in ok["execution"]:
+                        return f"不变量 8 违反：活跃树仍含待引导或待确认暂缺，执行应保持 执行中，实际为 {ok['execution']}"
 
     # 9. 输出与库表同源一致
     if "instance" in ok:
@@ -6660,6 +9013,12 @@ def verify_stage5_invariants(capability, inp, res, before, after, is_layer8=Fals
         for ci in ok["child_instances"]:
             if a_inst_by_id.get(ci["instance_id"]) != ci:
                 return "不变量 9 违反：ok.child_instances 元素与 after.instances 对应记录不一致"
+
+    if capability == "unit.impact_scope":
+        target_eid = ok["annotation"]["execution_id"]
+        exp_anns = [a for a in after["annotations"] if a["execution_id"] == target_eid]
+        if not exp_anns or ok["annotation"] != exp_anns[-1]:
+            return "不变量 9 违反：unit.impact_scope 的 ok.annotation 与目标执行末尾新增注解不一致"
 
     if is_layer8 or capability == "unit.regenerate":
         if is_layer8:
@@ -6678,7 +9037,21 @@ def verify_stage5_invariants(capability, inp, res, before, after, is_layer8=Fals
             exp_hits = sum(1 for lg in new_logs if lg.get("cache_hit") is True and lg.get("status") == "SUCCESS")
             if ok["cache_hit_count"] != exp_hits:
                 return f"不变量 9 违反：unit.regenerate 的 cache_hit_count ({ok['cache_hit_count']}) 与新增日志统计 ({exp_hits}) 不一致"
-    elif capability in ("unit.value_field", "unit.composite_field", "unit.list_field", "unit.ref_field", "unit.type_check", "unit.reconstruct"):
+        if capability in ("run.answer_local", "run.mark_missing_temp", "run.answer_with_impact", "run.confirm_missing_temp"):
+            exp_anns = [a for a in after["annotations"] if a["execution_id"] == target_eid]
+            if ok["annotations"] != exp_anns:
+                return f"不变量 9 违反：{capability} 的 ok.annotations 与 after.annotations 过滤列表不一致"
+            if capability in ("run.answer_local", "run.answer_with_impact"):
+                if not exp_anns or ok["annotation"] != exp_anns[-1]:
+                    return f"不变量 9 违反：{capability} 的 ok.annotation 与末尾新增注解不一致"
+            if capability == "run.mark_missing_temp":
+                matched_p = next((p for p in exp_probs if p["problem_id"] == ok["problem"]["problem_id"]), None)
+                if matched_p != ok["problem"]:
+                    return "不变量 9 违反：run.mark_missing_temp 的 ok.problem 与 after.problems 对应记录不一致"
+    elif capability in (
+        "unit.value_field", "unit.composite_field", "unit.list_field",
+        "unit.ref_field", "unit.type_check", "unit.reconstruct", "unit.lookup",
+    ):
         target_eid = ok["instance"]["execution_id"]
         b_p_ids = {p["problem_id"] for p in before["problems"] if p["execution_id"] == target_eid}
         exp_new_probs = [
@@ -6688,15 +9061,21 @@ def verify_stage5_invariants(capability, inp, res, before, after, is_layer8=Fals
         if ok["problems"] != exp_new_probs:
             return f"不变量 9 违反：{capability} 的 ok.problems 与本次新增问题切片不一致"
 
-    if capability in ("unit.reconstruct", "run.execute", "run.resume"):
+    if capability in (
+        "unit.reconstruct", "run.execute", "run.resume",
+        "run.answer_local", "run.mark_missing_temp", "run.answer_with_impact", "run.confirm_missing_temp",
+    ):
         target_eid = inp["execution_id"] if is_layer8 else ok["instance"]["execution_id"]
         a_inst_eid_map = {x["instance_id"]: x["execution_id"] for x in after["instances"]}
         exp_una = [u for u in after["unassigned"] if a_inst_eid_map.get(u["instance_id"]) == target_eid]
         if ok["unassigned"] != exp_una:
             return f"不变量 9 违反：{capability} 的 ok.unassigned 与 after.unassigned 过滤列表不一致"
 
-    # 10. 未归属收敛完整（5.8 第 8 层 run.execute / run.resume）
-    if capability in ("run.execute", "run.resume"):
+    # 10. 未归属收敛完整（5.8–6.4 第 8 层推进能力）
+    if capability in (
+        "run.execute", "run.resume",
+        "run.answer_local", "run.mark_missing_temp", "run.answer_with_impact", "run.confirm_missing_temp",
+    ):
         target_eid = inp["execution_id"]
         exec_active_comps = [x for x in active_comps if x["execution_id"] == target_eid]
         has_pending_field = any(
@@ -6709,6 +9088,64 @@ def verify_stage5_invariants(capability, inp, res, before, after, is_layer8=Fals
             for u in after["unassigned"]:
                 if u["instance_id"] in active_ids_in_exec and u["status"] == "待汇总":
                     return f"不变量 10 违反：{capability} 正常返回且无待处理字段，但活跃实例 {u['instance_id']} 仍残留 '待汇总' 未归属记录"
+
+        # 11（后半）. 第 8 层推进返回后活跃树不存在漏级联的下游字段
+        after_ex_rec = next((e for e in after["executions"] if e["execution_id"] == target_eid), None)
+        if after_ex_rec is not None and after_ex_rec.get("plan") is not None:
+            tp_map_chk = UnitAiRuntime._type_plan_map(after_ex_rec["plan"])
+            for x in exec_active_comps:
+                if x["type"] in INST.R6_BUILTIN_COMPOSITES:
+                    continue
+                x_tp = tp_map_chk.get(x["type"])
+                if x_tp is None:
+                    continue
+                f_snap_map = {f["field"]: f for f in x["fields"]}
+                for fid_chk, f_snap in f_snap_map.items():
+                    if f_snap["status"] not in ("待处理", "已确认"):
+                        continue
+                    in_deps = [
+                        d for d in x_tp["dependencies"]
+                        if d["to_field"] == fid_chk and d["from_kind"] == "字段"
+                    ]
+                    if not in_deps:
+                        continue
+                    any_tri = False
+                    any_direct_missing = False
+                    for d in in_deps:
+                        fp_s = d["from_path"]
+                        cur_s = x
+                        seg_state = "ready"
+                        for s_i, seg_n in enumerate(fp_s):
+                            fs_cur = next((fs for fs in cur_s["fields"] if fs["field"] == seg_n), None)
+                            if fs_cur is None or fs_cur["status"] in ("待处理", "待引导", "受阻"):
+                                seg_state = "tri"
+                                break
+                            if fs_cur["status"] == "暂缺":
+                                seg_state = "missing"
+                                break
+                            if s_i < len(fp_s) - 1:
+                                er_c = fs_cur.get("result")
+                                if er_c is None:
+                                    seg_state = "ready"
+                                    break
+                                if er_c["value_kind"] in ("下层实例", "定义数据"):
+                                    cur_s = active_comp_map.get(er_c["child_instance_id"])
+                                    if cur_s is None:
+                                        seg_state = "tri"
+                                        break
+                                else:
+                                    seg_state = "ready"
+                                    break
+                        if seg_state == "tri":
+                            any_tri = True
+                            break
+                        if seg_state == "missing":
+                            any_direct_missing = True
+                    if not any_tri and any_direct_missing:
+                        return (
+                            f"不变量 11 违反：实例 {x['instance_id']} 字段 {fid_chk} "
+                            f"前置依赖全部脱离三态且存在暂缺入边，但状态仍为 {f_snap['status']!r}"
+                        )
 
     return None
 

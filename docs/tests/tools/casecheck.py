@@ -236,6 +236,54 @@ CAPABILITIES = {
                    "ROOT_INSTANCE_NOT_FOUND", "MODEL_INSTANCE_NOT_FOUND", "MODEL_INSTANCE_DISABLED",
                    "FAKE_AI_NO_MATCH", "AI_INVOCATION_FAILED", "AI_OUTPUT_INVALID",
                    "STORAGE_CONFLICT"},
+    # 阶段 6：异常修补与人工交互（6.1–6.4，共 7 个新增能力、137 项错误码映射）
+    "unit.lookup": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                    "INSTANCE_ID_INVALID", "IDENTIFIER_INVALID", "PARAM_BINDING_INVALID",
+                    "FORMAT_VALUE_INVALID", "FAKE_AI_SCRIPT_INVALID", "INSTANCE_NOT_FOUND",
+                    "INSTANCE_IMMUTABLE", "FIELD_NOT_DECLARED", "FIELD_KIND_MISMATCH",
+                    "FIELD_NOT_PENDING", "DEPENDENCY_NOT_READY", "INSTANCE_MATERIAL_EMPTY",
+                    "MODEL_INSTANCE_NOT_FOUND", "MODEL_INSTANCE_DISABLED", "FAKE_AI_NO_MATCH",
+                    "AI_INVOCATION_FAILED", "AI_OUTPUT_INVALID", "STORAGE_CONFLICT"},
+    "unit.guide_question": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                            "EXECUTION_ID_INVALID", "PARAM_BINDING_INVALID", "FORMAT_VALUE_INVALID",
+                            "FAKE_AI_SCRIPT_INVALID", "EXECUTION_NOT_FOUND", "EXECUTION_STATE_INVALID",
+                            "ROOT_INSTANCE_NOT_FOUND", "NO_GUIDANCE_PENDING", "MODEL_INSTANCE_NOT_FOUND",
+                            "MODEL_INSTANCE_DISABLED", "FAKE_AI_NO_MATCH", "AI_INVOCATION_FAILED",
+                            "AI_OUTPUT_INVALID", "STORAGE_CONFLICT"},
+    "unit.impact_scope": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                          "INSTANCE_ID_INVALID", "PROBLEM_ID_INVALID", "IDENTIFIER_INVALID",
+                          "MATERIAL_POSITION_INVALID", "FORMAT_VALUE_INVALID", "FAKE_AI_SCRIPT_INVALID",
+                          "INSTANCE_NOT_FOUND", "INSTANCE_IMMUTABLE", "PROBLEM_NOT_FOUND",
+                          "PROBLEM_NOT_AWAITING_GUIDE", "FIELD_NOT_DECLARED", "MATERIAL_DOC_NOT_FOUND",
+                          "MODEL_INSTANCE_NOT_FOUND", "MODEL_INSTANCE_DISABLED", "FAKE_AI_NO_MATCH",
+                          "AI_INVOCATION_FAILED", "AI_OUTPUT_INVALID", "STORAGE_CONFLICT"},
+    "run.answer_local": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                         "EXECUTION_ID_INVALID", "PROBLEM_ID_INVALID", "IDENTIFIER_INVALID",
+                         "MATERIAL_CONTENT_EMPTY", "FORMAT_VALUE_INVALID", "FAKE_AI_SCRIPT_INVALID",
+                         "EXECUTION_NOT_FOUND", "PLAN_NOT_FOUND", "EXECUTION_STATE_INVALID",
+                         "ROOT_INSTANCE_NOT_FOUND", "NO_GUIDANCE_PENDING", "PROBLEM_NOT_FOUND",
+                         "PROBLEM_NOT_AWAITING_GUIDE", "FIELD_NOT_DECLARED", "MODEL_INSTANCE_NOT_FOUND",
+                         "MODEL_INSTANCE_DISABLED", "FAKE_AI_NO_MATCH", "AI_INVOCATION_FAILED",
+                         "AI_OUTPUT_INVALID", "STORAGE_CONFLICT"},
+    "run.mark_missing_temp": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                              "EXECUTION_ID_INVALID", "PROBLEM_ID_INVALID", "FORMAT_VALUE_INVALID",
+                              "FAKE_AI_SCRIPT_INVALID", "EXECUTION_NOT_FOUND", "PLAN_NOT_FOUND",
+                              "EXECUTION_STATE_INVALID", "ROOT_INSTANCE_NOT_FOUND", "NO_GUIDANCE_PENDING",
+                              "PROBLEM_NOT_FOUND", "PROBLEM_NOT_AWAITING_GUIDE", "MODEL_INSTANCE_NOT_FOUND",
+                              "MODEL_INSTANCE_DISABLED", "FAKE_AI_NO_MATCH", "AI_INVOCATION_FAILED",
+                              "AI_OUTPUT_INVALID", "STORAGE_CONFLICT"},
+    "run.answer_with_impact": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                               "EXECUTION_ID_INVALID", "PROBLEM_ID_INVALID", "IDENTIFIER_INVALID",
+                               "MATERIAL_CONTENT_EMPTY", "FORMAT_VALUE_INVALID", "FAKE_AI_SCRIPT_INVALID",
+                               "EXECUTION_NOT_FOUND", "PLAN_NOT_FOUND", "EXECUTION_STATE_INVALID",
+                               "ROOT_INSTANCE_NOT_FOUND", "NO_GUIDANCE_PENDING", "PROBLEM_NOT_FOUND",
+                               "PROBLEM_NOT_AWAITING_GUIDE", "FIELD_NOT_DECLARED", "MODEL_INSTANCE_NOT_FOUND",
+                               "MODEL_INSTANCE_DISABLED", "FAKE_AI_NO_MATCH", "AI_INVOCATION_FAILED",
+                               "AI_OUTPUT_INVALID", "STORAGE_CONFLICT"},
+    "run.confirm_missing_temp": {"FORMAT_STRUCTURE_INVALID", "FORMAT_KEY_UNKNOWN", "FORMAT_KEY_MISSING",
+                                 "EXECUTION_ID_INVALID", "INSTANCE_POSITION_INVALID", "DEF_POSITION_INVALID",
+                                 "FORMAT_VALUE_INVALID", "EXECUTION_NOT_FOUND", "PLAN_NOT_FOUND",
+                                 "EXECUTION_STATE_INVALID", "ROOT_INSTANCE_NOT_FOUND", "MISSING_CONFIRMATION_STALE"},
 }
 STAGE4_LAYERS = {"src", "inst", "eval", "prob", "ai"}
 STAGE4_STATELESS_CAPS = {"eval.expression", "prob.table_config", "ai.validate_script"}
@@ -540,7 +588,12 @@ def _check_ai_call_result_snapshot(cid, where, res_obj):
             elif ck == "选择":
                 _check_ordered_obj(cid, f"{where}.output", out, ["found", "selected", "quote"], {"found", "selected", "quote"})
             else:
-                _check_ordered_obj(cid, f"{where}.output", out, ["found", "quote"], {"found", "quote"})
+                if "quotes" in out and "quote" not in out:
+                    if _check_ordered_obj(cid, f"{where}.output", out, ["found", "quotes"], {"found", "quotes"}):
+                        if not isinstance(out["quotes"], list) or not out["quotes"]:
+                            report(cid, f"{where}.output.quotes 必须是非空数组")
+                else:
+                    _check_ordered_obj(cid, f"{where}.output", out, ["found", "quote"], {"found", "quote"})
         else:
             if _check_ordered_obj(cid, f"{where}.output", out, ["found", "result"], {"found", "result"}):
                 if out["result"] != "没有":
@@ -551,7 +604,12 @@ def _check_ai_call_result_snapshot(cid, where, res_obj):
                 report(cid, f"{where}.output.items 必须是数组")
             else:
                 for it_i, it in enumerate(out["items"]):
-                    _check_ordered_obj(cid, f"{where}.output.items[{it_i}]", it, ["quote"], {"quote"})
+                    if isinstance(it, dict) and "quotes" in it and "quote" not in it:
+                        if _check_ordered_obj(cid, f"{where}.output.items[{it_i}]", it, ["quotes"], {"quotes"}):
+                            if not isinstance(it["quotes"], list) or not it["quotes"]:
+                                report(cid, f"{where}.output.items[{it_i}].quotes 必须是非空数组")
+                    else:
+                        _check_ordered_obj(cid, f"{where}.output.items[{it_i}]", it, ["quote"], {"quote"})
     elif ck == "列全核验":
         c_order = ["complete", "missing_items", "explicit_more_quote", "has_duplicate", "duplicate_groups", "reason"]
         if _check_ordered_obj(cid, f"{where}.output", out, c_order, {"complete", "has_duplicate", "reason"}):
@@ -608,6 +666,42 @@ def _check_ai_call_result_snapshot(cid, where, res_obj):
                     _check_ordered_obj(cid, f"{where}.output.omitted[{o_i}]", o_it, ["field", "quote", "reason"], {"field", "quote", "reason"})
                 for u_i, u_it in enumerate(out["unassigned"]):
                     _check_ordered_obj(cid, f"{where}.output.unassigned[{u_i}]", u_it, ["quote", "reason"], {"quote", "reason"})
+    elif ck in ("回查核验（归属）", "推断核验"):
+        if _check_ordered_obj(cid, f"{where}.output", out, ["conclusion", "reason"], {"conclusion", "reason"}):
+            if out["conclusion"] not in ("是", "否"):
+                report(cid, f"{where}.output.conclusion 取值不合法：{out['conclusion']!r}")
+    elif ck == "推断":
+        if not isinstance(out.get("found"), bool):
+            report(cid, f"{where}.output.found 必须是布尔值：{out}")
+        elif out["found"] is False:
+            if _check_ordered_obj(cid, f"{where}.output", out, ["found", "result"], {"found", "result"}):
+                if out["result"] != "没有":
+                    report(cid, f"{where}.output.result 在 found==false 时必须为 '没有'")
+        else:
+            val_k = "selected" if ("selected" in out and "value" not in out) else "value"
+            inf_order = ["found", val_k, "basis_fields", "evidence_quotes", "reasoning"]
+            if _check_ordered_obj(cid, f"{where}.output", out, inf_order, set(inf_order)):
+                if not isinstance(out["basis_fields"], list):
+                    report(cid, f"{where}.output.basis_fields 必须是数组")
+                if not isinstance(out["evidence_quotes"], list) or not out["evidence_quotes"]:
+                    report(cid, f"{where}.output.evidence_quotes 必须是非空数组")
+    elif ck == "生成引导问题":
+        if "options" in out:
+            if _check_ordered_obj(cid, f"{where}.output", out, ["question", "options"], {"question", "options"}):
+                if not isinstance(out["options"], list) or not out["options"]:
+                    report(cid, f"{where}.output.options 必须是非空数组")
+        else:
+            _check_ordered_obj(cid, f"{where}.output", out, ["question"], {"question"})
+    elif ck == "影响范围判定":
+        if not isinstance(out.get("propagate"), bool):
+            report(cid, f"{where}.output.propagate 必须是布尔值：{out}")
+        elif out["propagate"] is False:
+            _check_ordered_obj(cid, f"{where}.output", out, ["propagate", "reason"], {"propagate", "reason"})
+        else:
+            imp_order = ["propagate", "target_position", "evidence_quotes", "reason"]
+            if _check_ordered_obj(cid, f"{where}.output", out, imp_order, set(imp_order)):
+                if not isinstance(out["evidence_quotes"], list) or not out["evidence_quotes"]:
+                    report(cid, f"{where}.output.evidence_quotes 必须是非空数组")
     else:
         report(cid, f"{where}.call_kind 未实现输出格式核对：{ck!r}")
 
@@ -826,6 +920,43 @@ def _check_unassigned_snapshot(cid, where, ua):
             report(cid, f"{where} 已上报状态字段组合不合规范：{ua}")
     else:
         report(cid, f"{where}.status 取值不合法：{st!r}")
+
+
+def _check_annotation_snapshot(cid, where, ann, require_regen=None):
+    full_order = [
+        "annotation_id", "annotation_no", "execution_id",
+        "asking_instance_id", "asking_position", "asking_field",
+        "problem_id", "material_doc", "question_text",
+        "impact_status", "target_instance_id", "target_position",
+        "evidence_positions", "impact_reason",
+        "regen_start_instance_id", "new_start_instance_id",
+    ]
+    req = {
+        "annotation_id", "annotation_no", "execution_id",
+        "asking_instance_id", "asking_position", "asking_field",
+        "problem_id", "material_doc", "question_text", "impact_status",
+    }
+    if not _check_ordered_obj(cid, where, ann, full_order, req):
+        return
+    ist = ann["impact_status"]
+    if ist not in ("DEFAULT_LOCAL", "NO_PROPAGATE", "PROPAGATED"):
+        report(cid, f"{where}.impact_status 取值不合法：{ist!r}")
+        return
+    is_prop = (ist == "PROPAGATED")
+    if (("target_instance_id" in ann) != is_prop
+            or ("target_position" in ann) != is_prop
+            or ("evidence_positions" in ann) != is_prop):
+        report(cid, f"{where} 的 target_*/evidence_positions 条件键与 impact_status={ist!r} 不一致")
+    elif is_prop and (not isinstance(ann["evidence_positions"], list) or not ann["evidence_positions"]):
+        report(cid, f"{where}.evidence_positions 必须是非空数组")
+    if ("impact_reason" in ann) != (ist in ("NO_PROPAGATE", "PROPAGATED")):
+        report(cid, f"{where}.impact_reason 条件键与 impact_status={ist!r} 不一致")
+    has_r = "regen_start_instance_id" in ann
+    has_n = "new_start_instance_id" in ann
+    if has_r != has_n:
+        report(cid, f"{where} 的 regen_start_instance_id 与 new_start_instance_id 必须同时出现或同时省略")
+    elif require_regen is not None and has_r != require_regen:
+        report(cid, f"{where} 的 regen_* 出现情况 ({has_r}) 与能力契约 ({require_regen}) 不一致")
 
 
 def _check_stage5_expect_ok(cid, cap, okv):
@@ -1068,6 +1199,150 @@ def _check_stage5_expect_ok(cid, cap, okv):
             else:
                 for u_i, ua in enumerate(okv["unassigned"]):
                     _check_unassigned_snapshot(cid, f"ok.unassigned[{u_i}]", ua)
+
+    elif cap == "unit.lookup":
+        full_order = ["instance", "resolution", "deferred_checks", "problems"]
+        if _check_ordered_obj(cid, "ok", okv, full_order, set(full_order)):
+            _check_instance_snapshot(cid, "ok.instance", okv["instance"])
+            if okv["resolution"] not in ("原文", "用户补充", "原文（回查）", "推断", "待引导"):
+                report(cid, f"unit.lookup 的 ok.resolution 取值不合法：{okv['resolution']!r}")
+            if not isinstance(okv["deferred_checks"], list):
+                report(cid, "ok.deferred_checks 必须是数组")
+            else:
+                for d_i, dc in enumerate(okv["deferred_checks"]):
+                    _check_deferred_check_snapshot(cid, f"ok.deferred_checks[{d_i}]", dc)
+            if not isinstance(okv["problems"], list):
+                report(cid, "ok.problems 必须是数组")
+            else:
+                for p_i, pb in enumerate(okv["problems"]):
+                    _check_problem_snapshot(cid, f"ok.problems[{p_i}]", pb)
+
+    elif cap == "unit.guide_question":
+        full_order = [
+            "execution_id", "problem_id", "asking_instance_id", "asking_position",
+            "asking_field", "fill_mode", "asked_questions", "question", "options",
+        ]
+        req = {
+            "execution_id", "problem_id", "asking_instance_id", "asking_position",
+            "asking_field", "fill_mode", "asked_questions", "question",
+        }
+        if _check_ordered_obj(cid, "ok", okv, full_order, req):
+            fm = okv["fill_mode"]
+            if fm not in ("抽取", "选择"):
+                report(cid, f"unit.guide_question 的 ok.fill_mode 取值不合法：{fm!r}")
+            elif ("options" in okv) != (fm == "选择"):
+                report(cid, f"unit.guide_question 的 ok.options 条件键与 fill_mode={fm!r} 不一致")
+            elif fm == "选择" and (not isinstance(okv["options"], list) or not okv["options"]):
+                report(cid, "unit.guide_question 在选择模式下 ok.options 必须是非空数组")
+            if not isinstance(okv["asked_questions"], list):
+                report(cid, "unit.guide_question 的 ok.asked_questions 必须是数组")
+
+    elif cap == "unit.impact_scope":
+        full_order = ["annotation", "propagate", "regen_start_instance_id", "regen_start_position"]
+        if _check_ordered_obj(cid, "ok", okv, full_order, set(full_order)):
+            _check_annotation_snapshot(cid, "ok.annotation", okv["annotation"], require_regen=False)
+            if not isinstance(okv["propagate"], bool):
+                report(cid, "unit.impact_scope 的 ok.propagate 必须是布尔值")
+
+    elif cap in ("run.answer_local", "run.answer_with_impact"):
+        full_order = [
+            "execution", "annotation", "root_instance_id", "rendered_root",
+            "instances", "problems", "unassigned", "annotations",
+        ]
+        if _check_ordered_obj(cid, "ok", okv, full_order, set(full_order)):
+            _check_link_execution_summary(cid, okv["execution"])
+            _check_annotation_snapshot(cid, "ok.annotation", okv["annotation"], require_regen=True)
+            if not isinstance(okv["instances"], list):
+                report(cid, "ok.instances 必须是数组")
+            else:
+                for i_i, inst in enumerate(okv["instances"]):
+                    _check_instance_snapshot(cid, f"ok.instances[{i_i}]", inst)
+            if not isinstance(okv["problems"], list):
+                report(cid, "ok.problems 必须是数组")
+            else:
+                for p_i, pb in enumerate(okv["problems"]):
+                    _check_problem_snapshot(cid, f"ok.problems[{p_i}]", pb)
+            if not isinstance(okv["unassigned"], list):
+                report(cid, "ok.unassigned 必须是数组")
+            else:
+                for u_i, ua in enumerate(okv["unassigned"]):
+                    _check_unassigned_snapshot(cid, f"ok.unassigned[{u_i}]", ua)
+            if not isinstance(okv["annotations"], list):
+                report(cid, "ok.annotations 必须是数组")
+            else:
+                for a_i, an in enumerate(okv["annotations"]):
+                    _check_annotation_snapshot(cid, f"ok.annotations[{a_i}]", an)
+
+    elif cap == "run.mark_missing_temp":
+        full_order = [
+            "execution", "problem", "missing_fields", "deferred_checks",
+            "root_instance_id", "rendered_root",
+            "instances", "problems", "unassigned", "annotations",
+        ]
+        if _check_ordered_obj(cid, "ok", okv, full_order, set(full_order)):
+            _check_link_execution_summary(cid, okv["execution"])
+            _check_problem_snapshot(cid, "ok.problem", okv["problem"])
+            if not isinstance(okv["missing_fields"], list) or not okv["missing_fields"]:
+                report(cid, "run.mark_missing_temp 的 ok.missing_fields 必须是非空数组")
+            if not isinstance(okv["deferred_checks"], list):
+                report(cid, "run.mark_missing_temp 的 ok.deferred_checks 必须是数组")
+            if not isinstance(okv["instances"], list):
+                report(cid, "ok.instances 必须是数组")
+            else:
+                for i_i, inst in enumerate(okv["instances"]):
+                    _check_instance_snapshot(cid, f"ok.instances[{i_i}]", inst)
+            if not isinstance(okv["problems"], list):
+                report(cid, "ok.problems 必须是数组")
+            else:
+                for p_i, pb in enumerate(okv["problems"]):
+                    _check_problem_snapshot(cid, f"ok.problems[{p_i}]", pb)
+            if not isinstance(okv["unassigned"], list):
+                report(cid, "ok.unassigned 必须是数组")
+            else:
+                for u_i, ua in enumerate(okv["unassigned"]):
+                    _check_unassigned_snapshot(cid, f"ok.unassigned[{u_i}]", ua)
+            if not isinstance(okv["annotations"], list):
+                report(cid, "ok.annotations 必须是数组")
+            else:
+                for a_i, an in enumerate(okv["annotations"]):
+                    _check_annotation_snapshot(cid, f"ok.annotations[{a_i}]", an)
+
+    elif cap == "run.confirm_missing_temp":
+        full_order = [
+            "execution", "decision", "confirmed_missing_fields", "confirmed_deferred_checks",
+            "root_instance_id", "rendered_root",
+            "instances", "problems", "unassigned", "annotations",
+        ]
+        if _check_ordered_obj(cid, "ok", okv, full_order, set(full_order)):
+            _check_link_execution_summary(cid, okv["execution"])
+            if okv["decision"] not in ("确认完成", "放弃"):
+                report(cid, f"run.confirm_missing_temp 的 ok.decision 取值不合法：{okv['decision']!r}")
+            if not isinstance(okv["confirmed_missing_fields"], list) or not okv["confirmed_missing_fields"]:
+                report(cid, "run.confirm_missing_temp 的 ok.confirmed_missing_fields 必须是非空数组")
+            if not isinstance(okv["confirmed_deferred_checks"], list):
+                report(cid, "run.confirm_missing_temp 的 ok.confirmed_deferred_checks 必须是数组")
+            if not isinstance(okv["instances"], list):
+                report(cid, "ok.instances 必须是数组")
+            else:
+                for i_i, inst in enumerate(okv["instances"]):
+                    _check_instance_snapshot(cid, f"ok.instances[{i_i}]", inst)
+            if not isinstance(okv["problems"], list):
+                report(cid, "ok.problems 必须是数组")
+            else:
+                for p_i, pb in enumerate(okv["problems"]):
+                    _check_problem_snapshot(cid, f"ok.problems[{p_i}]", pb)
+            if not isinstance(okv["unassigned"], list):
+                report(cid, "ok.unassigned 必须是数组")
+            else:
+                for u_i, ua in enumerate(okv["unassigned"]):
+                    _check_unassigned_snapshot(cid, f"ok.unassigned[{u_i}]", ua)
+            if not isinstance(okv["annotations"], list):
+                report(cid, "ok.annotations 必须是数组")
+            else:
+                for a_i, an in enumerate(okv["annotations"]):
+                    _check_annotation_snapshot(cid, f"ok.annotations[{a_i}]", an)
+    else:
+        report(cid, f"未实现 expect.ok 格式核对的能力：{cap!r}")
 
 
 def check_group(g):
