@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import me.mzj.baton.lang.ai.AiInvocationBackend.AiInvocationContext;
 import me.mzj.baton.lang.ai.AiInvocationBackend.BackendReply;
+import me.mzj.baton.lang.db.DbAccessException;
 import me.mzj.baton.lang.db.DbConstraintClassifier;
 import me.mzj.baton.lang.db.JdbcTransactions;
 import me.mzj.baton.lang.lex.InstancePosition;
@@ -29,6 +30,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * 步骤 4.5 AI 调用核心有状态运行服务（纯 JDBC，零 Spring / 业务层 / 厂商驱动依赖，只增不删 R7）：
@@ -48,6 +50,24 @@ import java.util.Set;
 public final class AiRuntimeService {
 
     public static final int MAX_INSTANCE_POSITION_LENGTH = 512;
+
+    static final int MAX_STANDALONE_DEADLOCK_RETRIES = 5;
+
+    /**
+     * 独立事务入口（{@link #executeSingleInvocation} 分支 ①）并发写入 {@code ai_cache} 唯一索引
+     * {@code uk_ai_cache_fingerprint} 的静态公平互斥锁：
+     * <ul>
+     *   <li>仅包裹模型调用与输出契约校验完成之后的极短 {@code ai_cache + ai_call_log} 落表事务，不在 {@code backend.invoke}
+     *       期间持有，不影响多线程并发调用模型；</li>
+     *   <li>消除 MySQL InnoDB {@code REPEATABLE READ} 下同一指纹存在尚未异步 purge 的 delete-marked 二级唯一索引记录时，
+     *       多连接同时持有 {@code LOCK_S} 间隙锁再请求 {@code LOCK_X | LOCK_INSERT_INTENTION} 引发的 {@code 1213 (40001)} 死锁；
+     *       后续未命中线程串行进入落表事务后仍真实命中已提交记录的 {@code uk_ai_cache_fingerprint} 唯一键冲突并经
+     *       {@link Savepoint} 安全回退；</li>
+     *   <li>单连接入口 {@link #callOnConnection} 由外层调用方持有 {@code run_execution FOR UPDATE}（及第 7/8 层共享账本锁）
+     *       管理事务生命周期，不获取本锁，避免跨锁序环路。</li>
+     * </ul>
+     */
+    private static final ReentrantLock STANDALONE_CACHE_WRITE_LOCK = new ReentrantLock(true);
 
     private static final DateTimeFormatter STORED_DATETIME_FMT =
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss");
@@ -804,7 +824,7 @@ public final class AiRuntimeService {
         if (cachedResponseJson != null) {
             // 分支 ②：命中 ai_cache，不调用后端，独立写事务追加 1 条 cache_hit = 1, SUCCESS 日志
             JsonNode cachedOutput = StrictJsonParser.parse(cachedResponseJson, AiErrorCode.AI_OUTPUT_INVALID);
-            JdbcTransactions.write(dataSource, conn -> {
+            writeStandaloneLedger(false, conn -> {
                 insertCallLogRow(
                         conn,
                         mi,
@@ -847,7 +867,7 @@ public final class AiRuntimeService {
 
         if (reply instanceof BackendReply.NoMatch) {
             // 分支 ④：假 AI 脚本无匹配 -> 独立写事务记 FAILED 日志
-            JdbcTransactions.write(dataSource, conn -> {
+            writeStandaloneLedger(false, conn -> {
                 insertCallLogRow(
                         conn,
                         mi,
@@ -872,7 +892,7 @@ public final class AiRuntimeService {
 
         if (reply instanceof BackendReply.InvocationFailure failure) {
             // 分支 ⑤：后端/脚本抛错 -> 独立写事务记 FAILED 日志（error_message 存异常消息）
-            JdbcTransactions.write(dataSource, conn -> {
+            writeStandaloneLedger(false, conn -> {
                 insertCallLogRow(
                         conn,
                         mi,
@@ -901,7 +921,7 @@ public final class AiRuntimeService {
             canonOutput = contract.validateAndCanonicalizeOutput(rawReplyText, call.realCanonInput());
         } catch (AiException ex) {
             // 分支 ③：输出格式不合格 -> 不写 ai_cache，独立写事务记 FAILED 日志（reply 存原始回复）
-            JdbcTransactions.write(dataSource, conn -> {
+            writeStandaloneLedger(false, conn -> {
                 insertCallLogRow(
                         conn,
                         mi,
@@ -930,7 +950,7 @@ public final class AiRuntimeService {
         String strippedInputJson = CanonicalJsonPrinter.printCompactJsonNode(strippedInput);
         String respJson = CanonicalJsonPrinter.printCompactJsonNode(canonOutput);
 
-        JdbcTransactions.write(dataSource, conn -> {
+        writeStandaloneLedger(true, conn -> {
             Savepoint savepoint = conn.setSavepoint("sp_ai_cache_insert");
             try {
                 insertCacheRow(conn, fp, callKindLabel, pv, mi, strippedInputJson, respJson);
@@ -963,6 +983,54 @@ public final class AiRuntimeService {
         });
 
         return new AiCallResult(callKindLabel, mi, pv, fp, false, canonOutput);
+    }
+
+    private void writeStandaloneLedger(
+            boolean touchesAiCache,
+            JdbcTransactions.SqlFunction<Void> action
+    ) {
+        int attempt = 0;
+        while (true) {
+            if (touchesAiCache) {
+                STANDALONE_CACHE_WRITE_LOCK.lock();
+            }
+            try {
+                JdbcTransactions.write(dataSource, action);
+                return;
+            } catch (DbAccessException ex) {
+                if (attempt >= MAX_STANDALONE_DEADLOCK_RETRIES || !isSerializationDeadlock(ex)) {
+                    throw ex;
+                }
+                attempt++;
+            } finally {
+                if (touchesAiCache) {
+                    STANDALONE_CACHE_WRITE_LOCK.unlock();
+                }
+            }
+        }
+    }
+
+    /**
+     * 仅按严格白名单识别数据库事务序列化/死锁回滚异常（MySQL InnoDB {@code SQLState=40001, errorCode=1213}、
+     * H2 {@code SQLState=40001, errorCode=40001}）；其他任何异常（唯一键、外键、检查约束、锁等待超时、连接错误等）一律返回 {@code false}。
+     */
+    static boolean isSerializationDeadlock(Throwable throwable) {
+        Throwable cur = throwable;
+        while (cur != null) {
+            if (cur instanceof SQLException sqlEx) {
+                SQLException next = sqlEx;
+                while (next != null) {
+                     String sqlState = next.getSQLState();
+                     int errorCode = next.getErrorCode();
+                     if ("40001".equals(sqlState) && (errorCode == 1213 || errorCode == 40001)) {
+                         return true;
+                     }
+                     next = next.getNextException();
+                }
+            }
+            cur = cur.getCause();
+        }
+        return false;
     }
 
     /**

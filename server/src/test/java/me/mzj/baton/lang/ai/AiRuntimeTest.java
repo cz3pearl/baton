@@ -5673,6 +5673,162 @@ public class AiRuntimeTest {
         }
     }
 
+    @Test
+    void standaloneDeadlockWhitelistAndBoundedRetryRecoverTransient40001WithoutDuplicateRows() throws Exception {
+        // 1. 白名单正反例识别核对
+        assertThat(AiRuntimeService.isSerializationDeadlock(
+                new me.mzj.baton.lang.db.DbAccessException(
+                        "写入类型库失败: Deadlock",
+                        new SQLException("Deadlock found when trying to get lock; try restarting transaction", "40001", 1213)
+                )
+        )).isTrue();
+        assertThat(AiRuntimeService.isSerializationDeadlock(
+                new SQLException("Deadlock detected", "40001", 40001)
+        )).isTrue();
+        SQLException chained = new SQLException("Batch wrapper", "HY000", 0);
+        chained.setNextException(new SQLException("Deadlock found", "40001", 1213));
+        assertThat(AiRuntimeService.isSerializationDeadlock(chained)).isTrue();
+
+        assertThat(AiRuntimeService.isSerializationDeadlock(null)).isFalse();
+        assertThat(AiRuntimeService.isSerializationDeadlock(
+                new SQLException("Unknown 40001 vendor code", "40001", 9999)
+        )).isFalse();
+        assertThat(AiRuntimeService.isSerializationDeadlock(
+                new SQLException("Lock wait timeout exceeded", "HY000", 1205)
+        )).isFalse();
+        assertThat(AiRuntimeService.isSerializationDeadlock(
+                new SQLException("Duplicate entry for key 'ai_cache.uk_ai_cache_fingerprint'", "23000", 1062)
+        )).isFalse();
+
+        // 2. 注入前 2 次写连接 commit 抛 MySQL 1213 (40001) 死锁、第 3 次成功：断言透明恢复且缓存与日志均仅落 1 行
+        try (H2SandboxDatabase sandbox = H2SandboxDatabase.open(true)) {
+            DataSource rawDs = sandbox.dataSource();
+            java.util.concurrent.atomic.AtomicInteger writeCommits = new java.util.concurrent.atomic.AtomicInteger();
+            java.util.concurrent.atomic.AtomicInteger remainingDeadlocks = new java.util.concurrent.atomic.AtomicInteger(2);
+            java.util.concurrent.atomic.AtomicReference<SQLException> forcedError =
+                    new java.util.concurrent.atomic.AtomicReference<>();
+
+            DataSource faultInjectingDs = (DataSource) java.lang.reflect.Proxy.newProxyInstance(
+                    DataSource.class.getClassLoader(),
+                    new Class<?>[]{DataSource.class},
+                    (proxy, method, args) -> {
+                        if ("getConnection".equals(method.getName()) && (args == null || args.length == 0)) {
+                            Connection realConn = rawDs.getConnection();
+                            return java.lang.reflect.Proxy.newProxyInstance(
+                                    Connection.class.getClassLoader(),
+                                    new Class<?>[]{Connection.class},
+                                    (cProxy, cMethod, cArgs) -> {
+                                        if ("commit".equals(cMethod.getName())) {
+                                            writeCommits.incrementAndGet();
+                                            SQLException nonRetryErr = forcedError.get();
+                                            if (nonRetryErr != null) {
+                                                realConn.rollback();
+                                                throw nonRetryErr;
+                                            }
+                                            if (remainingDeadlocks.getAndDecrement() > 0) {
+                                                realConn.rollback();
+                                                throw new SQLException(
+                                                        "Deadlock found when trying to get lock; try restarting transaction",
+                                                        "40001",
+                                                        1213
+                                                );
+                                            }
+                                        }
+                                        try {
+                                            return cMethod.invoke(realConn, cArgs);
+                                        } catch (java.lang.reflect.InvocationTargetException ite) {
+                                            throw ite.getTargetException();
+                                        }
+                                    }
+                            );
+                        }
+                        try {
+                            return method.invoke(rawDs, args);
+                        } catch (java.lang.reflect.InvocationTargetException ite) {
+                            throw ite.getTargetException();
+                        }
+                    }
+            );
+
+            AiRuntimeService svc = new AiRuntimeService(faultInjectingDs);
+            ObjectNode okReq = (ObjectNode) MAPPER.readTree("""
+                    {
+                      "call_kind": "抽取",
+                      "input": {
+                        "materials": ["死锁重试恢复核验：达成率99.1%"],
+                        "field": {
+                          "name": "达成率",
+                          "description": "目标达成率",
+                          "type": { "base": "def/core/number" }
+                        },
+                        "params": [],
+                        "prior_fields": []
+                      },
+                      "fake_ai": {
+                        "format": "baton-fake-ai/1",
+                        "steps": [
+                          {
+                            "call_kind": "抽取",
+                            "reply_json": { "found": true, "value": "99.1", "quote": "99.1%" }
+                          }
+                        ]
+                      }
+                    }
+                    """);
+            AiCallResult recovered = svc.callFromJson(okReq, false);
+            assertThat(recovered.cacheHit()).isFalse();
+            assertThat(recovered.output().path("value").asText()).isEqualTo("99.1");
+            assertThat(writeCommits.get()).isEqualTo(3);
+
+            ObjectNode snapAfterRecover = AiStateExporter.read(rawDs);
+            assertThat(snapAfterRecover.path("ai_cache")).hasSize(1);
+            assertThat(snapAfterRecover.path("ai_call_logs")).hasSize(1);
+
+            // 3. 超过有界重试上限（5 次重试 = 共 6 次尝试）时确定性抛出 DbAccessException，零残留脏行
+            writeCommits.set(0);
+            remainingDeadlocks.set(AiRuntimeService.MAX_STANDALONE_DEADLOCK_RETRIES + 2);
+            ObjectNode exhaustedReq = (ObjectNode) MAPPER.readTree("""
+                    {
+                      "call_kind": "抽取",
+                      "input": {
+                        "materials": ["死锁重试上限耗尽：达成率88.2%"],
+                        "field": {
+                          "name": "达成率",
+                          "description": "目标达成率",
+                          "type": { "base": "def/core/number" }
+                        },
+                        "params": [],
+                        "prior_fields": []
+                      },
+                      "fake_ai": {
+                        "format": "baton-fake-ai/1",
+                        "steps": [
+                          {
+                            "call_kind": "抽取",
+                            "reply_json": { "found": true, "value": "88.2", "quote": "88.2%" }
+                          }
+                        ]
+                      }
+                    }
+                    """);
+            assertThatThrownBy(() -> svc.callFromJson(exhaustedReq, false))
+                    .isInstanceOf(me.mzj.baton.lang.db.DbAccessException.class)
+                    .hasMessageContaining("Deadlock found");
+            assertThat(writeCommits.get()).isEqualTo(AiRuntimeService.MAX_STANDALONE_DEADLOCK_RETRIES + 1);
+            assertThat(AiStateExporter.read(rawDs)).isEqualTo(snapAfterRecover);
+
+            // 4. 非死锁 SQL 异常（如 1205 锁等待超时）零重试立即抛出
+            writeCommits.set(0);
+            remainingDeadlocks.set(0);
+            forcedError.set(new SQLException("Lock wait timeout exceeded", "HY000", 1205));
+            assertThatThrownBy(() -> svc.callFromJson(exhaustedReq, false))
+                    .isInstanceOf(me.mzj.baton.lang.db.DbAccessException.class)
+                    .hasMessageContaining("Lock wait timeout");
+            assertThat(writeCommits.get()).isEqualTo(1);
+            assertThat(AiStateExporter.read(rawDs)).isEqualTo(snapAfterRecover);
+        }
+    }
+
     // =========================================================================
     // 内部测试桩与辅助方法（非 Test 结尾类名，不被 Surefire 误当顶层测试类执行）
     // =========================================================================
