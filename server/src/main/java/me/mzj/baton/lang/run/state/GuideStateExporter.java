@@ -10,6 +10,7 @@ import me.mzj.baton.lang.link.state.LinkStateExporter;
 import me.mzj.baton.lang.prob.ProblemSnapshot;
 import me.mzj.baton.lang.prob.state.ProbStateExporter;
 import me.mzj.baton.lang.run.AnswerRunResult;
+import me.mzj.baton.lang.run.ConfirmMissingTempResult;
 import me.mzj.baton.lang.run.MarkMissingTempResult;
 import me.mzj.baton.lang.unit.AnnotationRowSnapshot;
 import me.mzj.baton.lang.unit.GuideQuestionResult;
@@ -122,6 +123,30 @@ public final class GuideStateExporter {
             deferredArr.add(dc);
         }
         out.set("deferred_checks", deferredArr);
+
+        out.put("root_instance_id", result.rootInstanceId());
+        out.put("rendered_root", result.renderedRoot());
+        appendRuntimeLists(out, result.instances(), result.problems(), result.unassigned(), result.annotations());
+        return out;
+    }
+
+    public static ObjectNode toConfirmMissingTempResultJson(ConfirmMissingTempResult result) {
+        Objects.requireNonNull(result, "result");
+        ObjectNode out = NF.objectNode();
+        out.set("execution", LinkStateExporter.toExecutionJson(result.execution()));
+        out.put("decision", result.decision());
+
+        ArrayNode missingArr = NF.arrayNode(result.confirmedMissingFields().size());
+        for (String mf : result.confirmedMissingFields()) {
+            missingArr.add(mf);
+        }
+        out.set("confirmed_missing_fields", missingArr);
+
+        ArrayNode deferredArr = NF.arrayNode(result.confirmedDeferredChecks().size());
+        for (String dc : result.confirmedDeferredChecks()) {
+            deferredArr.add(dc);
+        }
+        out.set("confirmed_deferred_checks", deferredArr);
 
         out.put("root_instance_id", result.rootInstanceId());
         out.put("rendered_root", result.renderedRoot());

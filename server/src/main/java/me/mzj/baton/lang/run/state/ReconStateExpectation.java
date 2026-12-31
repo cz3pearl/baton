@@ -917,13 +917,25 @@ public final class ReconStateExpectation implements PostStateVerifier {
             Set<String> regenAncestorIds,
             String capability
     ) {
+        return verifyInstanceCompletion58(before, after, activeComps, regenAncestorIds, capability, false);
+    }
+
+    static Optional<Mismatch> verifyInstanceCompletion58(
+            JsonNode before,
+            JsonNode after,
+            List<JsonNode> activeComps,
+            Set<String> regenAncestorIds,
+            String capability,
+            boolean allowMissingTempInNewlyCompleted
+    ) {
         Optional<Mismatch> baseErr = RunStateExpectation.verifyInstanceCompletionAndAncestors(
                 before,
                 after,
                 false,
                 false,
                 regenAncestorIds,
-                capability
+                capability,
+                allowMissingTempInNewlyCompleted
         );
         if (baseErr.isPresent()) {
             return baseErr;
@@ -1262,29 +1274,50 @@ public final class ReconStateExpectation implements PostStateVerifier {
                 }
             }
         }
-        boolean hasUnconfirmedField = false;
+        boolean hasPending = false;
+        boolean hasGuide = false;
+        boolean hasBlocked = false;
+        boolean hasMissing = false;
         for (JsonNode x : execActiveComps) {
-            for (JsonNode f : x.get("fields")) {
-                if (!"已确认".equals(RunStateExpectation.textOrNull(f, "status"))) {
-                    hasUnconfirmedField = true;
-                    break;
-                }
+            String xType = RunStateExpectation.textOrNull(x, "type");
+            if (xType == null || InstRuntimeService.R6_BUILTIN_COMPOSITES.contains(xType)) {
+                continue;
             }
-            if (hasUnconfirmedField) {
-                break;
+            for (JsonNode f : x.get("fields")) {
+                String fSt = RunStateExpectation.textOrNull(f, "status");
+                if ("待处理".equals(fSt)) {
+                    hasPending = true;
+                } else if ("待引导".equals(fSt)) {
+                    hasGuide = true;
+                } else if ("受阻".equals(fSt)) {
+                    hasBlocked = true;
+                } else if ("暂缺".equals(fSt)) {
+                    hasMissing = true;
+                }
             }
         }
 
-        boolean shouldEndComplete = "已完成".equals(RunStateExpectation.textOrNull(activeRoot, "status"))
-                && !hasUnconfirmedField
-                && !hasUnresolvedProb;
         String okExStatus = RunStateExpectation.textOrNull(okEx, "status");
         String okExOutcome = RunStateExpectation.textOrNull(okEx, "outcome");
-        if (shouldEndComplete) {
-            if (!ExecutionStatus.ENDED.label().equals(okExStatus)
+        if (!hasPending && !hasGuide && !hasBlocked && !hasMissing) {
+            if (!"已完成".equals(RunStateExpectation.textOrNull(activeRoot, "status"))
+                    || hasUnresolvedProb
+                    || !ExecutionStatus.ENDED.label().equals(okExStatus)
                     || !ExecutionOutcome.COMPLETED.label().equals(okExOutcome)) {
                 return Optional.of(new Mismatch(
-                        "不变量 8 违反：活跃根树已完成且无未结问题，但执行未流转为 已结束/完成（实际 status="
+                        "不变量 8 违反：全树已确认无异常，执行应为 已结束/完成（实际 rootStatus="
+                                + RunStateExpectation.textOrNull(activeRoot, "status")
+                                + ", hasUnresolvedProb=" + hasUnresolvedProb
+                                + ", status=" + okExStatus + ", outcome=" + okExOutcome + "）",
+                        before,
+                        after
+                ));
+            }
+        } else if (!hasPending && !hasGuide && hasBlocked) {
+            if (!ExecutionStatus.ENDED.label().equals(okExStatus)
+                    || !ExecutionOutcome.INCOMPLETE.label().equals(okExOutcome)) {
+                return Optional.of(new Mismatch(
+                        "不变量 8 违反：全树无待处理/待引导且含受阻字段，执行应为 已结束/未完成（实际 status="
                                 + okExStatus + ", outcome=" + okExOutcome + "）",
                         before,
                         after
@@ -1293,7 +1326,7 @@ public final class ReconStateExpectation implements PostStateVerifier {
         } else {
             if (!ExecutionStatus.RUNNING.label().equals(okExStatus) || okEx.has("outcome")) {
                 return Optional.of(new Mismatch(
-                        "不变量 8 违反：活跃根树尚未完成或存在未结问题，但执行未保持在 执行中（实际 status="
+                        "不变量 8 违反：活跃树仍含待引导或待确认暂缺，执行应保持 执行中（实际 status="
                                 + okExStatus + ", outcome=" + okExOutcome + "）",
                         before,
                         after

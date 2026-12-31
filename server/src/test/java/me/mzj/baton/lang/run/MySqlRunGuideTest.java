@@ -1,16 +1,19 @@
 package me.mzj.baton.lang.run;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import me.mzj.baton.lang.ai.FakeAiScript;
 import me.mzj.baton.lang.ai.FakeAiScriptValidator;
+import me.mzj.baton.lang.capability.CallContext;
 import me.mzj.baton.lang.capability.CapabilityRegistry;
 import me.mzj.baton.lang.cases.AiCapabilities;
 import me.mzj.baton.lang.cases.CaseFileReader;
 import me.mzj.baton.lang.cases.CaseGroupFile;
 import me.mzj.baton.lang.cases.CaseRunner;
 import me.mzj.baton.lang.cases.DbCapabilities;
+import me.mzj.baton.lang.cases.DefaultCapabilities;
 import me.mzj.baton.lang.cases.RunCapabilities;
 import me.mzj.baton.lang.cases.UnitCapabilities;
 import me.mzj.baton.lang.db.JdbcTypeCatalog;
@@ -170,6 +173,83 @@ class MySqlRunGuideTest {
                 .containsEntry(RunCapabilities.MARK_MISSING_TEMP, 28);
         System.out.printf(
                 "[MySqlRunGuideTest] TC-RUN-GUIDE 在 MySQL (%s) 上运行完成：93 个全部通过（6 + 1 + 26 + 32 + 28），0 失败%n",
+                targetDbName
+        );
+    }
+
+    // =========================================================================
+    // 2b. TC-RUN-END 全量 32 条用例在真实 MySQL InnoDB 上同源 CaseRunner 核对及与 H2 后状态逐字节对等
+    // =========================================================================
+
+    @Test
+    void tcRunEndAll32CasesPassAndMatchH2PostStateByteForByteOnRealMySql() throws Exception {
+        CapabilityRegistry.Builder builder = CapabilityRegistry.builder();
+        AiCapabilities.registerAll(builder, MySqlRunGuideTest::openCleanMySqlGuideSession);
+        UnitCapabilities.registerAll(builder, MySqlRunGuideTest::openCleanMySqlGuideSession);
+        RunCapabilities.registerAll(builder, MySqlRunGuideTest::openCleanMySqlGuideSession);
+        CapabilityRegistry mysqlRegistry = builder.build();
+        CapabilityRegistry h2Registry = DefaultCapabilities.registry();
+
+        CaseGroupFile group;
+        try (InputStream in = MySqlRunGuideTest.class.getResourceAsStream("/lang/TC-RUN-END.json")) {
+            assertThat(in).isNotNull();
+            group = CaseFileReader.read(in);
+        }
+        assertThat(group.cases()).hasSize(32);
+
+        CaseRunner mysqlRunner = new CaseRunner(mysqlRegistry);
+        CaseRunner h2Runner = new CaseRunner(h2Registry);
+        Map<String, Integer> byCap = new HashMap<>();
+        for (CaseGroupFile.CaseItem item : group.cases()) {
+            byCap.merge(item.capability(), 1, Integer::sum);
+
+            CaseRunner.CaseRunResult mysqlRes = mysqlRunner.runCase(item);
+            assertThat(mysqlRes.passed())
+                    .as("MySQL (" + targetDbName + ") 用例 " + item.id() + " 失败: " + mysqlRes.failureReason())
+                    .isTrue();
+            CaseRunner.CaseRunResult h2Res = h2Runner.runCase(item);
+            assertThat(h2Res.passed())
+                    .as("H2 用例 " + item.id() + " 失败: " + h2Res.failureReason())
+                    .isTrue();
+
+            String expectedJson = CanonicalJsonPrinter.printJsonNode(item.expect());
+            String mysqlRespJson = CanonicalJsonPrinter.printJsonNode(mysqlRes.actualResponse());
+            String h2RespJson = CanonicalJsonPrinter.printJsonNode(h2Res.actualResponse());
+            assertThat(mysqlRespJson)
+                    .as("MySQL (" + targetDbName + ") 用例 " + item.id() + " 响应须与期望逐字节一致")
+                    .isEqualTo(expectedJson);
+            assertThat(mysqlRespJson)
+                    .as("MySQL (" + targetDbName + ") 用例 " + item.id() + " 响应须与 H2 逐字节一致")
+                    .isEqualTo(h2RespJson);
+
+            CallContext mysqlCtx = mysqlRegistry.newCallContext();
+            JsonNode mysqlRawOut = mysqlCtx.call(item.capability(), item.input());
+            CallContext h2Ctx = h2Registry.newCallContext();
+            JsonNode h2RawOut = h2Ctx.call(item.capability(), item.input());
+            assertThat(CanonicalJsonPrinter.printJsonNode(mysqlRawOut))
+                    .isEqualTo(CanonicalJsonPrinter.printJsonNode(h2RawOut));
+
+            JsonNode mysqlStates = mysqlCtx.attachments().get(RunCapabilities.STATE_ATTACHMENT);
+            JsonNode h2States = h2Ctx.attachments().get(RunCapabilities.STATE_ATTACHMENT);
+            assertThat(mysqlStates).as("MySQL 用例 " + item.id() + " 状态快照附件").isNotNull();
+            assertThat(h2States).as("H2 用例 " + item.id() + " 状态快照附件").isNotNull();
+            assertThat(CanonicalJsonPrinter.printJsonNode(mysqlStates.get("before")))
+                    .as("用例 " + item.id() + " MySQL 与 H2 前置快照逐字节一致")
+                    .isEqualTo(CanonicalJsonPrinter.printJsonNode(h2States.get("before")));
+            assertThat(CanonicalJsonPrinter.printJsonNode(mysqlStates.get("after")))
+                    .as("用例 " + item.id() + " MySQL 与 H2 后置快照逐字节一致")
+                    .isEqualTo(CanonicalJsonPrinter.printJsonNode(h2States.get("after")));
+        }
+
+        assertThat(byCap)
+                .containsEntry(RunCapabilities.EXECUTE, 4)
+                .containsEntry(RunCapabilities.RESUME, 1)
+                .containsEntry(RunCapabilities.ANSWER_LOCAL, 1)
+                .containsEntry(RunCapabilities.ANSWER_WITH_IMPACT, 1)
+                .containsEntry(RunCapabilities.MARK_MISSING_TEMP, 1)
+                .containsEntry(RunCapabilities.CONFIRM_MISSING_TEMP, 24);
+        System.out.printf(
+                "[MySqlRunGuideTest] TC-RUN-END 在 MySQL (%s) 上运行完成：32 个全部通过且与 H2 前后状态逐字节一致%n",
                 targetDbName
         );
     }

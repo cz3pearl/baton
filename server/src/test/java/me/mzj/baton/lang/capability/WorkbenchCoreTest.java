@@ -82,9 +82,10 @@ class WorkbenchCoreTest {
                 "TC-RUN-REGEN",
                 "TC-RENDER",
                 "TC-RUN-RECON",
-                "TC-RUN-EXEC"
+                "TC-RUN-EXEC",
+                "TC-RUN-END"
         );
-        assertThat(reg.registeredCaseGroups()).hasSize(35);
+        assertThat(reg.registeredCaseGroups()).hasSize(36);
         assertThat(reg.all())
                 .extracting(RegisteredCapability::name)
                 .containsExactly(
@@ -164,9 +165,10 @@ class WorkbenchCoreTest {
                         "run.resume",
                         "run.answer_local",
                         "run.mark_missing_temp",
-                        "run.answer_with_impact"
+                        "run.answer_with_impact",
+                        "run.confirm_missing_temp"
                 );
-        assertThat(reg.all()).hasSize(77);
+        assertThat(reg.all()).hasSize(78);
 
         // 核对第 6 层（运行原子）src.locate_quote 与三个 ai.* 能力的分层归属与元数据
         RegisteredCapability srcLocCap = reg.getRequired("src.locate_quote");
@@ -278,7 +280,7 @@ class WorkbenchCoreTest {
                         "unit.impact_scope"
                 );
 
-        // 核对第 8 层（实例与环节）八个 run.* 能力的分层归属与元数据
+        // 核对第 8 层（实例与环节）九个 run.* 能力的分层归属与元数据
         for (String runCapName : List.of("run.start_skeleton", "run.resume_skeleton", "run.get_state")) {
             RegisteredCapability runCap = reg.getRequired(runCapName);
             assertThat(runCap.layer()).isEqualTo(CapabilityLayer.INSTANCE_AND_STAGE);
@@ -290,24 +292,30 @@ class WorkbenchCoreTest {
             RegisteredCapability reconRunCap = reg.getRequired(reconRunCapName);
             assertThat(reconRunCap.layer()).isEqualTo(CapabilityLayer.INSTANCE_AND_STAGE);
             assertThat(reconRunCap.inputFormat()).isEqualTo(InputFormat.JSON);
-            assertThat(reconRunCap.caseGroups()).containsExactly("TC-RUN-RECON", "TC-RUN-LOOKUP");
+            assertThat(reconRunCap.caseGroups()).containsExactly("TC-RUN-RECON", "TC-RUN-LOOKUP", "TC-RUN-END");
             assertThat(reconRunCap.postStateVerifier()).isNotNull();
         }
         for (String guideRunCapName : List.of("run.answer_local", "run.mark_missing_temp")) {
             RegisteredCapability guideRunCap = reg.getRequired(guideRunCapName);
             assertThat(guideRunCap.layer()).isEqualTo(CapabilityLayer.INSTANCE_AND_STAGE);
             assertThat(guideRunCap.inputFormat()).isEqualTo(InputFormat.JSON);
-            assertThat(guideRunCap.caseGroups()).containsExactly("TC-RUN-GUIDE");
+            assertThat(guideRunCap.caseGroups()).containsExactly("TC-RUN-GUIDE", "TC-RUN-END");
             assertThat(guideRunCap.postStateVerifier()).isNotNull();
         }
         RegisteredCapability answerWithImpactCap = reg.getRequired("run.answer_with_impact");
         assertThat(answerWithImpactCap.layer()).isEqualTo(CapabilityLayer.INSTANCE_AND_STAGE);
         assertThat(answerWithImpactCap.inputFormat()).isEqualTo(InputFormat.JSON);
-        assertThat(answerWithImpactCap.caseGroups()).containsExactly("TC-RUN-IMPACT");
+        assertThat(answerWithImpactCap.caseGroups()).containsExactly("TC-RUN-IMPACT", "TC-RUN-END");
         assertThat(answerWithImpactCap.postStateVerifier()).isNotNull();
 
+        RegisteredCapability confirmMissingTempCap = reg.getRequired("run.confirm_missing_temp");
+        assertThat(confirmMissingTempCap.layer()).isEqualTo(CapabilityLayer.INSTANCE_AND_STAGE);
+        assertThat(confirmMissingTempCap.inputFormat()).isEqualTo(InputFormat.JSON);
+        assertThat(confirmMissingTempCap.caseGroups()).containsExactly("TC-RUN-END");
+        assertThat(confirmMissingTempCap.postStateVerifier()).isNotNull();
+
         assertThat(reg.byLayer(CapabilityLayer.INSTANCE_AND_STAGE))
-                .hasSize(8)
+                .hasSize(9)
                 .extracting(RegisteredCapability::name)
                 .containsExactly(
                         "run.start_skeleton",
@@ -317,7 +325,8 @@ class WorkbenchCoreTest {
                         "run.resume",
                         "run.answer_local",
                         "run.mark_missing_temp",
-                        "run.answer_with_impact"
+                        "run.answer_with_impact",
+                        "run.confirm_missing_temp"
                 );
 
         // 验证台同源按组与根节点全量回归运行 0 失败断言
@@ -404,9 +413,15 @@ class WorkbenchCoreTest {
         assertThat(runImpactGroupRun.failedCases()).isZero();
         assertThat(runImpactGroupRun.failures()).isEmpty();
 
+        RunNodeResponse runEndGroupRun = wbService.runNode("group:TC-RUN-END");
+        assertThat(runEndGroupRun.totalCases()).isEqualTo(32);
+        assertThat(runEndGroupRun.passedCases()).isEqualTo(32);
+        assertThat(runEndGroupRun.failedCases()).isZero();
+        assertThat(runEndGroupRun.failures()).isEmpty();
+
         RunNodeResponse rootRun = wbService.runNode("root");
-        assertThat(rootRun.totalCases()).isEqualTo(2860);
-        assertThat(rootRun.passedCases()).isEqualTo(2860);
+        assertThat(rootRun.totalCases()).isEqualTo(2892);
+        assertThat(rootRun.passedCases()).isEqualTo(2892);
         assertThat(rootRun.failedCases()).isZero();
         assertThat(rootRun.failures()).isEmpty();
 

@@ -521,6 +521,55 @@ public final class LinkRuntimeService {
                 .orElseThrow(() -> new IllegalStateException("更新后读取执行记录失败: " + executionId));
     }
 
+    /**
+     * 在已按主键加锁的同一写事务连接上，将处于 {@code RUNNING}（执行中）的执行状态原子收口为
+     * {@code ENDED / INCOMPLETE}（已结束 / 未完成），同时写入 {@code ended_at = CURRENT_TIMESTAMP}、{@code superseded_by_id = NULL}。
+     */
+    public static ExecutionRecord markExecutionIncompleteOnConnection(
+            Connection conn,
+            long lockedExecutionRowId,
+            String executionId
+    ) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        validateExecutionIdLexical(executionId, "执行标识词法不合法: " + executionId);
+        if (executionId.length() > RunIdentAllocator.MAX_IDENT_LENGTH) {
+            throw new LinkException(LinkErrorCode.EXECUTION_NOT_FOUND, "未找到目标执行记录: " + executionId);
+        }
+
+        ExecutionRowIdIdentMeta targetMeta = findExecutionRowMetaByIdForUpdate(conn, lockedExecutionRowId);
+        if (targetMeta == null || !targetMeta.ident().equals(executionId)) {
+            throw new LinkException(LinkErrorCode.EXECUTION_NOT_FOUND, "未找到目标执行记录: " + executionId);
+        }
+        if (targetMeta.status() == ExecutionStatus.ENDED) {
+            throw new LinkException(
+                    LinkErrorCode.EXECUTION_ALREADY_ENDED,
+                    "执行记录已处于已结束状态，不能再次标记未完成: " + executionId
+            );
+        }
+        if (targetMeta.status() != ExecutionStatus.RUNNING) {
+            throw new IllegalStateException(
+                    "仅执行中（RUNNING）的执行记录允许流转为已结束/未完成，当前状态为 "
+                            + targetMeta.status() + ": " + executionId
+            );
+        }
+
+        String updateSql = """
+                UPDATE run_execution
+                SET status = ?, outcome = ?, ended_at = CURRENT_TIMESTAMP, superseded_by_id = NULL, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND status = ?
+                """;
+        try (PreparedStatement ps = conn.prepareStatement(updateSql)) {
+            ps.setString(1, ExecutionStatus.ENDED.code());
+            ps.setString(2, ExecutionOutcome.INCOMPLETE.code());
+            ps.setLong(3, lockedExecutionRowId);
+            ps.setString(4, ExecutionStatus.RUNNING.code());
+            ps.executeUpdate();
+        }
+
+        return queryExecutionByIdent(conn, executionId)
+                .orElseThrow(() -> new IllegalStateException("更新后读取执行记录失败: " + executionId));
+    }
+
     public static List<ExecutionMetadataRow> queryExecutionMetadataList(
             Connection conn,
             ExecutionStatus statusFilter,

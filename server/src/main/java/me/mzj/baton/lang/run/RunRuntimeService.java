@@ -1,5 +1,6 @@
 package me.mzj.baton.lang.run;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import me.mzj.baton.lang.ai.AiException;
 import me.mzj.baton.lang.ai.AiInvocationBackend;
 import me.mzj.baton.lang.ai.AiModelRoutingConfig;
@@ -9,6 +10,7 @@ import me.mzj.baton.lang.ai.FakeAiScript;
 import me.mzj.baton.lang.ai.FakeAiScriptEngine;
 import me.mzj.baton.lang.ai.PromptTemplateLoader;
 import me.mzj.baton.lang.db.JdbcTransactions;
+import me.mzj.baton.lang.inst.ExtractionResultSnapshot;
 import me.mzj.baton.lang.inst.FieldStateSnapshot;
 import me.mzj.baton.lang.inst.FieldStatus;
 import me.mzj.baton.lang.inst.InstErrorCode;
@@ -19,6 +21,9 @@ import me.mzj.baton.lang.inst.InstanceMaterialSource;
 import me.mzj.baton.lang.inst.InstanceNodeKind;
 import me.mzj.baton.lang.inst.InstanceSnapshot;
 import me.mzj.baton.lang.inst.InstanceStatus;
+import me.mzj.baton.lang.inst.ValueKind;
+import me.mzj.baton.lang.lex.DefMember;
+import me.mzj.baton.lang.lex.DefPosition;
 import me.mzj.baton.lang.lex.InstancePosition;
 import me.mzj.baton.lang.lex.LexChars;
 import me.mzj.baton.lang.lex.LexErrorCode;
@@ -46,6 +51,7 @@ import me.mzj.baton.lang.prob.ProblemPositionKind;
 import me.mzj.baton.lang.prob.ProblemSnapshot;
 import me.mzj.baton.lang.prob.ResolveProblemInput;
 import me.mzj.baton.lang.run.PlanSnapshotIndex.CheckPlanEntry;
+import me.mzj.baton.lang.run.PlanSnapshotIndex.FieldPlanEntry;
 import me.mzj.baton.lang.run.PlanSnapshotIndex.TypePlanEntry;
 import me.mzj.baton.lang.src.MaterialDocRecord;
 import me.mzj.baton.lang.src.MaterialSourceKind;
@@ -59,6 +65,7 @@ import me.mzj.baton.lang.unit.GuideTargetSelector;
 import me.mzj.baton.lang.unit.GuideTargetSelector.ActiveFieldSlot;
 import me.mzj.baton.lang.unit.GuideTargetSelector.AwaitingGuideProblemInfo;
 import me.mzj.baton.lang.unit.GuideTargetSelector.SelectedGuideTarget;
+import me.mzj.baton.lang.unit.ReconCoordinator;
 import me.mzj.baton.lang.unit.RunAnnotationRepository;
 import me.mzj.baton.lang.unit.RunUnassignedRepository;
 import me.mzj.baton.lang.unit.UnassignedRowSnapshot;
@@ -84,6 +91,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -833,6 +841,150 @@ public final class RunRuntimeService {
         }
     }
 
+    // ==================== 步骤 6.4 暂缺字段与暂缓校验人工确认结束入口 ====================
+
+    /**
+     * 当前执行满足“全树无待处理/待引导/受阻、已完成终态还原检查、无未结有效问题且存在至少 1 个暂缺字段”时，
+     * 待人工确认的暂缺字段位置与暂缓校验定义位置规范序快照。
+     */
+    public record PendingMissingConfirmation(List<String> missingFields, List<String> deferredChecks) {
+        public PendingMissingConfirmation {
+            missingFields = List.copyOf(Objects.requireNonNull(missingFields, "missingFields"));
+            deferredChecks = List.copyOf(Objects.requireNonNull(deferredChecks, "deferredChecks"));
+        }
+    }
+
+    private static final Set<String> STATIC_STAGE5_VALUE_KINDS = Set.of(
+            "内置值类型",
+            "静态复合类型",
+            "引用"
+    );
+
+    /**
+     * 验证台内核入口：在零 AI 调用、零模型依赖的前提下对处于待确认暂缺收敛态的执行做出人工确认（{@code "确认完成"} 或 {@code "放弃"}）
+     *（对应 {@code run.confirm_missing_temp}，受 12 项白名单 {@link RunErrorCode#CONFIRM_MISSING_TEMP_ALLOWED} 机械守卫）。
+     */
+    public ConfirmMissingTempResult confirmMissingTemp(
+            String executionId,
+            String decision,
+            List<String> expectedMissingFields,
+            List<String> expectedDeferredChecks
+    ) {
+        try {
+            validateConfirmMissingTempLayer2Args(
+                    executionId,
+                    decision,
+                    expectedMissingFields,
+                    expectedDeferredChecks
+            );
+            return executeConfirmMissingTempStage5(
+                    executionId,
+                    decision,
+                    List.copyOf(expectedMissingFields),
+                    List.copyOf(expectedDeferredChecks)
+            );
+        } catch (RunException ex) {
+            RunErrorCode.requireAllowed(RunErrorCode.CAP_CONFIRM_MISSING_TEMP, ex.errorCode());
+            throw ex;
+        }
+    }
+
+    /**
+     * 在同一只读快照连接上判定目标执行当前是否满足待人工确认暂缺的充要条件，并单源计算规范序
+     * {@link PendingMissingConfirmation}（任何前置条件不满足均平稳返回 {@link Optional#empty()}，不向只读查询抛业务异常）。
+     */
+    public Optional<PendingMissingConfirmation> computePendingMissingConfirmationOnConnection(
+            Connection conn,
+            long executionRowId,
+            String executionId
+    ) throws SQLException {
+        Objects.requireNonNull(conn, "conn");
+        if (executionId == null || !LexChars.isInstanceId(executionId)) {
+            return Optional.empty();
+        }
+        Optional<ExecutionMetadataRow> metaOpt = LinkRuntimeService.queryExecutionMetadataByIdent(conn, executionId);
+        if (metaOpt.isEmpty()) {
+            return Optional.empty();
+        }
+        ExecutionMetadataRow meta = metaOpt.get();
+        if (meta.record().status() != ExecutionStatus.RUNNING || !meta.hasPlan()) {
+            return Optional.empty();
+        }
+
+        final StoredPlanSnapshotRow storedPlan;
+        try {
+            storedPlan = LinkRuntimeService.queryStoredPlanSnapshotByIdent(conn, executionId);
+        } catch (LinkException ex) {
+            return Optional.empty();
+        }
+        JsonNode dynamicSlots = storedPlan.plan().path("dynamic_slots");
+        if (dynamicSlots.isArray() && !dynamicSlots.isEmpty()) {
+            return Optional.empty();
+        }
+
+        final PlanSnapshotIndex planIndex = PlanSnapshotIndex.fromPlan(storedPlan.plan());
+        for (TypePlanEntry tp : planIndex.typePlansByType().values()) {
+            for (FieldPlanEntry fp : tp.fields()) {
+                if (!STATIC_STAGE5_VALUE_KINDS.contains(fp.valueKind())) {
+                    return Optional.empty();
+                }
+            }
+        }
+
+        try {
+            ExecutionScheduleContext ctx = new ExecutionScheduleContext(
+                    conn,
+                    executionRowId,
+                    meta.record(),
+                    planIndex,
+                    srcService,
+                    instService,
+                    probService
+            );
+            List<InstanceSnapshot> activeRoots = ctx.findActiveRootInstances();
+            if (activeRoots.size() != 1) {
+                return Optional.empty();
+            }
+            InstanceSnapshot activeRoot = activeRoots.get(0);
+            TypePlanEntry rootTp = planIndex.typePlan(activeRoot.type());
+            if (rootTp == null || !rootTp.params().isEmpty()) {
+                return Optional.empty();
+            }
+
+            List<InstanceSnapshot> activePostorder = collectActiveBusinessPostorder(ctx);
+            ReconCoordinator reconCoordinator = new ReconCoordinator(unitService);
+            for (InstanceSnapshot inst : activePostorder) {
+                for (FieldStateSnapshot f : inst.fields()) {
+                    FieldStatus st = f.status();
+                    if (st == FieldStatus.PENDING
+                            || st == FieldStatus.AWAITING_GUIDE
+                            || st == FieldStatus.BLOCKED) {
+                        return Optional.empty();
+                    }
+                }
+                if (!reconCoordinator.hasCompletedTerminalReconstruct(ctx, inst)) {
+                    return Optional.empty();
+                }
+            }
+
+            if (hasUnresolvedEffectiveProblem(ctx.queryProblems())) {
+                return Optional.empty();
+            }
+
+            List<InstanceSnapshot> activePreorder = collectActiveBusinessPreorder(ctx);
+            MissingAndDeferredSummary summary = collectActiveMissingFieldsAndDeferredChecks(ctx, activePreorder);
+            if (summary.missingFields().isEmpty()) {
+                return Optional.empty();
+            }
+            return Optional.of(new PendingMissingConfirmation(
+                    summary.missingFields(),
+                    summary.deferredChecks()
+            ));
+        } catch (StateRejectedException ex) {
+            return Optional.empty();
+        }
+    }
+
     // ==================== 步骤 5.9 单连接三阶段守卫与同连接结果读取入口 ====================
 
     /**
@@ -1306,6 +1458,46 @@ public final class RunRuntimeService {
         });
     }
 
+    /**
+     * 在单条显式写事务 {@link Connection} 上嵌入业务前置守卫执行暂缺字段与暂缓校验人工确认结束
+     *（**不调用** {@link Stage5LockedGuard#resolveModelProvider}，零 AI 模型依赖），
+     * 并在提交前通过 {@code resultReader} 同连接读取运行态快照（供步骤 6.4 业务 HTTP {@code POST /api/executions/confirm-missing-temp} 复用）。
+     */
+    public <T> T executeConfirmMissingTempStage5WithGuard(
+            String executionId,
+            String decision,
+            List<String> expectedMissingFields,
+            List<String> expectedDeferredChecks,
+            Stage5LockedGuard guard,
+            LockedOutcomeReader<ConfirmMissingTempResult, T> resultReader
+    ) {
+        Objects.requireNonNull(guard, "guard");
+        Objects.requireNonNull(resultReader, "resultReader");
+        validateConfirmMissingTempLayer2Args(
+                executionId,
+                decision,
+                expectedMissingFields,
+                expectedDeferredChecks
+        );
+        List<String> safeMissing = List.copyOf(expectedMissingFields);
+        List<String> safeDeferred = List.copyOf(expectedDeferredChecks);
+
+        return runInSingleStage5TransactionWithResult(executionId, (conn, lockedExecRowId, lockedMeta) -> {
+            ExecutionScheduleContext ctx = prepareRunningStage5ContextWithGuard(
+                    conn, lockedExecRowId, lockedMeta, executionId, guard
+            );
+            ConfirmMissingTempResult confirmResult = runConfirmMissingTempCoreOnLockedConnection(
+                    conn,
+                    lockedExecRowId,
+                    ctx,
+                    decision,
+                    safeMissing,
+                    safeDeferred
+            );
+            return resultReader.read(conn, lockedExecRowId, confirmResult);
+        });
+    }
+
     private ExecutionScheduleContext prepareRunningStage5ContextWithGuard(
             Connection conn,
             long lockedExecRowId,
@@ -1531,25 +1723,24 @@ public final class RunRuntimeService {
                 backend,
                 true
         );
-        RunExecuteResult execResult = engine.runToCompletionOrPause();
+        engine.runPhasesWithoutFinalizing();
 
         if (!danglingVoidedProblems.isEmpty()) {
             settleDanglingVoidedUserProblemsAfterResume(ctx, danglingVoidedProblems, prevProbCount);
-            engine.finalizeExecutionCompletionIfDone();
-            InstanceSnapshot latestRoot = Objects.requireNonNull(
-                    ctx.findActiveRootInstance(),
-                    "继续执行完成后未找到存活根实例: " + ctx.executionId()
-            );
-            execResult = new RunExecuteResult(
-                    ctx.execution(),
-                    latestRoot.instanceId(),
-                    InstanceSentenceRenderer.renderCompositeInstance(ctx, latestRoot.instanceId()),
-                    ctx.queryAllCompositesOrdered(),
-                    ctx.queryProblems(),
-                    RunUnassignedRepository.querySnapshotsOfExecutionOrdered(conn, lockedExecRowId)
-            );
         }
-        return execResult;
+        engine.finalizeExecutionEnding64();
+        InstanceSnapshot latestRoot = Objects.requireNonNull(
+                ctx.findActiveRootInstance(),
+                "继续执行完成后未找到存活根实例: " + ctx.executionId()
+        );
+        return new RunExecuteResult(
+                ctx.execution(),
+                latestRoot.instanceId(),
+                InstanceSentenceRenderer.renderCompositeInstance(ctx, latestRoot.instanceId()),
+                ctx.queryAllCompositesOrdered(),
+                ctx.queryProblems(),
+                RunUnassignedRepository.querySnapshotsOfExecutionOrdered(conn, lockedExecRowId)
+        );
     }
 
     private AnswerRunResult executeAnswerLocalStage5(
@@ -1912,9 +2103,9 @@ public final class RunRuntimeService {
                 newStartInst.instanceId()
         );
 
-        // 5. 按从根向下的结构槽位路径一对一结算被作废子树内全部原未结待引导用户问题，并二次复核执行完成态
+        // 5. 按从根向下的结构槽位路径一对一结算被作废子树内全部原未结待引导用户问题，并单次执行三分支结束判定
         settleVoidedSubtreeUserProblems(ctx, pOrig, preGuideInfos, preVoidedIds, prevProbCount);
-        engine.finalizeExecutionCompletionIfDone();
+        engine.finalizeExecutionEnding64();
 
         InstanceSnapshot activeRoot = Objects.requireNonNull(
                 ctx.findActiveRootInstance(),
@@ -2090,9 +2281,9 @@ public final class RunRuntimeService {
                 newStartInst.instanceId()
         );
 
-        // 7. 按从根向下的结构槽位路径一对一结算被作废子树内全部原未结待引导用户问题，并二次复核执行完成态
+        // 7. 按从根向下的结构槽位路径一对一结算被作废子树内全部原未结待引导用户问题，并单次执行三分支结束判定
         settleVoidedSubtreeUserProblems(ctx, pOrig, preGuideInfos, preVoidedIds, prevProbCount);
-        engine.finalizeExecutionCompletionIfDone();
+        engine.finalizeExecutionEnding64();
 
         InstanceSnapshot activeRoot = Objects.requireNonNull(
                 ctx.findActiveRootInstance(),
@@ -2248,9 +2439,10 @@ public final class RunRuntimeService {
             }
         }
 
-        // 4. 继续推进其余就绪分支与终态还原检查
+        // 4. 继续推进其余就绪分支与终态还原检查，并单次执行三分支结束判定
         engine.runPhase1ToFixedPoint();
         engine.runPhase2ReconstructAndComplete();
+        engine.finalizeExecutionEnding64();
 
         MissingAndDeferredSummary summary = collectActiveMissingFieldsAndDeferredChecks(
                 ctx, engine.activeDfsInstances()
@@ -2281,6 +2473,228 @@ public final class RunRuntimeService {
                 unassignedOut,
                 annotationsOut
         );
+    }
+
+    private ConfirmMissingTempResult executeConfirmMissingTempStage5(
+            String executionId,
+            String decision,
+            List<String> expectedMissingFields,
+            List<String> expectedDeferredChecks
+    ) {
+        return runInSingleStage5TransactionWithResult(executionId, (conn, lockedExecRowId, lockedMeta) -> {
+            ExecutionScheduleContext ctx = prepareRunningStage5ContextWithoutGuard(
+                    conn, lockedExecRowId, lockedMeta, executionId
+            );
+            return runConfirmMissingTempCoreOnLockedConnection(
+                    conn,
+                    lockedExecRowId,
+                    ctx,
+                    decision,
+                    expectedMissingFields,
+                    expectedDeferredChecks
+            );
+        });
+    }
+
+    private ConfirmMissingTempResult runConfirmMissingTempCoreOnLockedConnection(
+            Connection conn,
+            long lockedExecRowId,
+            ExecutionScheduleContext ctx,
+            String decision,
+            List<String> expectedMissingFields,
+            List<String> expectedDeferredChecks
+    ) throws SQLException {
+        String executionId = ctx.executionId();
+        InstanceSnapshot activeRoot = Objects.requireNonNull(
+                ctx.findActiveRootInstance(),
+                "待确认暂缺上下文缺少存活根实例: " + executionId
+        );
+
+        List<InstanceSnapshot> activePostorder = collectActiveBusinessPostorder(ctx);
+        ReconCoordinator reconCoordinator = new ReconCoordinator(unitService);
+        for (InstanceSnapshot inst : activePostorder) {
+            for (FieldStateSnapshot f : inst.fields()) {
+                FieldStatus st = f.status();
+                if (st == FieldStatus.PENDING
+                        || st == FieldStatus.AWAITING_GUIDE
+                        || st == FieldStatus.BLOCKED) {
+                    throw new RunException(
+                            RunErrorCode.EXECUTION_STATE_INVALID,
+                            "活跃实例树仍存在待处理、待引导或受阻字段，尚未进入待确认暂缺状态: " + executionId
+                    );
+                }
+            }
+            if (!reconCoordinator.hasCompletedTerminalReconstruct(ctx, inst)) {
+                throw new RunException(
+                        RunErrorCode.EXECUTION_STATE_INVALID,
+                        "活跃实例 " + inst.instanceId() + " 尚未完成终态还原检查: " + executionId
+                );
+            }
+        }
+
+        if (hasUnresolvedEffectiveProblem(ctx.queryProblems())) {
+            throw new RunException(
+                    RunErrorCode.EXECUTION_STATE_INVALID,
+                    "当前执行仍存在未结有效问题，不允许执行暂缺确认结束: " + executionId
+            );
+        }
+
+        List<InstanceSnapshot> activePreorder = collectActiveBusinessPreorder(ctx);
+        MissingAndDeferredSummary summary = collectActiveMissingFieldsAndDeferredChecks(ctx, activePreorder);
+        List<String> actualMissing = summary.missingFields();
+        List<String> actualDeferred = summary.deferredChecks();
+        if (actualMissing.isEmpty()) {
+            throw new RunException(
+                    RunErrorCode.EXECUTION_STATE_INVALID,
+                    "当前执行活跃实例树不存在暂缺字段: " + executionId
+            );
+        }
+
+        if (!Set.copyOf(expectedMissingFields).equals(Set.copyOf(actualMissing))
+                || !Set.copyOf(expectedDeferredChecks).equals(Set.copyOf(actualDeferred))) {
+            throw new RunException(
+                    RunErrorCode.MISSING_CONFIRMATION_STALE,
+                    "待确认的暂缺字段或暂缓校验清单已发生变化，请刷新最新运行状态后重新确认: " + executionId
+            );
+        }
+
+        if ("确认完成".equals(decision)) {
+            for (InstanceSnapshot inst : activePostorder) {
+                if (inst.status() != InstanceStatus.COMPLETED) {
+                    ctx.completeInstanceOnConnection(inst.instanceId());
+                }
+            }
+            ctx.completeExecutionOnConnection();
+        } else {
+            ctx.markExecutionIncompleteOnConnection();
+        }
+
+        String renderedRoot = InstanceSentenceRenderer.renderCompositeInstance(ctx, activeRoot.instanceId());
+        List<InstanceSnapshot> instancesOut = ctx.queryAllCompositesOrdered();
+        List<ProblemSnapshot> problemsOut = ctx.queryProblems();
+        List<UnassignedRowSnapshot> unassignedOut = RunUnassignedRepository.querySnapshotsOfExecutionOrdered(
+                conn, lockedExecRowId
+        );
+        List<AnnotationRowSnapshot> annotationsOut = RunAnnotationRepository.querySnapshotsOfExecutionOrdered(
+                conn, lockedExecRowId
+        );
+
+        return new ConfirmMissingTempResult(
+                ctx.execution(),
+                decision,
+                actualMissing,
+                actualDeferred,
+                activeRoot.instanceId(),
+                renderedRoot,
+                instancesOut,
+                problemsOut,
+                unassignedOut,
+                annotationsOut
+        );
+    }
+
+    private static List<InstanceSnapshot> collectActiveBusinessPreorder(ExecutionScheduleContext ctx) {
+        InstanceSnapshot activeRoot = ctx.findActiveRootInstance();
+        if (activeRoot == null) {
+            return List.of();
+        }
+        List<InstanceSnapshot> ordered = new ArrayList<>();
+        walkActiveBusinessPreorder(ctx, activeRoot, ordered);
+        return List.copyOf(ordered);
+    }
+
+    private static void walkActiveBusinessPreorder(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot inst,
+            List<InstanceSnapshot> ordered
+    ) {
+        if (inst == null || inst.voided() || InstRuntimeService.R6_BUILTIN_COMPOSITES.contains(inst.type())) {
+            return;
+        }
+        ordered.add(inst);
+        TypePlanEntry tPlan = ctx.planIndex().typePlan(inst.type());
+        if (tPlan == null) {
+            throw new StateRejectedException("执行计划中未包含实例类型条目: " + inst.type());
+        }
+        for (String fid : tPlan.fieldOrder()) {
+            FieldStateSnapshot fRec = DependencyPredicates.findFieldState(inst, fid);
+            if (fRec == null) {
+                continue;
+            }
+            if (fRec.quantity() != Quantity.LIST) {
+                ExtractionResultSnapshot er = fRec.result();
+                if (er != null && er.valueKind() == ValueKind.COMPOSITE) {
+                    walkActiveBusinessPreorder(ctx, ctx.findComposite(er.childInstanceId()), ordered);
+                }
+            } else {
+                for (ExtractionResultSnapshot it : fRec.items()) {
+                    if (it.valueKind() == ValueKind.COMPOSITE) {
+                        walkActiveBusinessPreorder(ctx, ctx.findComposite(it.childInstanceId()), ordered);
+                    }
+                }
+            }
+        }
+    }
+
+    private static List<InstanceSnapshot> collectActiveBusinessPostorder(ExecutionScheduleContext ctx) {
+        InstanceSnapshot activeRoot = ctx.findActiveRootInstance();
+        if (activeRoot == null) {
+            return List.of();
+        }
+        List<InstanceSnapshot> ordered = new ArrayList<>();
+        walkActiveBusinessPostorder(ctx, activeRoot, ordered);
+        return List.copyOf(ordered);
+    }
+
+    private static void walkActiveBusinessPostorder(
+            ExecutionScheduleContext ctx,
+            InstanceSnapshot inst,
+            List<InstanceSnapshot> ordered
+    ) {
+        if (inst == null || inst.voided() || InstRuntimeService.R6_BUILTIN_COMPOSITES.contains(inst.type())) {
+            return;
+        }
+        TypePlanEntry tPlan = ctx.planIndex().typePlan(inst.type());
+        if (tPlan == null) {
+            throw new StateRejectedException("执行计划中未包含实例类型条目: " + inst.type());
+        }
+        for (String fid : tPlan.fieldOrder()) {
+            FieldStateSnapshot fRec = DependencyPredicates.findFieldState(inst, fid);
+            if (fRec == null) {
+                continue;
+            }
+            if (fRec.quantity() != Quantity.LIST) {
+                ExtractionResultSnapshot er = fRec.result();
+                if (er != null && er.valueKind() == ValueKind.COMPOSITE) {
+                    walkActiveBusinessPostorder(ctx, ctx.findComposite(er.childInstanceId()), ordered);
+                }
+            } else {
+                for (ExtractionResultSnapshot it : fRec.items()) {
+                    if (it.valueKind() == ValueKind.COMPOSITE) {
+                        walkActiveBusinessPostorder(ctx, ctx.findComposite(it.childInstanceId()), ordered);
+                    }
+                }
+            }
+        }
+        ordered.add(inst);
+    }
+
+    private static boolean hasUnresolvedEffectiveProblem(List<ProblemSnapshot> problems) {
+        if (problems.isEmpty()) {
+            return false;
+        }
+        Set<String> supersededIds = new HashSet<>();
+        for (ProblemSnapshot p : problems) {
+            if (p.causeProblemId() != null) {
+                supersededIds.add(p.causeProblemId());
+            }
+        }
+        for (ProblemSnapshot p : problems) {
+            if (p.outcome() == null && !supersededIds.contains(p.problemId())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // ==================== 结构槽位问题结算与暂缺/暂缓校验汇总（对齐 reference_run.py） ====================
@@ -3135,6 +3549,97 @@ public final class RunRuntimeService {
                     RunErrorCode.FORMAT_VALUE_INVALID,
                     "provided_by 与 provide_when 必须为不含英文双引号的合法非空普通文本"
             );
+        }
+    }
+
+    public static void validateConfirmMissingTempLayer2Args(
+            String executionId,
+            String decision,
+            List<String> expectedMissingFields,
+            List<String> expectedDeferredChecks
+    ) {
+        // 第 2 层：① execution_id -> ② decision -> ③ expected_missing_fields -> ④ expected_deferred_checks
+        requireExecutionIdLexical(executionId);
+        if (!"确认完成".equals(decision) && !"放弃".equals(decision)) {
+            throw new RunException(
+                    RunErrorCode.FORMAT_VALUE_INVALID,
+                    "decision 必须为 '确认完成' 或 '放弃': " + decision
+            );
+        }
+        if (expectedMissingFields == null || expectedMissingFields.isEmpty()) {
+            throw new RunException(
+                    RunErrorCode.FORMAT_STRUCTURE_INVALID,
+                    "expected_missing_fields 必须是非空数组"
+            );
+        }
+        List<InstancePosition> parsedMissing = new ArrayList<>(expectedMissingFields.size());
+        for (String mp : expectedMissingFields) {
+            if (mp == null) {
+                throw new RunException(
+                        RunErrorCode.INSTANCE_POSITION_INVALID,
+                        "expected_missing_fields 元素必须是合法实例位置字符串"
+                );
+            }
+            try {
+                parsedMissing.add(InstancePosition.parse(mp));
+            } catch (LexException | IllegalArgumentException ex) {
+                throw new RunException(
+                        RunErrorCode.INSTANCE_POSITION_INVALID,
+                        "expected_missing_fields 实例位置词法不合法: " + mp,
+                        ex
+                );
+            }
+        }
+        Set<String> seenMissing = new HashSet<>(expectedMissingFields.size());
+        for (int i = 0; i < expectedMissingFields.size(); i++) {
+            String raw = expectedMissingFields.get(i);
+            InstancePosition parsed = parsedMissing.get(i);
+            if (parsed.path().isEmpty()
+                    || parsed.path().get(parsed.path().size() - 1).hasId()
+                    || !seenMissing.add(raw)) {
+                throw new RunException(
+                        RunErrorCode.FORMAT_VALUE_INVALID,
+                        "expected_missing_fields 必须为不重复的字段级实例位置: " + raw
+                );
+            }
+        }
+
+        if (expectedDeferredChecks == null) {
+            throw new RunException(
+                    RunErrorCode.FORMAT_STRUCTURE_INVALID,
+                    "expected_deferred_checks 必须是数组"
+            );
+        }
+        List<DefPosition> parsedDeferred = new ArrayList<>(expectedDeferredChecks.size());
+        for (String dp : expectedDeferredChecks) {
+            if (dp == null) {
+                throw new RunException(
+                        RunErrorCode.DEF_POSITION_INVALID,
+                        "expected_deferred_checks 元素必须是合法定义位置字符串"
+                );
+            }
+            try {
+                parsedDeferred.add(DefPosition.parse(dp));
+            } catch (LexException | IllegalArgumentException ex) {
+                throw new RunException(
+                        RunErrorCode.DEF_POSITION_INVALID,
+                        "expected_deferred_checks 定义位置词法不合法: " + dp,
+                        ex
+                );
+            }
+        }
+        Set<String> seenDeferred = new HashSet<>(expectedDeferredChecks.size());
+        for (int i = 0; i < expectedDeferredChecks.size(); i++) {
+            String raw = expectedDeferredChecks.get(i);
+            DefPosition parsed = parsedDeferred.get(i);
+            DefMember mem = parsed.member();
+            boolean isCheckPos = (mem instanceof DefMember.TypeCheck) || (mem instanceof DefMember.FieldCheck);
+            if (!isCheckPos || !seenDeferred.add(raw)) {
+                throw new RunException(
+                        RunErrorCode.FORMAT_VALUE_INVALID,
+                        "expected_deferred_checks 必须为不重复的类型校验或字段校验定义位置: " + raw
+                );
+            }
         }
     }
 

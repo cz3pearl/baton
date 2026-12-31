@@ -402,6 +402,20 @@ public final class ExecutionScheduleContext implements InstanceRenderContext {
         }
     }
 
+    public ExecutionRecord markExecutionIncompleteOnConnection() {
+        try {
+            ExecutionRecord incomplete = LinkRuntimeService.markExecutionIncompleteOnConnection(
+                    connection,
+                    executionRowId,
+                    executionId()
+            );
+            this.execution = incomplete;
+            return incomplete;
+        } catch (SQLException ex) {
+            throw translateSqlException(ex);
+        }
+    }
+
     public static RuntimeException translateSqlException(SQLException ex) {
         if (DbConstraintClassifier.isValueTooLong(ex)
                 || DbConstraintClassifier.extractConstraintName(ex)

@@ -59,7 +59,7 @@ class GuideStateAndInvariantCounterexampleTest {
     @Test
     void guideAnswerAndMarkMissingTempErrorCodeWhitelistsEnforceBidirectionalExactGuards() {
         assertThat(UnitErrorCode.values()).hasSize(33);
-        assertThat(RunErrorCode.values()).hasSize(29);
+        assertThat(RunErrorCode.values()).hasSize(32);
 
         Set<UnitErrorCode> expectedGuideQuestion17 = EnumSet.of(
                 UnitErrorCode.FORMAT_STRUCTURE_INVALID,
@@ -213,6 +213,34 @@ class GuideStateAndInvariantCounterexampleTest {
                         .isInstanceOf(IllegalStateException.class);
             }
         }
+
+        Set<RunErrorCode> exactConfirmMissingTemp12 = EnumSet.of(
+                RunErrorCode.FORMAT_STRUCTURE_INVALID,
+                RunErrorCode.FORMAT_KEY_UNKNOWN,
+                RunErrorCode.FORMAT_KEY_MISSING,
+                RunErrorCode.FORMAT_VALUE_INVALID,
+                RunErrorCode.EXECUTION_ID_INVALID,
+                RunErrorCode.INSTANCE_POSITION_INVALID,
+                RunErrorCode.DEF_POSITION_INVALID,
+                RunErrorCode.EXECUTION_NOT_FOUND,
+                RunErrorCode.PLAN_NOT_FOUND,
+                RunErrorCode.EXECUTION_STATE_INVALID,
+                RunErrorCode.ROOT_INSTANCE_NOT_FOUND,
+                RunErrorCode.MISSING_CONFIRMATION_STALE
+        );
+        assertThat(RunErrorCode.allowedForCapability(RunErrorCode.CAP_CONFIRM_MISSING_TEMP))
+                .hasSize(12)
+                .isEqualTo(exactConfirmMissingTemp12);
+        for (RunErrorCode code : RunErrorCode.values()) {
+            if (exactConfirmMissingTemp12.contains(code)) {
+                assertThat(RunErrorCode.requireAllowed(RunErrorCode.CAP_CONFIRM_MISSING_TEMP, code)).isSameAs(code);
+            } else {
+                assertThatThrownBy(() -> RunErrorCode.requireAllowed(RunErrorCode.CAP_CONFIRM_MISSING_TEMP, code))
+                        .isInstanceOf(IllegalStateException.class);
+            }
+        }
+        assertThatThrownBy(() -> RunErrorCode.requireAllowed(RunErrorCode.CAP_CONFIRM_MISSING_TEMP, null))
+                .isInstanceOf(IllegalStateException.class);
     }
 
     // =========================================================================
@@ -852,6 +880,204 @@ class GuideStateAndInvariantCounterexampleTest {
                 propBase.before(),
                 propBase.after(),
                 "ok 顶层固定键序"
+        );
+    }
+
+    // =========================================================================
+    // 7. GuideStateExpectation 针对步骤 6.4 run.confirm_missing_temp 与三分支结束判定的单点篡改反例核验
+    // =========================================================================
+
+    @Test
+    void guideStateExpectationDetectsSinglePointTamperingForRunConfirmMissingTempAndEndingJudgment()
+            throws Exception {
+        assertThat(GuideStateExpectation.forCapability(RunErrorCode.CAP_CONFIRM_MISSING_TEMP).expectedAttachmentKey())
+                .isEqualTo("run.state");
+
+        CaseRunner runner = CaseRunner.createDefault();
+        CaseBaseline blockedMissingBase = captureEndCaseBaseline(runner, "TC-RUN-END-006", "run.state");
+        CaseBaseline confirmCompleteBase = captureEndCaseBaseline(runner, "TC-RUN-END-009", "run.state");
+        CaseBaseline confirmAbandonBase = captureEndCaseBaseline(runner, "TC-RUN-END-013", "run.state");
+
+        assertThat(GuideStateExpectation.verify(
+                RunErrorCode.CAP_MARK_MISSING_TEMP,
+                blockedMissingBase.input(),
+                blockedMissingBase.response(),
+                blockedMissingBase.before(),
+                blockedMissingBase.after()
+        )).isEmpty();
+        assertThat(GuideStateExpectation.verify(
+                RunErrorCode.CAP_CONFIRM_MISSING_TEMP,
+                confirmCompleteBase.input(),
+                confirmCompleteBase.response(),
+                confirmCompleteBase.before(),
+                confirmCompleteBase.after()
+        )).isEmpty();
+        assertThat(GuideStateExpectation.verify(
+                RunErrorCode.CAP_CONFIRM_MISSING_TEMP,
+                confirmAbandonBase.input(),
+                confirmAbandonBase.response(),
+                confirmAbandonBase.before(),
+                confirmAbandonBase.after()
+        )).isEmpty();
+
+        // 1. 不变量 3：run.confirm_missing_temp 成功返回时偷改只读 allocated_ids
+        ObjectNode tamperedAllocAfter = confirmCompleteBase.after().deepCopy();
+        tamperedAllocAfter.withArray("allocated_ids").add("r99");
+        assertMismatchContains(
+                RunErrorCode.CAP_CONFIRM_MISSING_TEMP,
+                confirmCompleteBase.input(),
+                confirmCompleteBase.response(),
+                confirmCompleteBase.before(),
+                tamperedAllocAfter,
+                "不变量 3"
+        );
+
+        // 2. 不变量 7（确认完成篡改暂缺字段元数据 provided_by）
+        ObjectNode tamperedMetaAfter = confirmCompleteBase.after().deepCopy();
+        for (JsonNode inst : tamperedMetaAfter.withArray("instances")) {
+            if (!inst.path("voided").asBoolean(false)) {
+                for (JsonNode f : inst.withArray("fields")) {
+                    if ("暂缺".equals(f.path("status").textValue())) {
+                        ((ObjectNode) f).put("provided_by", "被篡改的提供人");
+                    }
+                }
+            }
+        }
+        ObjectNode tamperedMetaResp = confirmCompleteBase.response().deepCopy();
+        tamperedMetaResp.with("ok").set("instances", tamperedMetaAfter.get("instances").deepCopy());
+        assertMismatchContains(
+                RunErrorCode.CAP_CONFIRM_MISSING_TEMP,
+                confirmCompleteBase.input(),
+                tamperedMetaResp,
+                confirmCompleteBase.before(),
+                tamperedMetaAfter,
+                "不变量 7"
+        );
+
+        // 3. 不变量 7（确认完成却遗漏活跃业务复合实例未封板为 '已完成'）
+        ObjectNode unsealedAfter = confirmCompleteBase.after().deepCopy();
+        ((ObjectNode) unsealedAfter.withArray("instances").get(0)).put("status", "处理中");
+        ObjectNode unsealedResp = confirmCompleteBase.response().deepCopy();
+        unsealedResp.with("ok").set("instances", unsealedAfter.get("instances").deepCopy());
+        assertMismatchContains(
+                RunErrorCode.CAP_CONFIRM_MISSING_TEMP,
+                confirmCompleteBase.input(),
+                unsealedResp,
+                confirmCompleteBase.before(),
+                unsealedAfter,
+                "不变量 7"
+        );
+
+        // 4. 不变量 7（decision='放弃' 却修改了实例状态）
+        ObjectNode mutatedAbandonAfter = confirmAbandonBase.after().deepCopy();
+        ((ObjectNode) mutatedAbandonAfter.withArray("instances").get(0)).put("status", "已完成");
+        ObjectNode mutatedAbandonResp = confirmAbandonBase.response().deepCopy();
+        mutatedAbandonResp.with("ok").set("instances", mutatedAbandonAfter.get("instances").deepCopy());
+        assertMismatchContains(
+                RunErrorCode.CAP_CONFIRM_MISSING_TEMP,
+                confirmAbandonBase.input(),
+                mutatedAbandonResp,
+                confirmAbandonBase.before(),
+                mutatedAbandonAfter,
+                "不变量 7"
+        );
+
+        // 5. 不变量 8（decision='确认完成' 执行终态却写为 '未完成'）
+        ObjectNode wrongConfirmOutcomeAfter = confirmCompleteBase.after().deepCopy();
+        ((ObjectNode) wrongConfirmOutcomeAfter.withArray("executions").get(0)).put("outcome", "未完成");
+        ObjectNode wrongConfirmOutcomeResp = confirmCompleteBase.response().deepCopy();
+        ((ObjectNode) wrongConfirmOutcomeResp.with("ok").with("execution")).put("outcome", "未完成");
+        assertMismatchContains(
+                RunErrorCode.CAP_CONFIRM_MISSING_TEMP,
+                confirmCompleteBase.input(),
+                wrongConfirmOutcomeResp,
+                confirmCompleteBase.before(),
+                wrongConfirmOutcomeAfter,
+                "不变量 8"
+        );
+
+        // 6. 不变量 8（run.mark_missing_temp 解决最后待引导后活跃树无待引导但含受阻，却保持 '执行中' 或误置 '完成'）
+        ObjectNode blockedStayRunningAfter = blockedMissingBase.after().deepCopy();
+        ((ObjectNode) blockedStayRunningAfter.withArray("executions").get(0))
+                .put("status", "执行中")
+                .remove("outcome");
+        ObjectNode blockedStayRunningResp = blockedMissingBase.response().deepCopy();
+        ((ObjectNode) blockedStayRunningResp.with("ok").with("execution"))
+                .put("status", "执行中")
+                .remove("outcome");
+        assertMismatchContains(
+                RunErrorCode.CAP_MARK_MISSING_TEMP,
+                blockedMissingBase.input(),
+                blockedStayRunningResp,
+                blockedMissingBase.before(),
+                blockedStayRunningAfter,
+                "不变量 8"
+        );
+
+        ObjectNode blockedWrongCompleteAfter = blockedMissingBase.after().deepCopy();
+        ((ObjectNode) blockedWrongCompleteAfter.withArray("executions").get(0)).put("outcome", "完成");
+        ObjectNode blockedWrongCompleteResp = blockedMissingBase.response().deepCopy();
+        ((ObjectNode) blockedWrongCompleteResp.with("ok").with("execution")).put("outcome", "完成");
+        assertMismatchContains(
+                RunErrorCode.CAP_MARK_MISSING_TEMP,
+                blockedMissingBase.input(),
+                blockedWrongCompleteResp,
+                blockedMissingBase.before(),
+                blockedWrongCompleteAfter,
+                "不变量 8"
+        );
+
+        // 7. 不变量 9（run.confirm_missing_temp 成功返回 ok 固定 10 键顺序被篡改）
+        ObjectNode origConfirmOk = (ObjectNode) confirmCompleteBase.response().get("ok");
+        ObjectNode wrongConfirmOrderOk = NF.objectNode();
+        wrongConfirmOrderOk.put("decision", origConfirmOk.get("decision").textValue());
+        wrongConfirmOrderOk.set("execution", origConfirmOk.get("execution").deepCopy());
+        wrongConfirmOrderOk.set("confirmed_missing_fields", origConfirmOk.get("confirmed_missing_fields").deepCopy());
+        wrongConfirmOrderOk.set("confirmed_deferred_checks", origConfirmOk.get("confirmed_deferred_checks").deepCopy());
+        wrongConfirmOrderOk.put("root_instance_id", origConfirmOk.get("root_instance_id").textValue());
+        wrongConfirmOrderOk.put("rendered_root", origConfirmOk.get("rendered_root").textValue());
+        wrongConfirmOrderOk.set("instances", origConfirmOk.get("instances").deepCopy());
+        wrongConfirmOrderOk.set("problems", origConfirmOk.get("problems").deepCopy());
+        wrongConfirmOrderOk.set("unassigned", origConfirmOk.get("unassigned").deepCopy());
+        wrongConfirmOrderOk.set("annotations", origConfirmOk.get("annotations").deepCopy());
+        ObjectNode wrongConfirmOrderResp = NF.objectNode();
+        wrongConfirmOrderResp.set("ok", wrongConfirmOrderOk);
+        assertMismatchContains(
+                RunErrorCode.CAP_CONFIRM_MISSING_TEMP,
+                confirmCompleteBase.input(),
+                wrongConfirmOrderResp,
+                confirmCompleteBase.before(),
+                confirmCompleteBase.after(),
+                "ok 顶层固定键序"
+        );
+    }
+
+    private static CaseBaseline captureEndCaseBaseline(
+            CaseRunner runner,
+            String caseId,
+            String attachmentKey
+    ) throws Exception {
+        CaseGroupFile.CaseItem item;
+        try (InputStream in = GuideStateAndInvariantCounterexampleTest.class
+                .getResourceAsStream("/lang/TC-RUN-END.json")) {
+            assertThat(in).isNotNull();
+            CaseGroupFile group = CaseFileReader.read(in);
+            item = group.cases().stream()
+                    .filter(c -> caseId.equals(c.id()))
+                    .findFirst()
+                    .orElseThrow(() -> new IllegalArgumentException("未找到用例: " + caseId));
+        }
+        CaseRunner.CaseRunResult res = runner.runCase(item);
+        assertThat(res.passed()).as("基线用例 " + caseId + " 必须先通过: " + res.failureReason()).isTrue();
+        CallContext ctx = runner.registry().newCallContext();
+        JsonNode actual = ctx.call(item.capability(), item.input());
+        JsonNode states = ctx.attachments().get(attachmentKey);
+        assertThat(states).isNotNull();
+        return new CaseBaseline(
+                (ObjectNode) item.input().deepCopy(),
+                (ObjectNode) actual.deepCopy(),
+                (ObjectNode) states.get("before").deepCopy(),
+                (ObjectNode) states.get("after").deepCopy()
         );
     }
 

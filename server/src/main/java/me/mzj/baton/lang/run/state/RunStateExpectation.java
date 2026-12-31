@@ -773,9 +773,10 @@ public final class RunStateExpectation {
                     if ("列表".equals(textOrNull(fSnap, "quantity"))) {
                         String fStatus = textOrNull(fSnap, "status");
                         JsonNode items = fSnap.get("items");
-                        if (("待处理".equals(fStatus) || "受阻".equals(fStatus)) && items.size() > 0) {
+                        if (("待处理".equals(fStatus) || "受阻".equals(fStatus) || "暂缺".equals(fStatus))
+                                && items.size() > 0) {
                             return Optional.of(new Mismatch(
-                                    "不变量 5 违反：实例 " + textOrNull(x, "instance_id") + " 未落地列表字段 "
+                                    "不变量 5 违反：实例 " + textOrNull(x, "instance_id") + " 未落地/暂缺列表字段 "
                                             + textOrNull(fSnap, "field") + " (status=" + fStatus
                                             + ") 残留非空 items（违反 G1）",
                                     before,
@@ -881,6 +882,26 @@ public final class RunStateExpectation {
             Set<String> regenAncestorIds,
             String capability
     ) {
+        return verifyInstanceCompletionAndAncestors(
+                before,
+                after,
+                forbidNewlyCompleted,
+                requireRegenAncestorsInProgress,
+                regenAncestorIds,
+                capability,
+                false
+        );
+    }
+
+    public static Optional<Mismatch> verifyInstanceCompletionAndAncestors(
+            JsonNode before,
+            JsonNode after,
+            boolean forbidNewlyCompleted,
+            boolean requireRegenAncestorsInProgress,
+            Set<String> regenAncestorIds,
+            String capability,
+            boolean allowMissingTempInNewlyCompleted
+    ) {
         Map<String, JsonNode> beforeInstById = new LinkedHashMap<>();
         for (JsonNode bi : before.get("instances")) {
             String biId = textOrNull(bi, "instance_id");
@@ -938,10 +959,14 @@ public final class RunStateExpectation {
                 boolean newlyCompleted = (bPrev == null || !"已完成".equals(textOrNull(bPrev, "status")));
                 if (newlyCompleted) {
                     for (JsonNode f : x.get("fields")) {
-                        if (!"已确认".equals(textOrNull(f, "status"))) {
+                        String fSt = textOrNull(f, "status");
+                        boolean fieldAllowed = allowMissingTempInNewlyCompleted
+                                ? ("已确认".equals(fSt) || "暂缺".equals(fSt))
+                                : "已确认".equals(fSt);
+                        if (!fieldAllowed) {
                             return Optional.of(new Mismatch(
-                                    "不变量 7 违反：新变为 '已完成' 的实例 " + xId + " 含非 '已确认' 字段 "
-                                            + textOrNull(f, "field"),
+                                    "不变量 7 违反：新变为 '已完成' 的实例 " + xId + " 含非法字段状态 ("
+                                            + textOrNull(f, "field") + "=" + fSt + ")",
                                     before,
                                     after
                             ));

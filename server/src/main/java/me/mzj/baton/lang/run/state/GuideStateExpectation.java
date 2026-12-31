@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import me.mzj.baton.lang.capability.PostStateVerifier;
 import me.mzj.baton.lang.cases.JsonResultComparator;
 import me.mzj.baton.lang.inst.InstRuntimeService;
+import me.mzj.baton.lang.lex.DefMember;
 import me.mzj.baton.lang.lex.DefPosition;
 import me.mzj.baton.lang.lex.InstancePosition;
 import me.mzj.baton.lang.lex.LexException;
@@ -114,6 +115,19 @@ public final class GuideStateExpectation implements PostStateVerifier {
             "annotations"
     );
 
+    private static final List<String> RUN_CONFIRM_MISSING_TEMP_OK_KEYS = List.of(
+            "execution",
+            "decision",
+            "confirmed_missing_fields",
+            "confirmed_deferred_checks",
+            "root_instance_id",
+            "rendered_root",
+            "instances",
+            "problems",
+            "unassigned",
+            "annotations"
+    );
+
     private static final List<String> ANNOTATION_EXPORT_ORDER = List.of(
             "annotation_id",
             "annotation_no",
@@ -163,6 +177,17 @@ public final class GuideStateExpectation implements PostStateVerifier {
             "instances",
             "problems",
             "unassigned"
+    );
+
+    private static final List<String> CONFIRM_MISSING_TEMP_READ_ONLY_SLICES = List.of(
+            "allocated_ids",
+            "material_docs",
+            "problems",
+            "unassigned",
+            "annotations",
+            "model_instances",
+            "ai_cache",
+            "ai_call_logs"
     );
 
     private record ExecAnnKey(String executionId, int annotationNo) {
@@ -233,7 +258,8 @@ public final class GuideStateExpectation implements PostStateVerifier {
             isLayer8 = false;
         } else if (RunErrorCode.CAP_ANSWER_LOCAL.equals(capability)
                 || RunErrorCode.CAP_ANSWER_WITH_IMPACT.equals(capability)
-                || RunErrorCode.CAP_MARK_MISSING_TEMP.equals(capability)) {
+                || RunErrorCode.CAP_MARK_MISSING_TEMP.equals(capability)
+                || RunErrorCode.CAP_CONFIRM_MISSING_TEMP.equals(capability)) {
             isLayer8 = true;
         } else {
             return Optional.of(new Mismatch("第 D 级后状态核对尚未支持: " + capability, before, after));
@@ -408,6 +434,19 @@ public final class GuideStateExpectation implements PostStateVerifier {
             }
         }
 
+        // run.confirm_missing_temp 正常返回 ok 时，除 executions 与（确认完成时的）instances 外，其余 8 类切片完全只读守恒
+        if (!isErrorResponse && RunErrorCode.CAP_CONFIRM_MISSING_TEMP.equals(capability)) {
+            for (String roKey : CONFIRM_MISSING_TEMP_READ_ONLY_SLICES) {
+                if (!RunStateExpectation.equalsValueAndKeyOrder(before.get(roKey), after.get(roKey))) {
+                    return RunStateExpectation.compare(
+                            "不变量 3 违反：run.confirm_missing_temp 修改了只读运行表 " + roKey,
+                            before,
+                            after
+                    );
+                }
+            }
+        }
+
         // ==================== 不变量 3：单调追加与不可篡改守恒（R1、R4、R7、G3） ====================
         Optional<Mismatch> allocErr = RunStateExpectation.verifyAllocatedIdsMonotonicAndUnique(before, after);
         if (allocErr.isPresent()) {
@@ -488,11 +527,22 @@ public final class GuideStateExpectation implements PostStateVerifier {
         }
 
         // ==================== 不变量 7：实例完成与祖先联动守恒 ====================
+        boolean isConfirmMissingComplete = !isErrorResponse
+                && RunErrorCode.CAP_CONFIRM_MISSING_TEMP.equals(capability)
+                && "确认完成".equals(RunStateExpectation.textOrNull(response.get("ok"), "decision"));
         Optional<Mismatch> inv7Err = ReconStateExpectation.verifyInstanceCompletion58(
-                before, after, activeComps, regenAncestorIds, capability
+                before, after, activeComps, regenAncestorIds, capability, isConfirmMissingComplete
         );
         if (inv7Err.isPresent()) {
             return inv7Err;
+        }
+        if (!isErrorResponse && RunErrorCode.CAP_CONFIRM_MISSING_TEMP.equals(capability)) {
+            Optional<Mismatch> confirmInv7Err = verifyConfirmMissingTempInvariant7(
+                    input, response.get("ok"), before, after, activeComps
+            );
+            if (confirmInv7Err.isPresent()) {
+                return confirmInv7Err;
+            }
         }
 
         // ==================== 不变量 10（前半段）：after.unassigned 跨表自洽核验 ====================
@@ -574,7 +624,8 @@ public final class GuideStateExpectation implements PostStateVerifier {
                 }
             }
             if (UnitErrorCode.CAP_GUIDE_QUESTION.equals(capability)
-                    || RunErrorCode.CAP_MARK_MISSING_TEMP.equals(capability)) {
+                    || RunErrorCode.CAP_MARK_MISSING_TEMP.equals(capability)
+                    || RunErrorCode.CAP_CONFIRM_MISSING_TEMP.equals(capability)) {
                 if (!RunStateExpectation.equalsValueAndKeyOrder(bAnns, aAnns)) {
                     return Optional.of(new Mismatch(
                             "不变量 3 违反：" + capability + " 不应新增或修改 annotations",
@@ -1311,11 +1362,17 @@ public final class GuideStateExpectation implements PostStateVerifier {
 
         boolean isAnswerCapability = RunErrorCode.CAP_ANSWER_LOCAL.equals(capability)
                 || RunErrorCode.CAP_ANSWER_WITH_IMPACT.equals(capability);
+        boolean isConfirmMissingCapability = RunErrorCode.CAP_CONFIRM_MISSING_TEMP.equals(capability);
 
         // 不变量 9：顶层固定键序
-        List<String> expectedOkKeys = isAnswerCapability
-                ? RUN_ANSWER_LOCAL_OK_KEYS
-                : RUN_MARK_MISSING_TEMP_OK_KEYS;
+        List<String> expectedOkKeys;
+        if (isAnswerCapability) {
+            expectedOkKeys = RUN_ANSWER_LOCAL_OK_KEYS;
+        } else if (isConfirmMissingCapability) {
+            expectedOkKeys = RUN_CONFIRM_MISSING_TEMP_OK_KEYS;
+        } else {
+            expectedOkKeys = RUN_MARK_MISSING_TEMP_OK_KEYS;
+        }
         List<String> actualOkKeys = RunStateExpectation.actualFieldNames(ok);
         if (!expectedOkKeys.equals(actualOkKeys)) {
             return Optional.of(new Mismatch(
@@ -1408,46 +1465,94 @@ public final class GuideStateExpectation implements PostStateVerifier {
             }
         }
 
-        boolean hasUnconfirmedField = false;
-        for (JsonNode x : execActiveComps) {
-            String xType = RunStateExpectation.textOrNull(x, "type");
-            if (xType == null || InstRuntimeService.R6_BUILTIN_COMPOSITES.contains(xType)) {
-                continue;
-            }
-            for (JsonNode f : x.get("fields")) {
-                if (!"已确认".equals(RunStateExpectation.textOrNull(f, "status"))) {
-                    hasUnconfirmedField = true;
-                    break;
-                }
-            }
-            if (hasUnconfirmedField) {
-                break;
-            }
-        }
-
-        boolean shouldEndComplete = "已完成".equals(RunStateExpectation.textOrNull(activeRoot, "status"))
-                && !hasUnconfirmedField
-                && !hasUnresolvedProb;
         String okExStatus = RunStateExpectation.textOrNull(okEx, "status");
         String okExOutcome = RunStateExpectation.textOrNull(okEx, "outcome");
-        if (shouldEndComplete) {
-            if (!ExecutionStatus.ENDED.label().equals(okExStatus)
-                    || !ExecutionOutcome.COMPLETED.label().equals(okExOutcome)) {
+        if (isConfirmMissingCapability) {
+            String okDecision = RunStateExpectation.textOrNull(ok, "decision");
+            String inputDecision = RunStateExpectation.textOrNull(input, "decision");
+            if ((!"确认完成".equals(okDecision) && !"放弃".equals(okDecision))
+                    || !Objects.equals(inputDecision, okDecision)) {
                 return Optional.of(new Mismatch(
-                        "不变量 8 违反：全树已确认无未结问题，执行应为 已结束/完成，实际 status="
+                        "不变量 8/9 违反：run.confirm_missing_temp 的 ok.decision (" + okDecision
+                                + ") 不合法或与 input.decision (" + inputDecision + ") 不一致",
+                        before,
+                        after
+                ));
+            }
+            if (hasUnresolvedProb) {
+                return Optional.of(new Mismatch(
+                        "不变量 8 违反：run.confirm_missing_temp 执行时存在未结有效问题",
+                        before,
+                        after
+                ));
+            }
+            String expectedOutcome = "确认完成".equals(okDecision)
+                    ? ExecutionOutcome.COMPLETED.label()
+                    : ExecutionOutcome.INCOMPLETE.label();
+            if (!ExecutionStatus.ENDED.label().equals(okExStatus) || !expectedOutcome.equals(okExOutcome)) {
+                return Optional.of(new Mismatch(
+                        "不变量 8 违反：run.confirm_missing_temp(decision=" + okDecision
+                                + ") 执行终态应为 已结束/" + expectedOutcome + "，实际 status="
                                 + okExStatus + ", outcome=" + okExOutcome,
                         before,
                         after
                 ));
             }
         } else {
-            if (!ExecutionStatus.RUNNING.label().equals(okExStatus) || okEx.has("outcome")) {
-                return Optional.of(new Mismatch(
-                        "不变量 8 违反：活跃树仍含待引导或暂缺字段，执行应保持 执行中，实际 status="
-                                + okExStatus + ", outcome=" + okExOutcome,
-                        before,
-                        after
-                ));
+            boolean hasPending = false;
+            boolean hasGuide = false;
+            boolean hasBlocked = false;
+            boolean hasMissing = false;
+            for (JsonNode x : execActiveComps) {
+                String xType = RunStateExpectation.textOrNull(x, "type");
+                if (xType == null || InstRuntimeService.R6_BUILTIN_COMPOSITES.contains(xType)) {
+                    continue;
+                }
+                for (JsonNode f : x.get("fields")) {
+                    String fSt = RunStateExpectation.textOrNull(f, "status");
+                    if ("待处理".equals(fSt)) {
+                        hasPending = true;
+                    } else if ("待引导".equals(fSt)) {
+                        hasGuide = true;
+                    } else if ("受阻".equals(fSt)) {
+                        hasBlocked = true;
+                    } else if ("暂缺".equals(fSt)) {
+                        hasMissing = true;
+                    }
+                }
+            }
+
+            if (!hasPending && !hasGuide && !hasBlocked && !hasMissing) {
+                if (!"已完成".equals(RunStateExpectation.textOrNull(activeRoot, "status"))
+                        || hasUnresolvedProb
+                        || !ExecutionStatus.ENDED.label().equals(okExStatus)
+                        || !ExecutionOutcome.COMPLETED.label().equals(okExOutcome)) {
+                    return Optional.of(new Mismatch(
+                            "不变量 8 违反：全树已确认无未结问题，执行应为 已结束/完成，实际 status="
+                                    + okExStatus + ", outcome=" + okExOutcome,
+                            before,
+                            after
+                    ));
+                }
+            } else if (!hasPending && !hasGuide && hasBlocked) {
+                if (!ExecutionStatus.ENDED.label().equals(okExStatus)
+                        || !ExecutionOutcome.INCOMPLETE.label().equals(okExOutcome)) {
+                    return Optional.of(new Mismatch(
+                            "不变量 8 违反：全树无待处理/待引导且含受阻字段，执行应为 已结束/未完成，实际 status="
+                                    + okExStatus + ", outcome=" + okExOutcome,
+                            before,
+                            after
+                    ));
+                }
+            } else {
+                if (!ExecutionStatus.RUNNING.label().equals(okExStatus) || okEx.has("outcome")) {
+                    return Optional.of(new Mismatch(
+                            "不变量 8 违反：活跃树仍含待引导或待确认暂缺，执行应保持 执行中，实际 status="
+                                    + okExStatus + ", outcome=" + okExOutcome,
+                            before,
+                            after
+                    ));
+                }
             }
         }
 
@@ -1584,6 +1689,20 @@ public final class GuideStateExpectation implements PostStateVerifier {
                     ));
                 }
             }
+        } else if (isConfirmMissingCapability) {
+            Optional<Mismatch> mfDcErr = verifyMissingFieldsAndDeferredChecksPayload(
+                    capability,
+                    ok,
+                    "confirmed_missing_fields",
+                    "confirmed_deferred_checks",
+                    activeRoot,
+                    activeCompMap,
+                    before,
+                    after
+            );
+            if (mfDcErr.isPresent()) {
+                return mfDcErr;
+            }
         } else {
             JsonNode okProb = ok.get("problem");
             String okPid = RunStateExpectation.textOrNull(okProb, "problem_id");
@@ -1602,7 +1721,14 @@ public final class GuideStateExpectation implements PostStateVerifier {
                 ));
             }
             Optional<Mismatch> mfDcErr = verifyMissingFieldsAndDeferredChecksPayload(
-                    ok, activeRoot, activeCompMap, before, after
+                    capability,
+                    ok,
+                    "missing_fields",
+                    "deferred_checks",
+                    activeRoot,
+                    activeCompMap,
+                    before,
+                    after
             );
             if (mfDcErr.isPresent()) {
                 return mfDcErr;
@@ -1634,17 +1760,123 @@ public final class GuideStateExpectation implements PostStateVerifier {
         );
     }
 
-    private static Optional<Mismatch> verifyMissingFieldsAndDeferredChecksPayload(
+    private static Optional<Mismatch> verifyConfirmMissingTempInvariant7(
+            JsonNode input,
             JsonNode ok,
+            JsonNode before,
+            JsonNode after,
+            List<JsonNode> activeComps
+    ) {
+        String decision = RunStateExpectation.textOrNull(ok, "decision");
+        if ("放弃".equals(decision)) {
+            if (!RunStateExpectation.equalsValueAndKeyOrder(before.get("instances"), after.get("instances"))) {
+                return Optional.of(new Mismatch(
+                        "不变量 7 违反：run.confirm_missing_temp(decision='放弃') 不应修改 instances",
+                        before,
+                        after
+                ));
+            }
+            return Optional.empty();
+        }
+        if (!"确认完成".equals(decision)) {
+            return Optional.empty();
+        }
+
+        String targetEid = (input != null && input.isObject())
+                ? RunStateExpectation.textOrNull(input, "execution_id")
+                : null;
+        if (targetEid == null) {
+            return Optional.empty();
+        }
+
+        Map<String, JsonNode> beforeInstById = new HashMap<>();
+        for (JsonNode bi : before.get("instances")) {
+            String biId = RunStateExpectation.textOrNull(bi, "instance_id");
+            if (biId != null) {
+                beforeInstById.put(biId, bi);
+            }
+        }
+
+        List<JsonNode> cActive = new ArrayList<>();
+        for (JsonNode x : activeComps) {
+            String xType = RunStateExpectation.textOrNull(x, "type");
+            if (targetEid.equals(RunStateExpectation.textOrNull(x, "execution_id"))
+                    && xType != null
+                    && !InstRuntimeService.R6_BUILTIN_COMPOSITES.contains(xType)) {
+                cActive.add(x);
+            }
+        }
+
+        for (JsonNode x : cActive) {
+            if (!"已完成".equals(RunStateExpectation.textOrNull(x, "status"))) {
+                return Optional.of(new Mismatch(
+                        "不变量 7 违反：确认完成后仍存在未封板为 '已完成' 的活跃业务复合实例 "
+                                + RunStateExpectation.textOrNull(x, "instance_id"),
+                        before,
+                        after
+                ));
+            }
+        }
+
+        int missingCount = 0;
+        for (JsonNode x : cActive) {
+            String xId = RunStateExpectation.textOrNull(x, "instance_id");
+            JsonNode bx = beforeInstById.get(xId);
+            if (bx == null) {
+                return Optional.of(new Mismatch(
+                        "不变量 7 违反：确认完成出现了 before 中不存在的新活跃实例 " + xId,
+                        before,
+                        after
+                ));
+            }
+            for (JsonNode f : x.get("fields")) {
+                if ("暂缺".equals(RunStateExpectation.textOrNull(f, "status"))) {
+                    missingCount++;
+                    String fname = RunStateExpectation.textOrNull(f, "field");
+                    JsonNode bf = ReconStateExpectation.findFieldNode(bx, fname);
+                    if (bf == null
+                            || !"暂缺".equals(RunStateExpectation.textOrNull(bf, "status"))
+                            || !Objects.equals(
+                                    RunStateExpectation.textOrNull(f, "provided_by"),
+                                    RunStateExpectation.textOrNull(bf, "provided_by")
+                            )
+                            || !Objects.equals(
+                                    RunStateExpectation.textOrNull(f, "provide_when"),
+                                    RunStateExpectation.textOrNull(bf, "provide_when")
+                            )) {
+                        return Optional.of(new Mismatch(
+                                "不变量 7 违反：确认完成篡改了实例 " + xId + " 暂缺字段 " + fname + " 的说明",
+                                before,
+                                after
+                        ));
+                    }
+                }
+            }
+        }
+        if (missingCount == 0) {
+            return Optional.of(new Mismatch(
+                    "不变量 7 违反：全树无暂缺字段却通过了 run.confirm_missing_temp",
+                    before,
+                    after
+            ));
+        }
+        return Optional.empty();
+    }
+
+    private static Optional<Mismatch> verifyMissingFieldsAndDeferredChecksPayload(
+            String capability,
+            JsonNode ok,
+            String missingKey,
+            String deferredKey,
             JsonNode activeRoot,
             Map<String, JsonNode> activeCompMap,
             JsonNode before,
             JsonNode after
     ) {
-        JsonNode mfArr = ok.get("missing_fields");
+        JsonNode mfArr = ok.get(missingKey);
         if (mfArr == null || !mfArr.isArray() || mfArr.isEmpty()) {
             return Optional.of(new Mismatch(
-                    "不变量 9/11 违反：run.mark_missing_temp 的 ok.missing_fields 必须是非空数组",
+                    "不变量 9/11 违反：" + capability + " 的 ok." + missingKey + " 必须是非空数组",
                     before,
                     after
             ));
@@ -1654,7 +1886,7 @@ public final class GuideStateExpectation implements PostStateVerifier {
         for (JsonNode mf : mfArr) {
             if (mf == null || !mf.isTextual() || !seenMf.add(mf.textValue())) {
                 return Optional.of(new Mismatch(
-                        "不变量 9 违反：ok.missing_fields 含非字符串或重复项",
+                        "不变量 9 违反：ok." + missingKey + " 含非字符串或重复项",
                         before,
                         after
                 ));
@@ -1664,14 +1896,14 @@ public final class GuideStateExpectation implements PostStateVerifier {
                 InstancePosition parsed = InstancePosition.parse(mf.textValue());
                 if (parsed.path().isEmpty() || parsed.path().get(parsed.path().size() - 1).hasId()) {
                     return Optional.of(new Mismatch(
-                            "不变量 9 违反：ok.missing_fields 必须是字段实例位置: " + mf.textValue(),
+                            "不变量 9 违反：ok." + missingKey + " 必须是字段实例位置: " + mf.textValue(),
                             before,
                             after
                     ));
                 }
             } catch (LexException | IllegalArgumentException ex) {
                 return Optional.of(new Mismatch(
-                        "不变量 9 违反：ok.missing_fields 词法不合法: " + mf.textValue(),
+                        "不变量 9 违反：ok." + missingKey + " 词法不合法: " + mf.textValue(),
                         before,
                         after
                 ));
@@ -1682,17 +1914,17 @@ public final class GuideStateExpectation implements PostStateVerifier {
         collectActiveMissingFieldsPreorderFromJson(activeRoot, activeCompMap, expectedMfList);
         if (!expectedMfList.equals(actualMfList)) {
             return Optional.of(new Mismatch(
-                    "不变量 11 违反：run.mark_missing_temp 的 ok.missing_fields (" + actualMfList
+                    "不变量 11 违反：" + capability + " 的 ok." + missingKey + " (" + actualMfList
                             + ") 与活跃树字段交错先序暂缺字段 (" + expectedMfList + ") 不一致",
                     before,
                     after
             ));
         }
 
-        JsonNode dcArr = ok.get("deferred_checks");
+        JsonNode dcArr = ok.get(deferredKey);
         if (dcArr == null || !dcArr.isArray()) {
             return Optional.of(new Mismatch(
-                    "不变量 9 违反：run.mark_missing_temp 的 ok.deferred_checks 必须是数组",
+                    "不变量 9 违反：" + capability + " 的 ok." + deferredKey + " 必须是数组",
                     before,
                     after
             ));
@@ -1701,16 +1933,24 @@ public final class GuideStateExpectation implements PostStateVerifier {
         for (JsonNode dc : dcArr) {
             if (dc == null || !dc.isTextual() || !seenDc.add(dc.textValue())) {
                 return Optional.of(new Mismatch(
-                        "不变量 9 违反：ok.deferred_checks 含非字符串或重复项",
+                        "不变量 9 违反：ok." + deferredKey + " 含非字符串或重复项",
                         before,
                         after
                 ));
             }
             try {
-                DefPosition.parse(dc.textValue());
+                DefPosition parsedDc = DefPosition.parse(dc.textValue());
+                DefMember mem = parsedDc.member();
+                if (!(mem instanceof DefMember.TypeCheck) && !(mem instanceof DefMember.FieldCheck)) {
+                    return Optional.of(new Mismatch(
+                            "不变量 9 违反：ok." + deferredKey + " 必须是类型校验或字段校验定义位置: " + dc.textValue(),
+                            before,
+                            after
+                    ));
+                }
             } catch (LexException ex) {
                 return Optional.of(new Mismatch(
-                        "不变量 9 违反：ok.deferred_checks 定义位置词法非法: " + dc.textValue(),
+                        "不变量 9 违反：ok." + deferredKey + " 定义位置词法非法: " + dc.textValue(),
                         before,
                         after
                 ));

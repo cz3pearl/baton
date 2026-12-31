@@ -21,6 +21,7 @@ import me.mzj.baton.lang.lex.LexException;
 import me.mzj.baton.lang.lex.MaterialPosition;
 import me.mzj.baton.lang.library.state.StateRejectedException;
 import me.mzj.baton.lang.run.AnswerRunResult;
+import me.mzj.baton.lang.run.ConfirmMissingTempResult;
 import me.mzj.baton.lang.run.ExecutionStateSnapshot;
 import me.mzj.baton.lang.run.MarkMissingTempResult;
 import me.mzj.baton.lang.run.RawDocInput;
@@ -75,6 +76,7 @@ public final class RunCapabilities {
     public static final String ANSWER_LOCAL = RunErrorCode.CAP_ANSWER_LOCAL;
     public static final String MARK_MISSING_TEMP = RunErrorCode.CAP_MARK_MISSING_TEMP;
     public static final String ANSWER_WITH_IMPACT = RunErrorCode.CAP_ANSWER_WITH_IMPACT;
+    public static final String CONFIRM_MISSING_TEMP = RunErrorCode.CAP_CONFIRM_MISSING_TEMP;
 
     /** 附件名：{@code {"before": 状态快照, "after": 状态快照}}。 */
     public static final String STATE_ATTACHMENT = RunStateExpectation.STATE_ATTACHMENT;
@@ -84,6 +86,7 @@ public final class RunCapabilities {
     public static final String RUN_LOOKUP_GROUP = "TC-RUN-LOOKUP";
     public static final String RUN_GUIDE_GROUP = "TC-RUN-GUIDE";
     public static final String RUN_IMPACT_GROUP = "TC-RUN-IMPACT";
+    public static final String RUN_END_GROUP = "TC-RUN-END";
 
     private static final JsonNodeFactory NF = JsonNodeFactory.instance;
 
@@ -148,7 +151,7 @@ public final class RunCapabilities {
                 provider,
                 EXECUTE,
                 "启动阶段 5 单环节两阶段闭环执行",
-                List.of(RUN_RECON_GROUP, RUN_LOOKUP_GROUP),
+                List.of(RUN_RECON_GROUP, RUN_LOOKUP_GROUP, RUN_END_GROUP),
                 "见 docs/tests/README.md 三、9（{\"execution\": …, \"root_instance_id\": …, \"rendered_root\": …, \"instances\": […], \"problems\": […], \"unassigned\": […]}，或 FORMAT_* / EXECUTION_ID_INVALID / MATERIAL_POSITION_INVALID / MATERIAL_CONTENT_EMPTY / FAKE_AI_SCRIPT_INVALID / EXECUTION_NOT_FOUND / PLAN_NOT_FOUND / EXECUTION_STATE_INVALID / ENTRY_PARAMS_UNBOUND / MATERIAL_DOC_NOT_FOUND / MATERIAL_RANGE_OUT_OF_BOUNDS / MODEL_INSTANCE_NOT_FOUND / MODEL_INSTANCE_DISABLED / FAKE_AI_NO_MATCH / AI_INVOCATION_FAILED / AI_OUTPUT_INVALID / STORAGE_CONFLICT）"
         );
         registerReconStateful(
@@ -156,7 +159,7 @@ public final class RunCapabilities {
                 provider,
                 RESUME,
                 "从暂停现场增量解锁恢复阶段 5 执行",
-                List.of(RUN_RECON_GROUP, RUN_LOOKUP_GROUP),
+                List.of(RUN_RECON_GROUP, RUN_LOOKUP_GROUP, RUN_END_GROUP),
                 "见 docs/tests/README.md 三、9（{\"execution\": …, \"root_instance_id\": …, \"rendered_root\": …, \"instances\": […], \"problems\": […], \"unassigned\": […]}，或 FORMAT_* / EXECUTION_ID_INVALID / FAKE_AI_SCRIPT_INVALID / EXECUTION_NOT_FOUND / PLAN_NOT_FOUND / EXECUTION_STATE_INVALID / ROOT_INSTANCE_NOT_FOUND / MODEL_INSTANCE_NOT_FOUND / MODEL_INSTANCE_DISABLED / FAKE_AI_NO_MATCH / AI_INVOCATION_FAILED / AI_OUTPUT_INVALID / STORAGE_CONFLICT）"
         );
         registerGuideStateful(
@@ -164,7 +167,7 @@ public final class RunCapabilities {
                 provider,
                 ANSWER_LOCAL,
                 "用户补充回答登记素材与 DEFAULT_LOCAL 人工注解并默认从本实例重新生成",
-                List.of(RUN_GUIDE_GROUP),
+                List.of(RUN_GUIDE_GROUP, RUN_END_GROUP),
                 "见 docs/tests/README.md 三、10（{\"execution\": …, \"annotation\": …, \"root_instance_id\": …, \"rendered_root\": …, \"instances\": […], \"problems\": […], \"unassigned\": […], \"annotations\": […]}，或 FORMAT_* / EXECUTION_ID_INVALID / PROBLEM_ID_INVALID / IDENTIFIER_INVALID / MATERIAL_CONTENT_EMPTY / FAKE_AI_SCRIPT_INVALID / EXECUTION_NOT_FOUND / PLAN_NOT_FOUND / EXECUTION_STATE_INVALID / ROOT_INSTANCE_NOT_FOUND / NO_GUIDANCE_PENDING / PROBLEM_NOT_FOUND / PROBLEM_NOT_AWAITING_GUIDE / FIELD_NOT_DECLARED / MODEL_INSTANCE_NOT_FOUND / MODEL_INSTANCE_DISABLED / FAKE_AI_NO_MATCH / AI_INVOCATION_FAILED / AI_OUTPUT_INVALID / STORAGE_CONFLICT）"
         );
         registerGuideStateful(
@@ -172,7 +175,7 @@ public final class RunCapabilities {
                 provider,
                 MARK_MISSING_TEMP,
                 "给不出时将待引导问题整单记为暂缺并执行全树依赖级联",
-                List.of(RUN_GUIDE_GROUP),
+                List.of(RUN_GUIDE_GROUP, RUN_END_GROUP),
                 "见 docs/tests/README.md 三、10（{\"execution\": …, \"problem\": …, \"missing_fields\": […], \"deferred_checks\": […], \"root_instance_id\": …, \"rendered_root\": …, \"instances\": […], \"problems\": […], \"unassigned\": […], \"annotations\": […]}，或 FORMAT_* / EXECUTION_ID_INVALID / PROBLEM_ID_INVALID / FAKE_AI_SCRIPT_INVALID / EXECUTION_NOT_FOUND / PLAN_NOT_FOUND / EXECUTION_STATE_INVALID / ROOT_INSTANCE_NOT_FOUND / NO_GUIDANCE_PENDING / PROBLEM_NOT_FOUND / PROBLEM_NOT_AWAITING_GUIDE / MODEL_INSTANCE_NOT_FOUND / MODEL_INSTANCE_DISABLED / FAKE_AI_NO_MATCH / AI_INVOCATION_FAILED / AI_OUTPUT_INVALID / STORAGE_CONFLICT）"
         );
         registerGuideStateful(
@@ -180,8 +183,16 @@ public final class RunCapabilities {
                 provider,
                 ANSWER_WITH_IMPACT,
                 "用户补充回答登记素材与影响范围判定注解并从判定起点向下重新生成",
-                List.of(RUN_IMPACT_GROUP),
+                List.of(RUN_IMPACT_GROUP, RUN_END_GROUP),
                 "见 docs/tests/README.md 三、10（{\"execution\": …, \"annotation\": …, \"root_instance_id\": …, \"rendered_root\": …, \"instances\": […], \"problems\": […], \"unassigned\": […], \"annotations\": […]}，或 FORMAT_* / EXECUTION_ID_INVALID / PROBLEM_ID_INVALID / IDENTIFIER_INVALID / MATERIAL_CONTENT_EMPTY / FAKE_AI_SCRIPT_INVALID / EXECUTION_NOT_FOUND / PLAN_NOT_FOUND / EXECUTION_STATE_INVALID / ROOT_INSTANCE_NOT_FOUND / NO_GUIDANCE_PENDING / PROBLEM_NOT_FOUND / PROBLEM_NOT_AWAITING_GUIDE / FIELD_NOT_DECLARED / MODEL_INSTANCE_NOT_FOUND / MODEL_INSTANCE_DISABLED / FAKE_AI_NO_MATCH / AI_INVOCATION_FAILED / AI_OUTPUT_INVALID / STORAGE_CONFLICT）"
+        );
+        registerGuideStateful(
+                builder,
+                provider,
+                CONFIRM_MISSING_TEMP,
+                "暂缺字段与暂缓校验人工确认结束",
+                List.of(RUN_END_GROUP),
+                "见 docs/tests/README.md 三、10（{\"execution\": …, \"decision\": …, \"confirmed_missing_fields\": […], \"confirmed_deferred_checks\": […], \"root_instance_id\": …, \"rendered_root\": …, \"instances\": […], \"problems\": […], \"unassigned\": […], \"annotations\": […]}，或 FORMAT_* / EXECUTION_ID_INVALID / INSTANCE_POSITION_INVALID / DEF_POSITION_INVALID / EXECUTION_NOT_FOUND / PLAN_NOT_FOUND / EXECUTION_STATE_INVALID / ROOT_INSTANCE_NOT_FOUND / MISSING_CONFIRMATION_STALE）"
         );
     }
 
@@ -414,6 +425,7 @@ public final class RunCapabilities {
                 case ANSWER_LOCAL -> executeRunAnswerLocal(body, hasState, service);
                 case ANSWER_WITH_IMPACT -> executeRunAnswerWithImpact(body, hasState, service);
                 case MARK_MISSING_TEMP -> executeRunMarkMissingTemp(body, hasState, service);
+                case CONFIRM_MISSING_TEMP -> executeRunConfirmMissingTemp(body, hasState, service);
                 default -> throw new IllegalStateException("未知的第 8 层第 D 级能力: " + capability);
             };
         } catch (RunException ex) {
@@ -538,6 +550,118 @@ public final class RunCapabilities {
                 fakeAiScript
         );
         return okPayload(GuideStateExporter.toMarkMissingTempResultJson(result));
+    }
+
+    private static JsonNode executeRunConfirmMissingTemp(
+            ObjectNode body,
+            boolean hasState,
+            RunRuntimeService service
+    ) {
+        // 第 1 层：仅允许 expected_deferred_checks 为空数组 []（expected_missing_fields 不可为空数组）
+        if (body.isEmpty()) {
+            throw new RunException(RunErrorCode.FORMAT_STRUCTURE_INVALID, "顶层请求对象不能为空");
+        }
+        for (Map.Entry<String, JsonNode> entry : body.properties()) {
+            String key = entry.getKey();
+            JsonNode val = entry.getValue();
+            if (val == null || val.isNull() || (val.isObject() && val.isEmpty())) {
+                throw new RunException(
+                        RunErrorCode.FORMAT_STRUCTURE_INVALID,
+                        "请求字段值不能为 null 或空对象: " + key
+                );
+            }
+            if (val.isArray() && val.isEmpty() && !"expected_deferred_checks".equals(key)) {
+                throw new RunException(
+                        RunErrorCode.FORMAT_STRUCTURE_INVALID,
+                        "请求字段值不能为空数组: " + key
+                );
+            }
+        }
+        List<String> reqKeys = List.of(
+                "execution_id",
+                "decision",
+                "expected_missing_fields",
+                "expected_deferred_checks"
+        );
+        if (!hasState && body.has("state")) {
+            throw new RunException(RunErrorCode.FORMAT_KEY_UNKNOWN, "请求含未声明的键: state");
+        }
+        for (Iterator<String> it = body.fieldNames(); it.hasNext(); ) {
+            String key = it.next();
+            if (!reqKeys.contains(key)) {
+                throw new RunException(RunErrorCode.FORMAT_KEY_UNKNOWN, "请求含未声明的键: " + key);
+            }
+        }
+        for (String req : reqKeys) {
+            if (!body.has(req)) {
+                throw new RunException(RunErrorCode.FORMAT_KEY_MISSING, "请求缺少必填键: " + req);
+            }
+        }
+
+        // 第 2 层：① execution_id -> ② decision -> ③ expected_missing_fields -> ④ expected_deferred_checks
+        String executionId = requireExecutionId(body.get("execution_id"));
+
+        JsonNode decisionNode = body.get("decision");
+        if (decisionNode == null || !decisionNode.isTextual()) {
+            throw new RunException(RunErrorCode.FORMAT_VALUE_INVALID, "decision 必须是字符串");
+        }
+        String decision = decisionNode.textValue();
+        if (!"确认完成".equals(decision) && !"放弃".equals(decision)) {
+            throw new RunException(RunErrorCode.FORMAT_VALUE_INVALID, "decision 必须为 '确认完成' 或 '放弃'");
+        }
+
+        JsonNode mfNode = body.get("expected_missing_fields");
+        if (mfNode == null || !mfNode.isArray()) {
+            throw new RunException(RunErrorCode.FORMAT_STRUCTURE_INVALID, "expected_missing_fields 必须是 JSON 数组");
+        }
+        List<String> expectedMissingFields = new ArrayList<>(mfNode.size());
+        for (int i = 0; i < mfNode.size(); i++) {
+            JsonNode elem = mfNode.get(i);
+            if (elem == null || !elem.isTextual()) {
+                throw new RunException(
+                        RunErrorCode.INSTANCE_POSITION_INVALID,
+                        "expected_missing_fields[" + i + "] 必须是实例位置字符串"
+                );
+            }
+            expectedMissingFields.add(elem.textValue());
+        }
+        RunRuntimeService.validateConfirmMissingTempLayer2Args(
+                executionId,
+                decision,
+                expectedMissingFields,
+                List.of()
+        );
+
+        JsonNode dcNode = body.get("expected_deferred_checks");
+        if (dcNode == null || !dcNode.isArray()) {
+            throw new RunException(RunErrorCode.FORMAT_STRUCTURE_INVALID, "expected_deferred_checks 必须是 JSON 数组");
+        }
+        List<String> expectedDeferredChecks = new ArrayList<>(dcNode.size());
+        for (int i = 0; i < dcNode.size(); i++) {
+            JsonNode elem = dcNode.get(i);
+            if (elem == null || !elem.isTextual()) {
+                throw new RunException(
+                        RunErrorCode.DEF_POSITION_INVALID,
+                        "expected_deferred_checks[" + i + "] 必须是定义位置字符串"
+                );
+            }
+            expectedDeferredChecks.add(elem.textValue());
+        }
+        RunRuntimeService.validateConfirmMissingTempLayer2Args(
+                executionId,
+                decision,
+                expectedMissingFields,
+                expectedDeferredChecks
+        );
+
+        // 第 3 层
+        ConfirmMissingTempResult result = service.confirmMissingTemp(
+                executionId,
+                decision,
+                expectedMissingFields,
+                expectedDeferredChecks
+        );
+        return okPayload(GuideStateExporter.toConfirmMissingTempResultJson(result));
     }
 
     private static JsonNode executeRunExecute(ObjectNode body, RunRuntimeService service) {

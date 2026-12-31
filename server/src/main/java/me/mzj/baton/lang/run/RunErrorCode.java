@@ -18,6 +18,8 @@ public enum RunErrorCode {
     EXECUTION_ID_INVALID,
     PROBLEM_ID_INVALID,
     IDENTIFIER_INVALID,
+    INSTANCE_POSITION_INVALID,
+    DEF_POSITION_INVALID,
     MATERIAL_POSITION_INVALID,
     MATERIAL_CONTENT_EMPTY,
     STEP_SCRIPT_INVALID,
@@ -30,6 +32,7 @@ public enum RunErrorCode {
     PROBLEM_NOT_FOUND,
     PROBLEM_NOT_AWAITING_GUIDE,
     FIELD_NOT_DECLARED,
+    MISSING_CONFIRMATION_STALE,
     MATERIAL_DOC_NOT_FOUND,
     MATERIAL_RANGE_OUT_OF_BOUNDS,
     STEP_SCRIPT_NO_MATCH,
@@ -49,6 +52,7 @@ public enum RunErrorCode {
     public static final String CAP_ANSWER_LOCAL = "run.answer_local";
     public static final String CAP_MARK_MISSING_TEMP = "run.mark_missing_temp";
     public static final String CAP_ANSWER_WITH_IMPACT = "run.answer_with_impact";
+    public static final String CAP_CONFIRM_MISSING_TEMP = "run.confirm_missing_temp";
 
     /**
      * 调用期 AI 三类已留痕失败错误码（外层单连接事务须提交已写入的失败 {@code ai_call_log} 及前序合法执行轨迹）。
@@ -225,6 +229,22 @@ public enum RunErrorCode {
             STORAGE_CONFLICT
     ));
 
+    /** {@code run.confirm_missing_temp} 允许返回的全部 12 项错误码白名单。 */
+    public static final Set<RunErrorCode> CONFIRM_MISSING_TEMP_ALLOWED = Collections.unmodifiableSet(EnumSet.of(
+            FORMAT_STRUCTURE_INVALID,
+            FORMAT_KEY_UNKNOWN,
+            FORMAT_KEY_MISSING,
+            FORMAT_VALUE_INVALID,
+            EXECUTION_ID_INVALID,
+            INSTANCE_POSITION_INVALID,
+            DEF_POSITION_INVALID,
+            EXECUTION_NOT_FOUND,
+            PLAN_NOT_FOUND,
+            EXECUTION_STATE_INVALID,
+            ROOT_INSTANCE_NOT_FOUND,
+            MISSING_CONFIRMATION_STALE
+    ));
+
     public boolean isInvocationAiError() {
         return INVOCATION_AI_ERRORS.contains(this);
     }
@@ -245,6 +265,7 @@ public enum RunErrorCode {
             case CAP_ANSWER_LOCAL -> ANSWER_LOCAL_ALLOWED;
             case CAP_MARK_MISSING_TEMP -> MARK_MISSING_TEMP_ALLOWED;
             case CAP_ANSWER_WITH_IMPACT -> ANSWER_WITH_IMPACT_ALLOWED;
+            case CAP_CONFIRM_MISSING_TEMP -> CONFIRM_MISSING_TEMP_ALLOWED;
             default -> throw new IllegalStateException("未列入第 8 层白名单的能力名: " + capabilityName);
         };
     }

@@ -775,6 +775,97 @@ class ReconStateAndInvariantCounterexampleTest {
                 ((ObjectNode) c.after.get("executions").get(0)).put("stage", "s_tampered")
         );
 
+        // 8c) 步骤 6.4 三分支结束判定单点反例：无待处理/待引导且含受阻字段时必须结束为 已结束/未完成（保持 执行中 或误置 完成 均被检出）
+        SyntheticCase blockedEndValid = l8Base.deepCopy();
+        ObjectNode r02BlockedAfter = findInstance(blockedEndValid.after.get("instances"), "r02");
+        ObjectNode r01BlockedAfter = findInstance(blockedEndValid.after.get("instances"), "r01");
+        r02BlockedAfter.put("status", "处理中");
+        r01BlockedAfter.put("status", "处理中");
+        ObjectNode blockedFieldAfter = findField(r02BlockedAfter, "ltitle");
+        blockedFieldAfter.put("status", "受阻");
+        blockedFieldAfter.put("blocked_by_problem", "p2");
+        blockedFieldAfter.remove("result");
+        ObjectNode blockedProb = NF.objectNode();
+        blockedProb.put("problem_id", "p2");
+        blockedProb.put("problem_no", 2);
+        blockedProb.put("execution_id", "r01");
+        blockedProb.put("kind", "重复");
+        blockedProb.put("position_kind", "实例位置");
+        blockedProb.put("position", "inst/s1[r01]/child[r02]/ltitle");
+        blockedProb.set("found_at", NF.objectNode().put("kind", "核验").put("name", "列全核验"));
+        blockedProb.set("judgment", NF.objectNode()
+                .put("kind", "判断")
+                .put("conclusion", "重复")
+                .put("reason", "列表项重复交设计受阻"));
+        blockedProb.set("steps", NF.arrayNode().add(NF.objectNode()
+                .put("step_no", 1)
+                .put("action", "交给设计")
+                .put("result", "转交设计处理")));
+        blockedProb.put("hand_to", "设计");
+        blockedProb.put("outcome", "已交给设计");
+        ((ArrayNode) blockedEndValid.after.get("problems")).add(blockedProb);
+        ObjectNode targetExecAfter = (ObjectNode) blockedEndValid.after.get("executions").get(1);
+        targetExecAfter.put("status", "已结束");
+        targetExecAfter.put("outcome", "未完成");
+        ObjectNode okBlocked = (ObjectNode) blockedEndValid.response.get("ok");
+        ((ObjectNode) okBlocked.get("execution")).put("status", "已结束").put("outcome", "未完成");
+        okBlocked.put("rendered_root", "根：根甲，含叶：（待补：叶名）。");
+        okBlocked.set("instances", NF.arrayNode()
+                .add(r01BlockedAfter.deepCopy())
+                .add(r02BlockedAfter.deepCopy()));
+        ((ArrayNode) okBlocked.get("problems")).add(blockedProb.deepCopy());
+        assertThat(ReconStateExpectation.verify(
+                RunErrorCode.CAP_EXECUTE,
+                blockedEndValid.input,
+                blockedEndValid.response,
+                blockedEndValid.before,
+                blockedEndValid.after
+        )).isEmpty();
+
+        assertMismatchOnTamper(blockedEndValid, RunErrorCode.CAP_EXECUTE, "不变量 8", c -> {
+            ((ObjectNode) c.after.get("executions").get(1)).put("status", "执行中").remove("outcome");
+            ((ObjectNode) c.response.get("ok").get("execution")).put("status", "执行中").remove("outcome");
+        });
+        assertMismatchOnTamper(blockedEndValid, RunErrorCode.CAP_EXECUTE, "不变量 8", c -> {
+            ((ObjectNode) c.after.get("executions").get(1)).put("outcome", "完成");
+            ((ObjectNode) c.response.get("ok").get("execution")).put("outcome", "完成");
+        });
+
+        // 8d) 步骤 6.4 三分支结束判定单点反例：无受阻/待引导但含暂缺字段时必须保持 执行中（提前置 已结束/完成 或 已结束/未完成 均被检出）
+        SyntheticCase missingPauseValid = l8Base.deepCopy();
+        ObjectNode r02MissingAfter = findInstance(missingPauseValid.after.get("instances"), "r02");
+        ObjectNode r01MissingAfter = findInstance(missingPauseValid.after.get("instances"), "r01");
+        r02MissingAfter.put("status", "处理中");
+        r01MissingAfter.put("status", "处理中");
+        ObjectNode missingFieldAfter = findField(r02MissingAfter, "ltitle");
+        missingFieldAfter.put("status", "暂缺");
+        missingFieldAfter.put("provided_by", "业务负责人");
+        missingFieldAfter.put("provide_when", "下周一");
+        missingFieldAfter.remove("result");
+        ((ObjectNode) missingPauseValid.after.get("executions").get(1)).put("status", "执行中").remove("outcome");
+        ObjectNode okMissingPause = (ObjectNode) missingPauseValid.response.get("ok");
+        ((ObjectNode) okMissingPause.get("execution")).put("status", "执行中").remove("outcome");
+        okMissingPause.put("rendered_root", "根：根甲，含叶：（待补：叶名）。");
+        okMissingPause.set("instances", NF.arrayNode()
+                .add(r01MissingAfter.deepCopy())
+                .add(r02MissingAfter.deepCopy()));
+        assertThat(ReconStateExpectation.verify(
+                RunErrorCode.CAP_RESUME,
+                missingPauseValid.input,
+                missingPauseValid.response,
+                missingPauseValid.before,
+                missingPauseValid.after
+        )).isEmpty();
+
+        assertMismatchOnTamper(missingPauseValid, RunErrorCode.CAP_RESUME, "不变量 8", c -> {
+            ((ObjectNode) c.after.get("executions").get(1)).put("status", "已结束").put("outcome", "完成");
+            ((ObjectNode) c.response.get("ok").get("execution")).put("status", "已结束").put("outcome", "完成");
+        });
+        assertMismatchOnTamper(missingPauseValid, RunErrorCode.CAP_RESUME, "不变量 8", c -> {
+            ((ObjectNode) c.after.get("executions").get(1)).put("status", "已结束").put("outcome", "未完成");
+            ((ObjectNode) c.response.get("ok").get("execution")).put("status", "已结束").put("outcome", "未完成");
+        });
+
         // -------------------- 不变量 9：输出与库表同源一致及递归固定键序 --------------------
         // 9a) 篡改 unit.reconstruct 的 ok.problems 新增问题切片
         assertMismatchOnTamper(l7Base, UnitErrorCode.CAP_RECONSTRUCT, "不变量 9", c ->

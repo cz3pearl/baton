@@ -174,15 +174,34 @@ public final class Stage5ExecutionEngine {
     }
 
     /**
-     * 驱动当前执行完成第一阶段与第二阶段闭环调度（或停在待引导/受阻暂停态），返回规范输出快照模型。
+     * 驱动当前执行完成第一阶段与第二阶段推进，不在此处结转 {@code run_execution} 终态
+     *（供调用方在完成问题结算等收尾动作后统一单次调用 {@link #finalizeExecutionEnding64()}）。
      */
-    public RunExecuteResult runToCompletionOrPause() {
+    void runPhasesWithoutFinalizing() {
         try {
             if (isResume) {
                 seedPreExecutedChecksForResume();
             }
             runPhase1ToFixedPoint();
             runPhase2ReconstructAndComplete();
+        } catch (UnitException uex) {
+            throw translateUnitException(uex);
+        } catch (InstException iex) {
+            throw translateInstException(iex);
+        } catch (ProbException pex) {
+            throw translateProbException(pex);
+        } catch (SQLException sqlEx) {
+            throw ExecutionScheduleContext.translateSqlException(sqlEx);
+        }
+    }
+
+    /**
+     * 驱动当前执行完成第一阶段与第二阶段闭环调度（或停在待引导/待确认暂缺暂停态），单次结转三分支结束状态并返回规范输出快照模型。
+     */
+    public RunExecuteResult runToCompletionOrPause() {
+        runPhasesWithoutFinalizing();
+        try {
+            finalizeExecutionEnding64();
 
             InstanceSnapshot activeRoot = ctx.findActiveRootInstance();
             if (activeRoot == null) {
@@ -1426,26 +1445,42 @@ public final class Stage5ExecutionEngine {
                     unsolvedOmissionInsts.contains(inst.instanceId())
             );
         }
-
-        finalizeExecutionCompletionIfDone();
     }
 
     /**
-     * 执行级完成判定（规范 五、16）：活跃根实例已完成、活跃树全部业务字段已确认且本执行无任何未结有效问题时，
-     * 将执行流转为 {@code "已结束" / "完成"}。
+     * 步骤 6.4 执行级三分支结束判定（规范 五、16，对齐 {@code reference_run.py#ExecutionEngine._finalize_execution_ending_64}）：
+     * <ol>
+     *   <li>活跃业务复合实例树无 {@code 待处理}/{@code 待引导}/{@code 受阻}/{@code 暂缺} 字段，活跃根实例为 {@code 已完成}
+     *       且无未结有效问题 -> {@code 已结束 / 完成}；</li>
+     *   <li>活跃业务复合实例树无 {@code 待处理} 且无 {@code 待引导} 字段，且存在至少 1 个 {@code 受阻} 字段
+     *       （即便同时存在 {@code 暂缺} 字段或已交给设计的问题） -> {@code 已结束 / 未完成}；</li>
+     *   <li>其余情况（存在 {@code 待引导} 字段，或无 {@code 受阻} 但存在 {@code 暂缺} 字段等待人工确认） -> 保持 {@code 执行中}。</li>
+     * </ol>
      */
-    void finalizeExecutionCompletionIfDone() {
+    void finalizeExecutionEnding64() {
         InstanceSnapshot activeRoot = ctx.findActiveRootInstance();
-        if (activeRoot == null || activeRoot.status() != InstanceStatus.COMPLETED) {
+        if (activeRoot == null) {
             return;
         }
+        boolean hasPending = false;
+        boolean hasGuide = false;
+        boolean hasBlocked = false;
+        boolean hasMissing = false;
         for (InstanceSnapshot inst : activeDfsInstances()) {
             for (FieldStateSnapshot fRec : inst.fields()) {
-                if (fRec.status() != FieldStatus.CONFIRMED) {
-                    return;
+                FieldStatus st = fRec.status();
+                if (st == FieldStatus.PENDING) {
+                    hasPending = true;
+                } else if (st == FieldStatus.AWAITING_GUIDE) {
+                    hasGuide = true;
+                } else if (st == FieldStatus.BLOCKED) {
+                    hasBlocked = true;
+                } else if (st == FieldStatus.MISSING_TEMP) {
+                    hasMissing = true;
                 }
             }
         }
+
         List<ProblemSnapshot> execProbs = ctx.queryProblems();
         Set<String> supersededPids = new HashSet<>();
         for (ProblemSnapshot p : execProbs) {
@@ -1453,12 +1488,21 @@ public final class Stage5ExecutionEngine {
                 supersededPids.add(p.causeProblemId());
             }
         }
+        boolean hasUnresolvedEffectiveProblem = false;
         for (ProblemSnapshot p : execProbs) {
             if (p.outcome() == null && !supersededPids.contains(p.problemId())) {
-                return;
+                hasUnresolvedEffectiveProblem = true;
+                break;
             }
         }
-        ctx.completeExecutionOnConnection();
+
+        if (!hasPending && !hasGuide && !hasBlocked && !hasMissing) {
+            if (activeRoot.status() == InstanceStatus.COMPLETED && !hasUnresolvedEffectiveProblem) {
+                ctx.completeExecutionOnConnection();
+            }
+        } else if (!hasPending && !hasGuide && hasBlocked) {
+            ctx.markExecutionIncompleteOnConnection();
+        }
     }
 
     // =========================================================================
