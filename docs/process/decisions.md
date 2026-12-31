@@ -592,3 +592,27 @@
   - `scripts/auto_pipeline/config.py`、`scripts/auto_pipeline/guards.py`、`scripts/auto_pipeline/merger.py`、`scripts/auto-pipeline.py`
   - `scripts/auto_pipeline/tests/test_core_and_guards.py`、`scripts/auto_pipeline/tests/test_pipeline_and_merger.py`
   - `docs/design/auto-pipeline.md`、`AGENTS.md`
+
+---
+
+## DEC-20261231-01：agy 瞬时网络/上游异常多级延迟退避重试与按 R14 重建分支 patch-id 机械核验续跑
+
+- **日期**：`2026-12-31`
+- **事项**：运行 `20261221-085539` 在连续合入 `6.1`、`6.2` 并推进完步骤 `6.3` 前 `3/4` 个实施子目标后，执行第 `4/4` 个子目标（`05-impl-s4`）时遭遇瞬时网络断连（先报 `streamGenerateContent?alt=sse: EOF`，仅隔 `10s` 重试后又报 `Eligibility check failed: Post ".../loadCodeAssist": EOF`），因原模型重试仅按 `10s` 间隔重试 `1` 次而按第 5 类 `AGY_CALL_FAILED_AFTER_RETRY` 停机
+- **用户原话**：
+  > 请恢复执行，后续要能够延迟重试： 【2. 当前步骤与阶段】 (运行目录: /Users/miao/baton-runs/20261221-085539)
+  >   • 当前步骤 : 6.3 — 影响范围判定：默认不传递、需要传递时确定终点（先限本环节）与从终点向下重新生成  (需求单: REQ-20261231-001, 模式: run)
+  >   • 运行状态 : HALTED_FOR_USER  |  当前阶段: IMPLEMENT (阶段 5（第二阶段实施）：实施者按原子子目标编码、自测、提交并推送)
+  >   • 轮次计数 : 方案修订 1/2 轮  |  代码修正 0/2 轮  |  基线 main: 838aea007548
+  >   • 停机原因 : [类别 5 · AGY_CALL_FAILED_AFTER_RETRY] agy 调用重试 1 次后仍失败 (exit=1): agy 非零退出码 1: Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF
+- **结论**：
+  1. **`agy -p` 瞬时网络/上游异常多级延迟退避重试（`RETRY_MODEL_NETWORK_DELAYS_SEC = (30.0, 60.0, 90.0, 120.0, 180.0)`）**：
+     - 在 `AgyRunner` 中按白名单精确识别瞬时网络与上游传输故障（含 `loadCodeAssist` / `streamGenerateContent` / `oauth2/token` `: EOF`、`unexpected EOF`、连接重置/拒绝/断管、DNS/TCP/TLS 握手超时、HTTP `500/502/503/504`、`UNAVAILABLE` / `ABORTED` 及非鉴权/非配额的 `retryable: true` 错误，排除 `--print-timeout`、额度耗尽与 `401/403` 认证错误）；
+     - 命中该白名单时，每次重试前先执行 `can_retry_fn()` 确认工作树干净、无未推送提交且正式库快照未变（不满足立即按第 7 类 `DIRTY_STATE_NO_RETRY` 停机），将前序失败产物不覆盖归档为 `.attempt1.*`～`.attempt5.*`，在 `pipeline.log` 记录延迟原因与秒数，并按 **`30s → 60s → 90s → 120s → 180s`**（最多 `5` 次延迟重试，累计 `8` 分钟退避窗口）自动重试；非网络常规异常保持 `10s` 单次重试，避免在真实打印超时上空耗数小时。
+  2. **实施中途 `main` 快进后的 R14 重建分支 `patch-id` 机械核验续跑（`--accept-rebuilt-branch`）**：
+     - 框架在自动运行或普通 `--resume` 中保持“不自动重建”红线；当交互会话按 `AGENTS.md` 第 6.14 条从最新 `main` 新建分支、按原顺序逐个 `git cherry-pick` 已完成子目标提交、逐个核对 `git patch-id --stable` 完全一致并推送新分支删除旧分支后，提供 `--resume latest --accept-rebuilt-branch` 由框架在只读核对 `old_base..old_anchor` 与 `new_main..new_head` 提交数、逐提交 `git show <sha> | git patch-id --stable`、提交标题及受保护路径 100% 一致后，原子同步 `base_main_sha` 与 `prev_branch_anchor_sha` 继续执行剩余子目标（避免手改 `state.json` 或重跑已完成的前 3 个子目标）。
+- **影响的文件**：
+  - `docs/process/decisions.md`
+  - `scripts/auto_pipeline/config.py`、`scripts/auto_pipeline/agy_runner.py`、`scripts/auto-pipeline.py`
+  - `scripts/auto_pipeline/tests/test_core_and_guards.py`、`scripts/auto_pipeline/tests/test_pipeline_and_merger.py`
+  - `docs/design/auto-pipeline.md`、`AGENTS.md`
