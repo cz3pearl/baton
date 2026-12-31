@@ -455,7 +455,7 @@ if json_schema_path is not None:
 | 单步骤代码修正轮数上限 | 最多修正 **2 轮**（初次实施 + 最多 2 轮 `FIX_LOOP`，`VERIFY_SUITE` 失败与 `VERIFY_IMPL` 返工共享该计数） | `impl_fix_round >= 2` 后 `VERIFY_SUITE` 或 `VERIFY_IMPL` 仍未通过 → 立即停下并通知用户 |
 | 单次 `agy -p` 调用超时 | 生成提示词 `30m`（`1800s`）；出方案/审方案 `50m`（`3000s`）；实施/独立核验 `90m`（`5400s`）。传 `--print-timeout`，外层 Python `subprocess` 另以独立进程组启动（`start_new_session=True`）并加 `+60s` 硬超时按进程组（`os.killpg`）销毁兜底 | 按白名单精确判定打印超时（外层硬超时、`finished_reason == "print_timeout"`、`AGY_ERROR` `reason == "print_timeout"` / `status == "DEADLINE_EXCEEDED"`，或无明确非超时错误时的 `rc=3`），不误切备用模型，按下方常规重试规则处理 |
 | 审查者主模型额度耗尽自动回退 | 主模型 `claude-opus-5-5-high` → 备用模型 `gemini-4-carbon-high`（同进程记忆，新进程重探主模型） | 主模型命中额度耗尽白名单（`429` / `RESOURCE_EXHAUSTED` + `quota` / `third-party quota reached` / `third-party usage limit reached`）时：若 `can_retry_fn()` 为 `False` 立即抛第 7 类 `DIRTY_STATE_NO_RETRY` 停机；满足安全条件则将主模型失败文件不覆盖归档为 `<prefix>.quota-primary[N].{out.json,err.log,meta.json}`，切换备用模型执行并享有完整常规重试预算（首次 + 1 次重试），在 `pipeline.log` 与 `calls.jsonl`（`model` + `fallback_from`）记录 |
-| 模型调用、认证或远端 Git 操作失败重试 | 模型调用**仅重试 1 次**（间隔 `10s`）；远端 Git 网络操作（`git ls-remote` / `git fetch` / `git push`）**最多重试 5 次**（间隔 `25s`，`DEC-20261230-01`） | 只读阶段核对只读快照与正式库未变后模型重试 1 次；写工作树阶段**仅当工作树干净、无未推送本地提交且正式库未变时**模型才重试 1 次；远端 Git 命令遇瞬时 SSH/网络中断或 `60s` 子进程超时按 `25s` 间隔连续重试最多 5 次；重试耗尽仍失败 → 按第 5 类立即停下并通知用户 |
+| 模型调用、认证或远端 Git 操作失败重试 | `agy -p` 瞬时网络/上游异常按 **`(30s, 60s, 90s, 120s, 180s)` 最多延迟重试 5 次**（`DEC-20261231-01`）；非网络常规异常**仅重试 1 次**（间隔 `10s`）；远端 Git 网络操作**最多重试 5 次**（间隔 `25s`，`DEC-20261230-01`） | 每次重试前均先调用 `can_retry_fn()`（只读阶段核对只读快照与正式库未变；写工作树阶段核对工作树干净、无未推送本地提交且正式库未变，不满足立即按第 7 类 `DIRTY_STATE_NO_RETRY` 停机），并将前序失败文件不覆盖归档为 `.attempt<k>.*`；重试预算耗尽仍失败 → 按第 5 类立即停下并通知用户 |
 
 ### 6.4 断点续跑与放弃核对规则（`--resume` / `--abandon`，R11、R14、R17）
 
@@ -477,7 +477,7 @@ if json_schema_path is not None:
        2. **用户按次批准多给一轮**（`DEC-20261221-03`）：上限未提高时，先把一条批准决定合入 `main`，再用 `--resume latest --grant-plan-round <决定编号>` 续跑。脚本只读核对：`main` 上的 `docs/process/decisions.md` 恰有一个以 `## <决定编号>：` 开头的标题，且该条（到下一个 `## DEC-` 标题为止）写明带反引号的步骤编号与运行号；该决定编号不在步骤目录的批准台账 `plan-round-grants.jsonl` 中（每多给一轮都要一条新的决定）。上限已经高于已修订轮数时带此选项，以第 7 类 `GRANT_PLAN_ROUND_UNNEEDED` 拒绝；停下代码不是 `PLAN_FIX_ROUNDS_EXCEEDED` 时带此选项，以第 7 类 `GRANT_PLAN_ROUND_NOT_APPLICABLE` 拒绝。
        两种方式都先只读核对：阶段为 `REVIEW_PLAN`；步骤目录中方案与审查的最大编号都恰为 `plan_fix_round + 1`；该轮审查的结论为 `REVISE`。任一不符按第 7 类拒绝。核对全部通过后计入这次返工（`plan_fix_round += 1`），回到 `DRAFT_PLAN`，在最新一版方案上写出下一版；批准多给一轮的，另向批准台账追加一行（决定编号、步骤、批准前轮数、`main` 哈希、时间），并写日志“按决定 <编号> 批准多给一轮”。拒绝续跑时 `state.json` 与批准台账一字不改。上限没提高又未带批准选项时，以类别 3 `RESUME_PLAN_FIX_ROUNDS_STILL_EXCEEDED` 拒绝，提示上述用法。
    - **情形 B（同基线非上报恢复）**：`halt_category` 不为 `1`/`2`、`main == origin/main == base_main_sha`、主工作区干净、步骤工作树干净且 `HEAD == origin/step-<slug> == prev_branch_anchor_sha`、无残留 `baton_check_%` 库 → 直接从停下的 `phase`（及 `subgoal_index`）继续；若从合入第 ② 段（`MERGE_STAGE_2`）续跑，`state.json` 中必须存在合法的 `pre_restart_pid`；若从合入第 ③ 段（`MERGE_STAGE_3`）续跑，步骤运行目录中必须存在 `08-pre-restart-db.json` 基线文件（缺失任一均按第 7 类立即停下）；
-   - **情形 C（步骤已有提交期间 `origin/main` 前进，或工作树脏/锚点不符）**：一律拒绝续跑，打印精确不一致项并保持 `HALTED_FOR_USER`（分支落后 `main` 按第 5.2 节 R14 规则由交互会话处理）。
+   - **情形 C（步骤已有提交期间 `origin/main` 前进，或工作树脏/锚点不符）**：不带 `--accept-rebuilt-branch` 时一律拒绝续跑，打印精确不一致项并保持 `HALTED_FOR_USER`（不自动重建）；当交互会话已按第 5.2 节 R14 规则从最新 `main` 新建分支并按原顺序逐个 `git cherry-pick` 重建步骤分支后，可用 `--resume latest --accept-rebuilt-branch` 由脚本按白名单逐提交核验 `git show <sha> | git patch-id --stable` 完全一致、提交标题与受保护路径合规后，原子同步 `base_main_sha` 与 `prev_branch_anchor_sha` 续跑（`DEC-20261231-01`）。
 3. **放弃运行白名单核对（`--abandon`）**：
    - 必须持有单实例运行锁，提供非空 `--reason`，且目标运行状态必须为 `HALTED_FOR_USER`；
    - 若 `phase` 为 `MERGE_STAGE_2` 或 `MERGE_STAGE_3`，或 `verified_sha` 非空且已是 `origin/main` 祖先，一律以 `ABANDON_REFUSED_ALREADY_MERGED`（退出码 `20`）拒绝放弃。
@@ -517,7 +517,7 @@ if json_schema_path is not None:
 | **2. 方案或实现中有需要产品取舍、或既有受保护用例疑似有误** | 审查者输出 `needs_product_decision == true` 或 `verdict == "ESCALATE_USER"`（实施前阶段将决定写入 `docs/process/decisions.md` 合入 `main` 后 `--resume`；实施及之后阶段先 `--abandon`、记录决定后再重新开始该步） |
 | **3. 同一步骤修正轮数用完仍不通过** | 脚本计数器判定：`plan_fix_round >= 3`（只计 `REVISE`，不受上报续跑影响）后 `REVIEW_PLAN` 仍为 `REVISE`，或 `impl_fix_round >= 2` 后 `VERIFY_SUITE` / `VERIFY_IMPL` 仍未通过 |
 | **4. 任何护栏失败、正式库迁移失败、分支落后 `main`、测试无法修好** | 脚本检测到：`origin/main` 已前进（R14）、四项提交推送核对不符、触碰受保护路径（R5）、只读阶段引用或工作区变化（R7）、正式库 `COUNT(*) + CHECKSUM TABLE` 快照变化（R4）、`8080` PID 变化或存在遗留 Java 监听进程（R6）、残留 `baton_check_%` 库、`MERGE_STAGE_1` 清理后远端分支/三个工作树/本地分支仍有残留、`MERGE_STAGE_2` 重启/迁移失败、`MERGE_STAGE_3` 核对不符 |
-| **5. 远端 Git、认证或模型调用失败（重试耗尽后仍失败）** | 脚本对满足安全重试条件的 `agy -p` 调用重试 1 次（间隔 `10s`）、或对远端 `git ls-remote / fetch / push` 按 `25s` 间隔连续重试 5 次后仍失败（`DEC-20261230-01`） |
+| **5. 远端 Git、认证或模型调用失败（重试耗尽后仍失败）** | 脚本对满足安全重试条件的 `agy -p` 瞬时网络/上游异常按 `(30s, 60s, 90s, 120s, 180s)` 延迟重试 5 次、其他常规异常按 `10s` 重试 1 次，或对远端 `git ls-remote / fetch / push` 按 `25s` 间隔连续重试 5 次后仍失败（`DEC-20261230-01`、`DEC-20261231-01`） |
 | **6. 每个阶段结束时的里程碑验证与复盘（及前置用户决定门禁）** | 脚本推进到 `pipeline-queue.json` 中 `status == "OPEN"` 的 `USER_DECISION_GATE`（如 `gate-stage-2-retro`）或 `MILESTONE_GATE`（如 `milestone-3`） |
 | **7. 状态无法判断的任何情况（含白名单未命中，R9、R16、R17）** | 规范/计划文件匹配数非 1、计划表格步骤行匹配数非 1、JSON Schema 白名单校验失败或含未知字段/未知枚举、结论自相矛盾（`PASS` 含 `BLOCKING` 或 `REVISE` 无 `BLOCKING`）、新增迁移步缺少 `declared_db_delta`、`git diff -z` 出现未知状态码或记录不完整、`state.json` 或队列出现未知阶段/状态/类型、`PREFLIGHT` 检测到远端已存在 `step-<slug>` 分支（`STEP_REMOTE_BRANCH_EXISTS`，不自动清理）、`MERGE_STAGE_2` 缺少 `pre_restart_pid`、`MERGE_STAGE_3` 缺少 `08-pre-restart-db.json`、跨运行完成台账 `completed-steps.jsonl` 含坏行/缺字段或记录的 `merged_sha` 不是 `origin/main` 祖先、在未结束的正式运行旁新开 `--run` 或 `--step`、对非 `HALTED_FOR_USER` 或已合入运行执行 `--abandon`（`ABANDON_REFUSED_ALREADY_MERGED`）、对 `ABANDONED` 运行执行 `--resume`、工作树半改动脏状态、断点续跑锚点不一致、未预期异常 |
 
@@ -527,11 +527,11 @@ if json_schema_path is not None:
 
 ```text
 scripts/
-  auto-pipeline.py                    # CLI 入口（支持 --dry-run-step <id>、--run、--step <id>、--resume <run_dir|latest>、--abandon <run_dir|latest> --reason "<原因>"、--status、--selftest）
+  auto-pipeline.py                    # CLI 入口（支持 --dry-run-step <id>、--run、--step <id>、--resume <run_dir|latest> [--grant-plan-round <DEC_ID>] [--accept-rebuilt-branch]、--abandon <run_dir|latest> --reason "<原因>"、--status、--selftest）
   auto_pipeline/
     __init__.py
     config.py                         # 常量、模型标识、超时（1800s/3000s/5400s）与重试上限、规范与计划动态唯一查找、计划表格行提取、白名单枚举常量（含 ABANDONED）
-    agy_runner.py                     # agy -p 子进程封装（进程组超时清理、BATON_AUTO_PIPELINE=1 与 PYTHONDONTWRITEBYTECODE=1、JSON 信封与标准库 Schema 子集白名单校验、结论自洽性校验、单次安全重试；不做提示词禁用词文字检查）
+    agy_runner.py                     # agy -p 子进程封装（进程组超时清理、BATON_AUTO_PIPELINE=1 与 PYTHONDONTWRITEBYTECODE=1、JSON 信封与标准库 Schema 子集白名单校验、结论自洽性校验、瞬时网络多级退避延迟重试与常规单次安全重试；不做提示词禁用词文字检查）
     guards.py                         # 机械护栏集（8080 存活与 start_new_session 重启、Java 监听进程守恒、main 锚定、PREFLIGHT 远端步骤分支残留检查、四项提交推送核对、只读引用快照、基于 -z NUL 分隔解析的受保护路径白名单与新增迁移检测、正式库 COUNT(*)+CHECKSUM TABLE 快照与 mysqldump 备份、baton_check_% 检查、Surefire 与 casecheck 输出解析、Java DefaultCapabilities 已注册用例组推导）
     worktrees.py                      # review-ro / dryrun-ro / step-<slug> / suite-<slug> / review-verify 工作树生命周期与 /tmp/baton-* 前缀断言安全清理（禁用 rm -rf）
     merger.py                         # VERIFY_SUITE 全套验证执行器与合入三段（快进合入与远端/工作树/本地分支清理结果逐项核对、基于 pre_restart_pid 的 start_new_session 重启进程更新核对、基于 08-pre-restart-db.json 与全仓/已注册双口径推导预期值的只读核对及需求单 COMPLETED 回写）
