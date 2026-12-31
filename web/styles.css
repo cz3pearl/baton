@@ -3116,6 +3116,60 @@ mark.exec-source-mark {
   word-break: break-word;
 }
 
+/* ---------- 执行页签：待确认暂缺字段与暂缓校验人工确认面板 B16 (Plan 6.4) ---------- */
+
+.exec-missing-confirm-box {
+  border-color: #93c5fd;
+  background: #f0f9ff;
+  gap: 12px;
+}
+
+.exec-missing-confirm-box .exec-runtime-block-head h4 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.exec-missing-confirm-section {
+  border: 1px solid #bae6fd;
+  border-radius: 8px;
+  background: #ffffff;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.exec-missing-confirm-subhead {
+  font-size: 13px;
+  font-weight: 600;
+  color: #0369a1;
+}
+
+.exec-missing-confirm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.exec-missing-confirm-item {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #f8fafc;
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--body);
+}
+
+.exec-missing-confirm-actions {
+  padding-top: 4px;
+}
+
 /* ---------- 构建进度页签 (Build Progress, Plan P.3) & 验证台反向标注 B6 ---------- */
 
 .prog-overview-view,

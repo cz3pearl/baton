@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Baton · 需求管理与模型调用控制台</title>
   <link rel="icon" href="data:," />
-  <link rel="stylesheet" href="./styles.css?v=20261231-602" />
+  <link rel="stylesheet" href="./styles.css?v=20261231-604" />
 </head>
 <body>
   <header class="topbar">
@@ -644,6 +644,29 @@
                 <button type="button" id="btn-exec-submit-missing-temp" class="btn" disabled>记为暂缺</button>
               </div>
             </form>
+          </div>
+
+          <!-- B16 待确认暂缺字段与暂缓校验人工确认面板（步骤 6.4：仅执行中且活跃树收敛仅剩暂缺待确认时显示） -->
+          <div id="exec-missing-confirm-box" class="exec-runtime-block exec-missing-confirm-box hidden">
+            <div class="exec-runtime-block-head">
+              <h4>待确认暂缺字段与暂缓校验</h4>
+              <div id="exec-missing-confirm-badges" class="exec-inline-chips"></div>
+            </div>
+            <div class="muted-note">
+              活跃实例树已完成其余字段核验与终态还原检查。请逐项核对以下暂缺字段及因暂缺未能判定的暂缓校验：若确认接受当前暂缺结果，点击“确认完成”将全部实例封板完结；若不接受，点击“放弃（记为未完成）”结束本次执行。
+            </div>
+            <div class="exec-missing-confirm-section">
+              <div class="exec-missing-confirm-subhead">暂缺字段清单</div>
+              <div id="exec-missing-confirm-fields-list" class="exec-missing-confirm-list"></div>
+            </div>
+            <div class="exec-missing-confirm-section">
+              <div class="exec-missing-confirm-subhead">因暂缺未能判定的暂缓校验</div>
+              <div id="exec-missing-confirm-checks-list" class="exec-missing-confirm-list"></div>
+            </div>
+            <div class="exec-action-controls-bar exec-missing-confirm-actions">
+              <button type="button" id="btn-exec-confirm-missing-complete" class="btn btn-primary">确认完成</button>
+              <button type="button" id="btn-exec-confirm-missing-abandon" class="btn btn-danger" data-danger="true">放弃（记为未完成）</button>
+            </div>
           </div>
 
           <!-- B9 素材原文与 1-based Unicode 码点精确高亮区 -->
@@ -1766,7 +1789,7 @@
   <script src="./type-library-form-model.js?v=20261215-210"></script>
   <script src="./type-library.js?v=20261218-304"></script>
   <script src="./type-library-designs.js?v=20261216-211"></script>
-  <script src="./executions.js?v=20261231-603"></script>
+  <script src="./executions.js?v=20261231-604"></script>
   <script src="./concepts.js?v=20261215-210"></script>
   <script src="./progress.js?v=20261221-p3"></script>
   <script src="./workbench.js?v=20261221-p3"></script>

@@ -1526,6 +1526,9 @@
   }
 
   function buildRunningPauseNoteText(runtime) {
+    if (runtime && runtime.pending_missing_confirmation) {
+      return "活跃实例树已完成其余字段核验与终态还原检查，当前存在待人工确认的暂缺字段，请在下方“待确认暂缺字段与暂缓校验”面板核对后确认完成或放弃。";
+    }
     const instances = Array.isArray(runtime && runtime.instances) ? runtime.instances : [];
     const activeInsts = instances.filter((i) => !i.voided);
     const logs = Array.isArray(runtime && runtime.ai_call_logs) ? runtime.ai_call_logs : [];
@@ -2080,6 +2083,8 @@
     const provByInput = document.getElementById("exec-missing-provided-by");
     const provWhenInput = document.getElementById("exec-missing-provide-when");
     const submitMissBtn = document.getElementById("btn-exec-submit-missing-temp");
+    const confirmCompleteBtn = document.getElementById("btn-exec-confirm-missing-complete");
+    const confirmAbandonBtn = document.getElementById("btn-exec-confirm-missing-abandon");
 
     const head =
       currentDetailExecution &&
@@ -2126,6 +2131,19 @@
       isPlainTextNoQuotesValid(missingProvideWhenDraft);
     if (submitMissBtn) {
       submitMissBtn.disabled = actionSubmitting || !head || !missingValid;
+    }
+
+    const hasPendingMissingConfirm = Boolean(
+      currentDetailExecution &&
+        currentDetailExecution.status === "执行中" &&
+        currentDetailRuntime &&
+        currentDetailRuntime.pending_missing_confirmation
+    );
+    if (confirmCompleteBtn) {
+      confirmCompleteBtn.disabled = actionSubmitting || !hasPendingMissingConfirm;
+    }
+    if (confirmAbandonBtn) {
+      confirmAbandonBtn.disabled = actionSubmitting || !hasPendingMissingConfirm;
     }
 
     // 同步继续执行表单的互斥防重锁
@@ -2270,6 +2288,110 @@
     }
     if (provWhenInput) {
       provWhenInput.value = missingProvideWhenDraft;
+    }
+
+    syncGuideControlsState();
+  }
+
+  // ==================== B16 待确认暂缺字段与暂缓校验人工确认面板（步骤 6.4） ====================
+
+  function resolveMissingFieldDisplayMeta(runtime, fieldPos) {
+    const rawPos = typeof fieldPos === "string" ? fieldPos : "";
+    const slashIdx = rawPos.lastIndexOf("/");
+    const instPos = slashIdx > 0 ? rawPos.slice(0, slashIdx) : "";
+    const fieldIdent = slashIdx >= 0 ? rawPos.slice(slashIdx + 1) : rawPos;
+
+    const instances = Array.isArray(runtime && runtime.instances) ? runtime.instances : [];
+    const hostInst =
+      instances.find((i) => i && !i.voided && i.position === instPos) ||
+      instances.find((i) => i && i.position === instPos) ||
+      null;
+    const fState = hostInst ? findInstanceFieldState(hostInst, fieldIdent) : null;
+    const tm =
+      hostInst && hostInst.type && runtime && runtime.type_metadata
+        ? runtime.type_metadata[hostInst.type]
+        : null;
+    const fm = tm && tm.fields ? tm.fields[fieldIdent] : null;
+    const fieldChineseName = fm && fm.name ? fm.name : fieldIdent;
+    const providedBy = fState && fState.provided_by ? fState.provided_by : "-";
+    const provideWhen = fState && fState.provide_when ? fState.provide_when : "-";
+
+    return {
+      fieldPos: rawPos,
+      instPos,
+      fieldIdent,
+      fieldChineseName,
+      providedBy,
+      provideWhen
+    };
+  }
+
+  function renderMissingConfirmBox(exec, planSnapshot, runtime) {
+    const boxEl = document.getElementById("exec-missing-confirm-box");
+    const badgesEl = document.getElementById("exec-missing-confirm-badges");
+    const fieldsListEl = document.getElementById("exec-missing-confirm-fields-list");
+    const checksListEl = document.getElementById("exec-missing-confirm-checks-list");
+    if (!boxEl) return;
+
+    const pmc =
+      exec &&
+      exec.status === "执行中" &&
+      runtime &&
+      runtime.pending_missing_confirmation
+        ? runtime.pending_missing_confirmation
+        : null;
+
+    if (!pmc) {
+      boxEl.classList.add("hidden");
+      if (badgesEl) badgesEl.innerHTML = "";
+      if (fieldsListEl) fieldsListEl.innerHTML = "";
+      if (checksListEl) checksListEl.innerHTML = "";
+      syncGuideControlsState();
+      return;
+    }
+
+    const missingFields = Array.isArray(pmc.missing_fields) ? pmc.missing_fields : [];
+    const deferredChecks = Array.isArray(pmc.deferred_checks) ? pmc.deferred_checks : [];
+
+    boxEl.classList.remove("hidden");
+    if (badgesEl) {
+      badgesEl.innerHTML = `
+        <span class="badge badge-info">暂缺字段 ${missingFields.length} 项</span>
+        <span class="badge badge-warn">暂缓校验 ${deferredChecks.length} 项</span>
+      `;
+    }
+
+    if (fieldsListEl) {
+      fieldsListEl.innerHTML = missingFields
+        .map((fieldPos) => {
+          const meta = resolveMissingFieldDisplayMeta(runtime, fieldPos);
+          return `
+            <div class="exec-missing-confirm-item" data-missing-field-pos="${esc(meta.fieldPos)}">
+              <button type="button" class="link-jump-btn" data-jump-instance-pos="${esc(meta.fieldPos)}"><span class="mono">${esc(meta.fieldPos)}</span></button>
+              <span>· <strong>${esc(meta.fieldChineseName)}</strong> <code class="mono">#${esc(meta.fieldIdent)}</code></span>
+              <span class="badge badge-info">暂缺</span>
+              <span>提供人：<strong>${esc(meta.providedBy)}</strong></span>
+              <span>提供时机：<strong>${esc(meta.provideWhen)}</strong></span>
+            </div>
+          `;
+        })
+        .join("");
+    }
+
+    if (checksListEl) {
+      if (deferredChecks.length === 0) {
+        checksListEl.innerHTML = `<div class="concept-card-box muted-note">本次暂缺未影响任何字段校验或类型校验（共 0 项暂缓校验）</div>`;
+      } else {
+        checksListEl.innerHTML = deferredChecks
+          .map(
+            (at) => `
+              <div class="exec-missing-confirm-item" data-deferred-check-at="${esc(at)}">
+                ${renderRuntimeDefPosHtml(at)}
+              </div>
+            `
+          )
+          .join("");
+      }
     }
 
     syncGuideControlsState();
@@ -3292,6 +3414,7 @@
   function renderRuntimeSection(exec, planSnapshot, runtime, options = {}) {
     renderActionBox(exec, planSnapshot, runtime, options);
     renderGuideBox(exec, planSnapshot, runtime, options);
+    renderMissingConfirmBox(exec, planSnapshot, runtime);
     renderMaterialsBox(runtime);
     renderInstancesBox(runtime);
     renderHistoryAndUnassignedBox(runtime);
@@ -3874,10 +3997,83 @@
       });
       await loadExecutionList();
 
-      showExecToast(
-        "exec-detail-toast",
-        `已将问题 ${submittedProbId} 记为暂缺（由 ${provBy} 于 ${provWhen} 提供；剩余待引导 ${currentComputedGuideQueue.length} 项）。`
-      );
+      if (updatedExec && updatedExec.status === "执行中") {
+        showExecToast(
+          "exec-detail-toast",
+          `已将问题 ${submittedProbId} 记为暂缺（由 ${provBy} 于 ${provWhen} 提供；剩余待引导 ${currentComputedGuideQueue.length} 项）。`
+        );
+      } else {
+        const stLabel = (updatedExec && updatedExec.status) || "-";
+        const outPart =
+          updatedExec && updatedExec.outcome ? `，结局：${updatedExec.outcome}` : "";
+        showExecToast(
+          "exec-detail-toast",
+          `已将问题 ${submittedProbId} 记为暂缺（由 ${provBy} 于 ${provWhen} 提供）并完成运行（状态：${stLabel}${outPart}）。`
+        );
+      }
+    } catch (err) {
+      actionSubmitting = false;
+      await refreshRuntimeAfterNon2xx(targetId, err.message);
+    }
+  }
+
+  async function runSubmitConfirmMissingTemp(decision) {
+    if (actionSubmitting || !currentDetailExecution || !currentDetailRuntime) return;
+    if (currentDetailExecution.status !== "执行中") return;
+    const pmc = currentDetailRuntime.pending_missing_confirmation;
+    if (!pmc) {
+      syncGuideControlsState();
+      return;
+    }
+    if (decision !== "确认完成" && decision !== "放弃") return;
+
+    const targetId = currentDetailExecution.execution_id;
+    const expectedMissingFields = Array.isArray(pmc.missing_fields)
+      ? [...pmc.missing_fields]
+      : [];
+    const expectedDeferredChecks = Array.isArray(pmc.deferred_checks)
+      ? [...pmc.deferred_checks]
+      : [];
+
+    const payload = {
+      execution_id: targetId,
+      expected_current: {
+        stage: currentDetailExecution.stage,
+        entry_type: currentDetailExecution.entry_type,
+        status: currentDetailExecution.status
+      },
+      decision,
+      expected_missing_fields: expectedMissingFields,
+      expected_deferred_checks: expectedDeferredChecks
+    };
+
+    showGlobalError("");
+    hideAllExecToasts();
+    setBoxAlert("exec-action-error", "");
+    actionSubmitting = true;
+    syncGuideControlsState();
+
+    try {
+      const runtimeResp = await apiPost("/api/executions/confirm-missing-temp", payload);
+      actionSubmitting = false;
+      activeHighlightPositions = [];
+      collapsedInstanceIds.clear();
+      const updatedExec =
+        (runtimeResp && runtimeResp.execution) || currentDetailExecution;
+      renderDetailView(updatedExec, currentDetailPlanSnapshot, runtimeResp);
+      await loadExecutionList();
+
+      if (decision === "确认完成") {
+        showExecToast(
+          "exec-detail-toast",
+          `已确认暂缺字段与暂缓校验，执行 ${updatedExec.execution_id} 已封板完结（状态：${updatedExec.status}，结局：${updatedExec.outcome}）。`
+        );
+      } else {
+        showExecToast(
+          "exec-detail-toast",
+          `已放弃暂缺确认，执行 ${updatedExec.execution_id} 已结束（状态：${updatedExec.status}，结局：${updatedExec.outcome}）。`
+        );
+      }
     } catch (err) {
       actionSubmitting = false;
       await refreshRuntimeAfterNon2xx(targetId, err.message);
@@ -4502,6 +4698,8 @@
     const missingProvByInput = document.getElementById("exec-missing-provided-by");
     const missingProvWhenInput = document.getElementById("exec-missing-provide-when");
     const submitMissingBtn = document.getElementById("btn-exec-submit-missing-temp");
+    const confirmMissingCompleteBtn = document.getElementById("btn-exec-confirm-missing-complete");
+    const confirmMissingAbandonBtn = document.getElementById("btn-exec-confirm-missing-abandon");
     const clearHighlightBtn = document.getElementById("btn-exec-clear-highlight");
     const expandAllTreeBtn = document.getElementById("btn-exec-tree-expand-all");
     const collapseAllTreeBtn = document.getElementById("btn-exec-tree-collapse-all");
@@ -4608,6 +4806,16 @@
     if (submitMissingBtn) {
       submitMissingBtn.addEventListener("click", () => {
         runSubmitMarkMissingTemp();
+      });
+    }
+    if (confirmMissingCompleteBtn) {
+      confirmMissingCompleteBtn.addEventListener("click", () => {
+        runSubmitConfirmMissingTemp("确认完成");
+      });
+    }
+    if (confirmMissingAbandonBtn) {
+      confirmMissingAbandonBtn.addEventListener("click", () => {
+        runSubmitConfirmMissingTemp("放弃");
       });
     }
     if (clearHighlightBtn) {

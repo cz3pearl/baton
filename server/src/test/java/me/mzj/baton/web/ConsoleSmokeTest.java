@@ -6919,6 +6919,606 @@ class ConsoleSmokeTest {
         }
     }
 
+    @Test
+    @Order(28)
+    void step64ExecutionEndingBlockedAndMissingConfirmFlow() throws Exception {
+        resetTypeTablesToBuiltinsOnly();
+        String baseUrl = "http://127.0.0.1:" + port;
+        HttpClient http = HttpClient.newHttpClient();
+
+        Long origDefaultInstanceId = null;
+        Long tempProviderId = null;
+        Long tempInstanceId = null;
+
+        JsonNode initialInstances = httpGetJson200(http, baseUrl, "/api/ai/instances");
+        if (initialInstances.isArray()) {
+            for (JsonNode inst : initialInstances) {
+                if (inst.path("isDefault").asBoolean(false) && inst.hasNonNull("id")) {
+                    origDefaultInstanceId = inst.get("id").asLong();
+                    break;
+                }
+            }
+        }
+
+        try (ExecutionPlanConcurrencyTest.LocalOpenAiStub stub =
+                     new ExecutionPlanConcurrencyTest.LocalOpenAiStub(ConsoleSmokeTest::handleSmoke64EndingAndConfirmPrompt)) {
+            ObjectNode createProvReq = NF.objectNode();
+            createProvReq.put("configKey", "smoke-64-openai-prov");
+            createProvReq.put("name", "冒烟 6.4 本地确定性 OpenAI 桩通道");
+            createProvReq.put("providerType", "openai");
+            createProvReq.put("baseUrl", stub.baseUrl());
+            createProvReq.put("apiKey", "smoke-64-local-api-key-123456");
+            createProvReq.put("clearApiKey", false);
+            createProvReq.put("timeoutSeconds", 30);
+            createProvReq.put("maxTokens", 2048);
+            createProvReq.put("enabled", true);
+            createProvReq.put("description", "步骤 6.4 仅连接 127.0.0.1:0 回环桩，零外网调用");
+            JsonNode createdProv = httpPostJsonStatus(
+                    http, baseUrl, "/api/ai/providers", JSON.writeValueAsString(createProvReq), 201);
+            tempProviderId = createdProv.get("id").asLong();
+
+            ObjectNode createInstReq = NF.objectNode();
+            createInstReq.put("instanceKey", "smoke-64-openai-default");
+            createInstReq.put("name", "冒烟 6.4 默认可用模型");
+            createInstReq.put("providerConfigId", tempProviderId);
+            createInstReq.put("modelId", "gpt-4o-mini-stub");
+            createInstReq.put("isDefault", true);
+            createInstReq.put("enabled", true);
+            createInstReq.put("description", "步骤 6.4 页面冒烟测试临时默认可用实例");
+            JsonNode createdInst = httpPostJsonStatus(
+                    http, baseUrl, "/api/ai/instances", JSON.writeValueAsString(createInstReq), 201);
+            tempInstanceId = createdInst.get("id").asLong();
+            assertThat(createdInst.path("isDefault").asBoolean()).isTrue();
+            assertThat(createdInst.path("available").asBoolean()).isTrue();
+
+            Path repoRoot = findRepoRoot();
+            importAndFinalizeDesignFileViaHttp(http, baseUrl, repoRoot.resolve("docs/design/types/samples.json"));
+            importAndFinalizeDesignFileViaHttp(http, baseUrl, repoRoot.resolve("docs/design/types/goal.json"));
+
+            try (BrowserContext context = browser.newContext(
+                    new Browser.NewContextOptions().setViewportSize(1440, 900));
+                 Page page = context.newPage()) {
+                SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+                SoftAssertions soft = new SoftAssertions();
+                AtomicReference<JsonNode> lastConfirmReq = new AtomicReference<>();
+
+                page.onRequest(req -> {
+                    if (!"POST".equalsIgnoreCase(req.method())) {
+                        return;
+                    }
+                    String url = req.url();
+                    String postData = req.postData();
+                    if (postData == null || postData.isBlank()) {
+                        return;
+                    }
+                    try {
+                        if (url.endsWith("/api/executions/confirm-missing-temp")) {
+                            lastConfirmReq.set(JSON.readTree(postData));
+                        }
+                    } catch (Exception ex) {
+                        throw new RuntimeException("解析 6.4 POST 请求体失败", ex);
+                    }
+                });
+
+                try {
+                    page.navigate(baseUrl + "/index.html#executions");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
+
+                    // ==================== 1. 触发列表“重复”受阻自动收口为“已结束 / 未完成”（含直接受阻与并存待引导记暂缺后直接收口） ====================
+                    page.locator("#exec-entry-select").selectOption("def/sample/list/team@1");
+                    clickAndSettle(tracker, page.locator("#btn-exec-preview"));
+                    page.locator("#exec-stage-input").fill("blk_start_smoke");
+                    clickAndSettle(tracker, page.locator("#btn-exec-prepare"));
+                    String blkExecId = page.locator("#exec-detail-title").innerText().trim().replace("执行 ", "");
+
+                    assertThat(page.locator("#exec-missing-confirm-box").isVisible())
+                            .as("已就绪未启动态必须隐藏 B16 #exec-missing-confirm-box")
+                            .isFalse();
+
+                    page.locator("#exec-raw-docs-list textarea.exec-raw-doc-textarea[data-doc-idx='0']")
+                            .fill("🚀磐石团队档：磐石攻坚组；组员一（担任负责人林晓峰🚀，30岁，正式会员）；团队标签【DUP_TAGS】含首次研发标记与二次研发标记。");
+                    clickAndSettle(tracker, page.locator("#btn-exec-start"));
+
+                    softAssertSingleVisibleExecToastInViewport(
+                            page,
+                            soft,
+                            "启动列表重复受阻执行自动收口 " + blkExecId,
+                            "已启动执行 " + blkExecId + " 并完成运行（状态：已结束，结局：未完成）。"
+                    );
+                    assertThat(page.locator("#exec-detail-badges").innerText())
+                            .contains("已结束")
+                            .contains("未完成");
+                    assertThat(page.locator("#btn-exec-detail-void").isVisible()).isFalse();
+                    assertThat(page.locator("#exec-action-box").isVisible()).isFalse();
+                    assertThat(page.locator("#exec-guide-box").isVisible()).isFalse();
+                    assertThat(page.locator("#exec-missing-confirm-box").isVisible()).isFalse();
+
+                    Locator blkRootNode = page.locator(
+                            "#exec-instances-box .exec-inst-node[data-instance-id='" + blkExecId + "']");
+                    assertThat(blkRootNode.locator("> .exec-inst-node-head").innerText()).contains("处理中");
+                    Locator blkTagsRow = blkRootNode.locator("tr[data-field-ident='tags']");
+                    assertThat(blkTagsRow.innerText())
+                            .contains("受阻")
+                            .contains("暂无已落地列表项（0 项）");
+                    assertThat(blkRootNode.locator(".exec-inst-children .exec-inst-node > .exec-inst-node-head")
+                            .first().innerText()).contains("已完成");
+
+                    // 1b. 并存“受阻 + 待引导”先停在执行中（B14 可见、B16 隐藏），记为暂缺后直接收口为“已结束 / 未完成”
+                    clickAndSettle(tracker, page.locator("#btn-exec-back"));
+                    page.locator("#exec-entry-select").selectOption("def/sample/list/team@1");
+                    clickAndSettle(tracker, page.locator("#btn-exec-preview"));
+                    page.locator("#exec-stage-input").fill("blk_miss_smoke");
+                    clickAndSettle(tracker, page.locator("#btn-exec-prepare"));
+                    String blkMissExecId = page.locator("#exec-detail-title").innerText().trim().replace("执行 ", "");
+
+                    page.locator("#exec-raw-docs-list textarea.exec-raw-doc-textarea[data-doc-idx='0']")
+                            .fill("🚀星陨团队档：星陨攻坚组；组员一（担任负责人但姓名待补，30岁，正式会员）；团队标签【DUP_TAGS】含首次研发标记与二次研发标记。");
+                    clickAndSettle(tracker, page.locator("#btn-exec-start"));
+
+                    assertThat(page.locator("#exec-detail-badges").innerText()).contains("执行中");
+                    assertThat(page.locator("#exec-guide-box").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-missing-confirm-box").isVisible()).isFalse();
+
+                    JsonNode blkMissPausedRt = httpGetJson200(
+                            http, baseUrl, "/api/executions/runtime?execution_id=" + urlEnc(blkMissExecId));
+                    String blkMissProbId = blkMissPausedRt.path("problems")
+                            .get(blkMissPausedRt.path("problems").size() - 1)
+                            .path("problem_id")
+                            .asText();
+
+                    page.locator("#exec-missing-provided-by").fill("人事档案室");
+                    page.locator("#exec-missing-provide-when").fill("下周补交");
+                    clickAndSettle(tracker, page.locator("#btn-exec-submit-missing-temp"));
+
+                    softAssertSingleVisibleExecToastInViewport(
+                            page,
+                            soft,
+                            "并存受阻执行记暂缺后直接未完成收口 " + blkMissExecId,
+                            "已将问题 " + blkMissProbId + " 记为暂缺（由 人事档案室 于 下周补交 提供）并完成运行（状态：已结束，结局：未完成）。"
+                    );
+                    assertThat(page.locator("#exec-detail-badges").innerText())
+                            .contains("已结束")
+                            .contains("未完成");
+                    assertThat(page.locator("#exec-action-box").isVisible()).isFalse();
+                    assertThat(page.locator("#exec-guide-box").isVisible()).isFalse();
+                    assertThat(page.locator("#exec-missing-confirm-box").isVisible()).isFalse();
+
+                    // ==================== 2. 团队待引导执行记为暂缺后保持执行中，B16 显现、清单核对与位置跳转高亮 B10 字段行 ====================
+                    clickAndSettle(tracker, page.locator("#btn-exec-back"));
+                    page.locator("#exec-entry-select").selectOption("def/sample/list/team@1");
+                    clickAndSettle(tracker, page.locator("#btn-exec-preview"));
+                    page.locator("#exec-stage-input").fill("team_confirm_smoke");
+                    clickAndSettle(tracker, page.locator("#btn-exec-prepare"));
+                    String confirmExecId = page.locator("#exec-detail-title").innerText().trim().replace("执行 ", "");
+
+                    page.locator("#exec-raw-docs-list textarea.exec-raw-doc-textarea[data-doc-idx='0']")
+                            .fill("🚀远航攻坚卡：远航攻坚组，成员花名册待定，暂不设团队标签。");
+                    clickAndSettle(tracker, page.locator("#btn-exec-start"));
+
+                    assertThat(page.locator("#exec-detail-badges").innerText()).contains("执行中");
+                    assertThat(page.locator("#exec-guide-box").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-missing-confirm-box").isVisible()).isFalse();
+
+                    page.locator("#exec-missing-provided-by").fill("组织人事部");
+                    page.locator("#exec-missing-provide-when").fill("2027-01-20前");
+                    clickAndSettle(tracker, page.locator("#btn-exec-submit-missing-temp"));
+
+                    assertThat(page.locator("#exec-detail-badges").innerText())
+                            .contains("执行中")
+                            .doesNotContain("已结束");
+                    assertThat(page.locator("#exec-guide-box").isVisible()).isFalse();
+                    assertThat(page.locator("#exec-resume-form").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-running-pause-note").innerText())
+                            .contains("当前存在待人工确认的暂缺字段")
+                            .contains("待确认暂缺字段与暂缓校验");
+                    assertThat(page.locator("#exec-missing-confirm-box").isVisible()).isTrue();
+
+                    assertThat(page.locator("#exec-missing-confirm-badges").innerText())
+                            .contains("暂缺字段 3 项")
+                            .contains("暂缓校验 1 项");
+
+                    String baseInstPos = "inst/team_confirm_smoke[" + confirmExecId + "]";
+                    Locator fieldItems = page.locator("#exec-missing-confirm-fields-list .exec-missing-confirm-item");
+                    assertThat(fieldItems.count()).isEqualTo(3);
+                    assertThat(fieldItems.nth(0).innerText())
+                            .contains(baseInstPos + "/members")
+                            .contains("成员")
+                            .contains("#members")
+                            .contains("暂缺")
+                            .contains("提供人：组织人事部")
+                            .contains("提供时机：2027-01-20前");
+                    assertThat(fieldItems.nth(1).innerText())
+                            .contains(baseInstPos + "/leader")
+                            .contains("负责人")
+                            .contains("#leader")
+                            .contains("暂缺")
+                            .contains("提供人：组织人事部")
+                            .contains("提供时机：2027-01-20前");
+                    assertThat(fieldItems.nth(2).innerText())
+                            .contains(baseInstPos + "/deputies")
+                            .contains("副手")
+                            .contains("#deputies")
+                            .contains("暂缺")
+                            .contains("提供人：组织人事部")
+                            .contains("提供时机：2027-01-20前");
+
+                    Locator checkItems = page.locator("#exec-missing-confirm-checks-list .exec-missing-confirm-item");
+                    assertThat(checkItems.count()).isEqualTo(1);
+                    assertThat(checkItems.first().innerText())
+                            .contains("def/sample/list/team@1")
+                            .contains("#类型校验1");
+                    assertThat(checkItems.first()
+                            .locator("button[data-exec-jump-type='def/sample/list/team@1']").count())
+                            .isEqualTo(1);
+
+                    // 点击 B16 字段位置跳转按钮 -> 高亮 B10 对应字段行
+                    String leaderFieldPos = baseInstPos + "/leader";
+                    clickAndSettle(
+                            tracker,
+                            page.locator("#exec-missing-confirm-fields-list button[data-jump-instance-pos='"
+                                    + leaderFieldPos + "']")
+                    );
+                    Locator b10LeaderRow = page.locator(
+                            "#exec-instances-box .exec-inst-node[data-instance-id='" + confirmExecId
+                                    + "'] tr[data-field-ident='leader']");
+                    assertThat((Boolean) b10LeaderRow.evaluate(
+                            "el => el.classList.contains('exec-jump-target-highlight')"))
+                            .as("点击 B16 暂缺字段位置跳转按钮后应高亮 B10 对应字段行")
+                            .isTrue();
+
+                    // ==================== 3. 过期依据触发 409 MISSING_CONFIRMATION_STALE 时 toast 隐藏、#exec-action-error 报错并自动回刷最新 B16 清单 ====================
+                    verifyIsolatedH2SmokeGuard();
+                    try (Connection conn = dataSource.getConnection();
+                         java.sql.PreparedStatement ps = conn.prepareStatement("""
+                                 UPDATE run_field_state
+                                    SET status = 'MISSING_TEMP',
+                                        missing_provided_by = '产品规划组',
+                                        missing_provide_when = '季度末补充'
+                                  WHERE field_ident = 'tags'
+                                    AND instance_id = (
+                                        SELECT id FROM run_instance WHERE ident = ? AND node_kind = 'COMPOSITE'
+                                    )
+                                 """)) {
+                        ps.setString(1, confirmExecId);
+                        assertThat(ps.executeUpdate()).isEqualTo(1);
+                    }
+
+                    lastConfirmReq.set(null);
+                    tracker.setSuppressNon2xxRecording(true);
+                    try {
+                        page.locator("#btn-exec-confirm-missing-complete").click();
+                        tracker.waitForSettled();
+                    } finally {
+                        tracker.setSuppressNon2xxRecording(false);
+                    }
+                    tracker.assertHealthy();
+
+                    JsonNode staleCaptured = lastConfirmReq.get();
+                    assertThat(staleCaptured).isNotNull();
+                    assertThat(staleCaptured.path("expected_missing_fields")).hasSize(3);
+
+                    assertThat(page.locator("#exec-detail-toast").isVisible())
+                            .as("409 MISSING_CONFIRMATION_STALE 失败时 #exec-detail-toast 必须保持隐藏")
+                            .isFalse();
+                    assertThat(page.locator("#exec-action-error").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-action-error").innerText())
+                            .contains("MISSING_CONFIRMATION_STALE");
+
+                    // 自动回刷后 B16 实时呈现最新 4 项暂缺字段清单
+                    assertThat(page.locator("#exec-missing-confirm-box").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-missing-confirm-badges").innerText())
+                            .contains("暂缺字段 4 项")
+                            .contains("暂缓校验 1 项");
+                    assertThat(fieldItems.count()).isEqualTo(4);
+                    assertThat(fieldItems.nth(3).innerText())
+                            .contains(baseInstPos + "/tags")
+                            .contains("标签")
+                            .contains("#tags")
+                            .contains("提供人：产品规划组")
+                            .contains("提供时机：季度末补充");
+
+                    // ==================== 4. 点击 #btn-exec-confirm-missing-complete（“确认完成”）封板收口 ====================
+                    lastConfirmReq.set(null);
+                    clickAndSettle(tracker, page.locator("#btn-exec-confirm-missing-complete"));
+
+                    JsonNode completeReq = lastConfirmReq.get();
+                    assertThat(completeReq).as("POST /api/executions/confirm-missing-temp 请求体必须被拦截到").isNotNull();
+                    List<String> completeReqKeys = new ArrayList<>();
+                    completeReq.fieldNames().forEachRemaining(completeReqKeys::add);
+                    assertThat(completeReqKeys).containsExactly(
+                            "execution_id",
+                            "expected_current",
+                            "decision",
+                            "expected_missing_fields",
+                            "expected_deferred_checks"
+                    );
+                    assertThat(completeReq.path("execution_id").asText()).isEqualTo(confirmExecId);
+                    assertThat(completeReq.path("expected_current").path("stage").asText())
+                            .isEqualTo("team_confirm_smoke");
+                    assertThat(completeReq.path("expected_current").path("entry_type").asText())
+                            .isEqualTo("def/sample/list/team@1");
+                    assertThat(completeReq.path("expected_current").path("status").asText())
+                            .isEqualTo("执行中");
+                    assertThat(completeReq.path("decision").asText()).isEqualTo("确认完成");
+                    assertThat(completeReq.path("expected_missing_fields")).hasSize(4);
+                    assertThat(completeReq.path("expected_deferred_checks")).hasSize(1);
+                    assertThat(completeReq.path("expected_deferred_checks").get(0).asText())
+                            .isEqualTo("def/sample/list/team@1#类型校验1");
+
+                    assertThat(page.locator("#exec-action-error").isVisible()).isFalse();
+                    softAssertSingleVisibleExecToastInViewport(
+                            page,
+                            soft,
+                            "暂缺人工确认完成 " + confirmExecId,
+                            "已确认暂缺字段与暂缓校验，执行 " + confirmExecId + " 已封板完结（状态：已结束，结局：完成）。"
+                    );
+                    assertThat(page.locator("#exec-action-box").isVisible()).isFalse();
+                    assertThat(page.locator("#exec-guide-box").isVisible()).isFalse();
+                    assertThat(page.locator("#exec-missing-confirm-box").isVisible()).isFalse();
+                    assertThat(page.locator("#btn-exec-detail-void").isVisible()).isFalse();
+                    assertThat(page.locator("#exec-detail-badges").innerText())
+                            .contains("已结束")
+                            .contains("完成");
+
+                    Locator sealedRootNode = page.locator(
+                            "#exec-instances-box .exec-inst-node[data-instance-id='" + confirmExecId + "']");
+                    assertThat(sealedRootNode.locator("> .exec-inst-node-head").innerText()).contains("已完成");
+                    for (String fn : List.of("members", "leader", "deputies")) {
+                        assertThat(sealedRootNode.locator("tr[data-field-ident='" + fn + "']").innerText())
+                                .contains("暂缺")
+                                .contains("提供人：组织人事部")
+                                .contains("时机：2027-01-20前");
+                    }
+                    assertThat(sealedRootNode.locator("tr[data-field-ident='tags']").innerText())
+                            .contains("暂缺")
+                            .contains("提供人：产品规划组")
+                            .contains("时机：季度末补充");
+
+                    // ==================== 5. 另一条暂缺待确认执行核对 0 项暂缓校验空态、#btn-exec-confirm-missing-abandon 带 data-danger="true" 并放弃收口 ====================
+                    clickAndSettle(tracker, page.locator("#btn-exec-back"));
+                    assertThat(page.locator("#exec-list-tbody tr[data-exec-id='" + confirmExecId + "']").innerText())
+                            .contains("已结束")
+                            .contains("完成");
+
+                    page.locator("#exec-entry-select").selectOption("def/goal/restriction@1");
+                    clickAndSettle(tracker, page.locator("#btn-exec-preview"));
+                    page.locator("#exec-stage-input").fill("restrict_abandon_smoke");
+                    clickAndSettle(tracker, page.locator("#btn-exec-prepare"));
+                    String abandonExecId = page.locator("#exec-detail-title").innerText().trim().replace("执行 ", "");
+
+                    page.locator("#exec-raw-docs-list textarea.exec-raw-doc-textarea[data-doc-idx='0']")
+                            .fill("🚀红线限制档：严禁修改正式库业务数据，性质待法务确认。");
+                    clickAndSettle(tracker, page.locator("#btn-exec-start"));
+
+                    assertThat(page.locator("#exec-guide-box").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-missing-confirm-box").isVisible()).isFalse();
+
+                    page.locator("#exec-missing-provided-by").fill("法务合规部");
+                    page.locator("#exec-missing-provide-when").fill("评审会后");
+                    clickAndSettle(tracker, page.locator("#btn-exec-submit-missing-temp"));
+
+                    assertThat(page.locator("#exec-detail-badges").innerText())
+                            .contains("执行中")
+                            .doesNotContain("已结束");
+                    assertThat(page.locator("#exec-guide-box").isVisible()).isFalse();
+                    assertThat(page.locator("#exec-resume-form").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-missing-confirm-box").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-missing-confirm-badges").innerText())
+                            .contains("暂缺字段 1 项")
+                            .contains("暂缓校验 0 项");
+                    assertThat(page.locator("#exec-missing-confirm-checks-list").innerText())
+                            .contains("本次暂缺未影响任何字段校验或类型校验（共 0 项暂缓校验）");
+
+                    Locator abandonBtn = page.locator("#btn-exec-confirm-missing-abandon");
+                    assertThat(abandonBtn.isVisible()).isTrue();
+                    assertThat(abandonBtn.isDisabled()).isFalse();
+                    assertThat(abandonBtn.getAttribute("data-danger")).isEqualTo("true");
+
+                    lastConfirmReq.set(null);
+                    clickAndSettle(tracker, abandonBtn);
+
+                    JsonNode abandonReq = lastConfirmReq.get();
+                    assertThat(abandonReq).as("放弃操作 POST /api/executions/confirm-missing-temp 请求体必须被拦截到").isNotNull();
+                    List<String> abandonReqKeys = new ArrayList<>();
+                    abandonReq.fieldNames().forEachRemaining(abandonReqKeys::add);
+                    assertThat(abandonReqKeys).containsExactly(
+                            "execution_id",
+                            "expected_current",
+                            "decision",
+                            "expected_missing_fields",
+                            "expected_deferred_checks"
+                    );
+                    assertThat(abandonReq.path("execution_id").asText()).isEqualTo(abandonExecId);
+                    assertThat(abandonReq.path("decision").asText()).isEqualTo("放弃");
+                    assertThat(abandonReq.path("expected_missing_fields")).hasSize(1);
+                    assertThat(abandonReq.path("expected_missing_fields").get(0).asText())
+                            .isEqualTo("inst/restrict_abandon_smoke[" + abandonExecId + "]/nature");
+                    assertThat(abandonReq.path("expected_deferred_checks")).isEmpty();
+
+                    softAssertSingleVisibleExecToastInViewport(
+                            page,
+                            soft,
+                            "暂缺人工确认放弃 " + abandonExecId,
+                            "已放弃暂缺确认，执行 " + abandonExecId + " 已结束（状态：已结束，结局：未完成）。"
+                    );
+                    assertThat(page.locator("#exec-action-box").isVisible()).isFalse();
+                    assertThat(page.locator("#exec-guide-box").isVisible()).isFalse();
+                    assertThat(page.locator("#exec-missing-confirm-box").isVisible()).isFalse();
+                    assertThat(page.locator("#btn-exec-detail-void").isVisible()).isFalse();
+                    assertThat(page.locator("#exec-detail-badges").innerText())
+                            .contains("已结束")
+                            .contains("未完成");
+
+                    Locator abandonedRootNode = page.locator(
+                            "#exec-instances-box .exec-inst-node[data-instance-id='" + abandonExecId + "']");
+                    assertThat(abandonedRootNode.locator("> .exec-inst-node-head").innerText()).contains("处理中");
+                    assertThat(abandonedRootNode.locator("tr[data-field-ident='nature']").innerText())
+                            .contains("暂缺")
+                            .contains("提供人：法务合规部")
+                            .contains("时机：评审会后");
+
+                    tracker.assertHealthy();
+                    soft.assertAll();
+                } catch (Throwable t) {
+                    throw failWithScreenshot(page, tracker, "step64-execution-ending-blocked-missing-confirm", t);
+                }
+            }
+        } finally {
+            try {
+                resetTypeTablesToBuiltinsOnly();
+            } finally {
+                if (origDefaultInstanceId != null) {
+                    try {
+                        httpPostJsonStatus(
+                                http, baseUrl, "/api/ai/instances/" + origDefaultInstanceId + "/default", "{}", 200);
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (tempInstanceId != null) {
+                    try {
+                        httpDeleteExpect204(http, baseUrl, "/api/ai/instances/" + tempInstanceId);
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (tempProviderId != null) {
+                    try {
+                        httpDeleteExpect204(http, baseUrl, "/api/ai/providers/" + tempProviderId);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }
+    }
+
+    private static ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse handleSmoke64EndingAndConfirmPrompt(
+            ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubRequest req
+    ) {
+        JsonNode in = req.input();
+        String mat0 = in.path("materials").path(0).asText("");
+        StringBuilder allMatsBuilder = new StringBuilder();
+        for (JsonNode m : in.path("materials")) {
+            allMatsBuilder.append(m.asText("")).append('\n');
+        }
+        String allMats = allMatsBuilder.toString();
+
+        switch (req.callKind()) {
+            case "抽取" -> {
+                String fname = in.path("field").path("name").asText("");
+                return switch (fname) {
+                    case "团队名称" -> {
+                        if (allMats.contains("磐石攻坚组")) {
+                            yield ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                                    NF.objectNode().put("found", true).put("value", "磐石攻坚组").put("quote", "磐石攻坚组"));
+                        }
+                        if (allMats.contains("星陨攻坚组")) {
+                            yield ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                                    NF.objectNode().put("found", true).put("value", "星陨攻坚组").put("quote", "星陨攻坚组"));
+                        }
+                        yield ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                                NF.objectNode().put("found", true).put("value", "远航攻坚组").put("quote", "远航攻坚组"));
+                    }
+                    case "姓名" -> allMats.contains("林晓峰🚀")
+                            ? ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode().put("found", true).put("value", "林晓峰").put("quote", "林晓峰🚀"))
+                            : ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode().put("found", false).put("result", "没有"));
+                    case "年龄" -> mat0.contains("30岁")
+                            ? ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode().put("found", true).put("value", "30").put("quote", "30岁"))
+                            : ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode().put("found", false).put("result", "没有"));
+                    case "内容" -> ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode()
+                                    .put("found", true)
+                                    .put("value", "严禁修改正式库业务数据")
+                                    .put("quote", "严禁修改正式库业务数据"));
+                    default -> ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode().put("found", false).put("result", "没有"));
+                };
+            }
+            case "选择" -> {
+                String fname = in.path("field").path("name").asText("");
+                return switch (fname) {
+                    case "是否会员" -> mat0.contains("正式会员")
+                            ? ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode().put("found", true).put("selected", "是").put("quote", "正式会员"))
+                            : ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode().put("found", false).put("result", "没有"));
+                    case "负责人" -> ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode()
+                                    .put("found", true)
+                                    .put("selected", selectSmoke59OptionKey(in.path("options"), "林晓峰", 1))
+                                    .put("quote", "担任负责人"));
+                    default -> ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode().put("found", false).put("result", "没有"));
+                };
+            }
+            case "推断" -> {
+                return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                        NF.objectNode().put("found", false).put("result", "没有"));
+            }
+            case "列项" -> {
+                String fname = in.path("field").path("name").asText("");
+                if ("成员".equals(fname)) {
+                    if (mat0.contains("组员一（担任负责人林晓峰🚀，30岁，正式会员）")) {
+                        return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                                smoke59ListItemsReply(List.of("组员一（担任负责人林晓峰🚀，30岁，正式会员）")));
+                    }
+                    if (mat0.contains("组员一（担任负责人但姓名待补，30岁，正式会员）")) {
+                        return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                                smoke59ListItemsReply(List.of("组员一（担任负责人但姓名待补，30岁，正式会员）")));
+                    }
+                    return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            smoke59ListItemsReply(List.of()));
+                }
+                if ("标签".equals(fname) && mat0.contains("【DUP_TAGS】")) {
+                    return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            smoke59ListItemsReply(List.of("首次研发标记", "二次研发标记")));
+                }
+                return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                        smoke59ListItemsReply(List.of()));
+            }
+            case "列全核验" -> {
+                String fname = in.path("field").path("name").asText("");
+                if ("标签".equals(fname) && in.path("items").size() == 2) {
+                    ObjectNode dupOut = NF.objectNode();
+                    dupOut.put("complete", true);
+                    dupOut.put("has_duplicate", true);
+                    ArrayNode groups = NF.arrayNode();
+                    ArrayNode g1 = NF.arrayNode();
+                    g1.add(1);
+                    g1.add(2);
+                    groups.add(g1);
+                    dupOut.set("duplicate_groups", groups);
+                    dupOut.put("reason", "首次与二次研发标记均指代同一研发职能，存在重复");
+                    return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(dupOut);
+                }
+                return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                        NF.objectNode().put("complete", true).put("has_duplicate", false).put("reason", "列表项核验通过"));
+            }
+            case "字段校验（自然语言）" -> {
+                ObjectNode out = NF.objectNode();
+                out.put("conclusion", "是");
+                out.set("evidence_quotes", NF.arrayNode());
+                out.put("reason", "校验通过");
+                return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(out);
+            }
+            case "类型校验（自然语言）" -> {
+                return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                        NF.objectNode().put("conclusion", "是").put("reason", "无冲突"));
+            }
+            case "还原检查" -> {
+                ObjectNode out = NF.objectNode();
+                out.set("covered", NF.arrayNode());
+                out.set("omitted", NF.arrayNode());
+                out.set("unassigned", NF.arrayNode());
+                return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(out);
+            }
+            default -> throw new IllegalStateException("smoke64 未知调用种类: " + req.callKind());
+        }
+    }
+
     private static JsonNode httpPostJsonStatus(
             HttpClient http,
             String baseUrl,
@@ -8208,7 +8808,7 @@ class ConsoleSmokeTest {
                     '#tl-designs-list-panel, #tl-design-workspace-panel, #tl-draft-verify-panel, ' +
                     '#tl-section-check, #exec-main-view, #exec-detail-panel, #exec-preview-result-box, ' +
                     '#exec-link-problems-wrap, #exec-prepare-bar, #exec-preview-plan-box, #exec-detail-plan-box, ' +
-                    '#exec-main-toast, #exec-detail-toast, #prog-overview-view, #prog-detail-view, ' +
+                    '#exec-missing-confirm-box, #exec-main-toast, #exec-detail-toast, #prog-overview-view, #prog-detail-view, ' +
                     '#prog-step-not-found-panel, #prog-source-error-panel, #prog-run-banner, #wb-cap-origins, ' +
                     '#global-alert, #call-result-box'
                   ).forEach(el => {
