@@ -24,6 +24,7 @@ from auto_pipeline.agy_runner import (
 from auto_pipeline.config import (
     RETRY_GIT_DELAY_SEC,
     RETRY_GIT_MAX_RETRIES,
+    RETRY_MODEL_NETWORK_DELAYS_SEC,
     TIMEOUT_GEN_PROMPT_SEC,
     TIMEOUT_IMPL_VERIFY_SEC,
     TIMEOUT_PLAN_SEC,
@@ -125,6 +126,7 @@ class TestConfigAndWhitelists(unittest.TestCase):
         self.assertEqual(TIMEOUT_IMPL_VERIFY_SEC, 5400)
         self.assertEqual(RETRY_GIT_DELAY_SEC, 25.0)
         self.assertEqual(RETRY_GIT_MAX_RETRIES, 5)
+        self.assertEqual(RETRY_MODEL_NETWORK_DELAYS_SEC, (30.0, 60.0, 90.0, 120.0, 180.0))
 
     def test_remote_git_retries_recover_from_transient_ssh_errors_and_halt_after_exhaustion(self):
         """DEC-20261230-01：远端 Git 操作按 25s 间隔连续重试最多 5 次；中途恢复即成功，耗尽后才抛第 5 类停机。"""
@@ -399,6 +401,7 @@ class TestAgyRunnerAndSchemaValidation(unittest.TestCase):
             runs_root=self.tmp_root / "runs",
             agy_bin=str(FAKE_AGY_PATH),
             retry_model_delay_sec=0.05,
+            retry_model_network_delays_sec=(0.01, 0.02, 0.03, 0.04, 0.05),
             hard_timeout_grace_sec=1,
             enable_osascript=False,
         )
@@ -1053,6 +1056,108 @@ class TestAgyRunnerAndSchemaValidation(unittest.TestCase):
         self.assertIn("carbon fail 2", ctx_fb_fail.exception.detail)
         rec_fb_fail = json.loads(self.fake_state_path.read_text(encoding="utf-8"))["recorded_invocations"]
         self.assertEqual(len(rec_fb_fail), 3)
+
+    def test_transient_network_eof_uses_staged_delayed_retries_and_preserves_each_attempt(self):
+        """DEC-20261231-01：真实 loadCodeAssist / streamGenerateContent EOF 等瞬时网络故障按多级退避延迟重试（最多 5 次）。"""
+        stream_eof_err = (
+            "error: There was a network issue connecting to the server, please try again.\n"
+            'AGY_ERROR: {"short_error":"agent executor error: generating and executing: request failed: '
+            'Post \\"https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse\\": EOF",'
+            '"status":"UNKNOWN","error_code":2,"code_kind":"grpc","retryable":true}\n'
+        )
+        elig_eof_err = (
+            'error: Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF\n'
+        )
+        oauth_eof_err = (
+            'error: Post "https://oauth2.googleapis.com/token": EOF\n'
+        )
+        prod_cfg = PipelineConfig(
+            repo_root=self.repo_root,
+            runs_root=self.tmp_root / "runs",
+            agy_bin=str(FAKE_AGY_PATH),
+            hard_timeout_grace_sec=1,
+            enable_osascript=False,
+        )
+        net_runner = AgyRunner(prod_cfg)
+
+        # 1. 正例：前 4 次连续瞬时网络失败（stream EOF -> loadCodeAssist EOF -> oauth EOF -> 503 UNAVAILABLE），第 5 次（第 4 次延迟重试）恢复成功
+        sleeps = []
+        retry_logs = []
+        self._write_fake_calls([
+            {"mode": "custom", "exit_code": 3, "envelope": {"status": "ERROR", "response": "", "error": "EOF"}, "stderr": stream_eof_err},
+            {"mode": "exit_1", "stderr": elig_eof_err},
+            {"mode": "exit_1", "stderr": oauth_eof_err},
+            {
+                "mode": "custom",
+                "exit_code": 3,
+                "envelope": {"status": "ERROR", "response": "", "error": "Service Unavailable"},
+                "stderr": 'AGY_ERROR: {"short_error":"503 Service Unavailable","status":"UNAVAILABLE","error_code":503,"code_kind":"http"}\n',
+            },
+            {"mode": "ok", "envelope": {"conversation_id": "net-recovered-5", "status": "SUCCESS", "response": "ok"}},
+        ])
+        prefix_ok = self.tmp_root / "out" / "net_ok"
+        with mock.patch.object(net_runner, "_sleep_before_retry", side_effect=lambda s: sleeps.append(s)):
+            res_ok = net_runner.run(
+                prompt_text="impl s4",
+                model="gemini-4-carbon-high",
+                cwd=self.tmp_root,
+                artifact_prefix=prefix_ok,
+                timeout_sec=30,
+                can_retry_fn=lambda: True,
+                on_retry_log_fn=lambda msg: retry_logs.append(msg),
+            )
+        self.assertEqual(res_ok.attempt, 5)
+        self.assertEqual(res_ok.conversation_id, "net-recovered-5")
+        self.assertEqual(sleeps, [30.0, 60.0, 90.0, 120.0])
+        self.assertEqual(len(retry_logs), 4)
+        for idx in (1, 2, 3, 4):
+            meta_i = json.loads((self.tmp_root / "out" / f"net_ok.attempt{idx}.meta.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta_i["attempt"], idx)
+            self.assertTrue(meta_i["transient_network"])
+
+        # 2. 反例：连续 1 + 5 = 6 次瞬时网络失败 -> 完整等待 (30, 60, 90, 120, 180) 后抛第 5 类 AGY_CALL_FAILED_AFTER_RETRY
+        exhaust_sleeps = []
+        self._write_fake_calls([{"mode": "exit_1", "stderr": elig_eof_err} for _ in range(6)])
+        with mock.patch.object(net_runner, "_sleep_before_retry", side_effect=lambda s: exhaust_sleeps.append(s)):
+            with self.assertRaises(PipelineHaltError) as ctx_ex:
+                net_runner.run(
+                    prompt_text="impl s4 exhaust",
+                    model="gemini-4-carbon-high",
+                    cwd=self.tmp_root,
+                    artifact_prefix=self.tmp_root / "out" / "net_exhaust",
+                    timeout_sec=30,
+                    can_retry_fn=lambda: True,
+                )
+        self.assertEqual(ctx_ex.exception.category, 5)
+        self.assertEqual(ctx_ex.exception.code, "AGY_CALL_FAILED_AFTER_RETRY")
+        self.assertIn("agy 调用重试 5 次后仍失败", ctx_ex.exception.detail)
+        self.assertEqual(exhaust_sleeps, [30.0, 60.0, 90.0, 120.0, 180.0])
+
+        # 3. 反例：第 2 次重试前现场已脏（can_retry_fn=False）-> 立即抛第 7 类 DIRTY_STATE_NO_RETRY，不盲目重跑
+        dirty_state = {"clean": True}
+
+        def _become_dirty_after_first_retry():
+            val = dirty_state["clean"]
+            dirty_state["clean"] = False
+            return val
+
+        self._write_fake_calls([
+            {"mode": "exit_1", "stderr": elig_eof_err},
+            {"mode": "exit_1", "stderr": oauth_eof_err},
+            {"mode": "ok"},
+        ])
+        with mock.patch.object(net_runner, "_sleep_before_retry", side_effect=lambda _s: None):
+            with self.assertRaises(PipelineHaltError) as ctx_dirty:
+                net_runner.run(
+                    prompt_text="dirty mid retry",
+                    model="gemini-4-carbon-high",
+                    cwd=self.tmp_root,
+                    artifact_prefix=self.tmp_root / "out" / "net_dirty",
+                    timeout_sec=30,
+                    can_retry_fn=_become_dirty_after_first_retry,
+                )
+        self.assertEqual(ctx_dirty.exception.category, 7)
+        self.assertEqual(ctx_dirty.exception.code, "DIRTY_STATE_NO_RETRY")
 
     def test_build_review_plan_prompt_includes_base_main_sha_fast_forward_instruction(self):
         step_info = PlanStepInfo(

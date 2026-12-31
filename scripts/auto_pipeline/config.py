@@ -25,6 +25,7 @@ TIMEOUT_PLAN_SEC = 3000
 TIMEOUT_IMPL_VERIFY_SEC = 5400
 HARD_TIMEOUT_GRACE_SEC = 60
 RETRY_MODEL_DELAY_SEC = 10.0
+RETRY_MODEL_NETWORK_DELAYS_SEC: Tuple[float, ...] = (30.0, 60.0, 90.0, 120.0, 180.0)
 RETRY_GIT_DELAY_SEC = 25.0
 RETRY_GIT_MAX_RETRIES = 5
 
@@ -129,6 +130,7 @@ class PipelineConfig:
     db_name: str = "baton"
     port_8080: int = 8080
     retry_model_delay_sec: float = RETRY_MODEL_DELAY_SEC
+    retry_model_network_delays_sec: Tuple[float, ...] = RETRY_MODEL_NETWORK_DELAYS_SEC
     retry_git_delay_sec: float = RETRY_GIT_DELAY_SEC
     retry_git_max_retries: int = RETRY_GIT_MAX_RETRIES
     hard_timeout_grace_sec: int = HARD_TIMEOUT_GRACE_SEC

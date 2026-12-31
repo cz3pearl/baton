@@ -320,6 +320,7 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
             runs_root=self.runs_root,
             agy_bin=str(FAKE_AGY_PATH),
             retry_model_delay_sec=0.01,
+            retry_model_network_delays_sec=(0.01, 0.01, 0.01),
             retry_git_delay_sec=0.01,
             enable_osascript=False,
         )
@@ -3967,6 +3968,144 @@ class TestStateMachineMergerAndResume(unittest.TestCase):
         gp_in = (run_dir / "steps" / "4.0" / "01-gen-plan-prompt.in.md").read_text(encoding="utf-8")
         self.assertIn("docs/milestones/stage-2.md", gp_in)
         self.assertIn("docs/milestones/stage-3.md", gp_in)
+
+    def test_accept_rebuilt_branch_verifies_patch_ids_rejects_tamper_and_resumes_remaining_subgoal(self):
+        """DEC-20261231-01 & R14：实施中途 main 快进前进后，普通 --resume 拒绝，篡改补丁被拒，cherry-pick 补丁一致通过并跑完剩余子目标。"""
+        old_base_sha = self._prepare_resolved_gate_for_3_1()
+        step_wt, branch = prepare_step_worktree(self.repo, "3.1", old_base_sha)
+        (step_wt / "server/src/main/java/Part1.java").parent.mkdir(parents=True, exist_ok=True)
+        (step_wt / "server/src/main/java/Part1.java").write_text("class Part1 { int v = 1; }\n", encoding="utf-8")
+        self._git(step_wt, ["add", "-A"])
+        self._git(step_wt, ["commit", "-m", "step 3.1(1/2): add Part1"])
+        c1_old = self._git_out(step_wt, ["rev-parse", "HEAD"])
+        self._git(step_wt, ["push", "-u", "origin", branch])
+
+        run_dir = self.runs_root / "20261231-032700"
+        step_dir = run_dir / "steps" / "3.1"
+        step_dir.mkdir(parents=True)
+        os.symlink(run_dir.name, self.runs_root / "latest")
+        (step_dir / "02-plan-r1.md").write_text("# plan 3.1\n\n## 与提示不一致之处\n无\n", encoding="utf-8")
+        (step_dir / "03-review-plan-r1.md").write_text("# rev 3.1\n\n## 与提示不一致之处\n无\n", encoding="utf-8")
+        (step_dir / "03-review-plan-r1.out.json").write_text(
+            json.dumps({"structured_output": {"verdict": "PASS"}}),
+            encoding="utf-8",
+        )
+        (step_dir / "04-impl-subgoals.json").write_text(
+            json.dumps({
+                "subgoals": [
+                    {"id": "s1", "title": "Part1", "prompt_markdown": "实现 Part1"},
+                    {"id": "s2", "title": "Part2", "prompt_markdown": "实现 Part2"},
+                ]
+            }),
+            encoding="utf-8",
+        )
+        st = {
+            "schema_version": 1,
+            "run_id": run_dir.name,
+            "mode": "step",
+            "status": "HALTED_FOR_USER",
+            "step_id": "3.1",
+            "phase": "IMPLEMENT",
+            "plan_fix_round": 0,
+            "impl_fix_round": 0,
+            "subgoal_index": 1,
+            "subgoal_total": 2,
+            "req_code": "REQ-20261231-001",
+            "base_main_sha": old_base_sha,
+            "prev_branch_anchor_sha": c1_old,
+            "suite_sha": None,
+            "verified_sha": None,
+            "pre_restart_pid": None,
+            "declared_db_delta": None,
+            "completed_steps": [],
+            "halt_category": 5,
+            "halt_code": "AGY_CALL_FAILED_AFTER_RETRY",
+            "halt_reason": "loadCodeAssist: EOF",
+            "updated_at": "2026-12-31T03:27:58",
+        }
+        save_validated_state(run_dir / "state.json", st)
+
+        # main 快进合入一条框架改进提交
+        (self.repo / "scripts/auto_pipeline/config.py").write_text("# cfg + retry\n", encoding="utf-8")
+        self._git(self.repo, ["add", "scripts/auto_pipeline/config.py"])
+        self._git(self.repo, ["commit", "-m", "ops-auto: add delayed retry"])
+        self._git(self.repo, ["push", "origin", "main"])
+        new_main_sha = self._git_out(self.repo, ["rev-parse", "main"])
+
+        engine = PipelineEngine(self.cfg, self._make_deps())
+
+        # 1. 反例：不带 --accept-rebuilt-branch 时拒绝自动续跑（R14 不自动重建）
+        rc_plain = engine.resume("latest", accept_rebuilt_branch=False)
+        self.assertEqual(rc_plain, EXIT_CODE_HALT)
+        self.assertEqual(load_validated_state(run_dir / "state.json")["base_main_sha"], old_base_sha)
+
+        # 2. 反例：若重建分支篡改了补丁内容（patch-id 不同），--accept-rebuilt-branch 拒绝并保持原 state.json
+        remove_worktree_if_exists(self.repo, step_wt, force=True)
+        self._git(self.repo, ["push", "origin", "--delete", branch])
+        self._git(self.repo, ["branch", "-D", branch])
+        step_wt, _ = prepare_step_worktree(self.repo, "3.1", new_main_sha)
+        (step_wt / "server/src/main/java/Part1.java").parent.mkdir(parents=True, exist_ok=True)
+        (step_wt / "server/src/main/java/Part1.java").write_text("class Part1 { int v = 999; }\n", encoding="utf-8")
+        self._git(step_wt, ["add", "-A"])
+        self._git(step_wt, ["commit", "-m", "step 3.1(1/2): add Part1"])
+        self._git(step_wt, ["push", "-u", "origin", branch])
+        rc_tamper = engine.resume("latest", accept_rebuilt_branch=True)
+        self.assertEqual(rc_tamper, EXIT_CODE_HALT)
+        self.assertEqual(load_validated_state(run_dir / "state.json")["base_main_sha"], old_base_sha)
+
+        # 3. 正例：按 R14 从最新 main 新建分支并 cherry-pick c1_old（patch-id 相同），且子目标 2 经历 2 次 loadCodeAssist EOF 延迟重试后成功合入
+        remove_worktree_if_exists(self.repo, step_wt, force=True)
+        self._git(self.repo, ["push", "origin", "--delete", branch])
+        self._git(self.repo, ["branch", "-D", branch])
+        step_wt, _ = prepare_step_worktree(self.repo, "3.1", new_main_sha)
+        self._git(step_wt, ["cherry-pick", c1_old])
+        c1_new = self._git_out(step_wt, ["rev-parse", "HEAD"])
+        self._git(step_wt, ["push", "-u", "origin", branch])
+
+        elig_eof = 'error: Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF\n'
+        self._write_fake_calls([
+            {"mode": "exit_1", "stderr": elig_eof},
+            {"mode": "exit_1", "stderr": elig_eof},
+            {
+                "mode": "ok",
+                "git_actions": {
+                    "write_files": {"server/src/main/java/Part2.java": "class Part2 {}\n"},
+                    "commits": ["step 3.1(2/2): add Part2"],
+                    "push": True,
+                    "branch": branch,
+                },
+                "envelope": {
+                    "conversation_id": "im-s2",
+                    "status": "SUCCESS",
+                    "response": "完成子目标 2。\n\n## 与方案不一致之处\n无\n",
+                },
+            },
+            {
+                "mode": "ok",
+                "envelope": {
+                    "conversation_id": "vi-31",
+                    "status": "SUCCESS",
+                    "response": "ok",
+                    "structured_output": {
+                        "verdict": "PASS",
+                        "needs_spec_change": False,
+                        "needs_product_decision": False,
+                        "findings": [],
+                        "fix_subgoals": [],
+                        "declared_db_delta": None,
+                        "review_markdown": "# 3.1 核验通过\n\n## 与提示不一致之处\n无\n",
+                    },
+                },
+            },
+        ])
+        rc_ok = engine.resume("latest", accept_rebuilt_branch=True)
+        self.assertEqual(rc_ok, EXIT_CODE_OK)
+        st_done = load_validated_state(run_dir / "state.json")
+        self.assertEqual(st_done["status"], "COMPLETED")
+        self.assertEqual(st_done["base_main_sha"], new_main_sha)
+        self.assertNotEqual(c1_new, c1_old)
+        self.assertTrue((self.repo / "server/src/main/java/Part1.java").is_file())
+        self.assertTrue((self.repo / "server/src/main/java/Part2.java").is_file())
 
 
 if __name__ == "__main__":

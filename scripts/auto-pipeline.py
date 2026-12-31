@@ -62,6 +62,7 @@ from auto_pipeline.guards import (
     backup_formal_db,
     capture_db_snapshot,
     capture_readonly_git_snapshot,
+    check_protected_paths,
     derive_latest_flyway_version,
     derive_registered_workbench_cases,
     ensure_8080_online,
@@ -405,6 +406,7 @@ class PipelineEngine:
                 "reviewer_model": REVIEWER_MODEL,
                 "reviewer_fallback_model": REVIEWER_FALLBACK_MODEL,
                 "implementer_model": IMPLEMENTER_MODEL,
+                "retry_model_network_delays_sec": list(self.cfg.retry_model_network_delays_sec),
                 "retry_git_delay_sec": self.cfg.retry_git_delay_sec,
                 "retry_git_max_retries": self.cfg.retry_git_max_retries,
                 "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
@@ -451,7 +453,12 @@ class PipelineEngine:
                 self._log(run_dir, f"检测到已退出的残留锁进程 PID={lock.taken_over_stale_pid}，已按 R11 记录并接管")
             return self._drive(run_dir, state, queue, target_step_id=target_step_id)
 
-    def resume(self, run_target: str, grant_dec: Optional[str] = None) -> int:
+    def resume(
+        self,
+        run_target: str,
+        grant_dec: Optional[str] = None,
+        accept_rebuilt_branch: bool = False,
+    ) -> int:
         if run_target == "latest":
             latest = self.cfg.runs_root / "latest"
             if not latest.exists():
@@ -477,7 +484,13 @@ class PipelineEngine:
 
             queue = load_pipeline_queue(self.cfg.queue_path)
             try:
-                self._verify_and_prepare_resume_anchors(run_dir, state, queue, grant_dec=grant_dec)
+                self._verify_and_prepare_resume_anchors(
+                    run_dir,
+                    state,
+                    queue,
+                    grant_dec=grant_dec,
+                    accept_rebuilt_branch=accept_rebuilt_branch,
+                )
             except PipelineHaltError as err:
                 return self._reject_resume(run_dir, state, err)
 
@@ -669,6 +682,7 @@ class PipelineEngine:
         state: Dict[str, Any],
         queue: List[QueueItem],
         grant_dec: Optional[str] = None,
+        accept_rebuilt_branch: bool = False,
     ) -> None:
         """R11、R14、R17：断点续跑前的白名单现场核对；现场与锚点不一致一律拒绝续跑。"""
         phase = state["phase"]
@@ -733,6 +747,16 @@ class PipelineEngine:
         if cur_id not in q_map:
             raise PipelineHaltError(7, "RESUME_STEP_NOT_IN_QUEUE", f"状态文件中的步骤 {cur_id!r} 不在当前队列中")
         cur_item = q_map[cur_id]
+
+        if accept_rebuilt_branch:
+            post_impl_reanchor_phases = ("IMPLEMENT", "VERIFY_SUITE", "VERIFY_IMPL", "FIX_LOOP", "MERGE_STAGE_1")
+            if phase not in post_impl_reanchor_phases or not base_sha or rem_main == base_sha:
+                raise PipelineHaltError(
+                    7,
+                    "ACCEPT_REBUILT_BRANCH_NOT_APPLICABLE",
+                    f"--accept-rebuilt-branch 仅用于实施及合入前阶段且 origin/main 已快进前进的情形 "
+                    f"(phase={phase!r}, base={base_sha!r}, origin/main={rem_main!r})",
+                )
 
         # 门禁项恢复
         if cur_item.kind in ("USER_DECISION_GATE", "MILESTONE_GATE"):
@@ -987,6 +1011,9 @@ class PipelineEngine:
         # 实施及合入阶段：严格核对现场锚点
         if phase in ("IMPLEMENT", "VERIFY_SUITE", "VERIFY_IMPL", "FIX_LOOP", "MERGE_STAGE_1"):
             if rem_main != base_sha:
+                if accept_rebuilt_branch:
+                    self._verify_and_apply_rebuilt_step_branch(run_dir, state, cur_item, rem_main)
+                    return
                 raise PipelineHaltError(
                     4,
                     "RESUME_MAIN_ADVANCED_DURING_STEP",
@@ -1001,6 +1028,7 @@ class PipelineEngine:
             rem_br = subprocess.run(
                 ["git", "-C", str(self.cfg.repo_root), "rev-parse", f"refs/remotes/origin/step-{slug}"],
                 stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
             )
             rem_br_sha = rem_br.stdout.strip() if rem_br.returncode == 0 else None
@@ -1031,6 +1059,210 @@ class PipelineEngine:
             return
 
         raise PipelineHaltError(7, "RESUME_PHASE_UNHANDLED", f"白名单拒绝在此状态续跑: {phase!r}")
+
+    def _compute_commit_patch_id(self, commit_sha: str) -> str:
+        """运行 `git show <sha> | git patch-id --stable` 返回稳定补丁摘要（R14）。"""
+        show_res = subprocess.run(
+            ["git", "-C", str(self.cfg.repo_root), "show", commit_sha],
+            env=build_subprocess_env(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=60,
+        )
+        if show_res.returncode != 0:
+            err_txt = show_res.stderr.decode("utf-8", errors="replace").strip()
+            raise PipelineHaltError(7, "REBUILT_PATCH_ID_SHOW_FAILED", f"git show {commit_sha} 失败: {err_txt}")
+        pid_res = subprocess.run(
+            ["git", "-C", str(self.cfg.repo_root), "patch-id", "--stable"],
+            env=build_subprocess_env(),
+            input=show_res.stdout,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=60,
+        )
+        if pid_res.returncode != 0:
+            err_txt = pid_res.stderr.decode("utf-8", errors="replace").strip()
+            raise PipelineHaltError(7, "REBUILT_PATCH_ID_COMPUTE_FAILED", f"git patch-id ({commit_sha}) 失败: {err_txt}")
+        out_txt = pid_res.stdout.decode("utf-8", errors="replace").strip()
+        parts = out_txt.split()
+        if not parts or not re.fullmatch(r"[0-9a-f]{40,64}", parts[0]):
+            raise PipelineHaltError(7, "REBUILT_PATCH_ID_EMPTY", f"提交 {commit_sha} 的 patch-id 输出为空或非法: {out_txt!r}")
+        return parts[0]
+
+    def _verify_and_apply_rebuilt_step_branch(
+        self,
+        run_dir: pathlib.Path,
+        state: Dict[str, Any],
+        cur_item: QueueItem,
+        rem_main: str,
+    ) -> None:
+        """AGENTS.md 第 6.14 条（R14）：机械核验交互会话已从最新 main 按原顺序 cherry-pick 重建步骤分支且逐提交 patch-id 完全相同。"""
+        old_base_sha = str(state.get("base_main_sha") or "").strip()
+        old_prev_anchor = str(state.get("prev_branch_anchor_sha") or "").strip()
+        if not old_base_sha or not old_prev_anchor:
+            raise PipelineHaltError(7, "REBUILT_MISSING_STATE_ANCHOR", "state.json 缺少 base_main_sha 或 prev_branch_anchor_sha")
+
+        anc_main = subprocess.run(
+            ["git", "-C", str(self.cfg.repo_root), "merge-base", "--is-ancestor", old_base_sha, rem_main],
+            env=build_subprocess_env(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        if anc_main.returncode == 1:
+            raise PipelineHaltError(
+                7,
+                "REBUILT_MAIN_NOT_FAST_FORWARD",
+                f"origin/main ({rem_main}) 不是原 base_main_sha ({old_base_sha}) 的快进后代，拒绝接受重建分支",
+            )
+        if anc_main.returncode != 0:
+            raise PipelineHaltError(
+                7,
+                "REBUILT_MAIN_ANCESTOR_CHECK_FAILED",
+                f"检查 base_main_sha 与 origin/main 祖先关系失败 (rc={anc_main.returncode}): {anc_main.stderr.strip()}",
+            )
+
+        slug = step_slug(cur_item.item_id)
+        branch_name = f"step-{slug}"
+        branch_ref = f"refs/heads/{branch_name}"
+        step_wt = self.cfg.worktrees_dir / branch_name
+        if not step_wt.exists():
+            raise PipelineHaltError(7, "RESUME_STEP_WORKTREE_MISSING", f"找不到步骤工作树 {step_wt}，拒绝续跑")
+        wt_st = subprocess.check_output(["git", "-C", str(step_wt), "status", "--porcelain"], text=True).strip()
+        if wt_st != "":
+            raise PipelineHaltError(7, "RESUME_STEP_WORKTREE_DIRTY", f"步骤工作树有未提交脏文件: {wt_st}，拒绝续跑")
+        wt_sym = subprocess.run(
+            ["git", "-C", str(step_wt), "symbolic-ref", "--short", "HEAD"],
+            env=build_subprocess_env(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        if wt_sym.returncode != 0 or wt_sym.stdout.strip() != branch_name:
+            raise PipelineHaltError(
+                7,
+                "REBUILT_WORKTREE_WRONG_BRANCH",
+                f"步骤工作树不在分支 {branch_name} 上: {wt_sym.stdout.strip()!r}",
+            )
+        wt_head = subprocess.check_output(["git", "-C", str(step_wt), "rev-parse", "HEAD"], text=True).strip()
+
+        remote_heads = git_ls_remote_heads(
+            self.cfg.repo_root,
+            retry_delay_sec=self.cfg.retry_git_delay_sec,
+            max_retries=self.cfg.retry_git_max_retries,
+        )
+        ls_rem_sha: Optional[str] = None
+        for ln in remote_heads:
+            parts = ln.split()
+            if len(parts) >= 2 and parts[1] == branch_ref:
+                ls_rem_sha = parts[0]
+                break
+
+        verified_commit_cnt = 0
+        if old_prev_anchor == old_base_sha:
+            if ls_rem_sha is not None or wt_head != rem_main:
+                raise PipelineHaltError(
+                    7,
+                    "REBUILT_ZERO_COMMIT_ANCHOR_MISMATCH",
+                    f"原步骤尚无提交时重建工作树必须位于最新 main 且无远端步骤分支 (wt_head={wt_head}, remote={ls_rem_sha})",
+                )
+        else:
+            if ls_rem_sha is None or wt_head != ls_rem_sha:
+                raise PipelineHaltError(
+                    7,
+                    "REBUILT_REMOTE_HEAD_MISMATCH",
+                    f"重建分支本地头与远端 origin/{branch_name} 不一致: local={wt_head}, remote={ls_rem_sha}",
+                )
+            anc_wt = subprocess.run(
+                ["git", "-C", str(step_wt), "merge-base", "--is-ancestor", rem_main, wt_head],
+                env=build_subprocess_env(),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            if anc_wt.returncode != 0:
+                raise PipelineHaltError(
+                    4,
+                    "REBUILT_NOT_BASED_ON_NEW_MAIN",
+                    f"重建分支头 {wt_head} 不是基于最新 origin/main ({rem_main}) 构建的",
+                )
+            old_obj = subprocess.run(
+                ["git", "-C", str(self.cfg.repo_root), "cat-file", "-e", f"{old_prev_anchor}^{{commit}}"],
+                env=build_subprocess_env(),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            if old_obj.returncode != 0:
+                raise PipelineHaltError(
+                    7,
+                    "REBUILT_OLD_ANCHOR_MISSING",
+                    f"本地对象库中找不到原锚点提交 {old_prev_anchor}，无法机械核对 patch-id",
+                )
+            old_commits = [
+                ln.strip()
+                for ln in subprocess.check_output(
+                    ["git", "-C", str(self.cfg.repo_root), "rev-list", "--reverse", f"{old_base_sha}..{old_prev_anchor}"],
+                    text=True,
+                ).splitlines()
+                if ln.strip()
+            ]
+            new_commits = [
+                ln.strip()
+                for ln in subprocess.check_output(
+                    ["git", "-C", str(self.cfg.repo_root), "rev-list", "--reverse", f"{rem_main}..{wt_head}"],
+                    text=True,
+                ).splitlines()
+                if ln.strip()
+            ]
+            if not old_commits or len(new_commits) != len(old_commits):
+                raise PipelineHaltError(
+                    4,
+                    "REBUILT_COMMIT_COUNT_MISMATCH",
+                    f"重建分支提交数与原分支不一致: old={len(old_commits)} ({old_base_sha[:7]}..{old_prev_anchor[:7]}), "
+                    f"new={len(new_commits)} ({rem_main[:7]}..{wt_head[:7]})",
+                )
+            for idx, (old_c, new_c) in enumerate(zip(old_commits, new_commits), start=1):
+                old_pid = self._compute_commit_patch_id(old_c)
+                new_pid = self._compute_commit_patch_id(new_c)
+                if old_pid != new_pid:
+                    raise PipelineHaltError(
+                        4,
+                        "REBUILT_PATCH_ID_MISMATCH",
+                        f"重建分支第 {idx}/{len(old_commits)} 个提交 patch-id 不一致: "
+                        f"old={old_c[:12]}({old_pid[:12]}) != new={new_c[:12]}({new_pid[:12]})",
+                    )
+                old_subj = subprocess.check_output(
+                    ["git", "-C", str(self.cfg.repo_root), "log", "-1", "--format=%s", old_c],
+                    text=True,
+                ).strip()
+                new_subj = subprocess.check_output(
+                    ["git", "-C", str(self.cfg.repo_root), "log", "-1", "--format=%s", new_c],
+                    text=True,
+                ).strip()
+                if old_subj != new_subj or cur_item.item_id not in new_subj:
+                    raise PipelineHaltError(
+                        4,
+                        "REBUILT_COMMIT_SUBJECT_MISMATCH",
+                        f"重建分支第 {idx} 个提交标题不符: old={old_subj!r}, new={new_subj!r}",
+                    )
+            check_protected_paths(step_wt, rem_main, wt_head, allow_paths=cur_item.allow_paths)
+            verified_commit_cnt = len(new_commits)
+
+        prepare_detached_worktree(self.cfg.repo_root, "review-ro", rem_main)
+        old_phase = state["phase"]
+        state["base_main_sha"] = rem_main
+        state["prev_branch_anchor_sha"] = wt_head
+        state["suite_sha"] = None
+        state["verified_sha"] = None
+        if old_phase in ("VERIFY_IMPL", "MERGE_STAGE_1"):
+            state["phase"] = "VERIFY_SUITE"
+        self._log(
+            run_dir,
+            f"核验通过按 R14 重建的步骤分支 {branch_name}: base_main {old_base_sha[:7]} -> {rem_main[:7]}, "
+            f"anchor {old_prev_anchor[:7]} -> {wt_head[:7]} ({verified_commit_cnt} 个提交 patch-id 完全一致, "
+            f"phase {old_phase} -> {state['phase']})",
+        )
 
     def _check_plan_rounds_exceeded_resumable(
         self, run_dir: pathlib.Path, state: Dict[str, Any], grant_dec: Optional[str] = None
@@ -2184,6 +2416,7 @@ class PipelineEngine:
             schema_path=schema_path,
             can_retry_fn=_can_retry,
             fallback_model=effective_fallback,
+            on_retry_log_fn=lambda msg: self._log(run_dir, f"{phase_label}: {msg}"),
         )
         if res.fallback_from:
             self._log(
@@ -2258,6 +2491,7 @@ class PipelineEngine:
             timeout_sec=TIMEOUT_IMPL_VERIFY_SEC,
             schema_path=None,
             can_retry_fn=_can_retry_write,
+            on_retry_log_fn=lambda msg: self._log(run_dir, f"{phase_label}: {msg}"),
         )
         (artifact_prefix.parent / f"{artifact_prefix.name}.report.md").write_text(res.response, encoding="utf-8")
         write_call_record: Dict[str, Any] = {
@@ -2523,6 +2757,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         metavar="DEC_ID",
         help="仅与 --resume 配合：方案修订轮数用完时，按 main 上写明本步与本次运行的决定记录多给一轮",
     )
+    parser.add_argument(
+        "--accept-rebuilt-branch",
+        action="store_true",
+        help="仅与 --resume 配合：核验交互会话已按 AGENTS.md 第 6.14 条在最新 main 上按序 cherry-pick 重建步骤分支且逐提交 patch-id 完全相同后同步锚点续跑",
+    )
     parser.add_argument("--repo-root", help="可选覆盖主工作区根目录路径")
     parser.add_argument("--runs-root", help="可选覆盖运行记录根目录（默认 ~/baton-runs）")
 
@@ -2541,6 +2780,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             grant_dec = args.grant_plan_round.strip()
             if not re.fullmatch(r"DEC-[0-9]{8}-[0-9]{2}", grant_dec):
                 raise PipelineHaltError(7, "GRANT_PLAN_ROUND_BAD_ID", f"--grant-plan-round 的决定编号格式应为 DEC-YYYYMMDD-NN，实际 {grant_dec!r}")
+        if args.accept_rebuilt_branch and not args.resume:
+            raise PipelineHaltError(
+                7,
+                "ACCEPT_REBUILT_BRANCH_WITHOUT_RESUME",
+                "--accept-rebuilt-branch 只能与 --resume 配合使用",
+            )
         if args.status:
             return run_status(cfg)
         if args.selftest:
@@ -2558,7 +2803,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.run:
             return engine.start_new(mode="run")
         if args.resume:
-            return engine.resume(args.resume.strip(), grant_dec=grant_dec)
+            return engine.resume(
+                args.resume.strip(),
+                grant_dec=grant_dec,
+                accept_rebuilt_branch=bool(args.accept_rebuilt_branch),
+            )
         return EXIT_CODE_OK
     except PipelineHaltError as err:
         print(str(err), file=sys.stderr)

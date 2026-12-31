@@ -327,12 +327,14 @@ class _CallAttemptFailure(Exception):
         exit_code: int,
         timed_out: bool = False,
         quota_exhausted: bool = False,
+        transient_network: bool = False,
     ):
         super().__init__(reason)
         self.reason = reason
         self.exit_code = exit_code
         self.timed_out = timed_out
         self.quota_exhausted = quota_exhausted
+        self.transient_network = transient_network
 
 
 def _parse_agy_error_objects(raw_err: str) -> List[Dict[str, Any]]:
@@ -400,6 +402,80 @@ def _is_quota_exhausted_by_whitelist(
     return False
 
 
+_TRANSIENT_NETWORK_TOKENS = (
+    ": eof",
+    "unexpected eof",
+    "there was a network issue connecting to the server",
+    "connection reset by peer",
+    "connection refused",
+    "broken pipe",
+    "dial tcp",
+    "no such host",
+    "temporary failure in name resolution",
+    "network is unreachable",
+    "tls handshake timeout",
+    "i/o timeout",
+    "client.timeout exceeded",
+    "http2: client connection lost",
+    "stream error: stream id",
+    "server closed idle connection",
+    "502 bad gateway",
+    "503 service unavailable",
+    "504 gateway timeout",
+)
+
+_NON_TRANSIENT_AGY_STATUSES = frozenset({
+    "RESOURCE_EXHAUSTED",
+    "UNAUTHENTICATED",
+    "PERMISSION_DENIED",
+    "INVALID_ARGUMENT",
+    "DEADLINE_EXCEEDED",
+})
+
+
+def _is_transient_network_failure_by_whitelist(
+    envelope: Optional[Dict[str, Any]],
+    agy_errors: List[Dict[str, Any]],
+    raw_err: str,
+    *,
+    timed_out: bool,
+    quota_exhausted: bool,
+) -> bool:
+    """R17 瞬时网络/上游传输故障严格白名单判定（DEC-20261231-01）：
+    仅命中明确网络传输中断或上游 5xx/UNAVAILABLE 可重试错误时返回 True（启用多级延迟退避重试）；
+    打印超时（timed_out）、额度耗尽（quota_exhausted）、401/403 认证失败或未知错误均返回 False（保持常规单次重试）。
+    """
+    if timed_out or quota_exhausted:
+        return False
+
+    for ae in agy_errors:
+        ae_status = ae.get("status")
+        if ae_status in ("UNAVAILABLE", "ABORTED"):
+            return True
+        if ae.get("code_kind") == "http" and ae.get("error_code") in (500, 502, 503, 504):
+            return True
+        if ae.get("retryable") is True and ae_status not in _NON_TRANSIENT_AGY_STATUSES:
+            return True
+
+    candidate_texts: List[str] = []
+    for ae in agy_errors:
+        se = ae.get("short_error")
+        if isinstance(se, str) and se.strip():
+            candidate_texts.append(se.lower())
+    if envelope is not None and envelope.get("status") == "ERROR":
+        ee = envelope.get("error")
+        if isinstance(ee, str) and ee.strip():
+            candidate_texts.append(ee.lower())
+    if raw_err.strip():
+        candidate_texts.append(raw_err.lower())
+
+    for txt in candidate_texts:
+        if any(tok in txt for tok in _TRANSIENT_NETWORK_TOKENS):
+            return True
+
+    return False
+
+
 def _has_explicit_non_timeout_error(
     envelope: Optional[Dict[str, Any]],
     agy_errors: List[Dict[str, Any]],
@@ -461,6 +537,10 @@ class AgyRunner:
         self._quota_exhausted_models: set[str] = set()
 
     @staticmethod
+    def _sleep_before_retry(delay_sec: float) -> None:
+        time.sleep(delay_sec)
+
+    @staticmethod
     def _archive_triplet_non_overwriting(
         artifact_prefix: pathlib.Path,
         src_stem: str,
@@ -489,8 +569,8 @@ class AgyRunner:
     def _archive_quota_primary_files(self, artifact_prefix: pathlib.Path, current_attempt: int) -> None:
         """主模型命中额度耗尽时，将其失败产物不覆盖地保存为 `<prefix>.quota-primary[N].{out.json,err.log,meta.json}`。"""
         base_name = artifact_prefix.name
-        if current_attempt == 2:
-            self._archive_triplet_non_overwriting(artifact_prefix, f"{base_name}.attempt1", "quota-primary")
+        for prev_idx in range(1, current_attempt):
+            self._archive_triplet_non_overwriting(artifact_prefix, f"{base_name}.attempt{prev_idx}", "quota-primary")
         self._archive_triplet_non_overwriting(artifact_prefix, base_name, "quota-primary")
 
     def run(
@@ -505,6 +585,7 @@ class AgyRunner:
         can_retry_fn: Optional[Callable[[], bool]] = None,
         prepare_retry_fn: Optional[Callable[[], None]] = None,
         fallback_model: Optional[str] = None,
+        on_retry_log_fn: Optional[Callable[[str], None]] = None,
     ) -> AgyCallResult:
         artifact_prefix.parent.mkdir(parents=True, exist_ok=True)
         in_path = artifact_prefix.parent / f"{artifact_prefix.name}.in.md"
@@ -549,23 +630,14 @@ class AgyRunner:
             active_model = model
             fallback_from = None
 
+        network_delays = tuple(float(d) for d in self.cfg.retry_model_network_delays_sec)
+
         while True:
             last_failure: Optional[_CallAttemptFailure] = None
             switched_to_fallback = False
+            attempt = 1
 
-            for attempt in (1, 2):
-                if attempt == 2:
-                    if can_retry_fn is not None and not can_retry_fn():
-                        raise PipelineHaltError(
-                            7,
-                            "DIRTY_STATE_NO_RETRY",
-                            f"第 1 次调用失败（{last_failure.reason if last_failure else ''}）且现场不再满足安全重试条件，拒绝盲目重跑",
-                        )
-                    if prepare_retry_fn is not None:
-                        prepare_retry_fn()
-                    if self.cfg.retry_model_delay_sec > 0:
-                        time.sleep(self.cfg.retry_model_delay_sec)
-
+            while True:
                 try:
                     envelope, rc, elapsed, out_path, err_path, meta_path = self._run_single_attempt(
                         cmd=_build_cmd(active_model),
@@ -592,12 +664,38 @@ class AgyRunner:
                         active_model = fallback_model  # type: ignore[assignment]
                         switched_to_fallback = True
                         break
-                    if attempt == 1:
+
+                    if fail.transient_network and len(network_delays) > 0:
+                        allowed_retries = len(network_delays)
+                        delay_sec = network_delays[attempt - 1] if (attempt - 1) < len(network_delays) else 0.0
+                    else:
+                        allowed_retries = 1
+                        delay_sec = self.cfg.retry_model_delay_sec
+
+                    if (attempt - 1) < allowed_retries:
+                        if can_retry_fn is not None and not can_retry_fn():
+                            raise PipelineHaltError(
+                                7,
+                                "DIRTY_STATE_NO_RETRY",
+                                f"第 {attempt} 次调用失败（{fail.reason}）且现场不再满足安全重试条件，拒绝盲目重跑",
+                            ) from fail
+                        if prepare_retry_fn is not None:
+                            prepare_retry_fn()
+                        if on_retry_log_fn is not None:
+                            kind_tag = "瞬时网络/上游异常" if fail.transient_network else "模型调用异常"
+                            on_retry_log_fn(
+                                f"agy {kind_tag} (model={active_model}, attempt={attempt}/{allowed_retries + 1}, "
+                                f"exit={fail.exit_code})，现场干净，延迟 {delay_sec:g}s 后重试: {fail.reason[:240]}"
+                            )
+                        if delay_sec > 0:
+                            self._sleep_before_retry(delay_sec)
+                        attempt += 1
                         continue
+
                     raise PipelineHaltError(
                         5,
                         "AGY_CALL_FAILED_AFTER_RETRY",
-                        f"agy 调用重试 1 次后仍失败 (exit={fail.exit_code}): {fail.reason}",
+                        f"agy 调用重试 {attempt - 1} 次后仍失败 (exit={fail.exit_code}): {fail.reason}",
                     ) from fail
 
                 # 调用返回了合法 JSON 且 status == SUCCESS；接下来做 Schema 白名单校验（Schema 不合规属第 7 类，不盲目重试）
@@ -656,12 +754,12 @@ class AgyRunner:
         out_path = artifact_prefix.parent / f"{artifact_prefix.name}.out.json"
         err_path = artifact_prefix.parent / f"{artifact_prefix.name}.err.log"
         meta_path = artifact_prefix.parent / f"{artifact_prefix.name}.meta.json"
-        if attempt == 2:
-            # 保留第 1 次失败现场供排障（不覆盖任何既有文件）
+        if attempt >= 2:
+            # 保留前一次失败现场供排障（attempt1 / attempt2 / ...，不覆盖任何既有文件）
             self._archive_triplet_non_overwriting(
                 artifact_prefix,
                 artifact_prefix.name,
-                "attempt1",
+                f"attempt{attempt - 1}",
                 sep_for_index="-",
             )
 
@@ -731,6 +829,7 @@ class AgyRunner:
 
         quota_exhausted = False
         timed_out = False
+        transient_network = False
         failure_reason = ""
         if not is_succeeded:
             if outer_timed_out:
@@ -748,6 +847,14 @@ class AgyRunner:
                     )
                     explicit_non_timeout = _has_explicit_non_timeout_error(envelope, agy_errors)
                     timed_out = bool(explicit_print_timeout or (rc == 3 and not explicit_non_timeout))
+
+                transient_network = _is_transient_network_failure_by_whitelist(
+                    envelope,
+                    agy_errors,
+                    raw_err,
+                    timed_out=timed_out,
+                    quota_exhausted=quota_exhausted,
+                )
 
                 summary = _extract_failure_summary(envelope, agy_errors, err_lines)
                 if quota_exhausted:
@@ -781,6 +888,7 @@ class AgyRunner:
             "exit_code": rc,
             "timed_out": timed_out,
             "quota_exhausted": quota_exhausted,
+            "transient_network": transient_network,
             "cwd": str(cwd),
             "cmd": cmd_redacted,
         }
@@ -792,6 +900,7 @@ class AgyRunner:
                 rc,
                 timed_out=timed_out,
                 quota_exhausted=quota_exhausted,
+                transient_network=transient_network,
             )
 
         assert envelope is not None
