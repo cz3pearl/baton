@@ -1,0 +1,147 @@
+{
+  "format": "baton-delivery/1",
+  "step": "6.3",
+  "summary": "实现影响范围判定AI契约与跨执行缓存终点重绑定、复合与列表多段引文quotes精准派发、向上传递至本环节祖先重生成及执行回答接口原位升级，77条TC-RUN-IMPACT用例全部通过。",
+  "case_groups": [
+    "TC-RUN-IMPACT"
+  ],
+  "features": [
+    {
+      "id": "F1",
+      "kind": "capability",
+      "title": "影响范围判定契约、跨执行重绑定与多段引文契约",
+      "description": "在第6层新增“影响范围判定”调用契约与默认提示词模板，校验严格上层复合祖先链输入与传播终点跨输入约束，实现跨执行命中ai_cache时target_position自动重绑定当次真实实例标识；并在定位出处、列项、列全核验、字段校验（自然语言）四个既有契约上向后兼容支持多段引文quotes。",
+      "capabilities": [
+        "ai.call",
+        "ai.call_sequence"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-RUN-IMPACT-001",
+          "look_for": "两层复合祖先链调用“影响范围判定”返回propagate:false与单行理由，通过校验并写入ai_cache与调用日志。"
+        },
+        {
+          "case": "TC-RUN-IMPACT-002",
+          "look_for": "三层祖先链首次返回propagate:true写入缓存，另一执行换用新实例ID调用时命中缓存并将target_position重绑定为当次根实例位置。"
+        },
+        {
+          "case": "TC-RUN-IMPACT-010",
+          "look_for": "列全核验与字段校验（自然语言）在本身、每项、整体三种范围下接收单段quote与多段quotes混排及多行拼接绑定均保真通过。"
+        }
+      ]
+    },
+    {
+      "id": "F2",
+      "kind": "capability",
+      "title": "复合多段出处精准派发与影响范围判定单元",
+      "description": "在第7层扩展unit.composite_field与unit.list_field支持多段引文quotes逐段唯一定位、重复区间拦截、按需裁剪派发子实例素材及“用户补充”出处归类；实现unit.impact_scope单元，在当次补充文档内唯一定位传播依据并落表NO_PROPAGATE或PROPAGATED人工注解。",
+      "capabilities": [
+        "unit.composite_field",
+        "unit.list_field",
+        "unit.impact_scope"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-RUN-IMPACT-014",
+          "look_for": "单值复合字段跨原始数据与用户补充文档定位两段quotes，前置自然语言校验以换行拼接绑定{team}，子实例仅收两段素材且父字段出处记为“用户补充”。"
+        },
+        {
+          "case": "TC-RUN-IMPACT-015",
+          "look_for": "静态复合列表同一字段内混排单段quote（记“原文”）与跨文档多段quotes（记“用户补充”），各子实例仅接收自身被派发的素材片段。"
+        },
+        {
+          "case": "TC-RUN-IMPACT-022",
+          "look_for": "四层实例树底层任务回答同时影响顶层项目集组织与项目截止日，unit.impact_scope跨3跳上浮至根并在补充文档内定位2条依据落表PROPAGATED注解。"
+        },
+        {
+          "case": "TC-RUN-IMPACT-023",
+          "look_for": "预置另一执行[r90]的ai_cache与空假AI脚本，当前执行[r01]调用unit.impact_scope直接命中缓存并将注解终点重绑定为r01。"
+        }
+      ]
+    },
+    {
+      "id": "F3",
+      "kind": "capability",
+      "title": "带影响范围判定的补充回答与终点向下重生成",
+      "description": "在第8层实现run.answer_with_impact：登记用户补充文档并执行影响范围判定，不传递时以NO_PROPAGATE仅重建提问实例；需传递时自动将已完成终点祖先回退处理中并追加补充文档，从终点向下重生成（多段quotes精准裁剪防全子树广播串味，无关兄弟100%命中ai_cache），统一按结构槽位结算被作废子树全部未结用户问题。",
+      "capabilities": [
+        "run.answer_with_impact"
+      ],
+      "tryouts": [
+        {
+          "case": "TC-RUN-IMPACT-025",
+          "look_for": "team@1下members[2]回答仅涉自身，判定NO_PROPAGATE仅局部重建members[2]，父team与兄弟members[1]零作废完结。"
+        },
+        {
+          "case": "TC-RUN-IMPACT-027",
+          "look_for": "portfolio@1四层树底层task回答顺延里程碑与项目截止期，判定PROPAGATED上浮至中间层project重建，根portfolio原位换绑零作废完结。"
+        },
+        {
+          "case": "TC-RUN-IMPACT-028",
+          "look_for": "上浮至父team重建时列项按需派发单段与多段quotes，未受波及的张三新建子实例零新增假AI步骤、100%命中ai_cache完成全部字段与还原检查。"
+        },
+        {
+          "case": "TC-RUN-IMPACT-030",
+          "look_for": "上浮至父team重建覆盖多条旧待引导问题：已消除的旁支问题p1自动置“已解决（用户补充）”，同槽位仍未消除的新问题以cause_problem_id接替p2。"
+        }
+      ]
+    },
+    {
+      "id": "F4",
+      "kind": "api",
+      "title": "业务补充回答HTTP接口原位启用影响范围判定",
+      "description": "将POST /api/executions/answer原位切换至带影响范围判定的单连接排他锁推进链路（外部请求体、34项错误码映射与运行态快照结构100%兼容），自动写入NO_PROPAGATE或PROPAGATED人工注解并支持传递终点祖先向下重新生成与并发防串位。",
+      "endpoints": [
+        "POST /api/executions/answer",
+        "GET /api/executions/runtime"
+      ],
+      "tryouts": [
+        {
+          "test": "me.mzj.baton.web.ExecutionPlanControllerTest#guideQuestionAnswerAndMarkMissingTempEndToEndAndErrorContracts",
+          "look_for": "验证业务回答接口在NO_PROPAGATE局部重生成与PROPAGATED上浮祖先重生成（含多段quotes派发、旁支问题连带结案与含🚀码点切片对齐）下的完整闭环。"
+        },
+        {
+          "test": "me.mzj.baton.execution.MySqlExecutionRuntimeTest#guideAnswerAndMarkMissingTempPassOnRealMySql",
+          "look_for": "在真实临时MySQL InnoDB上验证回答接口产出NO_PROPAGATE与PROPAGATED注解、run_annotation_evidence落表及并发1胜1报409互斥。"
+        }
+      ]
+    },
+    {
+      "id": "F5",
+      "kind": "page",
+      "title": "执行页B15影响范围传递终点与依据出处联动展示",
+      "description": "在“执行”页签详情运行态区提交补充回答后，B15人工注解记录区完整展示NO_PROPAGATE或PROPAGATED徽标、影响范围判定理由、传递终点位置与实例双跳转按钮及影响判定依据出处芯片，点击芯片在B9用户补充原文中按Unicode码点精确高亮。",
+      "page": {
+        "tab": "executions",
+        "location": "“执行”页签单条执行详情运行态区（B14 引导问答面板、B15 人工注解记录区）"
+      },
+      "tryouts": [
+        {
+          "steps": [
+            "在“执行”页签启动一条子实例待引导的团队执行，在B14点击“生成引导问题”",
+            "输入同时补充当前子实例与新增团队成员的含🚀回答，点击“提交回答并重新生成”",
+            "在B15查看PROPAGATED注解卡片的传递终点位置、判定理由与依据出处芯片，点击依据出处芯片与终点实例按钮"
+          ],
+          "look_for": "B15显示“已向上传递重生成（PROPAGATED）”徽标、传递终点与判定理由；点击依据出处芯片在B9含🚀补充文档中零偏移高亮对应原文，点击终点与追溯按钮精准定位B10/B11实例",
+          "test": "me.mzj.baton.web.ConsoleSmokeTest#step62ExecutionGuideAnswerAndMissingTempFlow"
+        }
+      ]
+    },
+    {
+      "id": "F6",
+      "kind": "document",
+      "title": "影响范围判定提示词模板与执行接口页面设计文档同步",
+      "description": "新增determine_impact_scope/v1.txt默认提示词模板，同步更新执行接口设计文档与执行页面设计文档中关于POST /api/executions/answer原位启用影响范围判定及B15三态注解展示的说明。",
+      "files": [
+        "server/src/main/resources/baton/prompts/determine_impact_scope/v1.txt",
+        "docs/design/execution-plan-api.md",
+        "docs/design/execution-plan-pages.md"
+      ]
+    }
+  ],
+  "not_included": [
+    "不实现跨环节向上游环节的影响传递与多环节执行链重跑（属计划步骤8.1–8.2）",
+    "不实现步骤6.4的暂缺人工确认结束（run.confirm_missing_temp）及受阻字段自动收口为“已结束 / 未完成”分支",
+    "不实现阶段7动态类型定义收敛及动态槽位运行期推进"
+  ]
+}

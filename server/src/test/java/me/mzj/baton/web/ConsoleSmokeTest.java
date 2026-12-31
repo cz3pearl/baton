@@ -6220,6 +6220,12 @@ class ConsoleSmokeTest {
                             .contains("#is_member");
                     assertThat(page.locator("#btn-exec-guide-question").innerText().trim())
                             .isEqualTo("生成引导问题");
+                    assertThat(page.locator("#exec-guide-question-empty-hint").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-guide-question-empty-hint").innerText())
+                            .contains("经影响范围判定后从判定起点重新生成")
+                            .contains("默认不向上传递，需传递时从本环节传递终点向下重新生成");
+                    assertThat(page.locator("#exec-guide-answer-textarea").getAttribute("placeholder"))
+                            .isEqualTo("请先点击上方“生成引导问题”，再在此输入补充回答正文...");
 
                     // ==================== 2. 禁用防呆与引导提问 502 错误态自动回刷核对 ====================
                     assertThat(page.locator("#btn-exec-submit-answer").isDisabled())
@@ -6294,6 +6300,9 @@ class ConsoleSmokeTest {
                     );
                     assertThat(page.locator("#btn-exec-guide-question").innerText().trim())
                             .isEqualTo("重新生成引导问题");
+                    assertThat(page.locator("#exec-guide-question-empty-hint").isVisible()).isFalse();
+                    assertThat(page.locator("#exec-guide-answer-textarea").getAttribute("placeholder"))
+                            .contains("经影响范围判定后从判定起点重新生成");
                     String expectedQuestion = "请确认沈清澜是否为正式会员（可选“是”或“否”）。";
                     assertThat(page.locator("#exec-guide-question-text").isVisible()).isTrue();
                     assertThat(page.locator("#exec-guide-question-text").innerText().trim())
@@ -6374,7 +6383,8 @@ class ConsoleSmokeTest {
                     assertThat(a1Card.isVisible()).isTrue();
                     assertThat(a1Card.innerText())
                             .contains("a1")
-                            .contains("默认本实例重生成（DEFAULT_LOCAL）")
+                            .contains("判定不向上传递（NO_PROPAGATE）")
+                            .contains("单层人员实例补充会员状态无需向上传递")
                             .contains(activeProbId)
                             .contains("src/d2（用户补充）")
                             .contains("#is_member")
@@ -6567,6 +6577,126 @@ class ConsoleSmokeTest {
                             .contains("已结束")
                             .contains("完成");
 
+                    // ==================== 6. 步骤 6.3 PROPAGATED 向上传递重生成、多段 quotes 派发及 B15 传递终点与依据出处 Unicode 码点高亮 ====================
+                    clickAndSettle(tracker, page.locator("#btn-exec-back"));
+                    page.locator("#exec-entry-select").selectOption("def/sample/list/team@1");
+                    clickAndSettle(tracker, page.locator("#btn-exec-preview"));
+                    page.locator("#exec-stage-input").fill("team_prop_smoke");
+                    clickAndSettle(tracker, page.locator("#btn-exec-prepare"));
+                    String propExecId = page.locator("#exec-detail-title").innerText().trim().replace("执行 ", "");
+
+                    page.locator("#exec-raw-docs-list textarea.exec-raw-doc-textarea[data-doc-idx='0']")
+                            .fill("🚀星澜研发团队卡：组员甲（担任负责人林晓峰🚀，30岁，正式会员）；组员乙（姓名待核，29岁，非会员），标签归属研发。");
+                    clickAndSettle(tracker, page.locator("#btn-exec-start"));
+
+                    assertThat(page.locator("#exec-detail-badges").innerText()).contains("执行中");
+                    assertThat(page.locator("#exec-guide-box").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-guide-question-empty-hint").isVisible()).isTrue();
+                    assertThat(page.locator("#exec-guide-question-empty-hint").innerText())
+                            .contains("经影响范围判定后从判定起点重新生成");
+                    assertThat(page.locator("#exec-guide-queue-header").innerText())
+                            .contains("姓名")
+                            .contains("#name");
+
+                    clickAndSettle(tracker, page.locator("#btn-exec-guide-question"));
+                    assertThat(page.locator("#exec-guide-answer-textarea").getAttribute("placeholder"))
+                            .contains("经影响范围判定后从判定起点重新生成");
+
+                    String propAnswerWithEmoji =
+                            "🚀团队增补回执：组员乙姓名为陈予安🚀；同时新增组员丙（周子瑜🚀，28岁，正式会员）加入星澜编组。";
+                    page.locator("#exec-guide-answer-textarea").fill(propAnswerWithEmoji);
+                    assertThat(page.locator("#btn-exec-submit-answer").isDisabled()).isFalse();
+                    clickAndSettle(tracker, page.locator("#btn-exec-submit-answer"));
+
+                    softAssertSingleVisibleExecToastInViewport(
+                            page,
+                            soft,
+                            "提交补充回答触发 PROPAGATED 完结 " + propExecId,
+                            "已提交补充回答（登记 src/d2、人工注解 a1）并完成运行（状态：已结束，结局：完成）。"
+                    );
+                    assertThat(page.locator("#exec-detail-badges").innerText())
+                            .contains("已结束")
+                            .contains("完成");
+                    assertThat(page.locator("#exec-rendered-root-box").innerText())
+                            .contains("星澜研发团队")
+                            .contains("林晓峰")
+                            .contains("陈予安")
+                            .contains("周子瑜");
+
+                    JsonNode propDoneRt = httpGetJson200(
+                            http, baseUrl, "/api/executions/runtime?execution_id=" + urlEnc(propExecId));
+                    String propNewRootId = propDoneRt.path("active_root_instance_id").asText();
+                    assertThat(propNewRootId).isNotBlank().isNotEqualTo(propExecId);
+                    JsonNode propAnnJson = propDoneRt.path("annotations").get(0);
+                    String propAskingInstId = propAnnJson.path("asking_instance_id").asText();
+                    String propTargetPos = propAnnJson.path("target_position").asText();
+                    String propEvidencePos = propAnnJson.path("evidence_positions").get(0).asText();
+                    assertThat(propTargetPos).isEqualTo("inst/team_prop_smoke[" + propExecId + "]");
+                    assertThat(propEvidencePos).startsWith("src/d2/");
+
+                    assertThat(page.locator("#exec-annotations-count").innerText().trim()).isEqualTo("共 1 条");
+                    Locator propA1Card = page.locator(
+                            "#exec-annotations-box .exec-annotation-card[data-annotation-id='a1']");
+                    assertThat(propA1Card.isVisible()).isTrue();
+                    assertThat(propA1Card.innerText())
+                            .contains("a1")
+                            .contains("已向上传递重生成（PROPAGATED）")
+                            .contains("传递终点位置：")
+                            .contains(propTargetPos)
+                            .contains("影响判定依据出处：")
+                            .contains(propEvidencePos)
+                            .contains("影响范围判定理由：")
+                            .contains("补充回答除确认组员乙姓名外还新增团队组员丙，需向上传递至团队实例重新列项")
+                            .contains("重新生成追溯：")
+                            .contains(propExecId)
+                            .contains(propNewRootId);
+
+                    // 点击 B15 影响判定依据出处芯片 -> B9 含 🚀 补充文档按 1-based Unicode 码点零偏移精确高亮
+                    clickAndSettle(
+                            tracker,
+                            propA1Card.locator("button.exec-pos-chip[data-material-pos='" + propEvidencePos + "']")
+                    );
+                    Locator propD2Marks = page.locator(
+                            "#exec-materials-box .exec-material-doc-card[data-doc='src/d2'] mark.exec-source-mark");
+                    assertThat(propD2Marks.count()).isEqualTo(1);
+                    assertThat(propD2Marks.first().textContent())
+                            .as("src/d2 中位于两枚 🚀 之后且内含 🚀 的依据出处切片必须零偏移精确匹配")
+                            .isEqualTo("同时新增组员丙（周子瑜🚀，28岁，正式会员）");
+
+                    // 点击 B15 传递终点位置按钮 -> 自动展开并高亮 B11 中已作废的传递终点旧根实例
+                    clickAndSettle(
+                            tracker,
+                            propA1Card.locator("button[data-jump-instance-pos='" + propTargetPos + "']")
+                    );
+                    Locator voidedPropRootCard = page.locator(
+                            "#exec-voided-instances-wrap .exec-voided-inst-card[data-voided-instance-id='" + propExecId + "']");
+                    assertThat((Boolean) voidedPropRootCard.evaluate("el => el.open")).isTrue();
+                    assertThat((Boolean) voidedPropRootCard.evaluate(
+                            "el => el.classList.contains('exec-jump-target-highlight')")).isTrue();
+                    assertThat(voidedPropRootCard.innerText())
+                            .contains("影响范围判定向上传递触发终点祖先重新生成");
+
+                    // 点击 B15 原提问子实例按钮 -> 自动展开并高亮 B11 中已作废的原提问子实例
+                    clickAndSettle(
+                            tracker,
+                            propA1Card.locator("button[data-jump-instance-id='" + propAskingInstId + "']")
+                    );
+                    Locator voidedAskingChildCard = page.locator(
+                            "#exec-voided-instances-wrap .exec-voided-inst-card[data-voided-instance-id='" + propAskingInstId + "']");
+                    assertThat((Boolean) voidedAskingChildCard.evaluate("el => el.open")).isTrue();
+                    assertThat((Boolean) voidedAskingChildCard.evaluate(
+                            "el => el.classList.contains('exec-jump-target-highlight')")).isTrue();
+
+                    // 点击 B15 重新生成追溯的新建起点按钮 -> 精准定位并高亮 B10 活跃实例树新根实例
+                    clickAndSettle(
+                            tracker,
+                            propA1Card.locator("button[data-jump-instance-id='" + propNewRootId + "']")
+                    );
+                    Locator activePropRootNode = page.locator(
+                            "#exec-instances-box .exec-inst-node[data-instance-id='" + propNewRootId + "']");
+                    assertThat((Boolean) activePropRootNode.evaluate(
+                            "el => el.classList.contains('exec-jump-target-highlight')")).isTrue();
+
                     tracker.assertHealthy();
                     soft.assertAll();
                 } catch (Throwable t) {
@@ -6627,19 +6757,47 @@ class ConsoleSmokeTest {
             }
             case "抽取" -> {
                 String fname = in.path("field").path("name").asText("");
+                String mat0 = in.path("materials").path(0).asText("");
                 return switch (fname) {
-                    case "团队名称" -> ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                    case "团队名称" -> allMats.contains("星澜研发团队卡")
+                            ? ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode().put("found", true).put("value", "星澜研发").put("quote", "🚀星澜研发团队卡"))
+                            : ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
                             NF.objectNode().put("found", true).put("value", "远航攻坚组").put("quote", "远航攻坚组"));
-                    case "姓名" -> allMats.contains("顾怀瑾")
-                            ? ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
-                            NF.objectNode().put("found", true).put("value", "顾怀瑾").put("quote", "顾怀瑾"))
-                            : ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
-                            NF.objectNode().put("found", true).put("value", "沈清澜").put("quote", "沈清澜"));
-                    case "年龄" -> allMats.contains("31岁")
-                            ? ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
-                            NF.objectNode().put("found", true).put("value", "31").put("quote", "31岁"))
-                            : ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
-                            NF.objectNode().put("found", true).put("value", "27").put("quote", "27岁"));
+                    case "姓名" -> {
+                        if (mat0.contains("周子瑜🚀") && !mat0.contains("组员乙")) {
+                            yield ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                                    NF.objectNode().put("found", true).put("value", "周子瑜").put("quote", "周子瑜🚀"));
+                        }
+                        if (allMats.contains("陈予安🚀") && !mat0.contains("组员甲")) {
+                            yield ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                                    NF.objectNode().put("found", true).put("value", "陈予安").put("quote", "陈予安🚀"));
+                        }
+                        if (mat0.contains("林晓峰🚀") && !mat0.contains("组员乙")) {
+                            yield ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                                    NF.objectNode().put("found", true).put("value", "林晓峰").put("quote", "林晓峰🚀"));
+                        }
+                        if (mat0.contains("顾怀瑾")) {
+                            yield ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                                    NF.objectNode().put("found", true).put("value", "顾怀瑾").put("quote", "顾怀瑾"));
+                        }
+                        if (mat0.contains("沈清澜")) {
+                            yield ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                                    NF.objectNode().put("found", true).put("value", "沈清澜").put("quote", "沈清澜"));
+                        }
+                        yield ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                                NF.objectNode().put("found", false).put("result", "没有"));
+                    }
+                    case "年龄" -> {
+                        for (String age : List.of("31", "30", "29", "28", "27")) {
+                            if (mat0.contains(age + "岁")) {
+                                yield ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                                        NF.objectNode().put("found", true).put("value", age).put("quote", age + "岁"));
+                            }
+                        }
+                        yield ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                                NF.objectNode().put("found", false).put("result", "没有"));
+                    }
                     case "身高" -> allMats.contains("1.68米")
                             ? ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
                             NF.objectNode().put("found", true).put("value", "1.68").put("quote", "1.68米"))
@@ -6653,12 +6811,29 @@ class ConsoleSmokeTest {
             }
             case "选择" -> {
                 String fname = in.path("field").path("name").asText("");
+                String mat0 = in.path("materials").path(0).asText("");
                 return switch (fname) {
-                    case "是否会员" -> allMats.contains("正式会员登记🚀")
-                            ? ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
-                            NF.objectNode().put("found", true).put("selected", "是").put("quote", "正式会员登记🚀"))
-                            : ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
-                            NF.objectNode().put("found", false).put("result", "没有"));
+                    case "是否会员" -> {
+                        if (allMats.contains("正式会员登记🚀")) {
+                            yield ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                                    NF.objectNode().put("found", true).put("selected", "是").put("quote", "正式会员登记🚀"));
+                        }
+                        if (mat0.contains("正式会员") && !mat0.contains("组员乙")) {
+                            yield ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                                    NF.objectNode().put("found", true).put("selected", "是").put("quote", "正式会员"));
+                        }
+                        if (allMats.contains("非会员")) {
+                            yield ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                                    NF.objectNode().put("found", true).put("selected", "否").put("quote", "非会员"));
+                        }
+                        yield ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                                NF.objectNode().put("found", false).put("result", "没有"));
+                    }
+                    case "负责人" -> ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                            NF.objectNode()
+                                    .put("found", true)
+                                    .put("selected", selectSmoke59OptionKey(in.path("options"), "林晓峰", 1))
+                                    .put("quote", "担任负责人林晓峰🚀"));
                     case "标签" -> ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
                             NF.objectNode().put("found", true).put("selected", "研发").put("quote", "研发"));
                     default -> throw new IllegalStateException("smoke62 未知选择字段: " + fname);
@@ -6670,13 +6845,53 @@ class ConsoleSmokeTest {
             }
             case "列项" -> {
                 String fname = in.path("field").path("name").asText("");
+                String mat0 = in.path("materials").path(0).asText("");
                 return switch (fname) {
-                    case "成员", "昵称" -> ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                    case "成员" -> {
+                        if (mat0.contains("组员甲")) {
+                            ArrayNode items = NF.arrayNode();
+                            items.add(NF.objectNode().put("quote", "组员甲（担任负责人林晓峰🚀，30岁，正式会员）"));
+                            if (allMats.contains("同时新增组员丙")) {
+                                ArrayNode m2Quotes = NF.arrayNode();
+                                m2Quotes.add("组员乙（姓名待核，29岁，非会员）");
+                                m2Quotes.add("组员乙姓名为陈予安🚀");
+                                ObjectNode m2Item = NF.objectNode();
+                                m2Item.set("quotes", m2Quotes);
+                                items.add(m2Item);
+                                items.add(NF.objectNode().put("quote", "新增组员丙（周子瑜🚀，28岁，正式会员）"));
+                            } else {
+                                items.add(NF.objectNode().put("quote", "组员乙（姓名待核，29岁，非会员）"));
+                            }
+                            ObjectNode out = NF.objectNode();
+                            out.set("items", items);
+                            yield ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(out);
+                        }
+                        yield ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                                smoke59ListItemsReply(List.of()));
+                    }
+                    case "昵称", "副手" -> ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
                             smoke59ListItemsReply(List.of()));
                     case "标签" -> ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
                             smoke59ListItemsReply(List.of("标签归属研发")));
                     default -> throw new IllegalStateException("smoke62 未知列项字段: " + fname);
                 };
+            }
+            case "影响范围判定" -> {
+                String annText = in.path("annotation_text").asText("");
+                if (annText.contains("同时新增组员丙")) {
+                    ObjectNode out = NF.objectNode();
+                    out.put("propagate", true);
+                    out.put("target_position", in.path("instances").get(1).path("position").asText());
+                    ArrayNode ev = NF.arrayNode();
+                    ev.add("同时新增组员丙（周子瑜🚀，28岁，正式会员）");
+                    out.set("evidence_quotes", ev);
+                    out.put("reason", "补充回答除确认组员乙姓名外还新增团队组员丙，需向上传递至团队实例重新列项");
+                    return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(out);
+                }
+                return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(
+                        NF.objectNode()
+                                .put("propagate", false)
+                                .put("reason", "单层人员实例补充会员状态无需向上传递"));
             }
             case "列全核验" -> {
                 return ExecutionPlanConcurrencyTest.LocalOpenAiStub.StubResponse.chatJson(

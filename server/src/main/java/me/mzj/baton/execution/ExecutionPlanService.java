@@ -373,7 +373,7 @@ public class ExecutionPlanService {
     public ObjectNode answer(byte[] rawBody) {
         AnswerRequest req = translateBusinessErrors(() -> ExecutionPlanRequestParser.readAnswerRequest(rawBody));
         Stage5LockedGuard guard = buildStage5LockedGuard(req.executionId(), req.expectedCurrent(), req.modelInstance());
-        return withSharedLockAndTranslate(() -> runRuntimeService.executeAnswerLocalStage5WithGuard(
+        return withSharedLockAndTranslate(() -> runRuntimeService.executeAnswerWithImpactStage5WithGuard(
                 req.executionId(),
                 req.problemId(),
                 req.askingField(),

@@ -1,8 +1,8 @@
 # 链接与执行计划接口设计
 
-> 日期：2026-12-18（步骤 5.9 原位扩展阶段 5 执行启动、继续与运行态查询接口；步骤 6.2 原位扩展人工引导提问、补充回答、记为暂缺接口及 `ExecutionRuntime.annotations` 快照）
+> 日期：2026-12-18（步骤 5.9 原位扩展阶段 5 执行启动、继续与运行态查询接口；步骤 6.2 原位扩展人工引导提问、补充回答、记为暂缺接口及 `ExecutionRuntime.annotations` 快照；步骤 6.3 在 `POST /api/executions/answer` 原位启用影响范围判定与本环节传递终点向下重新生成）
 > 依据：《元逻辑》（版本/文件见 `AGENTS.md` 第 5 节）一、1–3，五、1–9，五、11–16（含 G1–G4），六，七 V9；测试能力与语义 `docs/tests/README.md` 第三节第 7–10 小节；库表设计 `docs/design/db-schema.md`（原则 R1–R7）；用户拍板决定 `docs/process/decisions.md`（`DEC-20261218-01` 的 `Q1-A`、`Q2-A`，`DEC-20261227-01` 的 `Q1-A`、`Q2-A`、`Q3-A`，以及 `DEC-20261216-02`、`DEC-20261217-02`、`DEC-20261226-01`、`DEC-20261229-01`）；类型库接口设计 `docs/design/type-library-api.md`；页面设计 `docs/design/execution-plan-pages.md`
-> 对应计划：实施计划（版本/文件见 `AGENTS.md` 第 5 节）第四节第 3.4 步、第 5.9 步、第 6.2 步
+> 对应计划：实施计划（版本/文件见 `AGENTS.md` 第 5 节）第四节第 3.4 步、第 5.9 步、第 6.2 步、第 6.3 步
 
 ---
 
@@ -14,7 +14,7 @@
    - **锁外前置校验与锁内完整连接生命周期**：所有接口的严格 UTF-8 解码、严格 JSON 语法与键集合核对、`GET` 查询参数及标量/子结构词法校验（环节标识 `stage`、入口类型名 `entry_type`、执行标识 `execution_id` / `superseded_by`、问题标识 `problem_id`、提问字段 `asking_field`、问题与回答/记暂缺文本、确认依据子对象结构与取值、启动素材 `raw_docs` / `materials`、可选模型实例标识 `model_instance`）均在获取 `TypeLibraryLock` 之前完成，非法输入不占用全局公平锁；进入 `TypeLibraryLock` 后才从数据源借出数据库连接，在锁内执行全部 SQL 查询、重算或行锁比对确认依据、分配 `run_ident`、写入或更新运行表，完成事务提交或回滚并关闭归还连接之后才释放公平锁。该边界从根源上消除了并发定稿、一律级联升版或标为不再推荐与依赖树链接预览、准备执行、计划读取、启动/继续执行、引导回答/记暂缺及运行态快照读取交错时的多语句读取撕裂隐患。
    - **单连接无自死锁架构**：
      - 内核 `RunRuntimeService` 在开启写事务时，首条 SQL 调用 `LinkRuntimeService.lockExecutionMetadataById(conn, execRowId)` 执行 `SELECT ... FROM run_execution WHERE id = ? FOR UPDATE`，随后获取跨执行共享账本公平锁 `UnitRuntimeService.sharedCrossExecutionLedgerLock()`。若业务层先开启外层连接对同一 `run_execution` 行执行 `FOR UPDATE` 核对 `expected_current`，并在未提交时调用内部另开第二条连接的方法，第二条连接对同一行重入 `FOR UPDATE` 必然产生自死锁。
-     - 为彻底消除双连接自死锁并保持 `me.mzj.baton.lang.*` 纯内核边界，`RunRuntimeService` 定义与锁内第 3 层核对顺序严格一一对应的三阶段纯内核守卫接口 `RunRuntimeService.Stage5LockedGuard`（含 `verifyExpectedCurrent`、`verifyPlanSupported`、`resolveModelProvider` 三个分阶段钩子）、同连接结果读取接口 `RunRuntimeService.LockedOutcomeReader<R, T>`（及子接口 `LockedResultReader<T>`）及同连接业务入口 `executeStartStage5WithGuard` / `executeResumeStage5WithGuard` / `executeGuideQuestionStage5WithGuard` / `executeAnswerLocalStage5WithGuard` / `executeMarkMissingTempStage5WithGuard`：`POST /api/executions/start`、`/resume`、`/guide-question`、`/answer`、`/mark-missing-temp` 全程只打开**唯一一条** JDBC 写事务 `Connection`，在同一连接上依次完成第 3 层分阶段前置校验、AI 调用或重生成/暂缺推进以及提交前的运行态响应快照构造；同时底层真实模型调用适配器 `RealModelInvocationBackend` → `AiService.invokeInstanceRawForFramework` 仅对 `ai_model_instance`、`ai_provider_config` 执行无锁只读 `SELECT`，不开启写事务、不访问 `run_*`、不调用独立 `persistCallLog`（运行期调用日志统一由 `AiRuntimeService.callOnConnection` 在该同一写事务连接上落库）。
+     - 为彻底消除双连接自死锁并保持 `me.mzj.baton.lang.*` 纯内核边界，`RunRuntimeService` 定义与锁内第 3 层核对顺序严格一一对应的三阶段纯内核守卫接口 `RunRuntimeService.Stage5LockedGuard`（含 `verifyExpectedCurrent`、`verifyPlanSupported`、`resolveModelProvider` 三个分阶段钩子）、同连接结果读取接口 `RunRuntimeService.LockedOutcomeReader<R, T>`（及子接口 `LockedResultReader<T>`）及同连接业务入口 `executeStartStage5WithGuard` / `executeResumeStage5WithGuard` / `executeGuideQuestionStage5WithGuard` / `executeAnswerWithImpactStage5WithGuard`（步骤 `6.2` 曾使用的 `executeAnswerLocalStage5WithGuard` 仍保留在内核供不带影响判定的单元回归） / `executeMarkMissingTempStage5WithGuard`：`POST /api/executions/start`、`/resume`、`/guide-question`、`/answer`、`/mark-missing-temp` 全程只打开**唯一一条** JDBC 写事务 `Connection`，在同一连接上依次完成第 3 层分阶段前置校验、AI 调用或重生成/暂缺推进以及提交前的运行态响应快照构造；同时底层真实模型调用适配器 `RealModelInvocationBackend` → `AiService.invokeInstanceRawForFramework` 仅对 `ai_model_instance`、`ai_provider_config` 执行无锁只读 `SELECT`，不开启写事务、不访问 `run_*`、不调用独立 `persistCallLog`（运行期调用日志统一由 `AiRuntimeService.callOnConnection` 在该同一写事务连接上落库）。
    - **全局唯一单向锁序**：
      - 全部 `/api/executions/*` 事务操作接口（`prepare`、`void`、`start`、`resume`、`guide-question`、`answer`、`mark-missing-temp`）的锁获取顺序严格固定为单向无环：
        `① TypeLibraryLock（模块级公平锁 new ReentrantLock(true)） → ② 单条 JDBC 写事务 Connection 上 SELECT ... FROM run_execution WHERE id = ? FOR UPDATE（仅主键记录锁） → ③ UnitRuntimeService.sharedCrossExecutionLedgerLock()`；
@@ -633,7 +633,7 @@
 
 ---
 
-## 六、阶段 6 人工引导提问、补充回答与记为暂缺接口（步骤 6.2，3 个）
+## 六、阶段 6 人工引导提问、补充回答（含影响范围判定）与记为暂缺接口（步骤 6.2、6.3，3 个）
 
 ### 1. 接口 10：按位置先序生成首条待引导项的自然语言引导问题
 
@@ -679,10 +679,10 @@
   ```
 - **可能错误码**：`FORMAT_STRUCTURE_INVALID`（`400`）、`FORMAT_KEY_UNKNOWN`（`400`）、`FORMAT_KEY_MISSING`（`400`）、`FORMAT_VALUE_INVALID`（`400`）、`EXECUTION_ID_INVALID`（`400`）、`EXECUTION_NOT_FOUND`（`404`）、`PLAN_NOT_FOUND`（`404`）、`MODEL_INSTANCE_NOT_FOUND`（`404`）、`EXECUTION_STATE_CHANGED`（`409`）、`EXECUTION_STATE_INVALID`（`409`）、`DYNAMIC_TYPE_NOT_SUPPORTED`（`409`）、`ROOT_INSTANCE_NOT_FOUND`（`409`）、`ENTRY_PARAMS_UNBOUND`（`409`）、`NO_GUIDANCE_PENDING`（`409`）、`DEFAULT_MODEL_NOT_CONFIGURED`（`409`）、`MODEL_INSTANCE_DISABLED`（`409`）、`STORAGE_CONFLICT`（`409`）、`AI_INVOCATION_FAILED`（`502`）、`AI_OUTPUT_INVALID`（`502`）。
 
-### 2. 接口 11：携带问题确认依据提交用户补充回答并触发本实例重新生成
+### 2. 接口 11：携带问题确认依据提交用户补充回答、执行影响范围判定并从判定起点重新生成
 
 - **方法与路径**：`POST /api/executions/answer`
-- **对应内核能力**：`run.answer_local`（步骤 `6.2` 默认 `DEFAULT_LOCAL` 从提问实例重新生成；步骤 `6.3` 将在此接口内核原位接入影响范围判定，外部请求与 `ExecutionRuntime` 响应契约保持兼容）
+- **对应内核能力**：`run.answer_with_impact`（步骤 `6.2` 初始默认 `DEFAULT_LOCAL` 从提问实例重新生成；步骤 `6.3` 原位切换至 `RunRuntimeService.executeAnswerWithImpactStage5WithGuard`，在本环节内执行 `"影响范围判定"` 并从判定起点向下重新生成，外部请求体、34 项错误码映射与 `ExecutionRuntime` 响应结构 100% 兼容；内核保留 `run.answer_local` 供步骤 `6.2` 封板用例独立回归）
 - **请求体**（必填顶层 6 键：`execution_id`、`expected_current`、`problem_id`、`asking_field`、`question_text`、`answer_text`——强制必传 `problem_id` 与 `asking_field` 作为问题级并发防串位依据；可选顶层键 `model_instance`；严禁传入 `"state"`、`"step_script"`、`"fake_ai"`、`"prompt_version"`、`"root_params"` 等未声明键）：
   ```json
   {
@@ -706,8 +706,13 @@
      - ①–⑥ 执行存在性、`expected_current` 比对、计划存在性、`status == "执行中"`、静态计划边界及存活根实例/入口参数核对（同接口 10）；
      - ⑦ **目标问题与提问字段防串位核对（严格先于模型可用性检查）**：`problem_id` 在本执行中不存在 → `404 PROBLEM_NOT_FOUND`；不在当前活跃待引导问题集合中（如已被并发回答/记暂缺结案、已被接替或宿主实例已作废） → **`409 PROBLEM_NOT_AWAITING_GUIDE`**；`asking_field` 未在宿主复合类型中声明 → `404 FIELD_NOT_DECLARED`；不属于该问题的当前待引导字段集合 → `400 FORMAT_VALUE_INVALID`；长度超过 `run_annotation.asking_field_ident VARCHAR(128)` → `409 STORAGE_CONFLICT`；
      - ⑧ 真实模型实例解析与可用性核对（`409 DEFAULT_MODEL_NOT_CONFIGURED` / `404 MODEL_INSTANCE_NOT_FOUND` / `409 MODEL_INSTANCE_DISABLED`）；
-     - ⑨ **同连接补充登记、局部重新生成、注解落表与问题结算**：登记 `source = "用户补充"` 的新素材文档 `src/dN` 并以 `"用户补充"` 追加至提问实例，以 `Stage5ExecutionEngine(..., isResume = true)` 从提问实例触发重新生成（跨层祖先已消费检查与多层祖先下游增量重置）并推进两阶段收敛；两阶段收敛后写入 `DEFAULT_LOCAL` `run_annotation` 记录（`regen_start_instance_id`、`new_start_instance_id`），按从根向下的结构槽位路径一对一结算被作废子树内原有的未结用户问题（消除记 `"已解决（用户补充）"`，衍生新问题串联 `cause_problem_id` 并记 `"用户补充"` 步骤），二次复核执行完成态；
-     - **提交与回滚边界**：正常收敛返回 `HTTP 200`（同连接构造最新 `ExecutionRuntime` 后提交）；两阶段推进期间触发 `AI_INVOCATION_FAILED` 或 `AI_OUTPUT_INVALID` 时提交已落库的补充文档、重生成实例进度与末尾 `FAILED` `ai_call_log`（此时尚未写 `run_annotation`，`annotations` 零新增，后续可通过 `POST /api/executions/resume` 命中 `ai_cache` 增量续跑并完成原已作废宿主待引导问题结算收口）并返回 `HTTP 502`；任意阶段触发 `STORAGE_CONFLICT` 整单原子回滚并返回 `HTTP 409`。
+     - ⑨ **同连接补充登记、影响范围判定、判定起点向下重新生成、注解落表与问题结算**：
+       - 登记 `source = "用户补充"` 的新素材文档 `src/dN` 并以 `"用户补充"` 追加至提问实例；
+       - 构造自提问实例沿未作废复合父链直至本环节存活根实例的严格祖先链 `[inst_0, ..., inst_d]` 调用 `"影响范围判定"` AI（跨执行命中 `ai_cache` 且 `propagate == true` 时自动将 `target_position` 重绑定为当次真实祖先实例位置）：
+         - `propagate == false`：重生成起点为提问实例（作废原因 `"用户补充回答触发本实例重新生成"`），两阶段推进收敛后落表 `NO_PROPAGATE` `run_annotation`（含 `impact_reason`、`regen_start_instance_id`、`new_start_instance_id`）；
+         - `propagate == true`：锁定本环节严格上层复合祖先作为传递终点，在 `[src/dN]` 内逐条机械唯一定位 `evidence_quotes` 并保序去重为 `evidence_positions`（定位失败报 `502 AI_OUTPUT_INVALID`），若终点已处于 `"已完成"` 则先回退为 `"处理中"` 并追加 `src/dN`（`"用户补充"`），以传递终点为起点触发重新生成（作废原因 `"影响范围判定向上传递触发终点祖先重新生成"`；单值复合 `"定位出处"` 与列表 `"列项"` 支持多段 `quotes` 按需精准裁剪派发，防止向无关兄弟子实例广播整份补充文档并保证无关兄弟 100% 命中 `ai_cache`），两阶段推进收敛后落表 `PROPAGATED` `run_annotation`（及 `run_annotation_evidence` 子表，含 `target_instance_id`、`target_position`、`evidence_positions`、`impact_reason`、`regen_start_instance_id`、`new_start_instance_id`）；
+       - 按从根向下的复合结构槽位路径一对一统一结算本次被作废子树上的全部原活跃未结交用户问题（含旁支顺带消除的问题记 `"已解决（用户补充）"`，同槽位仍衍生新问题串联 `cause_problem_id` 并记 `"用户补充"` 步骤），二次复核执行完成态；
+     - **提交与回滚边界**：正常收敛返回 `HTTP 200`（同连接构造最新 `ExecutionRuntime` 后提交）；`"影响范围判定"` 或后续两阶段重生成推进期间触发 `AI_INVOCATION_FAILED` 或 `AI_OUTPUT_INVALID` 时提交已落库的补充文档、已完成进度与末尾 `FAILED` `ai_call_log`（此时尚未写 `run_annotation`，`annotations` 零新增；若已在重生成阶段落出新实例树，后续可通过 `POST /api/executions/resume` 命中 `ai_cache` 增量续跑并完成已作废子树原待引导问题结算收口）并返回 `HTTP 502`；任意阶段触发 `STORAGE_CONFLICT` 整单原子回滚并返回 `HTTP 409`。
 - **`200` 返回**：与第五节接口 9（`GET /api/executions/runtime`）**完全同构**。
 - **可能错误码**：`FORMAT_STRUCTURE_INVALID`（`400`）、`FORMAT_KEY_UNKNOWN`（`400`）、`FORMAT_KEY_MISSING`（`400`）、`FORMAT_VALUE_INVALID`（`400`）、`EXECUTION_ID_INVALID`（`400`）、`PROBLEM_ID_INVALID`（`400`）、`IDENTIFIER_INVALID`（`400`）、`MATERIAL_CONTENT_EMPTY`（`400`）、`EXECUTION_NOT_FOUND`（`404`）、`PLAN_NOT_FOUND`（`404`）、`PROBLEM_NOT_FOUND`（`404`）、`FIELD_NOT_DECLARED`（`404`）、`MODEL_INSTANCE_NOT_FOUND`（`404`）、`EXECUTION_STATE_CHANGED`（`409`）、`EXECUTION_STATE_INVALID`（`409`）、`DYNAMIC_TYPE_NOT_SUPPORTED`（`409`）、`ROOT_INSTANCE_NOT_FOUND`（`409`）、`ENTRY_PARAMS_UNBOUND`（`409`）、`PROBLEM_NOT_AWAITING_GUIDE`（`409`）、`DEFAULT_MODEL_NOT_CONFIGURED`（`409`）、`MODEL_INSTANCE_DISABLED`（`409`）、`STORAGE_CONFLICT`（`409`）、`AI_INVOCATION_FAILED`（`502`）、`AI_OUTPUT_INVALID`（`502`）。
 
@@ -746,14 +751,14 @@
 
 ## 七、与阶段 3 / 5 / 6 里程碑及后续步骤（`6.3`、`6.4`、`8.1`）的边界与演进衔接
 
-1. **阶段 3、阶段 5 与步骤 `6.2` 闭环支撑**：
+1. **阶段 3、阶段 5 与步骤 `6.2`–`6.3` 闭环支撑**：
    - 步骤 `3.4` 通过接口 1–6 在顶栏独立一级页签 `执行`（`#executions`）上完整承接阶段 3 里程碑要求（“对样例集的入口类型生成执行计划，在页面上逐项核对”）及 `V9` 快照原样保留验证。
    - 步骤 `5.9` 通过接口 7–9（`POST /api/executions/start`、`POST /api/executions/resume`、`GET /api/executions/runtime`）在同一命名空间与公平锁下完整承接阶段 5 里程碑要求（“用样例素材跑通样例集中不含动态类型的部分，问题停在‘待引导’”）。
-   - 步骤 `6.2` 通过扩展 `ExecutionRuntime.annotations` 切片并新增接口 10–12（`POST /api/executions/guide-question`、`POST /api/executions/answer`、`POST /api/executions/mark-missing-temp`），完整支撑按位置先序生成自然语言引导问题、提交补充回答登记素材与 `DEFAULT_LOCAL` 人工注解并触发本实例重新生成，以及给不出时记为暂缺与跨层不动点暂缺级联。
+   - 步骤 `6.2` 通过扩展 `ExecutionRuntime.annotations` 切片并新增接口 10–12（`POST /api/executions/guide-question`、`POST /api/executions/answer`、`POST /api/executions/mark-missing-temp`），支撑按位置先序生成自然语言引导问题、提交补充回答登记素材与人工注解并重新生成，以及给不出时记为暂缺与跨层不动点暂缺级联；步骤 `6.3` 在 `POST /api/executions/answer` 内核原位启用本环节 `"影响范围判定"`，产出 `NO_PROPAGATE` 或 `PROPAGATED` 注解（含 `run_annotation_evidence` 依据出处），并在需传递时将补充素材并入本环节传递终点祖先、结合复合多段 `quotes` 按需派发从终点向下重新生成。
 2. **与验证台第 5–8 层（`/api/workbench/*`）的边界**：
    - 验证台第 5–8 层（`link.*`、`src.*`、`inst.*`、`eval.*`、`prob.*`、`ai.*`、`unit.*`、`run.*`）服务于基于前置 `state` 与 `step_script` / `fake_ai` 的确定性沙盒回归测试与单能力手动试验，保持通用 JSON 结果树展示；
    - `/api/executions/*` 面向主库（或演示实例独立库）中的真实已定稿类型库、真实可用模型实例与持久化运行表提供业务能力，严格拒绝 `"state"`、`"step_script"`、`"fake_ai"`、`"prompt_version"`、`"root_params"` 与虚拟 `"fake-default"` 旁路，二者在内核层同源共用 `me.mzj.baton.lang.*`。
 3. **后续阶段在 `/api/executions` 命名空间下的同路径演进**：
-   - **步骤 `6.3`–`6.4`（影响范围判定与结束判定）**：`6.3` 在 `POST /api/executions/answer` 内核原位接入本环节 `"影响范围判定"`（`NO_PROPAGATE` / `PROPAGATED`）与复合多段 `quotes` 精准派发；`6.4` 补齐 `"受阻"` 自动结束为 `"未完成"` 及含 `"暂缺"` 项与暂缓校验的人工确认完成 / 放弃接口；
+   - **步骤 `6.3`（已原位落地）与步骤 `6.4`（结束判定）**：`6.3` 已在 `POST /api/executions/answer` 内核原位启用本环节 `"影响范围判定"`（产出 `NO_PROPAGATE` / `PROPAGATED` 注解及本环节传递终点向下重生成）与复合多段 `quotes` 精准派发（跨环节向上游环节传递归步骤 `8.2`）；`6.4` 将补齐 `"受阻"` 自动结束为 `"未完成"` 及含 `"暂缺"` 项与暂缓校验的人工确认完成 / 放弃接口；
    - **步骤 `7.1`–`7.4`（动态类型与收敛）**：完成值类型定义、复合类型定义、动态链接 `D1`–`D3`、定义失败排查与递归收敛核验后，解除 `DYNAMIC_TYPE_NOT_SUPPORTED` 前置拦截，使含 `dynamic_slots` 的计划可直接在同一 `/start` 与 `/resume` 接口执行；
    - **步骤 `8.1`–`8.4`（多环节执行链与新版本重跑）**：启用 `run_execution.upstream_execution_id`、入口依据参数跨环节绑定与 `L3` 输入相容性检查，上游环节重新执行或按新版本重跑（`V8`）时，自动将依赖旧上游输出的下游执行作废并写入 `superseded_by`，与现有执行元数据模型及作废保留机制无缝衔接。

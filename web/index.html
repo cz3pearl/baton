@@ -426,7 +426,7 @@
       </div>
     </div>
 
-    <!-- 页签三：执行（链接校验、执行计划预览保存与快照查看，计划 3.4，后续 5.9/6.2/8.1 同页演进） -->
+    <!-- 页签三：执行（链接校验、执行计划预览保存与快照查看，计划 3.4，后续 5.9/6.2/6.3/8.1 同页演进） -->
     <div id="tab-executions" class="tab-pane hidden">
       <datalist id="exec-other-ids-datalist"></datalist>
 
@@ -594,7 +594,7 @@
             </div>
           </div>
 
-          <!-- B14 人工引导问答与记暂缺面板（步骤 6.2） -->
+          <!-- B14 人工引导问答与记暂缺面板（步骤 6.2 / 6.3） -->
           <div id="exec-guide-box" class="exec-runtime-block exec-guide-box hidden">
             <div id="exec-guide-queue-header" class="exec-guide-queue-header">
               <div id="exec-guide-target-summary" class="exec-guide-target-summary"></div>
@@ -607,7 +607,7 @@
 
             <div id="exec-guide-question-card" class="exec-guide-question-card">
               <div id="exec-guide-question-empty-hint" class="muted-note">
-                点击上方“生成引导问题”，按实例位置先序针对当前这一小项生成自然语言问题（仅记 AI 调用账本，不改业务运行表）；生成后可在下方输入补充回答并触发本实例重新生成。
+                点击上方“生成引导问题”，按实例位置先序针对当前这一小项生成自然语言问题（仅记 AI 调用账本，不改业务运行表）；生成后可在下方输入补充回答，经影响范围判定后从判定起点重新生成（默认不向上传递，需传递时从本环节传递终点向下重新生成）。
               </div>
               <div id="exec-guide-question-active-wrap" class="exec-guide-question-active-wrap hidden">
                 <div class="exec-guide-question-meta">
@@ -726,7 +726,7 @@
             <div id="exec-problems-list" class="exec-problems-list"></div>
           </div>
 
-          <!-- B15 人工注解记录区（步骤 6.2） -->
+          <!-- B15 人工注解记录区（步骤 6.2 / 6.3） -->
           <div id="exec-annotations-box" class="exec-runtime-block">
             <div class="exec-runtime-block-head">
               <h3 class="concept-section-title">人工注解记录（run_annotation）</h3>
@@ -1766,7 +1766,7 @@
   <script src="./type-library-form-model.js?v=20261215-210"></script>
   <script src="./type-library.js?v=20261218-304"></script>
   <script src="./type-library-designs.js?v=20261216-211"></script>
-  <script src="./executions.js?v=20261231-602"></script>
+  <script src="./executions.js?v=20261231-603"></script>
   <script src="./concepts.js?v=20261215-210"></script>
   <script src="./progress.js?v=20261221-p3"></script>
   <script src="./workbench.js?v=20261221-p3"></script>

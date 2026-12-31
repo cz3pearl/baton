@@ -2277,10 +2277,14 @@ public class ExecutionPlanConcurrencyTest {
                             assertRuntimeSnapshotReferentialClosure(finalRt.body());
 
                             if (mode == 1) {
-                                // 双 answer 在多待引导项执行上竞争：执行仍为 "执行中"，落后线程必命中 PROBLEM_NOT_AWAITING_GUIDE，且严格只写 1 条注解
+                                // 双 answer 在多待引导项执行上竞争：执行仍为 "执行中"，落后线程必命中 PROBLEM_NOT_AWAITING_GUIDE，且严格只写 1 条 NO_PROPAGATE 注解
                                 assertThat(errCode).isEqualTo("PROBLEM_NOT_AWAITING_GUIDE");
                                 assertThat(finalRt.body().path("execution").path("status").asText()).isEqualTo("执行中");
                                 assertThat(finalRt.body().path("annotations")).hasSize(1);
+                                assertThat(finalRt.body().path("annotations").get(0).path("impact_status").asText())
+                                        .isEqualTo("NO_PROPAGATE");
+                                assertThat(finalRt.body().path("annotations").get(0).path("impact_reason").asText())
+                                        .isEqualTo("补充回答仅针对当前实例自身字段，无需向上传递");
                                 assertThat(finalRt.body().path("material_docs")).hasSize(2);
                             } else if (mode == 2) {
                                 // 双 mark-missing-temp 竞争：执行保持 "执行中"，落后线程必命中 PROBLEM_NOT_AWAITING_GUIDE，annotations 为空，下游 derived_note 级联暂缺
@@ -2304,6 +2308,10 @@ public class ExecutionPlanConcurrencyTest {
                                     assertThat(finalRt.body().path("execution").path("outcome").asText())
                                             .isEqualTo("完成");
                                     assertThat(finalRt.body().path("annotations")).hasSize(1);
+                                    assertThat(finalRt.body().path("annotations").get(0).path("impact_status").asText())
+                                            .isEqualTo("NO_PROPAGATE");
+                                    assertThat(finalRt.body().path("annotations").get(0).path("impact_reason").asText())
+                                            .isEqualTo("补充回答仅针对当前实例自身字段，无需向上传递");
                                 } else {
                                     assertThat(finalRt.body().path("execution").path("status").asText())
                                             .isEqualTo("执行中");
@@ -2485,6 +2493,11 @@ public class ExecutionPlanConcurrencyTest {
                         out.set("options", in.path("field").path("options").deepCopy());
                     }
                     return LocalOpenAiStub.StubResponse.chatJson(out);
+                }
+                case "影响范围判定" -> {
+                    return LocalOpenAiStub.StubResponse.chatJson(MAPPER.createObjectNode()
+                            .put("propagate", false)
+                            .put("reason", "补充回答仅针对当前实例自身字段，无需向上传递"));
                 }
                 case "还原检查" -> {
                     ObjectNode out = MAPPER.createObjectNode();

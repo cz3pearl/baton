@@ -1766,11 +1766,14 @@ class ExecutionPlanControllerTest {
                     "material_doc",
                     "question_text",
                     "impact_status",
+                    "impact_reason",
                     "regen_start_instance_id",
                     "new_start_instance_id"
             );
             assertThat(annTeam.path("annotation_id").asText()).isEqualTo("a1");
-            assertThat(annTeam.path("impact_status").asText()).isEqualTo("DEFAULT_LOCAL");
+            assertThat(annTeam.path("impact_status").asText()).isEqualTo("NO_PROPAGATE");
+            assertThat(annTeam.path("impact_reason").asText())
+                    .isEqualTo("补充回答仅针对当前提问实例自身字段，无需向上传递");
             assertThat(annTeam.path("asking_instance_id").asText()).isEqualTo(member2IdBefore);
             assertThat(annTeam.path("regen_start_instance_id").asText()).isEqualTo(member2IdBefore);
             assertThat(annTeam.path("material_doc").asText()).isEqualTo("src/d2");
@@ -1850,6 +1853,212 @@ class ExecutionPlanControllerTest {
             assertThat(selDoneRt.path("execution").path("status").asText()).isEqualTo("已结束");
             assertThat(selDoneRt.path("execution").path("outcome").asText()).isEqualTo("完成");
             assertThat(selDoneRt.path("annotations")).hasSize(1);
+            assertThat(selDoneRt.path("annotations").get(0).path("impact_status").asText())
+                    .isEqualTo("NO_PROPAGATE");
+            assertThat(selDoneRt.path("annotations").get(0).path("impact_reason").asText()).isNotBlank();
+
+            // ---------- 1b) PROPAGATED 向上传递至父 team 重生成、多段 quotes 按需派发（无关兄弟 100% 命中 ai_cache）、旁支未结问题连带结案与 🚀 码点切片对齐 ----------
+            String propTeamExecId = previewAndPrepare("team_prop_s1", "def/sample/list/team@1");
+            JsonNode propPausedRt = postJsonExpectOk("/api/executions/start", buildStartRawDocsRequest(
+                    propTeamExecId,
+                    "team_prop_s1",
+                    "def/sample/list/team@1",
+                    "已就绪",
+                    "🚀星曜攻坚团队成立：组员一（担任负责人林晓峰🚀，30岁，正式会员）；组员二（姓名未填，29岁，非会员）；组员三（陆景行，26岁，会员待核）。",
+                    null,
+                    null
+            ));
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(propPausedRt);
+            assertThat(propPausedRt.path("execution").path("status").asText()).isEqualTo("执行中");
+            assertThat(propPausedRt.path("instances")).hasSize(4); // team + 3 members
+            String propOldMember2Id = propPausedRt.path("instances").get(2).path("instance_id").asText();
+            String propOldMember3Id = propPausedRt.path("instances").get(3).path("instance_id").asText();
+            assertThat(propPausedRt.path("instances").get(1).path("status").asText()).isEqualTo("已完成");
+            assertThat(propPausedRt.path("instances").get(2).path("status").asText()).isEqualTo("处理中");
+            assertThat(propPausedRt.path("instances").get(3).path("status").asText()).isEqualTo("处理中");
+
+            assertThat(findFieldNode(propPausedRt.path("instances").get(3), "is_member")
+                    .path("status").asText()).isEqualTo("待引导");
+            String siblingMember3Pos = propPausedRt.path("instances").get(3).path("position").asText() + "/is_member";
+            JsonNode siblingMember3Prob = findProblemByPosition(propPausedRt, siblingMember3Pos);
+            String siblingMember3ProbId = siblingMember3Prob.path("problem_id").asText();
+            assertThat(siblingMember3ProbId).isNotBlank();
+            assertThat(siblingMember3Prob.has("outcome")).isFalse();
+
+            JsonNode propGuide = postJsonExpectOk(
+                    "/api/executions/guide-question",
+                    buildResumeRequest(propTeamExecId, "team_prop_s1", "def/sample/list/team@1", "执行中", null)
+            ).get("guide");
+            assertThat(propGuide.path("asking_instance_id").asText()).isEqualTo(propOldMember2Id);
+            assertThat(propGuide.path("asking_field").asText()).isEqualTo("name");
+            String propAnsweredProbId = propGuide.path("problem_id").asText();
+            assertThat(propAnsweredProbId).isNotEqualTo(siblingMember3ProbId);
+
+            int stubHttpBeforePropAnswer = stub.totalHttpCalls();
+            JsonNode propDoneRt = postJsonExpectOk("/api/executions/answer", buildAnswerRequest(
+                    propTeamExecId,
+                    "team_prop_s1",
+                    "def/sample/list/team@1",
+                    "执行中",
+                    propAnsweredProbId,
+                    "name",
+                    propGuide.path("question").asText(),
+                    "🚀组织增补回执：组员二姓名为陈予安🚀；第三位成员已办妥正式会员🚀；同时新增组员四（周子瑜🚀，28岁，正式会员）加入星曜编组。",
+                    null
+            ));
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(propDoneRt);
+            assertThat(propDoneRt.path("execution").path("status").asText()).isEqualTo("已结束");
+            assertThat(propDoneRt.path("execution").path("outcome").asText()).isEqualTo("完成");
+            String propNewRootId = propDoneRt.path("active_root_instance_id").asText();
+            assertThat(propNewRootId).isNotBlank().isNotEqualTo(propTeamExecId);
+            assertThat(propDoneRt.path("rendered_root").asText())
+                    .contains("星曜攻坚团队")
+                    .contains("林晓峰")
+                    .contains("陈予安")
+                    .contains("陆景行")
+                    .contains("周子瑜");
+
+            // 验证 PROPAGATED 注解 16 键结构与含 🚀 补充文档中的 evidence_positions Unicode 码点切片精确对齐
+            assertThat(propDoneRt.path("annotations")).hasSize(1);
+            JsonNode propAnn = propDoneRt.path("annotations").get(0);
+            assertThat(fieldNamesOf(propAnn)).containsExactly(
+                    "annotation_id",
+                    "annotation_no",
+                    "execution_id",
+                    "asking_instance_id",
+                    "asking_position",
+                    "asking_field",
+                    "problem_id",
+                    "material_doc",
+                    "question_text",
+                    "impact_status",
+                    "target_instance_id",
+                    "target_position",
+                    "evidence_positions",
+                    "impact_reason",
+                    "regen_start_instance_id",
+                    "new_start_instance_id"
+            );
+            assertThat(propAnn.path("impact_status").asText()).isEqualTo("PROPAGATED");
+            assertThat(propAnn.path("asking_instance_id").asText()).isEqualTo(propOldMember2Id);
+            assertThat(propAnn.path("target_instance_id").asText()).isEqualTo(propTeamExecId);
+            assertThat(propAnn.path("target_position").asText()).isEqualTo("inst/team_prop_s1[" + propTeamExecId + "]");
+            assertThat(propAnn.path("regen_start_instance_id").asText()).isEqualTo(propTeamExecId);
+            assertThat(propAnn.path("new_start_instance_id").asText()).isEqualTo(propNewRootId);
+            assertThat(propAnn.path("evidence_positions")).hasSize(2);
+            SrcRuntimeService propSrc = new SrcRuntimeService(dataSource);
+            assertThat(propSrc.readDoc(propTeamExecId, propAnn.path("evidence_positions").get(0).asText()).text())
+                    .isEqualTo("第三位成员已办妥正式会员🚀");
+            assertThat(propSrc.readDoc(propTeamExecId, propAnn.path("evidence_positions").get(1).asText()).text())
+                    .isEqualTo("同时新增组员四（周子瑜🚀，28岁，正式会员）");
+
+            // 验证多段 quotes 按需派发（members[1] 仅收 src/d1 记“原文”且 100% 命中 ai_cache；members[2]/members[3] 收跨文档 2 段记“用户补充”）
+            JsonNode propNewRootNode = null;
+            for (JsonNode inst : propDoneRt.path("instances")) {
+                if (propTeamExecId.equals(inst.path("instance_id").asText())) {
+                    assertThat(inst.path("voided").asBoolean()).isTrue();
+                    assertThat(inst.path("void_reason").asText())
+                            .isEqualTo("影响范围判定向上传递触发终点祖先重新生成");
+                } else if (propNewRootId.equals(inst.path("instance_id").asText())) {
+                    propNewRootNode = inst;
+                }
+            }
+            assertThat(propNewRootNode).isNotNull();
+            JsonNode propMembersItems = findFieldNode(propNewRootNode, "members").path("items");
+            assertThat(propMembersItems).hasSize(4);
+            assertThat(propMembersItems.get(0).path("source").path("kind").asText()).isEqualTo("原文");
+            assertThat(propMembersItems.get(0).path("source").path("materials")).hasSize(1);
+            assertThat(propMembersItems.get(1).path("source").path("kind").asText()).isEqualTo("用户补充");
+            assertThat(propMembersItems.get(1).path("source").path("materials")).hasSize(2);
+            assertThat(propMembersItems.get(2).path("source").path("kind").asText()).isEqualTo("用户补充");
+            assertThat(propMembersItems.get(2).path("source").path("materials")).hasSize(2);
+            assertThat(propMembersItems.get(3).path("source").path("kind").asText()).isEqualTo("用户补充");
+            assertThat(propMembersItems.get(3).path("source").path("materials")).hasSize(1);
+
+            List<StubRequest> propDeltaCalls = stub.capturedRequests()
+                    .subList(stubHttpBeforePropAnswer, stub.capturedRequests().size());
+            assertThat(propDeltaCalls)
+                    .as("未受波及的新建 members[1]（林晓峰）因仅被派发原 src/d1 单段引文，不得发起任何 HTTP 模型重抽")
+                    .noneMatch(r -> "抽取".equals(r.callKind())
+                            && r.input().path("materials").size() == 1
+                            && r.input().path("materials").get(0).asText("").contains("林晓峰🚀"));
+
+            // 验证当次回答问题与被作废子树上的旁支未结问题（members[3]#is_member）一并连带结案
+            assertThat(findProblemById(propDoneRt, propAnsweredProbId).path("outcome").asText())
+                    .isEqualTo("已解决（用户补充）");
+            assertThat(findProblemById(propDoneRt, siblingMember3ProbId).path("outcome").asText())
+                    .isEqualTo("已解决（用户补充）");
+            assertRuntimeSentencesAndUnicodeSlicesMatchSingleSource(propTeamExecId, propDoneRt);
+
+            // ---------- 1c) PROPAGATED 向上传递重生成中途 502 留痕 + POST /api/executions/resume 续跑命中 ai_cache 收敛完结 ----------
+            String propMidExecId = previewAndPrepare("team_prop_mid502_s1", "def/sample/list/team@1");
+            JsonNode propMidPausedRt = postJsonExpectOk("/api/executions/start", buildStartRawDocsRequest(
+                    propMidExecId,
+                    "team_prop_mid502_s1",
+                    "def/sample/list/team@1",
+                    "已就绪",
+                    "🚀曜石攻坚团队成立：组员一（担任负责人林晓峰🚀，30岁，正式会员）；组员二（姓名未填，29岁，非会员）；组员三（陆景行，26岁，会员待核）。",
+                    null,
+                    null
+            ));
+            String propMidSiblingPos = propMidPausedRt.path("instances").get(3).path("position").asText() + "/is_member";
+            String propMidSiblingProbId = findProblemByPosition(propMidPausedRt, propMidSiblingPos)
+                    .path("problem_id").asText();
+            JsonNode propMidGuide = postJsonExpectOk(
+                    "/api/executions/guide-question",
+                    buildResumeRequest(propMidExecId, "team_prop_mid502_s1", "def/sample/list/team@1", "执行中", null)
+            ).get("guide");
+            String propMidAnsweredProbId = propMidGuide.path("problem_id").asText();
+
+            AtomicInteger propReconFailOnce = new AtomicInteger();
+            stub.setHandler(req -> {
+                if ("还原检查".equals(req.callKind())
+                        && req.input().path("rendered_sentence").asText("").startsWith("曜石攻坚团队，")
+                        && req.input().path("rendered_sentence").asText("").contains("周子瑜")
+                        && propReconFailOnce.incrementAndGet() == 1) {
+                    return StubResponse.httpError(500, "模拟 PROPAGATED 向上传递重生成终态还原检查首次 HTTP 500 故障");
+                }
+                return handleStep62GuideTeamAndPersonPrompt(req);
+            });
+
+            postJsonExpectError(
+                    "/api/executions/answer",
+                    buildAnswerRequest(
+                            propMidExecId,
+                            "team_prop_mid502_s1",
+                            "def/sample/list/team@1",
+                            "执行中",
+                            propMidAnsweredProbId,
+                            "name",
+                            propMidGuide.path("question").asText(),
+                            "🚀组织增补回执：组员二姓名为陈予安🚀；第三位成员已办妥正式会员🚀；同时新增组员四（周子瑜🚀，28岁，正式会员）加入曜石编组。",
+                            null
+                    ),
+                    502,
+                    "AI_INVOCATION_FAILED"
+            );
+
+            JsonNode afterProp502Rt = getJsonExpectOk("/api/executions/runtime?execution_id=" + propMidExecId);
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(afterProp502Rt);
+            assertThat(afterProp502Rt.path("execution").path("status").asText()).isEqualTo("执行中");
+            assertThat(afterProp502Rt.path("material_docs")).hasSize(2);
+            assertThat(afterProp502Rt.path("annotations")).isEmpty();
+            assertThat(afterProp502Rt.path("instances").get(0).path("voided").asBoolean()).isTrue();
+            assertThat(afterProp502Rt.path("instances").get(0).path("void_reason").asText())
+                    .isEqualTo("影响范围判定向上传递触发终点祖先重新生成");
+
+            stub.setHandler(this::handleStep62GuideTeamAndPersonPrompt);
+            JsonNode resumedPropRt = postJsonExpectOk(
+                    "/api/executions/resume",
+                    buildResumeRequest(propMidExecId, "team_prop_mid502_s1", "def/sample/list/team@1", "执行中", null)
+            );
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(resumedPropRt);
+            assertThat(resumedPropRt.path("execution").path("status").asText()).isEqualTo("已结束");
+            assertThat(resumedPropRt.path("execution").path("outcome").asText()).isEqualTo("完成");
+            assertThat(findProblemById(resumedPropRt, propMidAnsweredProbId).path("outcome").asText())
+                    .isEqualTo("已解决（用户补充）");
+            assertThat(findProblemById(resumedPropRt, propMidSiblingProbId).path("outcome").asText())
+                    .isEqualTo("已解决（用户补充）");
 
             // 多字段矛盾（schedule@1#类型校验4：start_at 与 end_at）两轮谱系轮询引导与回答完结
             stub.setHandler(this::handleStep62ScheduleContradictionPrompt);
@@ -2461,6 +2670,15 @@ class ExecutionPlanControllerTest {
         throw new IllegalStateException("未找到问题记录: " + problemId);
     }
 
+    private static JsonNode findProblemByPosition(JsonNode rt, String position) {
+        for (JsonNode p : rt.path("problems")) {
+            if (position.equals(p.path("position").asText())) {
+                return p;
+            }
+        }
+        throw new IllegalStateException("未找到位置对应的问题记录: " + position);
+    }
+
     private StubResponse handleStep62GuideTeamAndPersonPrompt(StubRequest req) {
         JsonNode in = req.input();
         StringBuilder joined = new StringBuilder();
@@ -2474,12 +2692,26 @@ class ExecutionPlanControllerTest {
             case "抽取" -> {
                 String fname = in.path("field").path("name").asText("");
                 yield switch (fname) {
-                    case "团队名称" -> matAll.contains("先锋攻坚团队")
-                            ? StubResponse.chatJson(foundExtract("先锋攻坚", "🚀先锋攻坚团队成立"))
-                            : StubResponse.chatJson(foundExtract("远航筹备", "远航筹备组"));
+                    case "团队名称" -> {
+                        if (matAll.contains("星曜攻坚团队")) {
+                            yield StubResponse.chatJson(foundExtract("星曜攻坚", "🚀星曜攻坚团队成立"));
+                        }
+                        if (matAll.contains("曜石攻坚团队")) {
+                            yield StubResponse.chatJson(foundExtract("曜石攻坚", "🚀曜石攻坚团队成立"));
+                        }
+                        yield matAll.contains("先锋攻坚团队")
+                                ? StubResponse.chatJson(foundExtract("先锋攻坚", "🚀先锋攻坚团队成立"))
+                                : StubResponse.chatJson(foundExtract("远航筹备", "远航筹备组"));
+                    }
                     case "姓名" -> {
-                        if (matAll.contains("陈予安🚀")) {
+                        if (mat0.contains("周子瑜🚀") && !mat0.contains("组员二")) {
+                            yield StubResponse.chatJson(foundExtract("周子瑜", "周子瑜🚀"));
+                        }
+                        if (matAll.contains("陈予安🚀") && !mat0.contains("组员一")) {
                             yield StubResponse.chatJson(foundExtract("陈予安", "陈予安🚀"));
+                        }
+                        if (mat0.contains("陆景行") && !mat0.contains("组员一")) {
+                            yield StubResponse.chatJson(foundExtract("陆景行", "陆景行"));
                         }
                         if (mat0.contains("林晓峰🚀") && !mat0.contains("组员二")) {
                             yield StubResponse.chatJson(foundExtract("林晓峰", "林晓峰🚀"));
@@ -2496,7 +2728,7 @@ class ExecutionPlanControllerTest {
                         yield StubResponse.chatJson(notFoundReply());
                     }
                     case "年龄" -> {
-                        for (String age : List.of("30", "29", "27", "31", "25")) {
+                        for (String age : List.of("30", "29", "28", "27", "26", "31", "25")) {
                             if (mat0.contains(age + "岁")) {
                                 yield StubResponse.chatJson(foundExtract(age, age + "岁"));
                             }
@@ -2516,6 +2748,12 @@ class ExecutionPlanControllerTest {
                 String fname = in.path("field").path("name").asText("");
                 yield switch (fname) {
                     case "是否会员" -> {
+                        if (mat0.contains("组员一") && mat0.contains("组员二")) {
+                            yield StubResponse.chatJson(notFoundReply());
+                        }
+                        if (matAll.contains("正式会员🚀")) {
+                            yield StubResponse.chatJson(foundSelect("是", "正式会员🚀"));
+                        }
                         if (matAll.contains("正式会员")) {
                             yield StubResponse.chatJson(foundSelect("是", "正式会员"));
                         }
@@ -2534,6 +2772,33 @@ class ExecutionPlanControllerTest {
             case "列项" -> {
                 String fname = in.path("field").path("name").asText("");
                 if ("成员".equals(fname) && mat0.contains("组员一")) {
+                    if (matAll.contains("同时新增组员四")) {
+                        ArrayNode items = NF.arrayNode();
+                        items.add(NF.objectNode().put("quote", "组员一（担任负责人林晓峰🚀，30岁，正式会员）"));
+                        ArrayNode m2Quotes = NF.arrayNode();
+                        m2Quotes.add("组员二（姓名未填，29岁，非会员）");
+                        m2Quotes.add("组员二姓名为陈予安🚀");
+                        ObjectNode m2 = NF.objectNode();
+                        m2.set("quotes", m2Quotes);
+                        items.add(m2);
+                        ArrayNode m3Quotes = NF.arrayNode();
+                        m3Quotes.add("组员三（陆景行，26岁，会员待核）");
+                        m3Quotes.add("第三位成员已办妥正式会员🚀");
+                        ObjectNode m3 = NF.objectNode();
+                        m3.set("quotes", m3Quotes);
+                        items.add(m3);
+                        items.add(NF.objectNode().put("quote", "新增组员四（周子瑜🚀，28岁，正式会员）"));
+                        ObjectNode out = NF.objectNode();
+                        out.set("items", items);
+                        yield StubResponse.chatJson(out);
+                    }
+                    if (mat0.contains("组员三（陆景行")) {
+                        yield StubResponse.chatJson(listItemsReply(List.of(
+                                "组员一（担任负责人林晓峰🚀，30岁，正式会员）",
+                                "组员二（姓名未填，29岁，非会员）",
+                                "组员三（陆景行，26岁，会员待核）"
+                        )));
+                    }
                     yield StubResponse.chatJson(listItemsReply(List.of(
                             "组员一（担任负责人林晓峰🚀，30岁，正式会员）",
                             "组员二（姓名未填，29岁，非会员）"
@@ -2570,6 +2835,23 @@ class ExecutionPlanControllerTest {
                     out.set("options", in.path("field").path("options").deepCopy());
                 }
                 yield StubResponse.chatJson(out);
+            }
+            case "影响范围判定" -> {
+                String annText = in.path("annotation_text").asText("");
+                if (annText.contains("同时新增组员四")) {
+                    ObjectNode out = NF.objectNode();
+                    out.put("propagate", true);
+                    out.put("target_position", in.path("instances").get(1).path("position").asText());
+                    ArrayNode ev = NF.arrayNode();
+                    ev.add("第三位成员已办妥正式会员🚀");
+                    ev.add("同时新增组员四（周子瑜🚀，28岁，正式会员）");
+                    out.set("evidence_quotes", ev);
+                    out.put("reason", "补充回答除确认组员二姓名外还核实旁支组员三会员状态并新增组员四，需向上传递至团队实例重新生成");
+                    yield StubResponse.chatJson(out);
+                }
+                yield StubResponse.chatJson(NF.objectNode()
+                        .put("propagate", false)
+                        .put("reason", "补充回答仅针对当前提问实例自身字段，无需向上传递"));
             }
             case "还原检查" -> {
                 ObjectNode out = NF.objectNode();
@@ -2618,6 +2900,9 @@ class ExecutionPlanControllerTest {
                 yield StubResponse.chatJson(NF.objectNode()
                         .put("question", "请重新确认日程的" + fname + "日期（已追问" + askedCount + "轮）。"));
             }
+            case "影响范围判定" -> StubResponse.chatJson(NF.objectNode()
+                    .put("propagate", false)
+                    .put("reason", "日程属于单层根实例，补充回答不向上传递"));
             case "还原检查" -> {
                 ObjectNode out = NF.objectNode();
                 out.set("covered", NF.arrayNode());
@@ -2700,6 +2985,15 @@ class ExecutionPlanControllerTest {
                             );
                         }
                     }
+                }
+            }
+        }
+        for (JsonNode ann : rt.path("annotations")) {
+            if (ann.has("evidence_positions")) {
+                for (JsonNode ep : ann.path("evidence_positions")) {
+                    rocketAfterSliceChecks += assertMaterialPositionMatchesCodePointSlice(
+                            srcService, executionId, ep.asText(), docContentByNo
+                    );
                 }
             }
         }

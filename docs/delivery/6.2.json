@@ -146,7 +146,7 @@
             "在B15人工注解记录区点击新增注解a1的补充文档芯片src/d2与重生成新旧实例按钮，验证B9原文高亮与实例定位",
             "对另一条待引导问题在B14填写提供人与提供时机并点击“记为暂缺”，查看字段暂缺占位与下游级联状态"
           ],
-          "look_for": "生成问题、提交回答与记暂缺均显示视野内完成提示条；B9新增“用户补充”文档且Unicode码点高亮精准，B15记录DEFAULT_LOCAL注解，问题结案后自动推进下一项或完结至“已结束 / 完成”",
+          "look_for": "生成问题、提交回答与记暂缺均显示视野内完成提示条；B9新增“用户补充”文档且Unicode码点高亮精准，B15记录影响范围判定注解（NO_PROPAGATE或PROPAGATED），问题结案后自动推进下一项或完结至“已结束 / 完成”",
           "test": "me.mzj.baton.web.ConsoleSmokeTest#step62ExecutionGuideAnswerAndMissingTempFlow"
         }
       ]

@@ -1597,7 +1597,7 @@
     }
   }
 
-  // ==================== B14 人工引导队列同构计算、一问一答与记暂缺面板（步骤 6.2） ====================
+  // ==================== B14 人工引导队列同构计算、一问一答与记暂缺面板（步骤 6.2 / 6.3） ====================
 
   function buildGuideTargetKey(executionId, problemId, askingField) {
     if (!executionId || !problemId || !askingField) return null;
@@ -2099,7 +2099,7 @@
     if (answerTa) {
       answerTa.disabled = actionSubmitting || !head;
       answerTa.placeholder = hasMatchQuestion
-        ? "输入针对该引导问题的补充回答（将作为“用户补充”新素材文档与人工注解提交并触发本实例重新生成）..."
+        ? "输入针对该引导问题的补充回答（将作为“用户补充”新素材文档与人工注解提交，经影响范围判定后从判定起点重新生成）..."
         : "请先点击上方“生成引导问题”，再在此输入补充回答正文...";
     }
     document
@@ -3036,7 +3036,7 @@
       .join("");
   }
 
-  // ==================== B15 人工注解记录区（步骤 6.2） ====================
+  // ==================== B15 人工注解记录区（步骤 6.2 / 6.3） ====================
 
   function annotationImpactStatusBadgeHtml(impactStatus) {
     if (impactStatus === "DEFAULT_LOCAL") {

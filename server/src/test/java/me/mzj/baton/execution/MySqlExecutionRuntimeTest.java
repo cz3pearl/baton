@@ -310,11 +310,14 @@ class MySqlExecutionRuntimeTest {
             assertThat(answeredRt.path("annotations")).hasSize(1);
             JsonNode ann0 = answeredRt.path("annotations").get(0);
             assertThat(ann0.path("annotation_id").asText()).isEqualTo("a1");
-            assertThat(ann0.path("impact_status").asText()).isEqualTo("DEFAULT_LOCAL");
+            assertThat(ann0.path("impact_status").asText()).isEqualTo("NO_PROPAGATE");
+            assertThat(ann0.path("impact_reason").asText())
+                    .isEqualTo("仅补充第二位组员自身姓名，无需向上传递");
             assertThat(ann0.path("asking_instance_id").asText()).isEqualTo(askingInstId);
             assertThat(ann0.path("regen_start_instance_id").asText()).isEqualTo(askingInstId);
             assertThat(ann0.path("material_doc").asText()).isEqualTo("src/d2");
             assertThat(queryCount("run_annotation")).isEqualTo(1L);
+            assertThat(queryCount("run_annotation_evidence")).isZero();
 
             String newMemberInstId = ann0.path("new_start_instance_id").asText();
             JsonNode rebuiltMember = null;
@@ -331,6 +334,73 @@ class MySqlExecutionRuntimeTest {
             String suppPos = rebuiltNameRes.path("source").path("materials").get(0).asText();
             assertThat(new SrcRuntimeService(mysqlDataSource).readDoc(teamAnswerId, suppPos).text())
                     .isEqualTo("陈予安🚀");
+
+            // 1b) team@1 子实例回答同时新增团队成员 -> PROPAGATED 上浮至父 team 重建、多段 quotes 按需派发与 run_annotation_evidence 落表
+            String teamPropId = previewAndPrepare(execService, "mysql_prop_team", "def/sample/list/team@1");
+            ObjectNode pausedPropRt = execService.start(MAPPER.writeValueAsBytes(
+                    buildSingleRawDocStartBody(
+                            teamPropId,
+                            "mysql_prop_team",
+                            "def/sample/list/team@1",
+                            "已就绪",
+                            "MySQL🚀极光团队：组员甲（担任负责人林晓峰🚀，30岁，正式会员）；组员乙（姓名待补，29岁，非会员）。"
+                    )
+            ));
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(pausedPropRt);
+            assertThat(pausedPropRt.path("execution").path("status").asText()).isEqualTo("执行中");
+
+            ObjectNode propGuideResp = execService.guideQuestion(MAPPER.writeValueAsBytes(
+                    buildResumeBody(teamPropId, "mysql_prop_team", "def/sample/list/team@1", "执行中")
+            ));
+            String propProbId = propGuideResp.path("guide").path("problem_id").asText();
+            String propAskingInstId = propGuideResp.path("guide").path("asking_instance_id").asText();
+            String propQuestionText = propGuideResp.path("guide").path("question").asText();
+
+            ObjectNode propAnswerReq = NF.objectNode();
+            propAnswerReq.put("execution_id", teamPropId);
+            propAnswerReq.set("expected_current", NF.objectNode()
+                    .put("stage", "mysql_prop_team")
+                    .put("entry_type", "def/sample/list/team@1")
+                    .put("status", "执行中"));
+            propAnswerReq.put("problem_id", propProbId);
+            propAnswerReq.put("asking_field", "name");
+            propAnswerReq.put("question_text", propQuestionText);
+            propAnswerReq.put(
+                    "answer_text",
+                    "🚀MySQL组织增补：第二位组员姓名为陈予安🚀；同时新增组员丙（周子瑜🚀，28岁，正式会员）并入极光团队。"
+            );
+
+            ObjectNode propAnsweredRt = execService.answer(MAPPER.writeValueAsBytes(propAnswerReq));
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(propAnsweredRt);
+            assertThat(propAnsweredRt.path("execution").path("status").asText()).isEqualTo("已结束");
+            assertThat(propAnsweredRt.path("execution").path("outcome").asText()).isEqualTo("完成");
+            String newPropRootId = propAnsweredRt.path("active_root_instance_id").asText();
+            assertThat(newPropRootId).isNotBlank().isNotEqualTo(teamPropId);
+            assertThat(propAnsweredRt.path("rendered_root").asText())
+                    .contains("极光团队")
+                    .contains("林晓峰")
+                    .contains("陈予安")
+                    .contains("周子瑜");
+
+            assertThat(propAnsweredRt.path("annotations")).hasSize(1);
+            JsonNode propAnn = propAnsweredRt.path("annotations").get(0);
+            assertThat(propAnn.path("annotation_id").asText()).isEqualTo("a1");
+            assertThat(propAnn.path("impact_status").asText()).isEqualTo("PROPAGATED");
+            assertThat(propAnn.path("asking_instance_id").asText()).isEqualTo(propAskingInstId);
+            assertThat(propAnn.path("target_instance_id").asText()).isEqualTo(teamPropId);
+            assertThat(propAnn.path("target_position").asText()).isEqualTo("inst/mysql_prop_team[" + teamPropId + "]");
+            assertThat(propAnn.path("regen_start_instance_id").asText()).isEqualTo(teamPropId);
+            assertThat(propAnn.path("new_start_instance_id").asText()).isEqualTo(newPropRootId);
+            assertThat(propAnn.path("impact_reason").asText())
+                    .isEqualTo("补充回答除确认第二位组员姓名外还新增第三位团队成员，需向上传递至团队实例重新列项");
+            assertThat(propAnn.path("evidence_positions")).hasSize(2);
+            SrcRuntimeService mysqlSrc = new SrcRuntimeService(mysqlDataSource);
+            assertThat(mysqlSrc.readDoc(teamPropId, propAnn.path("evidence_positions").get(0).asText()).text())
+                    .isEqualTo("同时新增组员丙（周子瑜🚀，28岁，正式会员）");
+            assertThat(mysqlSrc.readDoc(teamPropId, propAnn.path("evidence_positions").get(1).asText()).text())
+                    .isEqualTo("并入极光团队");
+            assertThat(queryCount("run_annotation")).isEqualTo(2L);
+            assertThat(queryCount("run_annotation_evidence")).isEqualTo(2L);
 
             // 2) team@1 members 列表缺失 -> markMissingTemp 级联置 leader、deputies 为暂缺，且 256 字符超宽整单回滚
             String teamMissId = previewAndPrepare(execService, "mysql_miss_team", "def/sample/list/team@1");
@@ -606,13 +676,23 @@ class MySqlExecutionRuntimeTest {
             case "抽取" -> {
                 String fname = in.path("field").path("name").asText("");
                 yield switch (fname) {
-                    case "团队名称" -> matAll.contains("先锋团队")
-                            ? StubResponse.chatJson(NF.objectNode()
-                                    .put("found", true).put("value", "先锋").put("quote", "🚀先锋团队"))
-                            : StubResponse.chatJson(NF.objectNode()
-                                    .put("found", true).put("value", "星火筹备").put("quote", "星火筹备组"));
+                    case "团队名称" -> {
+                        if (matAll.contains("极光团队")) {
+                            yield StubResponse.chatJson(NF.objectNode()
+                                    .put("found", true).put("value", "极光").put("quote", "🚀极光团队"));
+                        }
+                        yield matAll.contains("先锋团队")
+                                ? StubResponse.chatJson(NF.objectNode()
+                                        .put("found", true).put("value", "先锋").put("quote", "🚀先锋团队"))
+                                : StubResponse.chatJson(NF.objectNode()
+                                        .put("found", true).put("value", "星火筹备").put("quote", "星火筹备组"));
+                    }
                     case "姓名" -> {
-                        if (matAll.contains("陈予安🚀")) {
+                        if (mat0.contains("周子瑜🚀") && !mat0.contains("第二位组员")) {
+                            yield StubResponse.chatJson(NF.objectNode()
+                                    .put("found", true).put("value", "周子瑜").put("quote", "周子瑜🚀"));
+                        }
+                        if (matAll.contains("陈予安🚀") && !mat0.contains("组员甲")) {
                             yield StubResponse.chatJson(NF.objectNode()
                                     .put("found", true).put("value", "陈予安").put("quote", "陈予安🚀"));
                         }
@@ -622,13 +702,21 @@ class MySqlExecutionRuntimeTest {
                         }
                         yield StubResponse.chatJson(NF.objectNode().put("found", false).put("result", "没有"));
                     }
-                    case "年龄" -> mat0.contains("30岁")
-                            ? StubResponse.chatJson(NF.objectNode()
-                                    .put("found", true).put("value", "30").put("quote", "30岁"))
-                            : (mat0.contains("29岁")
-                                    ? StubResponse.chatJson(NF.objectNode()
-                                            .put("found", true).put("value", "29").put("quote", "29岁"))
-                                    : StubResponse.chatJson(NF.objectNode().put("found", false).put("result", "没有")));
+                    case "年龄" -> {
+                        if (mat0.contains("30岁")) {
+                            yield StubResponse.chatJson(NF.objectNode()
+                                    .put("found", true).put("value", "30").put("quote", "30岁"));
+                        }
+                        if (mat0.contains("29岁")) {
+                            yield StubResponse.chatJson(NF.objectNode()
+                                    .put("found", true).put("value", "29").put("quote", "29岁"));
+                        }
+                        if (mat0.contains("28岁")) {
+                            yield StubResponse.chatJson(NF.objectNode()
+                                    .put("found", true).put("value", "28").put("quote", "28岁"));
+                        }
+                        yield StubResponse.chatJson(NF.objectNode().put("found", false).put("result", "没有"));
+                    }
                     default -> StubResponse.chatJson(NF.objectNode().put("found", false).put("result", "没有"));
                 };
             }
@@ -652,7 +740,17 @@ class MySqlExecutionRuntimeTest {
                 ArrayNode items = NF.arrayNode();
                 if ("成员".equals(fname) && mat0.contains("组员甲")) {
                     items.add(NF.objectNode().put("quote", "组员甲（担任负责人林晓峰🚀，30岁，正式会员）"));
-                    items.add(NF.objectNode().put("quote", "组员乙（姓名待补，29岁，非会员）"));
+                    if (matAll.contains("同时新增组员丙")) {
+                        ArrayNode m2Quotes = NF.arrayNode();
+                        m2Quotes.add("组员乙（姓名待补，29岁，非会员）");
+                        m2Quotes.add("第二位组员姓名为陈予安🚀");
+                        ObjectNode m2Item = NF.objectNode();
+                        m2Item.set("quotes", m2Quotes);
+                        items.add(m2Item);
+                        items.add(NF.objectNode().put("quote", "新增组员丙（周子瑜🚀，28岁，正式会员）"));
+                    } else {
+                        items.add(NF.objectNode().put("quote", "组员乙（姓名待补，29岁，非会员）"));
+                    }
                 } else if ("标签".equals(fname) && mat0.contains("团队标签含研发")) {
                     items.add(NF.objectNode().put("quote", "团队标签含研发"));
                 }
@@ -679,6 +777,23 @@ class MySqlExecutionRuntimeTest {
                     out.set("options", in.path("field").path("options").deepCopy());
                 }
                 yield StubResponse.chatJson(out);
+            }
+            case "影响范围判定" -> {
+                String annTxt = in.path("annotation_text").asText("");
+                if (annTxt.contains("同时新增组员丙")) {
+                    ObjectNode out = NF.objectNode();
+                    out.put("propagate", true);
+                    out.put("target_position", in.path("instances").get(1).path("position").asText());
+                    ArrayNode ev = NF.arrayNode();
+                    ev.add("同时新增组员丙（周子瑜🚀，28岁，正式会员）");
+                    ev.add("并入极光团队");
+                    out.set("evidence_quotes", ev);
+                    out.put("reason", "补充回答除确认第二位组员姓名外还新增第三位团队成员，需向上传递至团队实例重新列项");
+                    yield StubResponse.chatJson(out);
+                }
+                yield StubResponse.chatJson(NF.objectNode()
+                        .put("propagate", false)
+                        .put("reason", "仅补充第二位组员自身姓名，无需向上传递"));
             }
             case "还原检查" -> {
                 ObjectNode out = NF.objectNode();
