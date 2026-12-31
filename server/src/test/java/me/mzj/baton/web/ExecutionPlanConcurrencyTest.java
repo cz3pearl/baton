@@ -15,6 +15,10 @@ import me.mzj.baton.execution.ExecutionPlanApiException;
 import me.mzj.baton.execution.ExecutionPlanService;
 import me.mzj.baton.lang.db.JdbcTypeCatalog;
 import me.mzj.baton.lang.db.TypeLibraryTestCleaner;
+import me.mzj.baton.lang.inst.InstRuntimeService;
+import me.mzj.baton.lang.lex.DefMember;
+import me.mzj.baton.lang.lex.DefPosition;
+import me.mzj.baton.lang.lex.InstancePosition;
 import me.mzj.baton.lang.lex.MaterialPosition;
 import me.mzj.baton.lang.link.ExecutionPlanValidator;
 import me.mzj.baton.lang.link.RunIdentAllocator;
@@ -41,6 +45,7 @@ import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -318,6 +323,75 @@ public class ExecutionPlanConcurrencyTest {
         );
         System.out.println("[ExecutionPlanConcurrencyTest] " + summary);
         assertThat(summary).contains("并发回答与记暂缺严格 1 胜 1 报 409、运行态快照读取零死锁零撕裂");
+    }
+
+    @Test
+    void concurrentConfirmMissingTempWithRuntimeReadsNeverTear() throws Exception {
+        CrossModuleRuntimeConcurrencyVerifier.RuntimeConcurrencyClient mockMvcRuntimeClient =
+                new CrossModuleRuntimeConcurrencyVerifier.RuntimeConcurrencyClient() {
+                    @Override
+                    public CrossModuleExecutionConcurrencyVerifier.ApiCallResult postJson(String path, ObjectNode body)
+                            throws Exception {
+                        byte[] raw = MAPPER.writeValueAsBytes(body);
+                        MvcResult res = mockMvc.perform(post(path)
+                                        .contentType(MediaType.APPLICATION_JSON)
+                                        .content(raw))
+                                .andReturn();
+                        return parseMvcResult(res);
+                    }
+
+                    @Override
+                    public CrossModuleExecutionConcurrencyVerifier.ApiCallResult putJson(String path, ObjectNode body)
+                            throws Exception {
+                        byte[] raw = MAPPER.writeValueAsBytes(body);
+                        MvcResult res = mockMvc.perform(put(path)
+                                        .contentType(MediaType.APPLICATION_JSON)
+                                        .content(raw))
+                                .andReturn();
+                        return parseMvcResult(res);
+                    }
+
+                    @Override
+                    public CrossModuleExecutionConcurrencyVerifier.ApiCallResult getExecutions(String status)
+                            throws Exception {
+                        var req = get("/api/executions");
+                        if (status != null) {
+                            req = req.param("status", status);
+                        }
+                        return parseMvcResult(mockMvc.perform(req).andReturn());
+                    }
+
+                    @Override
+                    public CrossModuleExecutionConcurrencyVerifier.ApiCallResult getExecutionDetail(String executionId)
+                            throws Exception {
+                        return parseMvcResult(mockMvc.perform(get("/api/executions/detail")
+                                .param("execution_id", executionId)).andReturn());
+                    }
+
+                    @Override
+                    public CrossModuleExecutionConcurrencyVerifier.ApiCallResult getExecutionPlan(String executionId)
+                            throws Exception {
+                        return parseMvcResult(mockMvc.perform(get("/api/executions/plan")
+                                .param("execution_id", executionId)).andReturn());
+                    }
+
+                    @Override
+                    public CrossModuleExecutionConcurrencyVerifier.ApiCallResult getExecutionRuntime(String executionId)
+                            throws Exception {
+                        return parseMvcResult(mockMvc.perform(get("/api/executions/runtime")
+                                .param("execution_id", executionId)).andReturn());
+                    }
+                };
+
+        String summary = CrossModuleRuntimeConcurrencyVerifier.verifyConcurrentConfirmMissingTemp(
+                dataSource,
+                mockMvcRuntimeClient,
+                baseUrl -> registerDefaultOpenAiStubModel(aiConfigManagementService, baseUrl),
+                3,
+                "H2(MockMvc)"
+        );
+        System.out.println("[ExecutionPlanConcurrencyTest] " + summary);
+        assertThat(summary).contains("并发暂缺人工确认（确认完成 vs 放弃及重复确认）严格 1 胜其余报 409、运行态快照读取零死锁零撕裂");
     }
 
     public static void registerDefaultOpenAiStubModel(
@@ -1053,6 +1127,16 @@ public class ExecutionPlanConcurrencyTest {
                             return errorNode(ex.status().value(), ex.errorCode(), ex.getMessage());
                         }
                     }
+                    if ("/api/executions/confirm-missing-temp".equals(path)) {
+                        try {
+                            return new CrossModuleExecutionConcurrencyVerifier.ApiCallResult(
+                                    200,
+                                    execService.confirmMissingTemp(raw)
+                            );
+                        } catch (ExecutionPlanApiException ex) {
+                            return errorNode(ex.status().value(), ex.errorCode(), ex.getMessage());
+                        }
+                    }
                     return base.postJson(path, body);
                 }
 
@@ -1514,7 +1598,44 @@ public class ExecutionPlanConcurrencyTest {
             List<String> topKeys = fieldNames(rt);
             boolean hasActiveRoot = rt.has("active_root_instance_id");
             assertThat(rt.has("rendered_root")).isEqualTo(hasActiveRoot);
-            if (hasActiveRoot) {
+            boolean hasPendingConfirm = rt.has("pending_missing_confirmation");
+            JsonNode exec = rt.get("execution");
+            String execId = exec.path("execution_id").asText();
+            String execStatus = exec.path("status").asText();
+
+            if (!hasActiveRoot) {
+                assertThat(hasPendingConfirm).isFalse();
+                assertThat(topKeys).containsExactly(
+                        "execution",
+                        "type_metadata",
+                        "material_docs",
+                        "instances",
+                        "problems",
+                        "unassigned",
+                        "annotations",
+                        "ai_call_summary",
+                        "ai_call_logs"
+                );
+                assertThat(rt.get("annotations")).isEmpty();
+            } else if (hasPendingConfirm) {
+                assertThat(execStatus)
+                        .as("pending_missing_confirmation 仅允许在 status == 执行中 时输出")
+                        .isEqualTo("执行中");
+                assertThat(topKeys).containsExactly(
+                        "execution",
+                        "active_root_instance_id",
+                        "rendered_root",
+                        "pending_missing_confirmation",
+                        "type_metadata",
+                        "material_docs",
+                        "instances",
+                        "problems",
+                        "unassigned",
+                        "annotations",
+                        "ai_call_summary",
+                        "ai_call_logs"
+                );
+            } else {
                 assertThat(topKeys).containsExactly(
                         "execution",
                         "active_root_instance_id",
@@ -1528,24 +1649,7 @@ public class ExecutionPlanConcurrencyTest {
                         "ai_call_summary",
                         "ai_call_logs"
                 );
-            } else {
-                assertThat(topKeys).containsExactly(
-                        "execution",
-                        "type_metadata",
-                        "material_docs",
-                        "instances",
-                        "problems",
-                        "unassigned",
-                        "annotations",
-                        "ai_call_summary",
-                        "ai_call_logs"
-                );
-                assertThat(rt.get("annotations")).isEmpty();
             }
-
-            JsonNode exec = rt.get("execution");
-            String execId = exec.path("execution_id").asText();
-            String execStatus = exec.path("status").asText();
 
             Map<Integer, Integer> docCharCountByNo = new HashMap<>();
             Map<Integer, String> docSourceByNo = new HashMap<>();
@@ -1762,8 +1866,108 @@ public class ExecutionPlanConcurrencyTest {
             }
 
             if ("已结束".equals(execStatus) && "完成".equals(exec.path("outcome").asText())) {
+                assertThat(hasPendingConfirm).isFalse();
                 assertThat(activeRoots).hasSize(1);
                 assertThat(activeRoots.getFirst().path("status").asText()).isEqualTo("已完成");
+            }
+
+            Map<String, JsonNode> activeBusinessByPos = new HashMap<>();
+            Set<String> actualActiveMissingPositions = new HashSet<>();
+            for (JsonNode inst : rt.get("instances")) {
+                if (inst.path("voided").asBoolean()) {
+                    continue;
+                }
+                String typeName = inst.path("type").asText();
+                if (InstRuntimeService.R6_BUILTIN_COMPOSITES.contains(typeName)) {
+                    continue;
+                }
+                String instPos = inst.path("position").asText();
+                activeBusinessByPos.put(instPos, inst);
+                boolean instHasMissing = false;
+                boolean instHasBlocked = false;
+                boolean instHasUndecided = false;
+                for (JsonNode fld : inst.path("fields")) {
+                    String fStatus = fld.path("status").asText();
+                    if ("暂缺".equals(fStatus)) {
+                        instHasMissing = true;
+                        actualActiveMissingPositions.add(instPos + "/" + fld.path("field").asText());
+                        assertThat(fld.path("provided_by").asText()).isNotBlank();
+                        assertThat(fld.path("provide_when").asText()).isNotBlank();
+                    } else if ("受阻".equals(fStatus)) {
+                        instHasBlocked = true;
+                        instHasUndecided = true;
+                    } else if ("待处理".equals(fStatus) || "待引导".equals(fStatus)) {
+                        instHasUndecided = true;
+                    }
+                    if (hasPendingConfirm) {
+                        assertThat(fStatus)
+                                .as("输出 pending_missing_confirmation 时活跃实例不得含待处理/待引导/受阻字段")
+                                .isNotIn("待处理", "待引导", "受阻");
+                    }
+                }
+                if ("执行中".equals(execStatus) && (instHasMissing || instHasUndecided)) {
+                    assertThat(inst.path("status").asText()).isEqualTo("处理中");
+                }
+                if ("已结束".equals(execStatus)
+                        && "未完成".equals(exec.path("outcome").asText())
+                        && (instHasMissing || instHasBlocked)) {
+                    assertThat(inst.path("status").asText()).isEqualTo("处理中");
+                }
+                if ("已结束".equals(execStatus) && "完成".equals(exec.path("outcome").asText())) {
+                    assertThat(inst.path("status").asText()).isEqualTo("已完成");
+                }
+            }
+
+            if (hasPendingConfirm) {
+                JsonNode pmc = rt.get("pending_missing_confirmation");
+                assertThat(fieldNames(pmc)).containsExactly("missing_fields", "deferred_checks");
+
+                JsonNode mfArr = pmc.get("missing_fields");
+                assertThat(mfArr.isArray()).isTrue();
+                assertThat(mfArr).isNotEmpty();
+                Set<String> seenMf = new HashSet<>();
+                for (JsonNode mfElem : mfArr) {
+                    assertThat(mfElem.isTextual()).isTrue();
+                    String mfPos = mfElem.asText();
+                    InstancePosition parsedMf = InstancePosition.parse(mfPos);
+                    assertThat(parsedMf.path()).isNotEmpty();
+                    assertThat(parsedMf.path().get(parsedMf.path().size() - 1).hasId()).isFalse();
+                    assertThat(seenMf.add(mfPos)).as("pending_missing_confirmation.missing_fields 不得重复").isTrue();
+                    int slash = mfPos.lastIndexOf('/');
+                    String hostPos = mfPos.substring(0, slash);
+                    String fieldIdent = mfPos.substring(slash + 1);
+                    JsonNode hostInst = activeBusinessByPos.get(hostPos);
+                    assertThat(hostInst).as("missing_fields 宿主活跃实例须存在: " + mfPos).isNotNull();
+                    boolean matchedMissingField = false;
+                    for (JsonNode fld : hostInst.path("fields")) {
+                        if (fieldIdent.equals(fld.path("field").asText())) {
+                            assertThat(fld.path("status").asText()).isEqualTo("暂缺");
+                            matchedMissingField = true;
+                            break;
+                        }
+                    }
+                    assertThat(matchedMissingField).isTrue();
+                }
+                assertThat(seenMf).isEqualTo(actualActiveMissingPositions);
+
+                JsonNode dcArr = pmc.get("deferred_checks");
+                assertThat(dcArr.isArray()).isTrue();
+                Set<String> seenDc = new HashSet<>();
+                for (JsonNode dcElem : dcArr) {
+                    assertThat(dcElem.isTextual()).isTrue();
+                    String dcPos = dcElem.asText();
+                    DefPosition parsedDc = DefPosition.parse(dcPos);
+                    DefMember mem = parsedDc.member();
+                    assertThat((mem instanceof DefMember.TypeCheck) || (mem instanceof DefMember.FieldCheck))
+                            .as("deferred_checks 元素须为类型校验或字段校验定义位置: " + dcPos)
+                            .isTrue();
+                    assertThat(seenDc.add(dcPos)).as("pending_missing_confirmation.deferred_checks 不得重复").isTrue();
+                    int hashIdx = dcPos.indexOf('#');
+                    assertThat(hashIdx).isPositive();
+                    assertThat(typeMeta.has(dcPos.substring(0, hashIdx)))
+                            .as("deferred_checks 所属类型须在 type_metadata 中存在: " + dcPos)
+                            .isTrue();
+                }
             }
         }
 
@@ -2552,6 +2756,447 @@ public class ExecutionPlanConcurrencyTest {
             req.put("provided_by", providedBy);
             req.put("provide_when", provideWhen);
             return req;
+        }
+
+        private record PreparedPendingConfirmCase(
+                String executionId,
+                String stage,
+                int mode,
+                int round,
+                ArrayNode expectedMissingFields,
+                ArrayNode expectedDeferredChecks,
+                int aiCallCountBeforeConfirm
+        ) {
+        }
+
+        /**
+         * 步骤 6.4 多线程并发竞争同一待确认暂缺执行的 {@code POST /api/executions/confirm-missing-temp}
+         *（覆盖 {@code "确认完成"} vs {@code "放弃"}、双 {@code "确认完成"} 重复确认、三写线程混合竞争，且在竞争前清空全部 AI 模型配置），
+         * 伴随后台双读线程高频 {@code GET /api/executions/runtime} 一致性只读快照防撕裂核验。
+         */
+        public static String verifyConcurrentConfirmMissingTemp(
+                DataSource dataSource,
+                RuntimeConcurrencyClient client,
+                StubModelSeeder modelSeeder,
+                int roundsPerMode,
+                String engineLabel
+        ) throws Exception {
+            List<PreparedPendingConfirmCase> preparedCases = new ArrayList<>();
+            try (LocalOpenAiStub stub = new LocalOpenAiStub(
+                    CrossModuleRuntimeConcurrencyVerifier::handleConfirmMissingConcurrencyPrompt
+            )) {
+                resetCleanTablesAndSeedConfirmMissingTypesAndModel(dataSource, client, modelSeeder, stub.baseUrl());
+
+                var prevRes = client.postJson(
+                        "/api/executions/preview",
+                        MAPPER.createObjectNode().put("entry_type", "def/cmconc/order@1")
+                );
+                expect200(prevRes, "confirmConc.preview");
+                String planJson = prevRes.body().path("plan_json").asText();
+
+                for (int mode = 1; mode <= 3; mode++) {
+                    for (int r = 1; r <= roundsPerMode; r++) {
+                        String stage = "cmconc_m" + mode + "_r" + r;
+                        var prepRes = client.postJson(
+                                "/api/executions/prepare",
+                                buildPrepareBody(stage, "def/cmconc/order@1", planJson)
+                        );
+                        expect200(prepRes, "confirmConc.prepare");
+                        String execId = prepRes.body().path("execution").path("execution_id").asText();
+
+                        ObjectNode startReq = MAPPER.createObjectNode();
+                        startReq.put("execution_id", execId);
+                        startReq.set("expected_current", MAPPER.createObjectNode()
+                                .put("stage", stage)
+                                .put("entry_type", "def/cmconc/order@1")
+                                .put("status", "已就绪"));
+                        ArrayNode rawDocs = MAPPER.createArrayNode();
+                        rawDocs.add("🚀并发订单《单号_" + mode + "_" + r + "》：主商品〖品名〈核心模块_" + r + "〉，单价120〗。");
+                        startReq.set("raw_docs", rawDocs);
+
+                        var startRes = client.postJson("/api/executions/start", startReq);
+                        expect200(startRes, "confirmConc.start");
+                        assertThat(startRes.body().path("execution").path("status").asText()).isEqualTo("执行中");
+                        assertThat(startRes.body().has("pending_missing_confirmation")).isFalse();
+                        assertRuntimeSnapshotReferentialClosure(startRes.body());
+
+                        JsonNode problems = startRes.body().path("problems");
+                        String awaitingProbId = problems.get(problems.size() - 1).path("problem_id").asText();
+
+                        var missRes = client.postJson(
+                                "/api/executions/mark-missing-temp",
+                                buildMarkMissingBody(
+                                        execId, stage, "def/cmconc/order@1", "执行中",
+                                        awaitingProbId, "风控核查组_" + mode + "_" + r, "归档前补齐"
+                                )
+                        );
+                        expect200(missRes, "confirmConc.markMissingTemp");
+                        assertRuntimeSnapshotReferentialClosure(missRes.body());
+                        assertThat(missRes.body().path("execution").path("status").asText()).isEqualTo("执行中");
+                        assertThat(missRes.body().has("pending_missing_confirmation")).isTrue();
+                        JsonNode pmc = missRes.body().get("pending_missing_confirmation");
+                        assertThat(pmc.path("missing_fields")).hasSize(1);
+                        assertThat(pmc.path("deferred_checks")).hasSize(1);
+                        assertThat(pmc.path("deferred_checks").get(0).asText())
+                                .isEqualTo("def/cmconc/item@1#类型校验1");
+
+                        preparedCases.add(new PreparedPendingConfirmCase(
+                                execId,
+                                stage,
+                                mode,
+                                r,
+                                (ArrayNode) pmc.get("missing_fields").deepCopy(),
+                                (ArrayNode) pmc.get("deferred_checks").deepCopy(),
+                                missRes.body().path("ai_call_summary").path("total_calls").asInt()
+                        ));
+                    }
+                }
+            }
+
+            // 彻底清空全部 AI 模型与通道配置，并在无本地桩服务器状态下运行全部并发确认竞争
+            try (Connection conn = dataSource.getConnection();
+                 Statement stmt = conn.createStatement()) {
+                stmt.executeUpdate("DELETE FROM ai_model_instance");
+                stmt.executeUpdate("DELETE FROM ai_provider_config");
+            }
+            long identBeforeConfirmRaces = countTableRows(dataSource, "run_ident");
+            long aiLogBeforeConfirmRaces = countTableRows(dataSource, "ai_call_log");
+
+            AtomicInteger totalRuntimeReads = new AtomicInteger();
+            AtomicInteger completeWins = new AtomicInteger();
+            AtomicInteger abandonWins = new AtomicInteger();
+            AtomicInteger conflict409Count = new AtomicInteger();
+
+            for (PreparedPendingConfirmCase tc : preparedCases) {
+                int writerCount = (tc.mode() == 3) ? 3 : 2;
+                int readerCount = 2;
+                AtomicBoolean writersDone = new AtomicBoolean(false);
+                CyclicBarrier gate = new CyclicBarrier(writerCount + readerCount);
+                ExecutorService pool = Executors.newFixedThreadPool(writerCount + readerCount);
+                try {
+                    List<String> writerDecisions = switch (tc.mode()) {
+                        case 1 -> List.of("确认完成", "放弃");
+                        case 2 -> List.of("确认完成", "确认完成");
+                        case 3 -> List.of("确认完成", "放弃", "放弃");
+                        default -> throw new IllegalStateException("未知 mode: " + tc.mode());
+                    };
+
+                    List<Future<CrossModuleExecutionConcurrencyVerifier.ApiCallResult>> writerFutures =
+                            new ArrayList<>(writerCount);
+                    for (int w = 0; w < writerCount; w++) {
+                        final String decision = writerDecisions.get(w);
+                        writerFutures.add(pool.submit(() -> {
+                            gate.await(15, TimeUnit.SECONDS);
+                            return client.postJson(
+                                    "/api/executions/confirm-missing-temp",
+                                    buildConfirmMissingBody(
+                                            tc.executionId(),
+                                            tc.stage(),
+                                            "def/cmconc/order@1",
+                                            "执行中",
+                                            decision,
+                                            tc.expectedMissingFields(),
+                                            tc.expectedDeferredChecks()
+                                    )
+                            );
+                        }));
+                    }
+
+                    List<Future<Void>> readerFutures = new ArrayList<>(readerCount);
+                    for (int rd = 0; rd < readerCount; rd++) {
+                        readerFutures.add(pool.submit(() -> {
+                            gate.await(15, TimeUnit.SECONDS);
+                            int localReads = 0;
+                            while (!writersDone.get() || localReads < 4) {
+                                var rtRes = client.getExecutionRuntime(tc.executionId());
+                                expect200(rtRes, "confirmConc.runtimeRead");
+                                assertRuntimeSnapshotReferentialClosure(rtRes.body());
+                                localReads++;
+                                totalRuntimeReads.incrementAndGet();
+                            }
+                            return null;
+                        }));
+                    }
+
+                    List<CrossModuleExecutionConcurrencyVerifier.ApiCallResult> writerResults =
+                            new ArrayList<>(writerCount);
+                    try {
+                        for (var wf : writerFutures) {
+                            writerResults.add(wf.get(30, TimeUnit.SECONDS));
+                        }
+                    } finally {
+                        writersDone.set(true);
+                    }
+                    for (var rf : readerFutures) {
+                        rf.get(30, TimeUnit.SECONDS);
+                    }
+
+                    int winIdx = -1;
+                    for (int w = 0; w < writerCount; w++) {
+                        var res = writerResults.get(w);
+                        if (res.status() == 200) {
+                            assertThat(winIdx)
+                                    .as("mode=" + tc.mode() + " round=" + tc.round() + " 并发确认只允许严格 1 胜")
+                                    .isEqualTo(-1);
+                            winIdx = w;
+                        } else {
+                            assertThat(res.status()).isEqualTo(409);
+                            assertThat(res.body().path("error").asText()).isIn(
+                                    ExecutionPlanApiErrorCode.EXECUTION_STATE_CHANGED.name(),
+                                    "EXECUTION_STATE_INVALID"
+                            );
+                            conflict409Count.incrementAndGet();
+                        }
+                    }
+                    assertThat(winIdx)
+                            .as("mode=" + tc.mode() + " round=" + tc.round() + " 必须恰好有 1 个写线程胜出")
+                            .isNotNegative();
+
+                    String winningDecision = writerDecisions.get(winIdx);
+                    JsonNode winBody = writerResults.get(winIdx).body();
+                    assertRuntimeSnapshotReferentialClosure(winBody);
+                    assertThat(winBody.has("pending_missing_confirmation")).isFalse();
+                    assertThat(winBody.path("ai_call_summary").path("total_calls").asInt())
+                            .isEqualTo(tc.aiCallCountBeforeConfirm());
+
+                    var finalRt = client.getExecutionRuntime(tc.executionId());
+                    expect200(finalRt, "confirmConc.finalRuntime");
+                    assertRuntimeSnapshotReferentialClosure(finalRt.body());
+                    assertThat(finalRt.body().has("pending_missing_confirmation")).isFalse();
+                    assertThat(finalRt.body().path("execution").path("status").asText()).isEqualTo("已结束");
+
+                    if ("确认完成".equals(winningDecision)) {
+                        completeWins.incrementAndGet();
+                        assertThat(finalRt.body().path("execution").path("outcome").asText()).isEqualTo("完成");
+                        for (JsonNode inst : finalRt.body().path("instances")) {
+                            if (!inst.path("voided").asBoolean()) {
+                                assertThat(inst.path("status").asText()).isEqualTo("已完成");
+                            }
+                        }
+                    } else {
+                        abandonWins.incrementAndGet();
+                        assertThat(finalRt.body().path("execution").path("outcome").asText()).isEqualTo("未完成");
+                        for (JsonNode inst : finalRt.body().path("instances")) {
+                            if (!inst.path("voided").asBoolean()) {
+                                assertThat(inst.path("status").asText()).isEqualTo("处理中");
+                            }
+                        }
+                    }
+                } finally {
+                    pool.shutdownNow();
+                }
+            }
+
+            assertThat(countTableRows(dataSource, "run_ident")).isEqualTo(identBeforeConfirmRaces);
+            assertThat(countTableRows(dataSource, "ai_call_log")).isEqualTo(aiLogBeforeConfirmRaces);
+            assertRunIdentContiguousNonEmpty(dataSource);
+            assertThat(conflict409Count.get()).isEqualTo(roundsPerMode * 4);
+            assertThat(totalRuntimeReads.get()).isPositive();
+
+            return String.format(
+                    "%s 并发暂缺人工确认（确认完成 vs 放弃及重复确认）严格 1 胜其余报 409、运行态快照读取零死锁零撕裂（共 %d 轮竞争，确认完成胜 %d 次，放弃胜 %d 次，409 冲突拦截 %d 次，运行态闭合快照核验 %d 次）",
+                    engineLabel,
+                    preparedCases.size(),
+                    completeWins.get(),
+                    abandonWins.get(),
+                    conflict409Count.get(),
+                    totalRuntimeReads.get()
+            );
+        }
+
+        private static long countTableRows(DataSource dataSource, String tableName) throws Exception {
+            try (Connection conn = dataSource.getConnection();
+                 PreparedStatement ps = conn.prepareStatement("SELECT COUNT(*) FROM " + tableName);
+                 ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        }
+
+        private static ObjectNode buildConfirmMissingBody(
+                String executionId,
+                String stage,
+                String entryType,
+                String status,
+                String decision,
+                ArrayNode expectedMissingFields,
+                ArrayNode expectedDeferredChecks
+        ) {
+            ObjectNode req = MAPPER.createObjectNode();
+            req.put("execution_id", executionId);
+            req.set("expected_current", MAPPER.createObjectNode()
+                    .put("stage", stage)
+                    .put("entry_type", entryType)
+                    .put("status", status));
+            req.put("decision", decision);
+            req.set("expected_missing_fields", expectedMissingFields.deepCopy());
+            req.set("expected_deferred_checks", expectedDeferredChecks.deepCopy());
+            return req;
+        }
+
+        private static void resetCleanTablesAndSeedConfirmMissingTypesAndModel(
+                DataSource dataSource,
+                RuntimeConcurrencyClient client,
+                StubModelSeeder modelSeeder,
+                String stubBaseUrl
+        ) throws Exception {
+            try (Connection conn = dataSource.getConnection()) {
+                TypeLibraryTestCleaner.clearAllTypeTables(conn);
+                TypeLibraryTestCleaner.clearAiModelTablesIfPresent(conn);
+            }
+            new JdbcTypeCatalog(dataSource).storeBuiltinPackage(BuiltinTypes.packageDef());
+            modelSeeder.seedDefaultStubModel(stubBaseUrl);
+
+            String designName = "暂缺确认并发核对设计";
+            expect200(client.postJson(
+                    "/api/type-library/designs",
+                    MAPPER.createObjectNode().put("name", designName)
+            ), "confirmConc.createDesign");
+
+            ObjectNode itemEntry = (ObjectNode) MAPPER.readTree("""
+                    {
+                      "identifier": "def/cmconc/item",
+                      "name": "并发商品项",
+                      "sentence": "品名{item_name}[，单价{price}元 | ，单价待定]，封顶价{max_price}元。",
+                      "fields": [
+                        {
+                          "identifier": "item_name",
+                          "name": "品名",
+                          "quantity": "必填",
+                          "type": "def/core/text",
+                          "description": "商品名称"
+                        },
+                        {
+                          "identifier": "price",
+                          "name": "单价",
+                          "quantity": "可选",
+                          "type": "def/core/number",
+                          "description": "单价金额",
+                          "field_checks": [
+                            {
+                              "scope": "本身",
+                              "form": "表达式",
+                              "content": "{price} 不低于 0"
+                            }
+                          ]
+                        },
+                        {
+                          "identifier": "max_price",
+                          "name": "封顶价",
+                          "quantity": "必填",
+                          "type": "def/core/number",
+                          "description": "风控核定最高单价"
+                        }
+                      ],
+                      "type_checks": [
+                        {
+                          "scope": "本身",
+                          "form": "表达式",
+                          "content": "{price} 为空 或 {price} 不高于 {max_price}"
+                        }
+                      ]
+                    }
+                    """);
+            ObjectNode orderEntry = (ObjectNode) MAPPER.readTree("""
+                    {
+                      "identifier": "def/cmconc/order",
+                      "name": "并发订单",
+                      "sentence": "订单{order_title}，主商品为{main_item}。",
+                      "fields": [
+                        {
+                          "identifier": "order_title",
+                          "name": "订单标题",
+                          "quantity": "必填",
+                          "type": "def/core/text",
+                          "description": "订单名称"
+                        },
+                        {
+                          "identifier": "main_item",
+                          "name": "主商品",
+                          "quantity": "必填",
+                          "type": "def/cmconc/item"
+                        }
+                      ]
+                    }
+                    """);
+            for (ObjectNode entry : List.of(itemEntry, orderEntry)) {
+                ObjectNode draftReq = MAPPER.createObjectNode();
+                draftReq.put("design", designName);
+                draftReq.set("entry", entry);
+                expect200(client.postJson("/api/type-library/drafts", draftReq), "confirmConc.createDraft");
+            }
+
+            var finRes = client.postJson(
+                    "/api/type-library/designs/finalize",
+                    MAPPER.createObjectNode().put("design", designName)
+            );
+            expect200(finRes, "confirmConc.finalize");
+            assertThat(finRes.body().path("finalized").asBoolean()).isTrue();
+        }
+
+        private static LocalOpenAiStub.StubResponse handleConfirmMissingConcurrencyPrompt(
+                LocalOpenAiStub.StubRequest req
+        ) {
+            JsonNode in = req.input();
+            String mat0 = in.path("materials").path(0).asText("");
+            return switch (req.callKind()) {
+                case "抽取" -> {
+                    String fname = in.path("field").path("name").asText("");
+                    if ("订单标题".equals(fname)) {
+                        int open = mat0.indexOf('《');
+                        int close = mat0.indexOf('》', open + 1);
+                        String val = mat0.substring(open + 1, close);
+                        yield LocalOpenAiStub.StubResponse.chatJson(MAPPER.createObjectNode()
+                                .put("found", true)
+                                .put("value", val)
+                                .put("quote", "《" + val + "》"));
+                    }
+                    if ("品名".equals(fname)) {
+                        int open = mat0.indexOf('〈');
+                        int close = mat0.indexOf('〉', open + 1);
+                        String val = mat0.substring(open + 1, close);
+                        yield LocalOpenAiStub.StubResponse.chatJson(MAPPER.createObjectNode()
+                                .put("found", true)
+                                .put("value", val)
+                                .put("quote", "〈" + val + "〉"));
+                    }
+                    if ("单价".equals(fname)) {
+                        int idx = mat0.indexOf("单价");
+                        if (idx >= 0) {
+                            int end = idx + 2;
+                            while (end < mat0.length() && Character.isDigit(mat0.charAt(end))) {
+                                end++;
+                            }
+                            String num = mat0.substring(idx + 2, end);
+                            yield LocalOpenAiStub.StubResponse.chatJson(MAPPER.createObjectNode()
+                                    .put("found", true)
+                                    .put("value", num)
+                                    .put("quote", "单价" + num));
+                        }
+                    }
+                    yield LocalOpenAiStub.StubResponse.chatJson(
+                            MAPPER.createObjectNode().put("found", false).put("result", "没有")
+                    );
+                }
+                case "定位出处" -> {
+                    int open = mat0.indexOf('〖');
+                    int close = mat0.indexOf('〗', open + 1);
+                    yield LocalOpenAiStub.StubResponse.chatJson(MAPPER.createObjectNode()
+                            .put("found", true)
+                            .put("quote", mat0.substring(open + 1, close)));
+                }
+                case "推断" -> LocalOpenAiStub.StubResponse.chatJson(
+                        MAPPER.createObjectNode().put("found", false).put("result", "没有")
+                );
+                case "还原检查" -> {
+                    ObjectNode out = MAPPER.createObjectNode();
+                    out.set("covered", MAPPER.createArrayNode());
+                    out.set("omitted", MAPPER.createArrayNode());
+                    out.set("unassigned", MAPPER.createArrayNode());
+                    yield LocalOpenAiStub.StubResponse.chatJson(out);
+                }
+                default -> throw new IllegalStateException("暂缺确认并发测试未预期的 AI 调用种类: " + req.callKind());
+            };
         }
     }
 }

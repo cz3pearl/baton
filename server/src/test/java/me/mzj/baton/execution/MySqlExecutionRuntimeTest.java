@@ -484,6 +484,277 @@ class MySqlExecutionRuntimeTest {
         assertThat(concSummary).contains("并发回答与记暂缺严格 1 胜 1 报 409、运行态快照读取零死锁零撕裂");
     }
 
+    @Test
+    @Tag("mysql")
+    void endingJudgmentAndConfirmMissingTempPassOnRealMySql() throws Exception {
+        TypeLibraryLock sharedLock = new TypeLibraryLock();
+        TypeLibraryService typeService = new TypeLibraryService(mysqlDataSource, sharedLock);
+        ExecutionPlanService execService = new ExecutionPlanService(mysqlDataSource, sharedLock);
+        assertSame(typeService.sharedLock(), execService.sharedLock());
+
+        try (Connection conn = mysqlDataSource.getConnection()) {
+            assertThat(querySingleText(conn, "SELECT @@sql_mode")).contains("STRICT_TRANS_TABLES");
+            assertThat(querySingleText(conn, "SELECT @@transaction_isolation")).isEqualTo("REPEATABLE-READ");
+            TypeLibraryTestCleaner.clearAllTypeTables(conn);
+            TypeLibraryTestCleaner.clearAiModelTablesIfPresent(conn);
+        }
+        new JdbcTypeCatalog(mysqlDataSource).storeBuiltinPackage(BuiltinTypes.packageDef());
+        importAndFinalizeSamplesAndGoal(typeService);
+
+        String multiExecId;
+        String multiMember2Pos;
+        ArrayNode multiExpectedMissing;
+        ArrayNode multiExpectedDeferred;
+        String zeroDefExecId;
+        ArrayNode zeroDefExpectedMissing;
+        String abandonExecId;
+        ArrayNode abandonExpectedMissing;
+        ArrayNode abandonExpectedDeferred;
+
+        try (LocalOpenAiStub stub = new LocalOpenAiStub(MySqlExecutionRuntimeTest::handleMySqlStep64Prompt)) {
+            insertStandaloneEncryptedDefaultModel(mysqlDataSource, stub.baseUrl());
+
+            // 1a) start 列表重复置受阻 -> 自动收口为 已结束 / 未完成（无受阻子实例 已完成，含受阻父实例 处理中）
+            String blkStartId = previewAndPrepare(execService, "mysql_blk_start", "def/sample/list/team@1");
+            ObjectNode blkStartRt = execService.start(MAPPER.writeValueAsBytes(
+                    buildSingleRawDocStartBody(
+                            blkStartId,
+                            "mysql_blk_start",
+                            "def/sample/list/team@1",
+                            "已就绪",
+                            "MySQL🚀磐石团队：磐石攻坚组；组员甲（担任负责人林晓峰🚀，30岁，正式会员）；团队标签【DUP_TAGS】含首次研发标记与二次研发标记。"
+                    )
+            ));
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(blkStartRt);
+            assertThat(blkStartRt.has("pending_missing_confirmation")).isFalse();
+            assertThat(blkStartRt.path("execution").path("status").asText()).isEqualTo("已结束");
+            assertThat(blkStartRt.path("execution").path("outcome").asText()).isEqualTo("未完成");
+            assertThat(blkStartRt.path("instances").get(0).path("status").asText()).isEqualTo("处理中");
+            assertThat(blkStartRt.path("instances").get(1).path("status").asText()).isEqualTo("已完成");
+
+            // 1b) 受阻 + 待引导 -> 最后一条待引导经 markMissingTemp 消去后直接收口为 已结束 / 未完成 且无 pending_missing_confirmation
+            String blkMissId = previewAndPrepare(execService, "mysql_blk_miss", "def/sample/list/team@1");
+            ObjectNode blkMissPaused = execService.start(MAPPER.writeValueAsBytes(
+                    buildSingleRawDocStartBody(
+                            blkMissId,
+                            "mysql_blk_miss",
+                            "def/sample/list/team@1",
+                            "已就绪",
+                            "MySQL🚀星陨团队：星陨攻坚组；组员甲（担任负责人但姓名待补，30岁，正式会员）；团队标签【DUP_TAGS】含首次研发标记与二次研发标记。"
+                    )
+            ));
+            assertThat(blkMissPaused.path("execution").path("status").asText()).isEqualTo("执行中");
+            String blkMissProbId = blkMissPaused.path("problems")
+                    .get(blkMissPaused.path("problems").size() - 1)
+                    .path("problem_id")
+                    .asText();
+            ObjectNode blkMissReq = NF.objectNode();
+            blkMissReq.put("execution_id", blkMissId);
+            blkMissReq.set("expected_current", NF.objectNode()
+                    .put("stage", "mysql_blk_miss")
+                    .put("entry_type", "def/sample/list/team@1")
+                    .put("status", "执行中"));
+            blkMissReq.put("problem_id", blkMissProbId);
+            blkMissReq.put("provided_by", "人事档案室");
+            blkMissReq.put("provide_when", "下周补交");
+            ObjectNode blkAfterMissRt = execService.markMissingTemp(MAPPER.writeValueAsBytes(blkMissReq));
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(blkAfterMissRt);
+            assertThat(blkAfterMissRt.has("pending_missing_confirmation")).isFalse();
+            assertThat(blkAfterMissRt.path("execution").path("status").asText()).isEqualTo("已结束");
+            assertThat(blkAfterMissRt.path("execution").path("outcome").asText()).isEqualTo("未完成");
+
+            // 2) 构造 3 条仅剩暂缺收敛的执行（两层树确认完成、0 暂缓校验确认完成、放弃置未完成）
+            multiExecId = previewAndPrepare(execService, "mysql_confirm_multi", "def/sample/list/team@1");
+            ObjectNode multiPaused = execService.start(MAPPER.writeValueAsBytes(
+                    buildSingleRawDocStartBody(
+                            multiExecId,
+                            "mysql_confirm_multi",
+                            "def/sample/list/team@1",
+                            "已就绪",
+                            "MySQL🚀启明团队：启明攻坚组；组员甲（担任负责人林晓峰🚀，30岁，正式会员）；组员乙（姓名待补，29岁，会员待核）；团队标签含研发。"
+                    )
+            ));
+            multiMember2Pos = multiPaused.path("instances").get(2).path("position").asText();
+            ObjectNode g1 = execService.guideQuestion(MAPPER.writeValueAsBytes(
+                    buildResumeBody(multiExecId, "mysql_confirm_multi", "def/sample/list/team@1", "执行中")
+            ));
+            ObjectNode mReq1 = NF.objectNode();
+            mReq1.put("execution_id", multiExecId);
+            mReq1.set("expected_current", NF.objectNode()
+                    .put("stage", "mysql_confirm_multi")
+                    .put("entry_type", "def/sample/list/team@1")
+                    .put("status", "执行中"));
+            mReq1.put("problem_id", g1.path("guide").path("problem_id").asText());
+            mReq1.put("provided_by", "人力资源部");
+            mReq1.put("provide_when", "入职次日");
+            execService.markMissingTemp(MAPPER.writeValueAsBytes(mReq1));
+
+            ObjectNode g2 = execService.guideQuestion(MAPPER.writeValueAsBytes(
+                    buildResumeBody(multiExecId, "mysql_confirm_multi", "def/sample/list/team@1", "执行中")
+            ));
+            ObjectNode mReq2 = mReq1.deepCopy();
+            mReq2.put("problem_id", g2.path("guide").path("problem_id").asText());
+            mReq2.put("provided_by", "会员运营组");
+            mReq2.put("provide_when", "月底核账前");
+            ObjectNode multiPendingRt = execService.markMissingTemp(MAPPER.writeValueAsBytes(mReq2));
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(multiPendingRt);
+            assertThat(multiPendingRt.has("pending_missing_confirmation")).isTrue();
+            multiExpectedMissing = (ArrayNode) multiPendingRt
+                    .path("pending_missing_confirmation").path("missing_fields").deepCopy();
+            multiExpectedDeferred = (ArrayNode) multiPendingRt
+                    .path("pending_missing_confirmation").path("deferred_checks").deepCopy();
+            assertThat(multiExpectedMissing).hasSize(2);
+            assertThat(multiExpectedDeferred).isNotEmpty();
+
+            zeroDefExecId = previewAndPrepare(execService, "mysql_zero_def", "def/goal/restriction@1");
+            ObjectNode zeroPaused = execService.start(MAPPER.writeValueAsBytes(
+                    buildSingleRawDocStartBody(
+                            zeroDefExecId,
+                            "mysql_zero_def",
+                            "def/goal/restriction@1",
+                            "已就绪",
+                            "MySQL🚀限制档：严禁修改正式库业务数据，性质待确认。"
+                    )
+            ));
+            String zeroProbId = zeroPaused.path("problems")
+                    .get(zeroPaused.path("problems").size() - 1)
+                    .path("problem_id")
+                    .asText();
+            ObjectNode zeroMissReq = NF.objectNode();
+            zeroMissReq.put("execution_id", zeroDefExecId);
+            zeroMissReq.set("expected_current", NF.objectNode()
+                    .put("stage", "mysql_zero_def")
+                    .put("entry_type", "def/goal/restriction@1")
+                    .put("status", "执行中"));
+            zeroMissReq.put("problem_id", zeroProbId);
+            zeroMissReq.put("provided_by", "法务合规部");
+            zeroMissReq.put("provide_when", "评审会后");
+            ObjectNode zeroPendingRt = execService.markMissingTemp(MAPPER.writeValueAsBytes(zeroMissReq));
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(zeroPendingRt);
+            assertThat(zeroPendingRt.path("pending_missing_confirmation").path("deferred_checks")).isEmpty();
+            zeroDefExpectedMissing = (ArrayNode) zeroPendingRt
+                    .path("pending_missing_confirmation").path("missing_fields").deepCopy();
+
+            abandonExecId = previewAndPrepare(execService, "mysql_abandon_team", "def/sample/list/team@1");
+            ObjectNode abandonPaused = execService.start(MAPPER.writeValueAsBytes(
+                    buildSingleRawDocStartBody(
+                            abandonExecId,
+                            "mysql_abandon_team",
+                            "def/sample/list/team@1",
+                            "已就绪",
+                            "MySQL🚀空编团队：远航筹备组，成员名单暂未确定，团队标签含研发。"
+                    )
+            ));
+            String abandonProbId = abandonPaused.path("problems")
+                    .get(abandonPaused.path("problems").size() - 1)
+                    .path("problem_id")
+                    .asText();
+            ObjectNode abandonMissReq = NF.objectNode();
+            abandonMissReq.put("execution_id", abandonExecId);
+            abandonMissReq.set("expected_current", NF.objectNode()
+                    .put("stage", "mysql_abandon_team")
+                    .put("entry_type", "def/sample/list/team@1")
+                    .put("status", "执行中"));
+            abandonMissReq.put("problem_id", abandonProbId);
+            abandonMissReq.put("provided_by", "组织人事部");
+            abandonMissReq.put("provide_when", "2027-02-01前");
+            ObjectNode abandonPendingRt = execService.markMissingTemp(MAPPER.writeValueAsBytes(abandonMissReq));
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(abandonPendingRt);
+            abandonExpectedMissing = (ArrayNode) abandonPendingRt
+                    .path("pending_missing_confirmation").path("missing_fields").deepCopy();
+            abandonExpectedDeferred = (ArrayNode) abandonPendingRt
+                    .path("pending_missing_confirmation").path("deferred_checks").deepCopy();
+        }
+
+        // 3) 关闭本地 OpenAI 桩并删除 MySQL 中全部 AI 模型实例与通道配置（保留执行自身的 ai_call_log 留痕）后，验证防过期 409、确认完成与放弃零模型依赖
+        try (Connection conn = mysqlDataSource.getConnection();
+             Statement stmt = conn.createStatement()) {
+            stmt.executeUpdate("DELETE FROM ai_model_instance");
+            stmt.executeUpdate("DELETE FROM ai_provider_config");
+        }
+        assertThat(queryCount("ai_model_instance")).isZero();
+        assertThat(queryCount("ai_provider_config")).isZero();
+        long identBeforeConfirm = queryCount("run_ident");
+        long aiLogBeforeConfirm = queryCount("ai_call_log");
+
+        // 3a) 漏报与多报触发 409 MISSING_CONFIRMATION_STALE
+        ArrayNode underMissing = NF.arrayNode().add(multiMember2Pos + "/name");
+        assertApiError(
+                () -> execService.confirmMissingTemp(MAPPER.writeValueAsBytes(
+                        buildConfirmBody(
+                                multiExecId, "mysql_confirm_multi", "def/sample/list/team@1", "执行中",
+                                "确认完成", underMissing, multiExpectedDeferred
+                        )
+                )),
+                409,
+                "MISSING_CONFIRMATION_STALE"
+        );
+        assertApiError(
+                () -> execService.confirmMissingTemp(MAPPER.writeValueAsBytes(
+                        buildConfirmBody(
+                                multiExecId, "mysql_confirm_multi", "def/sample/list/team@1", "执行中",
+                                "确认完成", multiExpectedMissing, NF.arrayNode()
+                        )
+                )),
+                409,
+                "MISSING_CONFIRMATION_STALE"
+        );
+
+        // 3b) 多层树 "确认完成" 与 0 暂缓校验 "确认完成"
+        ObjectNode multiDoneRt = execService.confirmMissingTemp(MAPPER.writeValueAsBytes(
+                buildConfirmBody(
+                        multiExecId, "mysql_confirm_multi", "def/sample/list/team@1", "执行中",
+                        "确认完成", multiExpectedMissing, multiExpectedDeferred
+                )
+        ));
+        CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(multiDoneRt);
+        assertThat(multiDoneRt.has("pending_missing_confirmation")).isFalse();
+        assertThat(multiDoneRt.path("execution").path("status").asText()).isEqualTo("已结束");
+        assertThat(multiDoneRt.path("execution").path("outcome").asText()).isEqualTo("完成");
+        for (JsonNode inst : multiDoneRt.path("instances")) {
+            assertThat(inst.path("status").asText()).isEqualTo("已完成");
+        }
+
+        ObjectNode zeroDoneRt = execService.confirmMissingTemp(MAPPER.writeValueAsBytes(
+                buildConfirmBody(
+                        zeroDefExecId, "mysql_zero_def", "def/goal/restriction@1", "执行中",
+                        "确认完成", zeroDefExpectedMissing, NF.arrayNode()
+                )
+        ));
+        CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(zeroDoneRt);
+        assertThat(zeroDoneRt.path("execution").path("status").asText()).isEqualTo("已结束");
+        assertThat(zeroDoneRt.path("execution").path("outcome").asText()).isEqualTo("完成");
+        assertThat(zeroDoneRt.path("instances").get(0).path("status").asText()).isEqualTo("已完成");
+
+        // 3c) "放弃" 保持实例处理中并流转为 已结束 / 未完成
+        ObjectNode abandonDoneRt = execService.confirmMissingTemp(MAPPER.writeValueAsBytes(
+                buildConfirmBody(
+                        abandonExecId, "mysql_abandon_team", "def/sample/list/team@1", "执行中",
+                        "放弃", abandonExpectedMissing, abandonExpectedDeferred
+                )
+        ));
+        CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(abandonDoneRt);
+        assertThat(abandonDoneRt.has("pending_missing_confirmation")).isFalse();
+        assertThat(abandonDoneRt.path("execution").path("status").asText()).isEqualTo("已结束");
+        assertThat(abandonDoneRt.path("execution").path("outcome").asText()).isEqualTo("未完成");
+        assertThat(abandonDoneRt.path("instances").get(0).path("status").asText()).isEqualTo("处理中");
+
+        assertThat(queryCount("run_ident")).isEqualTo(identBeforeConfirm);
+        assertThat(queryCount("ai_call_log")).isEqualTo(aiLogBeforeConfirm);
+
+        // 4) 真实 MySQL InnoDB 行锁多线程并发 confirm-missing-temp（确认完成 vs 放弃及重复确认）互斥与高频 GET /runtime 零撕裂
+        String confirmConcSummary = CrossModuleRuntimeConcurrencyVerifier.verifyConcurrentConfirmMissingTemp(
+                mysqlDataSource,
+                CrossModuleRuntimeConcurrencyVerifier.directServiceClient(typeService, execService),
+                stubBaseUrl -> insertStandaloneEncryptedDefaultModel(mysqlDataSource, stubBaseUrl),
+                3,
+                "MySQL(" + targetDbName + ")"
+        );
+        System.out.println("[MySqlExecutionRuntimeTest] " + confirmConcSummary);
+        assertThat(confirmConcSummary)
+                .contains("并发暂缺人工确认（确认完成 vs 放弃及重复确认）严格 1 胜其余报 409、运行态快照读取零死锁零撕裂");
+    }
+
     // ==================== 内部辅助 ====================
 
     private static void insertStandaloneEncryptedDefaultModel(DataSource ds, String stubBaseUrl) throws SQLException {
@@ -803,6 +1074,160 @@ class MySqlExecutionRuntimeTest {
                 yield StubResponse.chatJson(out);
             }
             default -> throw new IllegalStateException("MySQL guide 测试未预期调用种类: " + req.callKind());
+        };
+    }
+
+    private static ObjectNode buildConfirmBody(
+            String executionId,
+            String stage,
+            String entryType,
+            String status,
+            String decision,
+            ArrayNode expectedMissingFields,
+            ArrayNode expectedDeferredChecks
+    ) {
+        ObjectNode req = NF.objectNode();
+        req.put("execution_id", executionId);
+        req.set("expected_current", NF.objectNode()
+                .put("stage", stage)
+                .put("entry_type", entryType)
+                .put("status", status));
+        req.put("decision", decision);
+        req.set("expected_missing_fields", expectedMissingFields.deepCopy());
+        req.set("expected_deferred_checks", expectedDeferredChecks.deepCopy());
+        return req;
+    }
+
+    private static StubResponse handleMySqlStep64Prompt(LocalOpenAiStub.StubRequest req) {
+        JsonNode in = req.input();
+        StringBuilder joined = new StringBuilder();
+        for (JsonNode m : in.path("materials")) {
+            joined.append(m.asText("")).append('\n');
+        }
+        String matAll = joined.toString();
+        String mat0 = in.path("materials").path(0).asText("");
+
+        return switch (req.callKind()) {
+            case "抽取" -> {
+                String fname = in.path("field").path("name").asText("");
+                yield switch (fname) {
+                    case "团队名称" -> {
+                        if (matAll.contains("磐石攻坚组")) {
+                            yield StubResponse.chatJson(NF.objectNode()
+                                    .put("found", true).put("value", "磐石攻坚").put("quote", "磐石攻坚组"));
+                        }
+                        if (matAll.contains("星陨攻坚组")) {
+                            yield StubResponse.chatJson(NF.objectNode()
+                                    .put("found", true).put("value", "星陨攻坚").put("quote", "星陨攻坚组"));
+                        }
+                        if (matAll.contains("启明攻坚组")) {
+                            yield StubResponse.chatJson(NF.objectNode()
+                                    .put("found", true).put("value", "启明攻坚").put("quote", "启明攻坚组"));
+                        }
+                        yield StubResponse.chatJson(NF.objectNode()
+                                .put("found", true).put("value", "远航筹备").put("quote", "远航筹备组"));
+                    }
+                    case "姓名" -> (matAll.contains("林晓峰🚀") && !mat0.contains("组员乙"))
+                            ? StubResponse.chatJson(NF.objectNode()
+                                    .put("found", true).put("value", "林晓峰").put("quote", "林晓峰🚀"))
+                            : StubResponse.chatJson(NF.objectNode().put("found", false).put("result", "没有"));
+                    case "年龄" -> {
+                        if (mat0.contains("30岁")) {
+                            yield StubResponse.chatJson(NF.objectNode()
+                                    .put("found", true).put("value", "30").put("quote", "30岁"));
+                        }
+                        if (mat0.contains("29岁")) {
+                            yield StubResponse.chatJson(NF.objectNode()
+                                    .put("found", true).put("value", "29").put("quote", "29岁"));
+                        }
+                        yield StubResponse.chatJson(NF.objectNode().put("found", false).put("result", "没有"));
+                    }
+                    case "内容" -> StubResponse.chatJson(NF.objectNode()
+                            .put("found", true)
+                            .put("value", "严禁修改正式库业务数据")
+                            .put("quote", "严禁修改正式库业务数据"));
+                    default -> StubResponse.chatJson(NF.objectNode().put("found", false).put("result", "没有"));
+                };
+            }
+            case "选择" -> {
+                String fname = in.path("field").path("name").asText("");
+                yield switch (fname) {
+                    case "是否会员" -> mat0.contains("正式会员")
+                            ? StubResponse.chatJson(NF.objectNode()
+                                    .put("found", true).put("selected", "是").put("quote", "正式会员"))
+                            : StubResponse.chatJson(NF.objectNode().put("found", false).put("result", "没有"));
+                    case "负责人" -> StubResponse.chatJson(NF.objectNode()
+                            .put("found", true).put("selected", "1").put("quote", "担任负责人"));
+                    case "标签" -> StubResponse.chatJson(NF.objectNode()
+                            .put("found", true).put("selected", "研发").put("quote", "研发"));
+                    default -> StubResponse.chatJson(NF.objectNode().put("found", false).put("result", "没有"));
+                };
+            }
+            case "列项" -> {
+                String fname = in.path("field").path("name").asText("");
+                ArrayNode items = NF.arrayNode();
+                if ("成员".equals(fname)) {
+                    if (mat0.contains("组员甲（担任负责人林晓峰🚀，30岁，正式会员）；组员乙（姓名待补，29岁，会员待核）")) {
+                        items.add(NF.objectNode().put("quote", "组员甲（担任负责人林晓峰🚀，30岁，正式会员）"));
+                        items.add(NF.objectNode().put("quote", "组员乙（姓名待补，29岁，会员待核）"));
+                    } else if (mat0.contains("组员甲（担任负责人林晓峰🚀，30岁，正式会员）")) {
+                        items.add(NF.objectNode().put("quote", "组员甲（担任负责人林晓峰🚀，30岁，正式会员）"));
+                    } else if (mat0.contains("组员甲（担任负责人但姓名待补，30岁，正式会员）")) {
+                        items.add(NF.objectNode().put("quote", "组员甲（担任负责人但姓名待补，30岁，正式会员）"));
+                    }
+                } else if ("标签".equals(fname)) {
+                    if (mat0.contains("【DUP_TAGS】")) {
+                        items.add(NF.objectNode().put("quote", "首次研发标记"));
+                        items.add(NF.objectNode().put("quote", "二次研发标记"));
+                    } else if (mat0.contains("团队标签含研发")) {
+                        items.add(NF.objectNode().put("quote", "团队标签含研发"));
+                    }
+                }
+                ObjectNode out = NF.objectNode();
+                out.set("items", items);
+                yield StubResponse.chatJson(out);
+            }
+            case "列全核验" -> {
+                String fname = in.path("field").path("name").asText("");
+                if ("标签".equals(fname) && in.path("items").size() == 2) {
+                    ObjectNode dupOut = NF.objectNode();
+                    dupOut.put("complete", true);
+                    dupOut.put("has_duplicate", true);
+                    ArrayNode groups = NF.arrayNode();
+                    groups.add(NF.arrayNode().add(1).add(2));
+                    dupOut.set("duplicate_groups", groups);
+                    dupOut.put("reason", "首次与二次研发标记均指同一研发标签，存在重复");
+                    yield StubResponse.chatJson(dupOut);
+                }
+                yield StubResponse.chatJson(NF.objectNode()
+                        .put("complete", true).put("has_duplicate", false).put("reason", "列表项核验完整"));
+            }
+            case "推断" -> StubResponse.chatJson(NF.objectNode().put("found", false).put("result", "没有"));
+            case "字段校验（自然语言）" -> {
+                ObjectNode out = NF.objectNode();
+                out.put("conclusion", "是");
+                out.set("evidence_quotes", NF.arrayNode());
+                out.put("reason", "符合自然语言字段校验要求");
+                yield StubResponse.chatJson(out);
+            }
+            case "类型校验（自然语言）" -> StubResponse.chatJson(NF.objectNode()
+                    .put("conclusion", "是").put("reason", "无冲突"));
+            case "生成引导问题" -> {
+                ObjectNode out = NF.objectNode();
+                out.put("question", "请补充" + in.path("field").path("name").asText("") + "的具体信息。");
+                if ("选择".equals(in.path("field").path("fill_mode").asText(""))) {
+                    out.set("options", in.path("field").path("options").deepCopy());
+                }
+                yield StubResponse.chatJson(out);
+            }
+            case "还原检查" -> {
+                ObjectNode out = NF.objectNode();
+                out.set("covered", NF.arrayNode());
+                out.set("omitted", NF.arrayNode());
+                out.set("unassigned", NF.arrayNode());
+                yield StubResponse.chatJson(out);
+            }
+            default -> throw new IllegalStateException("MySQL step64 测试未预期调用种类: " + req.callKind());
         };
     }
 

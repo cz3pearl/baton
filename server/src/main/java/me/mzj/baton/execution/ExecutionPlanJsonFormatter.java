@@ -8,6 +8,7 @@ import me.mzj.baton.lang.cases.LinkCapabilities;
 import me.mzj.baton.lang.inst.InstanceSnapshot;
 import me.mzj.baton.lang.inst.state.InstStateExporter;
 import me.mzj.baton.lang.link.ExecutionRecord;
+import me.mzj.baton.lang.link.ExecutionStatus;
 import me.mzj.baton.lang.link.LinkCheckResult;
 import me.mzj.baton.lang.link.LinkRuntimeService.ExecutionMetadataRow;
 import me.mzj.baton.lang.link.LinkRuntimeService.StoredPlanSnapshotRow;
@@ -15,6 +16,7 @@ import me.mzj.baton.lang.model.CompositeTypeDef;
 import me.mzj.baton.lang.model.FieldDef;
 import me.mzj.baton.lang.prob.ProblemSnapshot;
 import me.mzj.baton.lang.prob.state.ProbStateExporter;
+import me.mzj.baton.lang.run.RunRuntimeService;
 import me.mzj.baton.lang.run.state.GuideStateExporter;
 import me.mzj.baton.lang.run.state.ReconStateExporter;
 import me.mzj.baton.lang.src.SrcRuntimeService.ExecutionMaterialDocSnapshot;
@@ -28,7 +30,7 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * 链接、执行计划与阶段 5/6 执行运行态 HTTP 接口响应 JSON 构造器（计划 3.4、5.9 & 6.2，严格按 {@code docs/design/execution-plan-api.md} 固定键序构造，
+ * 链接、执行计划与阶段 5/6 执行运行态 HTTP 接口响应 JSON 构造器（计划 3.4、5.9、6.2 & 6.4，严格按 {@code docs/design/execution-plan-api.md} 固定键序构造，
  * 可选无值字段直接省略，绝不写 {@code null}）。
  */
 public final class ExecutionPlanJsonFormatter {
@@ -130,9 +132,10 @@ public final class ExecutionPlanJsonFormatter {
     }
 
     /**
-     * 按顶层固定键序 {@code ["execution", "active_root_instance_id"?, "rendered_root"?, "type_metadata",
-     * "material_docs", "instances", "problems", "unassigned", "annotations", "ai_call_summary", "ai_call_logs"]}
-     * 构造执行运行态响应对象（未启动态固定 9 键，已启动态固定 11 键；无值条件键一律省略，绝不输出 {@code null}）。
+     * 按顶层固定键序 {@code ["execution", "active_root_instance_id"?, "rendered_root"?,
+     * "pending_missing_confirmation"?, "type_metadata", "material_docs", "instances", "problems",
+     * "unassigned", "annotations", "ai_call_summary", "ai_call_logs"]}
+     * 构造执行运行态响应对象（未启动态固定 9 键，常规已启动及已结束态固定 11 键，待人工确认暂缺收敛态固定 12 键；无值条件键一律省略，绝不输出 {@code null}）。
      */
     public static ObjectNode formatExecutionRuntime(
             ExecutionMetadataRow executionMeta,
@@ -145,6 +148,37 @@ public final class ExecutionPlanJsonFormatter {
             List<UnassignedRowSnapshot> unassigned,
             List<AnnotationRowSnapshot> annotations,
             List<ExecutionAiCallLogSnapshot> aiCallLogs
+    ) {
+        return formatExecutionRuntime(
+                executionMeta,
+                activeRootInstanceId,
+                renderedRoot,
+                typeMetadataByType,
+                materialDocs,
+                renderedInstances,
+                problems,
+                unassigned,
+                annotations,
+                aiCallLogs,
+                null
+        );
+    }
+
+    /**
+     * 带可选待确认暂缺切片 {@code pendingMissingConfirmation} 的执行运行态响应构造重载（步骤 6.4）。
+     */
+    public static ObjectNode formatExecutionRuntime(
+            ExecutionMetadataRow executionMeta,
+            String activeRootInstanceId,
+            String renderedRoot,
+            Map<String, CompositeTypeDef> typeMetadataByType,
+            List<ExecutionMaterialDocSnapshot> materialDocs,
+            List<RenderedCompositeInstance> renderedInstances,
+            List<ProblemSnapshot> problems,
+            List<UnassignedRowSnapshot> unassigned,
+            List<AnnotationRowSnapshot> annotations,
+            List<ExecutionAiCallLogSnapshot> aiCallLogs,
+            RunRuntimeService.PendingMissingConfirmation pendingMissingConfirmation
     ) {
         Objects.requireNonNull(executionMeta, "executionMeta");
         Objects.requireNonNull(typeMetadataByType, "typeMetadataByType");
@@ -163,6 +197,13 @@ public final class ExecutionPlanJsonFormatter {
         if (activeRootInstanceId != null) {
             out.put("active_root_instance_id", activeRootInstanceId);
             out.put("rendered_root", renderedRoot);
+            if (pendingMissingConfirmation != null
+                    && executionMeta.record().status() == ExecutionStatus.RUNNING) {
+                out.set(
+                        "pending_missing_confirmation",
+                        formatPendingMissingConfirmation(pendingMissingConfirmation)
+                );
+            }
         }
 
         ObjectNode typeMetaObj = NF.objectNode();
@@ -232,6 +273,24 @@ public final class ExecutionPlanJsonFormatter {
         out.set("ai_call_summary", summaryNode);
         out.set("ai_call_logs", logsArr);
 
+        return out;
+    }
+
+    private static ObjectNode formatPendingMissingConfirmation(
+            RunRuntimeService.PendingMissingConfirmation pending
+    ) {
+        ObjectNode out = NF.objectNode();
+        ArrayNode missingArr = NF.arrayNode(pending.missingFields().size());
+        for (String mf : pending.missingFields()) {
+            missingArr.add(mf);
+        }
+        out.set("missing_fields", missingArr);
+
+        ArrayNode deferredArr = NF.arrayNode(pending.deferredChecks().size());
+        for (String dc : pending.deferredChecks()) {
+            deferredArr.add(dc);
+        }
+        out.set("deferred_checks", deferredArr);
         return out;
     }
 

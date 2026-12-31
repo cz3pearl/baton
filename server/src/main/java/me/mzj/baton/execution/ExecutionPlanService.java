@@ -18,6 +18,7 @@ import me.mzj.baton.ai.repository.ModelInstanceRepository;
 import me.mzj.baton.ai.repository.ProviderConfigRepository;
 import me.mzj.baton.execution.ExecutionPlanJsonFormatter.RenderedCompositeInstance;
 import me.mzj.baton.execution.ExecutionPlanRequestParser.AnswerRequest;
+import me.mzj.baton.execution.ExecutionPlanRequestParser.ConfirmMissingTempRequest;
 import me.mzj.baton.execution.ExecutionPlanRequestParser.ExpectedCurrent;
 import me.mzj.baton.execution.ExecutionPlanRequestParser.GuideQuestionRequest;
 import me.mzj.baton.execution.ExecutionPlanRequestParser.MarkMissingTempRequest;
@@ -405,7 +406,45 @@ public class ExecutionPlanService {
         ));
     }
 
+    public ObjectNode confirmMissingTemp(byte[] rawBody) {
+        ConfirmMissingTempRequest req = translateBusinessErrors(
+                () -> ExecutionPlanRequestParser.readConfirmMissingTempRequest(rawBody)
+        );
+        Stage5LockedGuard guard = buildZeroModelStage5LockedGuard(req.executionId(), req.expectedCurrent());
+        return withSharedLockAndTranslate(() -> runRuntimeService.executeConfirmMissingTempStage5WithGuard(
+                req.executionId(),
+                req.decision(),
+                req.expectedMissingFields(),
+                req.expectedDeferredChecks(),
+                guard,
+                (conn, lockedExecRowId, confirmResult) ->
+                        readRuntimeViewOnConnection(conn, lockedExecRowId, req.executionId())
+        ));
+    }
+
     // ==================== 同连接三阶段前置守卫与运行态聚合读取 ====================
+
+    private static Stage5LockedGuard buildZeroModelStage5LockedGuard(
+            String executionId,
+            ExpectedCurrent expectedCurrent
+    ) {
+        return new Stage5LockedGuard() {
+            @Override
+            public void verifyExpectedCurrent(ExecutionMetadataRow lockedMeta) {
+                verifyExpectedCurrentMatches(lockedMeta, expectedCurrent, executionId);
+            }
+
+            @Override
+            public void verifyPlanSupported(StoredPlanSnapshotRow storedPlan, PlanSnapshotIndex planIndex) {
+                verifyStage5StaticPlanSupported(storedPlan, planIndex, executionId);
+            }
+
+            @Override
+            public ResolvedModelProvider resolveModelProvider(Connection conn) {
+                throw new IllegalStateException("confirmMissingTemp 零 AI 模型依赖，绝不应调用 resolveModelProvider");
+            }
+        };
+    }
 
     private Stage5LockedGuard buildStage5LockedGuard(
             String executionId,
@@ -526,7 +565,7 @@ public class ExecutionPlanService {
         );
     }
 
-    private static ObjectNode readRuntimeViewOnConnection(
+    private ObjectNode readRuntimeViewOnConnection(
             Connection conn,
             long execRowId,
             String executionId
@@ -574,6 +613,13 @@ public class ExecutionPlanService {
         List<ExecutionAiCallLogSnapshot> aiCallLogs =
                 AiRuntimeService.queryCallLogsOfExecutionOrdered(conn, execRowId);
 
+        RunRuntimeService.PendingMissingConfirmation pendingMissingConfirmation = null;
+        if (executionMeta.record().status() == ExecutionStatus.RUNNING && activeRootId != null) {
+            pendingMissingConfirmation = runRuntimeService
+                    .computePendingMissingConfirmationOnConnection(conn, execRowId, executionId)
+                    .orElse(null);
+        }
+
         return ExecutionPlanJsonFormatter.formatExecutionRuntime(
                 executionMeta,
                 activeRootId,
@@ -584,7 +630,8 @@ public class ExecutionPlanService {
                 problems,
                 unassigned,
                 annotations,
-                aiCallLogs
+                aiCallLogs,
+                pendingMissingConfirmation
         );
     }
 

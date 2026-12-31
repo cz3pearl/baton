@@ -33,7 +33,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * 链接、执行计划与阶段 5/6 执行运行接口请求体严格解析器（计划 3.4、5.9 & 6.2，对齐 {@code docs/design/execution-plan-api.md} 第一、三、四、五、六节）：
+ * 链接、执行计划与阶段 5/6 执行运行接口请求体严格解析器（计划 3.4、5.9、6.2 & 6.4，对齐 {@code docs/design/execution-plan-api.md}）：
  * <ul>
  *   <li>同源复用 {@link TypeLibraryRequestParser#decodeStrictUtf8(byte[])} 与
  *       {@link TypePackageReader#parseStrictJson(String)}，拒绝空体、BOM、非法 UTF-8、同一对象内重复键与根后多余内容；</li>
@@ -77,6 +77,13 @@ public final class ExecutionPlanRequestParser {
             "provide_when"
     );
     private static final Set<String> MARK_MISSING_TEMP_OPTIONAL_KEYS = Set.of("model_instance");
+    private static final List<String> CONFIRM_MISSING_TEMP_REQUIRED_KEYS = List.of(
+            "execution_id",
+            "expected_current",
+            "decision",
+            "expected_missing_fields",
+            "expected_deferred_checks"
+    );
     private static final List<String> EXPECTED_CURRENT_REQUIRED_KEYS = List.of("stage", "entry_type", "status");
     private static final Set<String> RAW_DOC_OBJECT_ALLOWED_KEYS = Set.of("content", "source");
 
@@ -136,6 +143,15 @@ public final class ExecutionPlanRequestParser {
             String providedBy,
             String provideWhen,
             String modelInstance
+    ) {
+    }
+
+    public record ConfirmMissingTempRequest(
+            String executionId,
+            ExpectedCurrent expectedCurrent,
+            String decision,
+            List<String> expectedMissingFields,
+            List<String> expectedDeferredChecks
     ) {
     }
 
@@ -394,6 +410,94 @@ public final class ExecutionPlanRequestParser {
         );
     }
 
+    public static ConfirmMissingTempRequest readConfirmMissingTempRequest(byte[] rawBody) {
+        RawJsonValue root = decodeAndParseStrictJson(rawBody);
+        RawObject obj = validateObjectLayer1(
+                root,
+                CONFIRM_MISSING_TEMP_REQUIRED_KEYS,
+                Set.of(),
+                Set.of("expected_current"),
+                Set.of("expected_deferred_checks")
+        );
+
+        // 第 2 层 ①：execution_id 实例标识词法
+        String executionId = parseExecutionIdField(obj.get("execution_id"), "execution_id 实例标识词法不合法");
+
+        // 第 2 层 ②：expected_current 子对象结构、键与取值
+        ExpectedCurrent expectedCurrent = parseExpectedCurrentObject(obj.get("expected_current"));
+
+        // 第 2 层 ③：decision 枚举（"确认完成" 或 "放弃"）
+        RawJsonValue decisionNode = obj.get("decision");
+        if (!(decisionNode instanceof RawString decisionStr)
+                || (!"确认完成".equals(decisionStr.value()) && !"放弃".equals(decisionStr.value()))) {
+            throw new RunException(
+                    RunErrorCode.FORMAT_VALUE_INVALID,
+                    "decision 必须为 '确认完成' 或 '放弃'"
+            );
+        }
+        String decision = decisionStr.value();
+
+        // 第 2 层 ④：expected_missing_fields（数组结构 -> 首遍词法 INSTANCE_POSITION_INVALID -> 次遍字段级与去重 FORMAT_VALUE_INVALID）
+        RawJsonValue mfNode = obj.get("expected_missing_fields");
+        if (!(mfNode instanceof RawArray mfArr)) {
+            throw new RunException(
+                    RunErrorCode.FORMAT_STRUCTURE_INVALID,
+                    "expected_missing_fields 必须是 JSON 数组"
+            );
+        }
+        List<RawJsonValue> mfElems = mfArr.elements();
+        List<String> expectedMissingFields = new ArrayList<>(mfElems.size());
+        for (int i = 0; i < mfElems.size(); i++) {
+            if (!(mfElems.get(i) instanceof RawString strElem)) {
+                throw new RunException(
+                        RunErrorCode.INSTANCE_POSITION_INVALID,
+                        "expected_missing_fields[" + i + "] 必须是实例位置字符串"
+                );
+            }
+            expectedMissingFields.add(strElem.value());
+        }
+        RunRuntimeService.validateConfirmMissingTempLayer2Args(
+                executionId,
+                decision,
+                expectedMissingFields,
+                List.of()
+        );
+
+        // 第 2 层 ⑤：expected_deferred_checks（数组结构 -> 首遍词法 DEF_POSITION_INVALID -> 次遍校验成员与去重 FORMAT_VALUE_INVALID）
+        RawJsonValue dcNode = obj.get("expected_deferred_checks");
+        if (!(dcNode instanceof RawArray dcArr)) {
+            throw new RunException(
+                    RunErrorCode.FORMAT_STRUCTURE_INVALID,
+                    "expected_deferred_checks 必须是 JSON 数组"
+            );
+        }
+        List<RawJsonValue> dcElems = dcArr.elements();
+        List<String> expectedDeferredChecks = new ArrayList<>(dcElems.size());
+        for (int i = 0; i < dcElems.size(); i++) {
+            if (!(dcElems.get(i) instanceof RawString strElem)) {
+                throw new RunException(
+                        RunErrorCode.DEF_POSITION_INVALID,
+                        "expected_deferred_checks[" + i + "] 必须是定义位置字符串"
+                );
+            }
+            expectedDeferredChecks.add(strElem.value());
+        }
+        RunRuntimeService.validateConfirmMissingTempLayer2Args(
+                executionId,
+                decision,
+                expectedMissingFields,
+                expectedDeferredChecks
+        );
+
+        return new ConfirmMissingTempRequest(
+                executionId,
+                expectedCurrent,
+                decision,
+                List.copyOf(expectedMissingFields),
+                List.copyOf(expectedDeferredChecks)
+        );
+    }
+
     private static String parseRequiredProblemIdField(RawJsonValue node) {
         if (!(node instanceof RawString str)) {
             throw new RunException(RunErrorCode.PROBLEM_ID_INVALID, "problem_id 必须是字符串");
@@ -620,6 +724,16 @@ public final class ExecutionPlanRequestParser {
             Set<String> optionalKeys,
             Set<String> objectTypedKeys
     ) {
+        return validateObjectLayer1(node, requiredKeys, optionalKeys, objectTypedKeys, Set.of());
+    }
+
+    private static RawObject validateObjectLayer1(
+            RawJsonValue node,
+            List<String> requiredKeys,
+            Set<String> optionalKeys,
+            Set<String> objectTypedKeys,
+            Set<String> allowEmptyArrayKeys
+    ) {
         if (!(node instanceof RawObject obj) || obj.fields().isEmpty()) {
             throw new LinkException(LinkErrorCode.FORMAT_STRUCTURE_INVALID, "期望非空 JSON 对象");
         }
@@ -630,7 +744,7 @@ public final class ExecutionPlanRequestParser {
             }
             RawJsonValue val = entry.getValue();
             if (val instanceof RawNull
-                    || (val instanceof RawArray arr && arr.elements().isEmpty())
+                    || (val instanceof RawArray arr && arr.elements().isEmpty() && !allowEmptyArrayKeys.contains(key))
                     || (val instanceof RawObject sub && sub.fields().isEmpty())) {
                 throw new LinkException(
                         LinkErrorCode.FORMAT_STRUCTURE_INVALID,

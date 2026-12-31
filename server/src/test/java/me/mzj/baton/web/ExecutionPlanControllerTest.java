@@ -3592,6 +3592,941 @@ class ExecutionPlanControllerTest {
         }
     }
 
+    // ==================== 12. 步骤 6.4 三分支结束判定、pending_missing_confirmation 单源切片与零模型人工确认闭环及全层反例 ====================
+
+    @Test
+    void step64EndingJudgmentAndConfirmMissingTempEndToEndAndErrorContracts() throws Exception {
+        importAndFinalizeSamplesAndGoal();
+
+        try (LocalOpenAiStub stub = new LocalOpenAiStub(this::handleStep64EndingAndConfirmPrompt)) {
+            ProviderConfigView stubProvider = aiConfigManagementService.createProvider(new ProviderUpsertCommand(
+                    "step64-openai-stub",
+                    "步骤 6.4 本地确定性 OpenAI 桩",
+                    "openai",
+                    stub.baseUrl(),
+                    "step64-stub-api-key-123456",
+                    false,
+                    null,
+                    30,
+                    2048,
+                    true,
+                    "步骤 6.4 测试专用本地通道"
+            ));
+            ModelInstanceView defaultModel = aiConfigManagementService.createInstance(new InstanceUpsertCommand(
+                    "step64-openai-default",
+                    "步骤 6.4 默认模型实例",
+                    stubProvider.id(),
+                    "gpt-4o-mini-stub",
+                    true,
+                    true,
+                    "步骤 6.4 测试默认启用实例"
+            ));
+
+            // ---------- 1a) start 触发列表重复置受阻 -> 直接收口为 已结束 / 未完成（无受阻子实例 已完成，含受阻父实例 处理中） ----------
+            String blkStartId = previewAndPrepare("end_blk_start_s1", "def/sample/list/team@1");
+            JsonNode blkStartRt = postJsonExpectOk("/api/executions/start", buildStartRawDocsRequest(
+                    blkStartId,
+                    "end_blk_start_s1",
+                    "def/sample/list/team@1",
+                    "已就绪",
+                    "🚀磐石团队档：磐石攻坚组；组员一（担任负责人林晓峰🚀，30岁，正式会员）；团队标签【DUP_TAGS】含首次研发标记与二次研发标记。",
+                    null,
+                    null
+            ));
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(blkStartRt);
+            assertThat(blkStartRt.has("pending_missing_confirmation")).isFalse();
+            assertThat(blkStartRt.path("execution").path("status").asText()).isEqualTo("已结束");
+            assertThat(blkStartRt.path("execution").path("outcome").asText()).isEqualTo("未完成");
+            assertThat(blkStartRt.path("instances")).hasSize(2);
+            JsonNode blkTeamRoot = blkStartRt.path("instances").get(0);
+            JsonNode blkChildPerson = blkStartRt.path("instances").get(1);
+            assertThat(blkTeamRoot.path("status").asText()).isEqualTo("处理中");
+            assertThat(findFieldNode(blkTeamRoot, "tags").path("status").asText()).isEqualTo("受阻");
+            assertThat(findFieldNode(blkTeamRoot, "tags").path("items")).isEmpty();
+            assertThat(blkChildPerson.path("status").asText()).isEqualTo("已完成");
+
+            // ---------- 1b) 受阻 + 待引导 -> start 先停在 执行中，最后一条待引导经 answer 消去后立即收口为 已结束 / 未完成 ----------
+            String blkAnsId = previewAndPrepare("end_blk_ans_s1", "def/sample/list/team@1");
+            JsonNode blkAnsPausedRt = postJsonExpectOk("/api/executions/start", buildStartRawDocsRequest(
+                    blkAnsId,
+                    "end_blk_ans_s1",
+                    "def/sample/list/team@1",
+                    "已就绪",
+                    "🚀星陨团队档：星陨攻坚组；组员一（担任负责人但姓名待补，30岁，正式会员）；团队标签【DUP_TAGS】含首次研发标记与二次研发标记。",
+                    null,
+                    null
+            ));
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(blkAnsPausedRt);
+            assertThat(blkAnsPausedRt.has("pending_missing_confirmation")).isFalse();
+            assertThat(blkAnsPausedRt.path("execution").path("status").asText()).isEqualTo("执行中");
+            assertThat(blkAnsPausedRt.path("execution").has("outcome")).isFalse();
+            assertThat(findFieldNode(blkAnsPausedRt.path("instances").get(0), "tags").path("status").asText())
+                    .isEqualTo("受阻");
+            assertThat(findFieldNode(blkAnsPausedRt.path("instances").get(1), "name").path("status").asText())
+                    .isEqualTo("待引导");
+
+            JsonNode blkAnsGuide = postJsonExpectOk(
+                    "/api/executions/guide-question",
+                    buildResumeRequest(blkAnsId, "end_blk_ans_s1", "def/sample/list/team@1", "执行中", null)
+            ).get("guide");
+            assertThat(blkAnsGuide.path("asking_field").asText()).isEqualTo("name");
+
+            JsonNode blkAnsweredRt = postJsonExpectOk("/api/executions/answer", buildAnswerRequest(
+                    blkAnsId,
+                    "end_blk_ans_s1",
+                    "def/sample/list/team@1",
+                    "执行中",
+                    blkAnsGuide.path("problem_id").asText(),
+                    "name",
+                    blkAnsGuide.path("question").asText(),
+                    "🚀补充登记：该负责人组员姓名为林晓峰🚀。",
+                    null
+            ));
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(blkAnsweredRt);
+            assertThat(blkAnsweredRt.has("pending_missing_confirmation")).isFalse();
+            assertThat(blkAnsweredRt.path("execution").path("status").asText()).isEqualTo("已结束");
+            assertThat(blkAnsweredRt.path("execution").path("outcome").asText()).isEqualTo("未完成");
+            assertThat(blkAnsweredRt.path("annotations")).hasSize(1);
+            assertThat(blkAnsweredRt.path("instances").get(0).path("status").asText()).isEqualTo("处理中");
+            assertThat(blkAnsweredRt.path("instances").get(2).path("voided").asBoolean()).isFalse();
+            assertThat(blkAnsweredRt.path("instances").get(2).path("status").asText()).isEqualTo("已完成");
+
+            // ---------- 1c) 受阻 + 待引导 -> 最后一条待引导经 mark-missing-temp 记为暂缺后，不等人工确认立即结束为 已结束 / 未完成 ----------
+            String blkMissId = previewAndPrepare("end_blk_miss_s1", "def/sample/list/team@1");
+            JsonNode blkMissPausedRt = postJsonExpectOk("/api/executions/start", buildStartRawDocsRequest(
+                    blkMissId,
+                    "end_blk_miss_s1",
+                    "def/sample/list/team@1",
+                    "已就绪",
+                    "🚀星陨团队档：星陨攻坚组；组员一（担任负责人但姓名待补，30岁，正式会员）；团队标签【DUP_TAGS】含首次研发标记与二次研发标记。",
+                    null,
+                    null
+            ));
+            assertThat(blkMissPausedRt.path("execution").path("status").asText()).isEqualTo("执行中");
+            JsonNode blkMissGuide = postJsonExpectOk(
+                    "/api/executions/guide-question",
+                    buildResumeRequest(blkMissId, "end_blk_miss_s1", "def/sample/list/team@1", "执行中", null)
+            ).get("guide");
+
+            JsonNode blkAfterMissRt = postJsonExpectOk("/api/executions/mark-missing-temp", buildMarkMissingTempRequest(
+                    blkMissId,
+                    "end_blk_miss_s1",
+                    "def/sample/list/team@1",
+                    "执行中",
+                    blkMissGuide.path("problem_id").asText(),
+                    "人事档案室",
+                    "下周补交",
+                    null
+            ));
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(blkAfterMissRt);
+            assertThat(blkAfterMissRt.has("pending_missing_confirmation"))
+                    .as("活跃树并存受阻字段时必须直接结束为未完成，严禁输出 pending_missing_confirmation")
+                    .isFalse();
+            assertThat(blkAfterMissRt.path("execution").path("status").asText()).isEqualTo("已结束");
+            assertThat(blkAfterMissRt.path("execution").path("outcome").asText()).isEqualTo("未完成");
+            assertThat(findFieldNode(blkAfterMissRt.path("instances").get(0), "tags").path("status").asText())
+                    .isEqualTo("受阻");
+            assertThat(findFieldNode(blkAfterMissRt.path("instances").get(1), "name").path("status").asText())
+                    .isEqualTo("暂缺");
+
+            // ---------- 2) 准备 3 条仅剩暂缺收敛的待确认执行 + 辅助第 3 层反例执行，随后彻底停用并删除全部 AI 模型配置 ----------
+            // M1：两层 team@1 -> person@1（members[1] 已完成，members[2] 含 name 与 is_member 两项暂缺及非空 deferred_checks）
+            String m1ExecId = previewAndPrepare("end_confirm_multi_s1", "def/sample/list/team@1");
+            JsonNode m1PausedRt = postJsonExpectOk("/api/executions/start", buildStartRawDocsRequest(
+                    m1ExecId,
+                    "end_confirm_multi_s1",
+                    "def/sample/list/team@1",
+                    "已就绪",
+                    "🚀启明团队档：启明攻坚组；组员一（担任负责人林晓峰🚀，30岁，正式会员）；组员二（姓名未填，29岁，会员待核）；团队标签归属研发。",
+                    null,
+                    null
+            ));
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(m1PausedRt);
+            assertThat(m1PausedRt.path("execution").path("status").asText()).isEqualTo("执行中");
+            assertThat(m1PausedRt.has("pending_missing_confirmation")).isFalse();
+            assertThat(m1PausedRt.path("instances")).hasSize(3);
+            assertThat(m1PausedRt.path("instances").get(1).path("status").asText()).isEqualTo("已完成");
+            assertThat(m1PausedRt.path("instances").get(2).path("status").asText()).isEqualTo("处理中");
+            String m1Member2Pos = m1PausedRt.path("instances").get(2).path("position").asText();
+
+            JsonNode m1Guide1 = postJsonExpectOk(
+                    "/api/executions/guide-question",
+                    buildResumeRequest(m1ExecId, "end_confirm_multi_s1", "def/sample/list/team@1", "执行中", null)
+            ).get("guide");
+            assertThat(m1Guide1.path("asking_field").asText()).isEqualTo("name");
+            JsonNode m1AfterMiss1 = postJsonExpectOk("/api/executions/mark-missing-temp", buildMarkMissingTempRequest(
+                    m1ExecId,
+                    "end_confirm_multi_s1",
+                    "def/sample/list/team@1",
+                    "执行中",
+                    m1Guide1.path("problem_id").asText(),
+                    "人力资源部",
+                    "入职次日补齐",
+                    null
+            ));
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(m1AfterMiss1);
+            assertThat(m1AfterMiss1.has("pending_missing_confirmation"))
+                    .as("仍余 is_member 待引导时不得提前输出 pending_missing_confirmation")
+                    .isFalse();
+
+            JsonNode m1Guide2 = postJsonExpectOk(
+                    "/api/executions/guide-question",
+                    buildResumeRequest(m1ExecId, "end_confirm_multi_s1", "def/sample/list/team@1", "执行中", null)
+            ).get("guide");
+            assertThat(m1Guide2.path("asking_field").asText()).isEqualTo("is_member");
+            JsonNode m1PendingRt = postJsonExpectOk("/api/executions/mark-missing-temp", buildMarkMissingTempRequest(
+                    m1ExecId,
+                    "end_confirm_multi_s1",
+                    "def/sample/list/team@1",
+                    "执行中",
+                    m1Guide2.path("problem_id").asText(),
+                    "会员运营组",
+                    "月底核账前",
+                    null
+            ));
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(m1PendingRt);
+            assertThat(JsonResultComparator.equalsStrict(
+                    m1PendingRt,
+                    getJsonExpectOk("/api/executions/runtime?execution_id=" + m1ExecId)
+            )).isTrue();
+            assertThat(m1PendingRt.path("execution").path("status").asText()).isEqualTo("执行中");
+            assertThat(m1PendingRt.has("pending_missing_confirmation")).isTrue();
+            JsonNode m1Pmc = m1PendingRt.get("pending_missing_confirmation");
+            assertThat(fieldNamesOf(m1Pmc)).containsExactly("missing_fields", "deferred_checks");
+            assertThat(m1Pmc.path("missing_fields")).hasSize(2);
+            assertThat(m1Pmc.path("missing_fields").get(0).asText()).isEqualTo(m1Member2Pos + "/name");
+            assertThat(m1Pmc.path("missing_fields").get(1).asText()).isEqualTo(m1Member2Pos + "/is_member");
+            List<String> m1ActualDeferred = new ArrayList<>();
+            for (JsonNode dc : m1Pmc.path("deferred_checks")) {
+                m1ActualDeferred.add(dc.asText());
+            }
+            assertThat(m1ActualDeferred).contains("def/sample/basic/person@1#类型校验1");
+
+            // M2：def/goal/restriction@1（nature 暂缺，deferred_checks 为空数组 []）
+            String m2ExecId = previewAndPrepare("end_zero_def_s1", "def/goal/restriction@1");
+            JsonNode m2PausedRt = postJsonExpectOk("/api/executions/start", buildStartRawDocsRequest(
+                    m2ExecId,
+                    "end_zero_def_s1",
+                    "def/goal/restriction@1",
+                    "已就绪",
+                    "🚀红线限制档：严禁修改正式库业务数据，性质待法务确认。",
+                    null,
+                    null
+            ));
+            assertThat(m2PausedRt.path("execution").path("status").asText()).isEqualTo("执行中");
+            String m2ProbId = m2PausedRt.path("problems")
+                    .get(m2PausedRt.path("problems").size() - 1)
+                    .path("problem_id")
+                    .asText();
+            JsonNode m2PendingRt = postJsonExpectOk("/api/executions/mark-missing-temp", buildMarkMissingTempRequest(
+                    m2ExecId,
+                    "end_zero_def_s1",
+                    "def/goal/restriction@1",
+                    "执行中",
+                    m2ProbId,
+                    "法务合规部",
+                    "评审会后",
+                    null
+            ));
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(m2PendingRt);
+            assertThat(m2PendingRt.has("pending_missing_confirmation")).isTrue();
+            String m2ExpectedFieldPos = "inst/end_zero_def_s1[" + m2ExecId + "]/nature";
+            assertThat(m2PendingRt.path("pending_missing_confirmation").path("missing_fields")).hasSize(1);
+            assertThat(m2PendingRt.path("pending_missing_confirmation").path("missing_fields").get(0).asText())
+                    .isEqualTo(m2ExpectedFieldPos);
+            assertThat(m2PendingRt.path("pending_missing_confirmation").path("deferred_checks")).isEmpty();
+
+            // M3：def/sample/list/team@1（members 记暂缺级联 leader、deputies，用于验证 "放弃"）
+            String m3ExecId = previewAndPrepare("end_abandon_s1", "def/sample/list/team@1");
+            JsonNode m3PausedRt = postJsonExpectOk("/api/executions/start", buildStartRawDocsRequest(
+                    m3ExecId,
+                    "end_abandon_s1",
+                    "def/sample/list/team@1",
+                    "已就绪",
+                    "🚀远航筹备档：远航筹备组，成员花名册尚未定稿，团队标签归属研发。",
+                    null,
+                    null
+            ));
+            String m3ProbId = m3PausedRt.path("problems")
+                    .get(m3PausedRt.path("problems").size() - 1)
+                    .path("problem_id")
+                    .asText();
+            JsonNode m3PendingRt = postJsonExpectOk("/api/executions/mark-missing-temp", buildMarkMissingTempRequest(
+                    m3ExecId,
+                    "end_abandon_s1",
+                    "def/sample/list/team@1",
+                    "执行中",
+                    m3ProbId,
+                    "组织人事部",
+                    "2027-02-01前",
+                    null
+            ));
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(m3PendingRt);
+            assertThat(m3PendingRt.has("pending_missing_confirmation")).isTrue();
+            List<String> m3ActualMissing = new ArrayList<>();
+            for (JsonNode mf : m3PendingRt.path("pending_missing_confirmation").path("missing_fields")) {
+                m3ActualMissing.add(mf.asText());
+            }
+            List<String> m3ActualDeferred = new ArrayList<>();
+            for (JsonNode dc : m3PendingRt.path("pending_missing_confirmation").path("deferred_checks")) {
+                m3ActualDeferred.add(dc.asText());
+            }
+            assertThat(m3ActualMissing).containsExactly(
+                    "inst/end_abandon_s1[" + m3ExecId + "]/members",
+                    "inst/end_abandon_s1[" + m3ExecId + "]/leader",
+                    "inst/end_abandon_s1[" + m3ExecId + "]/deputies"
+            );
+            assertThat(m3ActualDeferred).containsExactly("def/sample/list/team@1#类型校验1");
+
+            // 预置第 3 层门卫反例所需的各类状态执行记录（在停用删除 AI 模型前完成需要模型的启动）
+            String stillGuideId = previewAndPrepare("end_err_guide_s1", "def/goal/restriction@1");
+            postJsonExpectOk("/api/executions/start", buildStartRawDocsRequest(
+                    stillGuideId,
+                    "end_err_guide_s1",
+                    "def/goal/restriction@1",
+                    "已就绪",
+                    "🚀红线限制档：严禁修改正式库业务数据，性质待法务确认。",
+                    null,
+                    null
+            ));
+            String zeroMissingId = previewAndPrepare("end_err_zeromiss_s1", "def/goal/restriction@1");
+            JsonNode zeroMissDoneRt = postJsonExpectOk("/api/executions/start", buildStartRawDocsRequest(
+                    zeroMissingId,
+                    "end_err_zeromiss_s1",
+                    "def/goal/restriction@1",
+                    "已就绪",
+                    "🚀红线完结档：严禁修改正式库业务数据，性质属不可商量。",
+                    null,
+                    null
+            ));
+            assertThat(zeroMissDoneRt.path("execution").path("status").asText()).isEqualTo("已结束");
+            assertThat(zeroMissDoneRt.path("execution").path("outcome").asText()).isEqualTo("完成");
+            try (Connection conn = dataSource.getConnection();
+                 Statement stmt = conn.createStatement()) {
+                stmt.executeUpdate("UPDATE run_execution SET status = 'RUNNING', outcome = NULL, ended_at = NULL "
+                        + "WHERE ident = '" + zeroMissingId + "'");
+                stmt.executeUpdate("UPDATE run_instance SET status = 'PROCESSING', completed_at = NULL "
+                        + "WHERE ident = '" + zeroMissingId + "'");
+            }
+            assertThat(getJsonExpectOk("/api/executions/runtime?execution_id=" + zeroMissingId)
+                    .has("pending_missing_confirmation")).isFalse();
+
+            String plannedOnlyId = previewAndPrepare("end_err_planned_s1", "def/sample/basic/person@1");
+            String createdNoPlanId = new LinkRuntimeService(dataSource)
+                    .createExecution("end_err_created_s1", "def/sample/basic/person@1")
+                    .executionId();
+            String noRootRunningId = previewAndPrepare("end_err_noroot_s1", "def/sample/basic/person@1");
+            markExecutionRunningDirectly(noRootRunningId);
+            String dynRunningId = previewAndPrepare("end_err_dyn_s1", "def/goal/goal@1");
+            markExecutionRunningDirectly(dynRunningId);
+            String paramRunningId = previewAndPrepare("end_err_param_s1", "def/sample/param/task@1");
+            new SrcRuntimeService(dataSource).registerDoc(paramRunningId, "原始数据", "未绑定参数测试", null);
+            markExecutionRunningDirectly(paramRunningId);
+            new InstRuntimeService(dataSource).createRoot(paramRunningId, List.of("src/d1"));
+            String pendingFieldRunningId = previewAndPrepare("end_err_pending_s1", "def/sample/basic/person@1");
+            new SrcRuntimeService(dataSource).registerDoc(pendingFieldRunningId, "原始数据", "待处理字段测试", null);
+            markExecutionRunningDirectly(pendingFieldRunningId);
+            new InstRuntimeService(dataSource).createRoot(pendingFieldRunningId, List.of("src/d1"));
+
+            // 彻底停用并删除系统内全部 AI 模型实例与通道配置，同时将本地桩设为一旦被调用即失败
+            aiConfigManagementService.updateInstance(defaultModel.id(), new InstanceUpsertCommand(
+                    null, null, null, null, false, false, null
+            ));
+            for (ModelInstanceView instView : aiConfigManagementService.listInstances(false)) {
+                aiConfigManagementService.deleteInstance(instView.id());
+            }
+            for (ProviderConfigView provView : aiConfigManagementService.listProviders()) {
+                aiConfigManagementService.deleteProvider(provView.id());
+            }
+            assertThat(countRows("ai_model_instance")).isZero();
+            assertThat(countRows("ai_provider_config")).isZero();
+            stub.setHandler(req -> {
+                throw new AssertionError("confirm-missing-temp 必须零 AI 模型依赖，不得发起任何模型调用: " + req.callKind());
+            });
+
+            long aiLogsBeforeZeroModelConfirm = countRows("ai_call_log");
+            long aiCacheBeforeZeroModelConfirm = countRows("ai_cache");
+            long identBeforeZeroModelConfirm = countRows("run_ident");
+
+            // ---------- 3) 防过期盲签 409 MISSING_CONFIRMATION_STALE（expected_missing_fields 与 expected_deferred_checks 各自漏报与多报） ----------
+            Map<String, Long> beforeStaleCounts = snapshotRuntimeTableCounts();
+            // 3a) expected_missing_fields 漏报（仅传 1 项，实际 2 项）
+            postJsonExpectError(
+                    "/api/executions/confirm-missing-temp",
+                    buildConfirmMissingTempRequest(
+                            m1ExecId, "end_confirm_multi_s1", "def/sample/list/team@1", "执行中",
+                            "确认完成",
+                            List.of(m1Member2Pos + "/name"),
+                            m1ActualDeferred
+                    ),
+                    409,
+                    "MISSING_CONFIRMATION_STALE"
+            );
+            // 3b) expected_missing_fields 多报（多传已确认的 age）
+            postJsonExpectError(
+                    "/api/executions/confirm-missing-temp",
+                    buildConfirmMissingTempRequest(
+                            m1ExecId, "end_confirm_multi_s1", "def/sample/list/team@1", "执行中",
+                            "确认完成",
+                            List.of(m1Member2Pos + "/name", m1Member2Pos + "/is_member", m1Member2Pos + "/age"),
+                            m1ActualDeferred
+                    ),
+                    409,
+                    "MISSING_CONFIRMATION_STALE"
+            );
+            // 3c) expected_deferred_checks 漏报（传空数组 []，实际非空）
+            postJsonExpectError(
+                    "/api/executions/confirm-missing-temp",
+                    buildConfirmMissingTempRequest(
+                            m1ExecId, "end_confirm_multi_s1", "def/sample/list/team@1", "执行中",
+                            "确认完成",
+                            List.of(m1Member2Pos + "/name", m1Member2Pos + "/is_member"),
+                            List.of()
+                    ),
+                    409,
+                    "MISSING_CONFIRMATION_STALE"
+            );
+            // 3d) expected_deferred_checks 多报（多传未暂缓的字段校验）
+            List<String> overReportedDeferred = new ArrayList<>(m1ActualDeferred);
+            overReportedDeferred.add("def/sample/basic/person@1#age/字段校验1");
+            postJsonExpectError(
+                    "/api/executions/confirm-missing-temp",
+                    buildConfirmMissingTempRequest(
+                            m1ExecId, "end_confirm_multi_s1", "def/sample/list/team@1", "执行中",
+                            "确认完成",
+                            List.of(m1Member2Pos + "/name", m1Member2Pos + "/is_member"),
+                            overReportedDeferred
+                    ),
+                    409,
+                    "MISSING_CONFIRMATION_STALE"
+            );
+            assertThat(snapshotRuntimeTableCounts()).isEqualTo(beforeStaleCounts);
+
+            // ---------- 4) 无任何 AI 模型下执行 "确认完成"（多层树自底向上封板 + 0 暂缓校验）与 "放弃" ----------
+            // 4a) M1 多层树 "确认完成"（故意逆序传 expected_missing_fields 验证集合比较，跳过已完成 members[1] 将 members[2] 与父 team 封板为已完成）
+            JsonNode m1ConfirmedRt = postJsonExpectOk(
+                    "/api/executions/confirm-missing-temp",
+                    buildConfirmMissingTempRequest(
+                            m1ExecId, "end_confirm_multi_s1", "def/sample/list/team@1", "执行中",
+                            "确认完成",
+                            List.of(m1Member2Pos + "/is_member", m1Member2Pos + "/name"),
+                            m1ActualDeferred
+                    )
+            );
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(m1ConfirmedRt);
+            assertThat(JsonResultComparator.equalsStrict(
+                    m1ConfirmedRt,
+                    getJsonExpectOk("/api/executions/runtime?execution_id=" + m1ExecId)
+            )).isTrue();
+            assertThat(m1ConfirmedRt.has("pending_missing_confirmation")).isFalse();
+            assertThat(m1ConfirmedRt.path("execution").path("status").asText()).isEqualTo("已结束");
+            assertThat(m1ConfirmedRt.path("execution").path("outcome").asText()).isEqualTo("完成");
+            assertThat(m1ConfirmedRt.path("instances")).hasSize(3);
+            for (JsonNode inst : m1ConfirmedRt.path("instances")) {
+                assertThat(inst.path("status").asText()).isEqualTo("已完成");
+            }
+            JsonNode sealedMember2 = m1ConfirmedRt.path("instances").get(2);
+            JsonNode sealedNameField = findFieldNode(sealedMember2, "name");
+            assertThat(sealedNameField.path("status").asText()).isEqualTo("暂缺");
+            assertThat(sealedNameField.path("provided_by").asText()).isEqualTo("人力资源部");
+            assertThat(sealedNameField.path("provide_when").asText()).isEqualTo("入职次日补齐");
+            JsonNode sealedMemberField = findFieldNode(sealedMember2, "is_member");
+            assertThat(sealedMemberField.path("status").asText()).isEqualTo("暂缺");
+            assertThat(sealedMemberField.path("provided_by").asText()).isEqualTo("会员运营组");
+            assertThat(sealedMemberField.path("provide_when").asText()).isEqualTo("月底核账前");
+
+            // 4b) M2 expected_deferred_checks: []（0 项暂缓校验）合法通过 "确认完成"
+            JsonNode m2ConfirmedRt = postJsonExpectOk(
+                    "/api/executions/confirm-missing-temp",
+                    buildConfirmMissingTempRequest(
+                            m2ExecId, "end_zero_def_s1", "def/goal/restriction@1", "执行中",
+                            "确认完成",
+                            List.of(m2ExpectedFieldPos),
+                            List.of()
+                    )
+            );
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(m2ConfirmedRt);
+            assertThat(m2ConfirmedRt.has("pending_missing_confirmation")).isFalse();
+            assertThat(m2ConfirmedRt.path("execution").path("status").asText()).isEqualTo("已结束");
+            assertThat(m2ConfirmedRt.path("execution").path("outcome").asText()).isEqualTo("完成");
+            assertThat(m2ConfirmedRt.path("instances").get(0).path("status").asText()).isEqualTo("已完成");
+            assertThat(findFieldNode(m2ConfirmedRt.path("instances").get(0), "nature").path("status").asText())
+                    .isEqualTo("暂缺");
+
+            // 4c) M3 无任何 AI 模型下执行 "放弃"（实例保持 处理中，执行流转为 已结束 / 未完成，pending_missing_confirmation 消失）
+            JsonNode m3AbandonedRt = postJsonExpectOk(
+                    "/api/executions/confirm-missing-temp",
+                    buildConfirmMissingTempRequest(
+                            m3ExecId, "end_abandon_s1", "def/sample/list/team@1", "执行中",
+                            "放弃",
+                            m3ActualMissing,
+                            m3ActualDeferred
+                    )
+            );
+            CrossModuleRuntimeConcurrencyVerifier.assertRuntimeSnapshotReferentialClosure(m3AbandonedRt);
+            assertThat(m3AbandonedRt.has("pending_missing_confirmation")).isFalse();
+            assertThat(m3AbandonedRt.path("execution").path("status").asText()).isEqualTo("已结束");
+            assertThat(m3AbandonedRt.path("execution").path("outcome").asText()).isEqualTo("未完成");
+            JsonNode abandonedRoot = m3AbandonedRt.path("instances").get(0);
+            assertThat(abandonedRoot.path("status").asText()).isEqualTo("处理中");
+            for (String fn : List.of("members", "leader", "deputies")) {
+                JsonNode fNode = findFieldNode(abandonedRoot, fn);
+                assertThat(fNode.path("status").asText()).isEqualTo("暂缺");
+                assertThat(fNode.path("provided_by").asText()).isEqualTo("组织人事部");
+                assertThat(fNode.path("provide_when").asText()).isEqualTo("2027-02-01前");
+            }
+
+            assertThat(countRows("ai_call_log")).isEqualTo(aiLogsBeforeZeroModelConfirm);
+            assertThat(countRows("ai_cache")).isEqualTo(aiCacheBeforeZeroModelConfirm);
+            assertThat(countRows("run_ident")).isEqualTo(identBeforeZeroModelConfirm);
+
+            // ---------- 5) POST /api/executions/confirm-missing-temp 第 1–3 层全量反例与 401 鉴权（零副作用核对） ----------
+            Map<String, Long> negBaseline = snapshotRuntimeTableCounts();
+            String confirmPath = "/api/executions/confirm-missing-temp";
+
+            // 5a) 第 1 层：空体、非法 UTF-8、UTF-8 BOM、重复键、尾部垃圾、顶层非对象/空对象、属性值为 null / {}、expected_missing_fields: []
+            postBytesExpectError(confirmPath, new byte[0], 400, "FORMAT_STRUCTURE_INVALID");
+            postBytesExpectError(confirmPath, new byte[]{(byte) 0xFF, (byte) 0xFE}, 400, "FORMAT_STRUCTURE_INVALID");
+            postBytesExpectError(confirmPath, new byte[]{(byte) 0xEF, (byte) 0xBB, (byte) 0xBF, '{', '}'},
+                    400, "FORMAT_STRUCTURE_INVALID");
+            for (String nonObj : List.of("[]", "\"x\"", "123", "null", "{}")) {
+                postRawExpectError(confirmPath, nonObj, 400, "FORMAT_STRUCTURE_INVALID");
+            }
+            postRawExpectError(confirmPath,
+                    "{\"execution_id\":\"r01\",\"execution_id\":\"r01\",\"expected_current\":{\"stage\":\"s1\",\"entry_type\":\"def/goal/restriction@1\",\"status\":\"执行中\"},"
+                            + "\"decision\":\"确认完成\",\"expected_missing_fields\":[\"inst/s1[r01]/nature\"],\"expected_deferred_checks\":[]}",
+                    400, "FORMAT_STRUCTURE_INVALID");
+            postRawExpectError(confirmPath,
+                    "{\"execution_id\":\"r01\",\"expected_current\":{\"stage\":\"s1\",\"entry_type\":\"def/goal/restriction@1\",\"status\":\"执行中\"},"
+                            + "\"decision\":null,\"expected_missing_fields\":[\"inst/s1[r01]/nature\"],\"expected_deferred_checks\":[]}",
+                    400, "FORMAT_STRUCTURE_INVALID");
+            // expected_missing_fields: [] 必须在第 1 层返回 400 FORMAT_STRUCTURE_INVALID（优先于第 2 层 execution_id 词法检查）
+            postRawExpectError(confirmPath,
+                    "{\"execution_id\":\"1bad_id\",\"expected_current\":{\"stage\":\"s1\",\"entry_type\":\"def/goal/restriction@1\",\"status\":\"执行中\"},"
+                            + "\"decision\":\"确认完成\",\"expected_missing_fields\":[],\"expected_deferred_checks\":[]}",
+                    400, "FORMAT_STRUCTURE_INVALID");
+            for (String badCur : List.of("null", "{}", "[]", "\"str\"", "123")) {
+                postRawExpectError(confirmPath,
+                        "{\"execution_id\":\"r01\",\"expected_current\":" + badCur
+                                + ",\"decision\":\"确认完成\",\"expected_missing_fields\":[\"inst/s1[r01]/nature\"],\"expected_deferred_checks\":[]}",
+                        400, "FORMAT_STRUCTURE_INVALID");
+            }
+
+            // 5b) 第 1 层：未知键（含 model_instance、fake_ai、step_script、prompt_version、state）与缺必填键
+            for (String forbiddenKey : List.of(
+                    "model_instance", "fake_ai", "step_script", "prompt_version", "state", "extra_key"
+            )) {
+                ObjectNode badKeyReq = buildConfirmMissingTempRequest(
+                        "r01", "s1", "def/goal/restriction@1", "执行中",
+                        "确认完成", List.of("inst/s1[r01]/nature"), List.of()
+                );
+                badKeyReq.put(forbiddenKey, "forbidden");
+                postJsonExpectError(confirmPath, badKeyReq, 400, "FORMAT_KEY_UNKNOWN");
+            }
+            for (String requiredKey : List.of(
+                    "execution_id",
+                    "expected_current",
+                    "decision",
+                    "expected_missing_fields",
+                    "expected_deferred_checks"
+            )) {
+                ObjectNode missingKeyReq = buildConfirmMissingTempRequest(
+                        "r01", "s1", "def/goal/restriction@1", "执行中",
+                        "确认完成", List.of("inst/s1[r01]/nature"), List.of()
+                );
+                missingKeyReq.remove(requiredKey);
+                postJsonExpectError(confirmPath, missingKeyReq, 400, "FORMAT_KEY_MISSING");
+            }
+
+            // 5c) 第 2 层：execution_id -> expected_current -> decision -> expected_missing_fields -> expected_deferred_checks
+            for (String badExecId : List.of("\"1bad\"", "\"r_1\"", "\"\"", "123")) {
+                postRawExpectError(confirmPath,
+                        "{\"execution_id\":" + badExecId
+                                + ",\"expected_current\":{\"stage\":\"s1\",\"entry_type\":\"def/goal/restriction@1\",\"status\":\"执行中\"},"
+                                + "\"decision\":\"非法决定\",\"expected_missing_fields\":123,\"expected_deferred_checks\":123}",
+                        400, "EXECUTION_ID_INVALID");
+            }
+            postRawExpectError(confirmPath,
+                    "{\"execution_id\":\"r01\",\"expected_current\":{\"stage\":\"s1\",\"entry_type\":\"def/goal/restriction@1\",\"status\":\"执行中\",\"extra\":1},"
+                            + "\"decision\":\"确认完成\",\"expected_missing_fields\":[\"inst/s1[r01]/nature\"],\"expected_deferred_checks\":[]}",
+                    400, "FORMAT_KEY_UNKNOWN");
+            postRawExpectError(confirmPath,
+                    "{\"execution_id\":\"r01\",\"expected_current\":{\"stage\":\"s1\",\"entry_type\":\"def/goal/restriction@1\"},"
+                            + "\"decision\":\"确认完成\",\"expected_missing_fields\":[\"inst/s1[r01]/nature\"],\"expected_deferred_checks\":[]}",
+                    400, "FORMAT_KEY_MISSING");
+            postRawExpectError(confirmPath,
+                    "{\"execution_id\":\"r01\",\"expected_current\":{\"stage\":\"Bad-Stage\",\"entry_type\":\"def/goal/restriction@1\",\"status\":\"执行中\"},"
+                            + "\"decision\":\"确认完成\",\"expected_missing_fields\":[\"inst/s1[r01]/nature\"],\"expected_deferred_checks\":[]}",
+                    400, "FORMAT_VALUE_INVALID");
+
+            for (String badDecision : List.of("\"同意\"", "\"完成\"", "\"\"", "123", "true")) {
+                postRawExpectError(confirmPath,
+                        "{\"execution_id\":\"r01\",\"expected_current\":{\"stage\":\"s1\",\"entry_type\":\"def/goal/restriction@1\",\"status\":\"执行中\"},"
+                                + "\"decision\":" + badDecision
+                                + ",\"expected_missing_fields\":[\"bad_inst_pos\"],\"expected_deferred_checks\":[\"bad_def_pos\"]}",
+                        400, "FORMAT_VALUE_INVALID");
+            }
+
+            // expected_missing_fields：非数组 -> 400 FORMAT_STRUCTURE_INVALID；首遍元素非字符串或词法非法 -> 400 INSTANCE_POSITION_INVALID；次遍实例级位置或重复 -> 400 FORMAT_VALUE_INVALID
+            for (String nonArr : List.of("\"inst/s1[r01]/nature\"", "123", "true", "{\"a\":1}")) {
+                postRawExpectError(confirmPath,
+                        "{\"execution_id\":\"r01\",\"expected_current\":{\"stage\":\"s1\",\"entry_type\":\"def/goal/restriction@1\",\"status\":\"执行中\"},"
+                                + "\"decision\":\"确认完成\",\"expected_missing_fields\":" + nonArr
+                                + ",\"expected_deferred_checks\":[\"bad_def_pos\"]}",
+                        400, "FORMAT_STRUCTURE_INVALID");
+            }
+            for (String badInstList : List.of(
+                    "[123]",
+                    "[null]",
+                    "[\"not_an_inst_pos\"]",
+                    "[\"def/goal/restriction@1#nature\"]",
+                    "[\"inst/s1[r01]\", \"bad_pos\"]"
+            )) {
+                postRawExpectError(confirmPath,
+                        "{\"execution_id\":\"r01\",\"expected_current\":{\"stage\":\"s1\",\"entry_type\":\"def/goal/restriction@1\",\"status\":\"执行中\"},"
+                                + "\"decision\":\"确认完成\",\"expected_missing_fields\":" + badInstList
+                                + ",\"expected_deferred_checks\":123}",
+                        400, "INSTANCE_POSITION_INVALID");
+            }
+            for (String nonFieldOrDupList : List.of(
+                    "[\"inst/s1[r01]\"]",
+                    "[\"inst/s1[r01]/members[r02]\"]",
+                    "[\"inst/s1[r01]/nature\", \"inst/s1[r01]/nature\"]"
+            )) {
+                postRawExpectError(confirmPath,
+                        "{\"execution_id\":\"r01\",\"expected_current\":{\"stage\":\"s1\",\"entry_type\":\"def/goal/restriction@1\",\"status\":\"执行中\"},"
+                                + "\"decision\":\"确认完成\",\"expected_missing_fields\":" + nonFieldOrDupList
+                                + ",\"expected_deferred_checks\":123}",
+                        400, "FORMAT_VALUE_INVALID");
+            }
+
+            // expected_deferred_checks：非数组 -> 400 FORMAT_STRUCTURE_INVALID；首遍元素非字符串或词法非法 -> 400 DEF_POSITION_INVALID；次遍非校验成员或重复 -> 400 FORMAT_VALUE_INVALID
+            for (String nonArr : List.of("\"def/goal/restriction@1#类型校验1\"", "123", "false", "{\"a\":1}")) {
+                postRawExpectError(confirmPath,
+                        "{\"execution_id\":\"r01\",\"expected_current\":{\"stage\":\"s1\",\"entry_type\":\"def/goal/restriction@1\",\"status\":\"执行中\"},"
+                                + "\"decision\":\"确认完成\",\"expected_missing_fields\":[\"inst/s1[r01]/nature\"],"
+                                + "\"expected_deferred_checks\":" + nonArr + "}",
+                        400, "FORMAT_STRUCTURE_INVALID");
+            }
+            for (String badDefList : List.of(
+                    "[123]",
+                    "[null]",
+                    "[\"not_a_def_pos\"]",
+                    "[\"inst/s1[r01]/nature\"]",
+                    "[\"def/sample/basic/person@1#name\", \"bad_def\"]"
+            )) {
+                postRawExpectError(confirmPath,
+                        "{\"execution_id\":\"r01\",\"expected_current\":{\"stage\":\"s1\",\"entry_type\":\"def/goal/restriction@1\",\"status\":\"执行中\"},"
+                                + "\"decision\":\"确认完成\",\"expected_missing_fields\":[\"inst/s1[r01]/nature\"],"
+                                + "\"expected_deferred_checks\":" + badDefList + "}",
+                        400, "DEF_POSITION_INVALID");
+            }
+            for (String nonCheckOrDupDefList : List.of(
+                    "[\"def/sample/basic/person@1\"]",
+                    "[\"def/sample/basic/person@1#name\"]",
+                    "[\"def/sample/param/task@1#$deadline\"]",
+                    "[\"def/sample/basic/person@1#定义句\"]",
+                    "[\"def/sample/param/milestone@1#tasks/传参$deadline\"]",
+                    "[\"def/sample/basic/person@1#类型校验1\", \"def/sample/basic/person@1#类型校验1\"]"
+            )) {
+                postRawExpectError(confirmPath,
+                        "{\"execution_id\":\"r01\",\"expected_current\":{\"stage\":\"s1\",\"entry_type\":\"def/goal/restriction@1\",\"status\":\"执行中\"},"
+                                + "\"decision\":\"确认完成\",\"expected_missing_fields\":[\"inst/s1[r01]/nature\"],"
+                                + "\"expected_deferred_checks\":" + nonCheckOrDupDefList + "}",
+                        400, "FORMAT_VALUE_INVALID");
+            }
+            assertThat(snapshotRuntimeTableCounts()).isEqualTo(negBaseline);
+
+            // 5d) 第 3 层：EXECUTION_NOT_FOUND -> EXECUTION_STATE_CHANGED -> PLAN_NOT_FOUND -> EXECUTION_STATE_INVALID -> DYNAMIC_TYPE_NOT_SUPPORTED -> ROOT_INSTANCE_NOT_FOUND -> ENTRY_PARAMS_UNBOUND
+            for (String missingId : List.of("r99", "r" + "a".repeat(32))) {
+                postJsonExpectError(confirmPath,
+                        buildConfirmMissingTempRequest(
+                                missingId, "s1", "def/goal/restriction@1", "执行中",
+                                "确认完成", List.of("inst/s1[" + missingId + "]/nature"), List.of()
+                        ),
+                        404, "EXECUTION_NOT_FOUND");
+            }
+
+            // expected_current 失配优先于 PLAN_NOT_FOUND 与 EXECUTION_STATE_INVALID 返回 409 EXECUTION_STATE_CHANGED
+            postJsonExpectError(confirmPath,
+                    buildConfirmMissingTempRequest(
+                            createdNoPlanId, "end_err_created_s1", "def/sample/basic/person@1", "执行中",
+                            "确认完成", List.of("inst/end_err_created_s1[" + createdNoPlanId + "]/name"), List.of()
+                    ),
+                    409, "EXECUTION_STATE_CHANGED");
+            postJsonExpectError(confirmPath,
+                    buildConfirmMissingTempRequest(
+                            m1ExecId, "end_confirm_multi_s1", "def/sample/list/team@1", "执行中",
+                            "确认完成", List.of(m1Member2Pos + "/name", m1Member2Pos + "/is_member"), m1ActualDeferred
+                    ),
+                    409, "EXECUTION_STATE_CHANGED");
+
+            // 无计划 "已创建" 态携带匹配 expected_current -> 404 PLAN_NOT_FOUND
+            postJsonExpectError(confirmPath,
+                    buildConfirmMissingTempRequest(
+                            createdNoPlanId, "end_err_created_s1", "def/sample/basic/person@1", "已创建",
+                            "确认完成", List.of("inst/end_err_created_s1[" + createdNoPlanId + "]/name"), List.of()
+                    ),
+                    404, "PLAN_NOT_FOUND");
+
+            // 未启动 "已就绪" 态与已结束二次确认（确认完成态 + 放弃态） -> 409 EXECUTION_STATE_INVALID
+            postJsonExpectError(confirmPath,
+                    buildConfirmMissingTempRequest(
+                            plannedOnlyId, "end_err_planned_s1", "def/sample/basic/person@1", "已就绪",
+                            "确认完成", List.of("inst/end_err_planned_s1[" + plannedOnlyId + "]/name"), List.of()
+                    ),
+                    409, "EXECUTION_STATE_INVALID");
+            postJsonExpectError(confirmPath,
+                    buildConfirmMissingTempRequest(
+                            m1ExecId, "end_confirm_multi_s1", "def/sample/list/team@1", "已结束",
+                            "确认完成", List.of(m1Member2Pos + "/name", m1Member2Pos + "/is_member"), m1ActualDeferred
+                    ),
+                    409, "EXECUTION_STATE_INVALID");
+            postJsonExpectError(confirmPath,
+                    buildConfirmMissingTempRequest(
+                            m3ExecId, "end_abandon_s1", "def/sample/list/team@1", "已结束",
+                            "放弃", m3ActualMissing, m3ActualDeferred
+                    ),
+                    409, "EXECUTION_STATE_INVALID");
+
+            // 动态类型计划、无存活根实例（严格先于 0 暂缺及过期门卫）、入口含未绑定依据参数
+            postJsonExpectError(confirmPath,
+                    buildConfirmMissingTempRequest(
+                            dynRunningId, "end_err_dyn_s1", "def/goal/goal@1", "执行中",
+                            "确认完成", List.of("inst/end_err_dyn_s1[" + dynRunningId + "]/beneficiaries"), List.of()
+                    ),
+                    409, "DYNAMIC_TYPE_NOT_SUPPORTED");
+            postJsonExpectError(confirmPath,
+                    buildConfirmMissingTempRequest(
+                            noRootRunningId, "end_err_noroot_s1", "def/sample/basic/person@1", "执行中",
+                            "确认完成", List.of("inst/end_err_noroot_s1[" + noRootRunningId + "]/name"), List.of()
+                    ),
+                    409, "ROOT_INSTANCE_NOT_FOUND");
+            postJsonExpectError(confirmPath,
+                    buildConfirmMissingTempRequest(
+                            paramRunningId, "end_err_param_s1", "def/sample/param/task@1", "执行中",
+                            "确认完成", List.of("inst/end_err_param_s1[" + paramRunningId + "]/title"), List.of()
+                    ),
+                    409, "ENTRY_PARAMS_UNBOUND");
+
+            // "执行中" 但仍含待处理字段、仍含待引导字段、或活跃树 0 暂缺字段 -> 409 EXECUTION_STATE_INVALID
+            postJsonExpectError(confirmPath,
+                    buildConfirmMissingTempRequest(
+                            pendingFieldRunningId, "end_err_pending_s1", "def/sample/basic/person@1", "执行中",
+                            "确认完成", List.of("inst/end_err_pending_s1[" + pendingFieldRunningId + "]/name"), List.of()
+                    ),
+                    409, "EXECUTION_STATE_INVALID");
+            postJsonExpectError(confirmPath,
+                    buildConfirmMissingTempRequest(
+                            stillGuideId, "end_err_guide_s1", "def/goal/restriction@1", "执行中",
+                            "确认完成", List.of("inst/end_err_guide_s1[" + stillGuideId + "]/nature"), List.of()
+                    ),
+                    409, "EXECUTION_STATE_INVALID");
+            postJsonExpectError(confirmPath,
+                    buildConfirmMissingTempRequest(
+                            zeroMissingId, "end_err_zeromiss_s1", "def/goal/restriction@1", "执行中",
+                            "确认完成", List.of("inst/end_err_zeromiss_s1[" + zeroMissingId + "]/nature"), List.of()
+                    ),
+                    409, "EXECUTION_STATE_INVALID");
+            assertThat(snapshotRuntimeTableCounts()).isEqualTo(negBaseline);
+
+            // 5e) ApiTokenAuthFilter 对 /api/executions/confirm-missing-temp 的 401 鉴权拦截
+            String prevToken = securityProperties.getApiToken();
+            try {
+                securityProperties.setApiToken("step-64-confirm-token");
+                mockMvc.perform(post(confirmPath)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{}"))
+                        .andExpect(status().isUnauthorized());
+            } finally {
+                securityProperties.setApiToken(prevToken);
+            }
+        }
+    }
+
+    private static ObjectNode buildConfirmMissingTempRequest(
+            String executionId,
+            String expectedStage,
+            String expectedEntryType,
+            String expectedStatus,
+            String decision,
+            List<String> expectedMissingFields,
+            List<String> expectedDeferredChecks
+    ) {
+        ObjectNode req = NF.objectNode();
+        req.put("execution_id", executionId);
+        req.set("expected_current", NF.objectNode()
+                .put("stage", expectedStage)
+                .put("entry_type", expectedEntryType)
+                .put("status", expectedStatus));
+        req.put("decision", decision);
+        ArrayNode mfArr = NF.arrayNode(expectedMissingFields.size());
+        for (String mf : expectedMissingFields) {
+            mfArr.add(mf);
+        }
+        req.set("expected_missing_fields", mfArr);
+        ArrayNode dcArr = NF.arrayNode(expectedDeferredChecks.size());
+        for (String dc : expectedDeferredChecks) {
+            dcArr.add(dc);
+        }
+        req.set("expected_deferred_checks", dcArr);
+        return req;
+    }
+
+    private StubResponse handleStep64EndingAndConfirmPrompt(StubRequest req) {
+        JsonNode in = req.input();
+        StringBuilder joined = new StringBuilder();
+        for (JsonNode m : in.path("materials")) {
+            joined.append(m.asText("")).append('\n');
+        }
+        String matAll = joined.toString();
+        String mat0 = in.path("materials").path(0).asText("");
+
+        return switch (req.callKind()) {
+            case "抽取" -> {
+                String fname = in.path("field").path("name").asText("");
+                yield switch (fname) {
+                    case "团队名称" -> {
+                        if (matAll.contains("磐石攻坚组")) {
+                            yield StubResponse.chatJson(foundExtract("磐石攻坚", "磐石攻坚组"));
+                        }
+                        if (matAll.contains("星陨攻坚组")) {
+                            yield StubResponse.chatJson(foundExtract("星陨攻坚", "星陨攻坚组"));
+                        }
+                        if (matAll.contains("启明攻坚组")) {
+                            yield StubResponse.chatJson(foundExtract("启明攻坚", "启明攻坚组"));
+                        }
+                        yield StubResponse.chatJson(foundExtract("远航筹备", "远航筹备组"));
+                    }
+                    case "姓名" -> {
+                        if (matAll.contains("林晓峰🚀") && !mat0.contains("组员二")) {
+                            yield StubResponse.chatJson(foundExtract("林晓峰", "林晓峰🚀"));
+                        }
+                        yield StubResponse.chatJson(notFoundReply());
+                    }
+                    case "年龄" -> {
+                        if (mat0.contains("30岁")) {
+                            yield StubResponse.chatJson(foundExtract("30", "30岁"));
+                        }
+                        if (mat0.contains("29岁")) {
+                            yield StubResponse.chatJson(foundExtract("29", "29岁"));
+                        }
+                        yield StubResponse.chatJson(notFoundReply());
+                    }
+                    case "内容" -> StubResponse.chatJson(
+                            foundExtract("严禁修改正式库业务数据", "严禁修改正式库业务数据")
+                    );
+                    default -> StubResponse.chatJson(notFoundReply());
+                };
+            }
+            case "选择" -> {
+                String fname = in.path("field").path("name").asText("");
+                yield switch (fname) {
+                    case "是否会员" -> {
+                        if (mat0.contains("正式会员")) {
+                            yield StubResponse.chatJson(foundSelect("是", "正式会员"));
+                        }
+                        if (mat0.contains("非会员")) {
+                            yield StubResponse.chatJson(foundSelect("否", "非会员"));
+                        }
+                        yield StubResponse.chatJson(notFoundReply());
+                    }
+                    case "负责人" -> StubResponse.chatJson(foundSelect("1", "担任负责人"));
+                    case "标签" -> StubResponse.chatJson(foundSelect("研发", "研发"));
+                    case "性质" -> matAll.contains("不可商量")
+                            ? StubResponse.chatJson(foundSelect("不可商量", "不可商量"))
+                            : StubResponse.chatJson(notFoundReply());
+                    default -> StubResponse.chatJson(notFoundReply());
+                };
+            }
+            case "列项" -> {
+                String fname = in.path("field").path("name").asText("");
+                if ("成员".equals(fname)) {
+                    if (mat0.contains("组员一（担任负责人林晓峰🚀，30岁，正式会员）；组员二（姓名未填，29岁，会员待核）")) {
+                        yield StubResponse.chatJson(listItemsReply(List.of(
+                                "组员一（担任负责人林晓峰🚀，30岁，正式会员）",
+                                "组员二（姓名未填，29岁，会员待核）"
+                        )));
+                    }
+                    if (mat0.contains("组员一（担任负责人林晓峰🚀，30岁，正式会员）")) {
+                        yield StubResponse.chatJson(listItemsReply(List.of(
+                                "组员一（担任负责人林晓峰🚀，30岁，正式会员）"
+                        )));
+                    }
+                    if (mat0.contains("组员一（担任负责人但姓名待补，30岁，正式会员）")) {
+                        yield StubResponse.chatJson(listItemsReply(List.of(
+                                "组员一（担任负责人但姓名待补，30岁，正式会员）"
+                        )));
+                    }
+                    yield StubResponse.chatJson(listItemsReply(List.of()));
+                }
+                if ("标签".equals(fname)) {
+                    if (mat0.contains("【DUP_TAGS】")) {
+                        yield StubResponse.chatJson(listItemsReply(List.of(
+                                "首次研发标记",
+                                "二次研发标记"
+                        )));
+                    }
+                    if (mat0.contains("团队标签归属研发")) {
+                        yield StubResponse.chatJson(listItemsReply(List.of("团队标签归属研发")));
+                    }
+                }
+                yield StubResponse.chatJson(listItemsReply(List.of()));
+            }
+            case "列全核验" -> {
+                String fname = in.path("field").path("name").asText("");
+                if ("标签".equals(fname) && in.path("items").size() == 2) {
+                    ObjectNode dupOut = NF.objectNode();
+                    dupOut.put("complete", true);
+                    dupOut.put("has_duplicate", true);
+                    ArrayNode groups = NF.arrayNode();
+                    ArrayNode g1 = NF.arrayNode();
+                    g1.add(1);
+                    g1.add(2);
+                    groups.add(g1);
+                    dupOut.set("duplicate_groups", groups);
+                    dupOut.put("reason", "首次与二次研发标记均指代同一研发职能，存在重复");
+                    yield StubResponse.chatJson(dupOut);
+                }
+                yield StubResponse.chatJson(NF.objectNode()
+                        .put("complete", true)
+                        .put("has_duplicate", false)
+                        .put("reason", "列表项核验完整无重复"));
+            }
+            case "推断" -> StubResponse.chatJson(notFoundReply());
+            case "字段校验（自然语言）" -> {
+                ObjectNode out = NF.objectNode();
+                out.put("conclusion", "是");
+                out.set("evidence_quotes", NF.arrayNode());
+                out.put("reason", "满足自然语言字段校验要求");
+                yield StubResponse.chatJson(out);
+            }
+            case "类型校验（自然语言）" -> StubResponse.chatJson(NF.objectNode()
+                    .put("conclusion", "是")
+                    .put("reason", "年龄与生日无冲突"));
+            case "生成引导问题" -> {
+                String fm = in.path("field").path("fill_mode").asText("");
+                ObjectNode out = NF.objectNode();
+                out.put("question", "请补充" + in.path("field").path("name").asText("") + "的具体信息。");
+                if ("选择".equals(fm)) {
+                    out.set("options", in.path("field").path("options").deepCopy());
+                }
+                yield StubResponse.chatJson(out);
+            }
+            case "影响范围判定" -> StubResponse.chatJson(NF.objectNode()
+                    .put("propagate", false)
+                    .put("reason", "仅补充当前组员自身字段，无需向上传递"));
+            case "还原检查" -> {
+                ObjectNode out = NF.objectNode();
+                out.set("covered", NF.arrayNode());
+                out.set("omitted", NF.arrayNode());
+                out.set("unassigned", NF.arrayNode());
+                yield StubResponse.chatJson(out);
+            }
+            default -> throw new IllegalStateException("step64 测试未预期调用种类: " + req.callKind());
+        };
+    }
+
     private static boolean findStaticTypeDeprecated(JsonNode planNode, String versionedType) {
         for (JsonNode item : planNode.get("static_types")) {
             if (versionedType.equals(item.get("type").asText())) {
