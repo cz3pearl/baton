@@ -1,7 +1,7 @@
 # 构建进度与交付说明设计
 
-> 日期：2026-12-18
-> 依据：用户决定 `docs/process/decisions.md` 的 `DEC-20261218-02`；实施计划（版本/文件见 `AGENTS.md` 第 5 节）第四节阶段 P、第六节验证台设计、第八节第 8 条
+> 日期：2026-12-18（2027-01-02 按 `DEC-20270102-01` 扩展计划第三节阶段里程碑目标解析、`GET /api/progress/milestones/{stageKey}` 只读接口及页面 `B7` 里程碑详情视图）
+> 依据：用户决定 `docs/process/decisions.md` 的 `DEC-20261218-02`、`DEC-20270102-01`；实施计划（版本/文件见 `AGENTS.md` 第 5 节）第三节阶段总览、第四节阶段 P、第六节验证台设计、第八节第 7–8 条
 > 对应计划：阶段 P 的 P.1a（交付说明核对程序）、P.1b（补写交付说明）、P.2（只读接口）、P.3（页面）
 
 ---
@@ -154,14 +154,20 @@
 
 分工：核对程序、T5 的反例测试和基线装置由 P.1a 完成；P.1b 补写 0.1–3.4 的交付说明，并在 `mvn test` 中加入对真实仓库的 T1–T4。补写完成之前，真实仓库的交付说明不全，T1 无法通过。
 
-### 3. 读计划
+### 3. 读计划与里程碑档案
 
-- 计划文件：`docs/` 下唯一的 `implementation-plan-v*.md`。不唯一或找不到，即报错。
-- 只读第四节（从 `## 四、` 起，到下一个 `## ` 标题为止）。
-- 阶段：形如 `### 阶段 <键>：<标题>` 的小节标题。`<键>` 为 `0`–`9` 或 `P`；名称取标题中第一个“（”之前的部分，如“链接与执行计划”。
-- 步骤：小节内以 `|` 开头的行，除表头行与分隔行外，都必须是 4 列的步骤行，且第一列符合 `^(?:[0-9]+|P)(?:\.[0-9]+)+[a-z]?$`。出现认不出的表格行，即报错。
-- 步骤简称：取“做什么”列中第一个“：”之前的文字，前提是它在前 30 个字以内；否则取前 30 个字，并加“…”。
-- 计划顺序：步骤在文件中出现的先后顺序。
+- 计划文件：`docs/` 下唯一的 `implementation-plan-v*.md`（非符号链接的无 BOM UTF-8 普通文件）。不唯一或找不到，即报错（`R2`）。
+- 第四节（必选，从 `## 四、` 起，到下一个 `## ` 标题为止）：
+  - 阶段：形如 `### 阶段 <键>：<标题>` 的小节标题。`<键>` 为 `0`–`9` 或 `P`；名称取标题中第一个“（”之前的部分，如“链接与执行计划”。
+  - 步骤：小节内以 `|` 开头的行，除表头行 `| 步骤 | 做什么 | 验收 | 规范 |` 与 4 列分隔行外，都必须是 4 列的步骤行，且第一列符合 `^(?:[0-9]+|P)(?:\.[0-9]+)+[a-z]?$`。出现认不出的表格行，即报错（`R2`）。
+  - 步骤简称：取“做什么”列中第一个“：”之前的文字，前提是它在前 30 个字以内；否则取前 30 个字，并加“…”。
+  - 计划顺序：步骤在文件中出现的先后顺序。
+- 第三节阶段总览（可选，从 `## 三、` 起到 `## 四、` 之前）：
+  - 当第三节不存在或不含任何以 `|` 开头的表格行（如最小基线测试装置）时，各阶段的 `stage_scope` 与 `milestone_target` 均默认为空字符串 `""`。
+  - 当第三节包含表格行时，必须严格包含唯一的 3 列表格（表头 `| 阶段 | 内容 | 里程碑：怎么验证 |` + 3 列分隔行），每行第一列符合 `^([0-9]|P)\s+(.+)$`（提取阶段键 `<键>`），第二列（阶段内容 `stage_scope`）与第三列（里程碑验收目标 `milestone_target`）均非空白，阶段键无重复且与第四节出现的阶段键集合完全一致；任何违反（缩进表格行、表头/列数不符、空单元格、多张表格或与第四节阶段键不匹配）一律报 `R2`。
+- 里程碑归档文件（`docs/milestones/stage-<键>.md`）：
+  - 父目录链 `docs/`、`docs/milestones/` 为非符号链接的真实目录，且 `docs/milestones/stage-<键>.md` 为非符号链接的普通文件时，判定 `milestone_passed = true`（符号链接或目录一律视为不存在，即 `milestone_passed = false`）。
+  - 当 `milestone_passed == true` 时，`MilestoneReader` 在读取里程碑详情接口时严格按无 BOM UTF-8 解码该文件（若存在 BOM 或非法 UTF-8 字节序列，报 `R2` 并触发 `500 PROGRESS_SOURCE_INVALID`），提取首条 `# ` 一级标题为 `document_title`、首个 `## ` 二级标题前的 `- **<标签>**：<取值>` 顶层列表项为结构化 `metadata`，并按 `## ` 二级标题切分为 `sections[*]`（含 `heading`、提取的高密度要点 `summary` 及原始小节正文 `content_markdown`）。
 
 ### 4. 状态
 
@@ -171,7 +177,8 @@
 | 步骤 | 已并入 `x.y` | 有交付说明，且带 `merged_into` |
 | 步骤 | 未开始 | 没有交付说明 |
 | 阶段 | 未开始 / 进行中 / 已完成 | 按其步骤：没有一步完成（已并入算完成）/ 部分完成 / 全部完成 |
-| 阶段 | 已过里程碑 | 另有 `docs/milestones/stage-<键>.md`，并显示该文件路径 |
+| 阶段里程碑布尔标记 | `milestone_passed` | 存在非符号链接普通文件 `docs/milestones/stage-<键>.md` 时为 `true`（同时输出 `milestone_file`），否则为 `false` |
+| 阶段里程碑五态说明 | `milestone_status` | ① `milestone_passed == true` → `"已过里程碑"`；② 否则若 `milestone_target` 以 `"不设里程碑门禁"` 开头 → `"不设独立门禁"`；③ 否则若阶段 `completed_steps == total_steps` 且 `<键>` 为 `"0"` 或 `"1"`（早于阶段 2 引入 `docs/milestones/` 归档机制的历史封板阶段）→ `"阶段已完成（对话评审封板）"`；④ 否则若 `completed_steps == total_steps` → `"待里程碑验证"`；⑤ 其余（`completed_steps < total_steps`）→ `"待推进"` |
 | 全局 | 下一步 | 计划顺序中第一个“未开始”的步骤；全部完成则为空 |
 
 ### 5. 用例数
@@ -184,18 +191,19 @@
 
 ## 四、接口（P.2）
 
-只读，不访问数据库。三个进度接口的响应字段统一采用与第二节 `baton-delivery/1` 一致的 `snake_case`；每个声明的对象类型键集合固定，可空标量或可空对象在无值时恒输出 `null`，只有 `features[*]` 按 `kind` 区分四类固定结构，与第二节第 3 小节类别专属字段规则一致。
+只读，不访问数据库。四个进度接口的响应字段统一采用与第二节 `baton-delivery/1` 一致的 `snake_case`；每个声明的对象类型键集合固定，可空标量或可空对象在无值时恒输出 `null`，只有 `features[*]` 按 `kind` 区分四类固定结构，与第二节第 3 小节类别专属字段规则一致。
 
 ### 1. 接口总览与通用约定
 
-1. **只读与零数据库依赖**：三个进度接口均为纯只读 `GET` 接口（`Content-Type: application/json`），不注入数据源、不访问数据库；每次请求实时从仓库磁盘读取计划文件、交付说明与用例组文件并执行第三节第 1 小节 R1–R8 全量核对（不做跨请求文件缓存），用例已运行/通过/失败统计与试验最近一次运行结果实时读取自验证台 `WorkbenchService` 的内存运行结果快照。
-2. **统一鉴权与请求日志**：三个接口挂载在 `/api/progress` 下，自动纳入 `ApiTokenAuthFilter` 的 `/api/*` 令牌鉴权（配置 `baton.security.api-token` 时须携带 `X-Baton-Token` 或 `Authorization: Bearer <token>`，未通过返回 `HTTP 401`）与 `ApiRequestLoggingFilter` 请求追踪日志。
-3. **读取时核对优先原则**：三个接口（含 `GET /api/progress/steps/{stepId}`，不论请求的 `stepId` 是否在计划中）在构造任何业务响应前均先执行 R1–R8 全量核对；一旦存在任何问题，立即整体返回 `HTTP 500` 与错误码 `PROGRESS_SOURCE_INVALID`，绝不返回任何部分进度字段。
+1. **只读与零数据库依赖**：四个进度接口均为纯只读 `GET` 接口（`Content-Type: application/json`），不注入数据源、不访问数据库；每次请求实时从仓库磁盘读取计划文件、交付说明、里程碑归档文件与用例组文件并执行第三节第 1 小节 R1–R8 全量核对（不做跨请求文件缓存），用例已运行/通过/失败统计与试验最近一次运行结果实时读取自验证台 `WorkbenchService` 的内存运行结果快照。
+2. **统一鉴权与请求日志**：四个接口挂载在 `/api/progress` 下，自动纳入 `ApiTokenAuthFilter` 的 `/api/*` 令牌鉴权（配置 `baton.security.api-token` 时须携带 `X-Baton-Token` 或 `Authorization: Bearer <token>`，未通过返回 `HTTP 401`）与 `ApiRequestLoggingFilter` 请求追踪日志。
+3. **读取时核对优先原则**：四个接口（含 `GET /api/progress/steps/{stepId}` 与 `GET /api/progress/milestones/{stageKey}`，不论请求的 `stepId` 或 `stageKey` 是否在计划中）在构造任何业务响应前均先执行 R1–R8 全量核对；一旦存在任何问题，立即整体返回 `HTTP 500` 与错误码 `PROGRESS_SOURCE_INVALID`，绝不返回任何部分进度字段。
 
 | 接口 | 用途 | 成功状态码 | 错误状态码 |
 |---|---|---:|---|
 | `GET /api/progress` | 构建进度总览（支撑区块 `B1`、`B2`、`B3`） | `200` | `500 PROGRESS_SOURCE_INVALID`（R1–R8 任一失败）；`401`（鉴权未通过） |
 | `GET /api/progress/steps/{stepId}` | 单个计划步骤详情（支撑区块 `B4`、`B5` 及 `#progress/<步骤编号>` 直达） | `200` | `500 PROGRESS_SOURCE_INVALID`（R1–R8 任一失败，优先于 `404`）；`404 STEP_NOT_FOUND`（R1–R8 通过且 `stepId` 不在计划第四节步骤表中）；`401` |
+| `GET /api/progress/milestones/{stageKey}` | 单个计划阶段的里程碑目标、核心成就与里程碑复盘档案详情（支撑区块 `B7` 及 `#progress/milestone-<阶段键>` 直达） | `200` | `500 PROGRESS_SOURCE_INVALID`（R1–R8 任一失败或里程碑文件非合法无 BOM UTF-8，优先于 `404`）；`404 MILESTONE_STAGE_NOT_FOUND`（R1–R8 通过且 `stageKey` 不在当前计划阶段列表中）；`401` |
 | `GET /api/progress/capabilities` | 已注册能力反向归属索引（支撑区块 `B6` 验证台反向标注） | `200` | `500 PROGRESS_SOURCE_INVALID`（R1–R8 任一失败）；`401` |
 | `POST /api/workbench/run`（验证台扩展） | 新增支持 `nodeId` 为 `group:<用例组>`，运行该已注册用例组的全部用例（支撑区块 `B4`“运行这一步的全部用例”） | `200` | `400`（缺失或空白 `nodeId`）；`404`（空组名、不存在或未注册的用例组）；`500`（验证台用例目录/文件异常）；`401` |
 
@@ -251,8 +259,13 @@
 | `status` | `string` | 必填，非空 | 枚举 `"未开始"` \| `"进行中"` \| `"已完成"`：`completed_steps == 0` 为 `"未开始"`；`0 < completed_steps < total_steps` 为 `"进行中"`；`completed_steps == total_steps` 为 `"已完成"`（带 `merged_into` 的“已并入”步骤计入 `completed_steps`） |
 | `completed_steps` | `integer` | 必填，非空（`>= 0`） | 本阶段已有交付说明的步骤数（供 `B1` 展示“完成步数/总步数”） |
 | `total_steps` | `integer` | 必填，非空（`>= 1`） | 本阶段计划步骤总数 |
+| `stage_scope` | `string` | 必填，非空或 `""` | 计划第三节「阶段总览」表格“内容”列原文；计划无第三节表格时为 `""` |
+| `milestone_target` | `string` | 必填，非空或 `""` | 计划第三节「阶段总览」表格“里程碑：怎么验证”列原文；计划无第三节表格时为 `""` |
+| `milestone_status` | `string` | 必填，非空 | 五态枚举：`"已过里程碑"` \| `"不设独立门禁"` \| `"阶段已完成（对话评审封板）"` \| `"待里程碑验证"` \| `"待推进"`（推导规则见第三节第 4 小节） |
 | `milestone_passed` | `boolean` | 必填，非空 | 检查父目录链 `docs/`、`docs/milestones/` 为非符号链接的真实目录，且 `docs/milestones/stage-<key>.md` 存在并为非符号链接的普通文件时为 `true`，否则为 `false` |
 | `milestone_file` | `string \| null` | 恒出现；`milestone_passed == false` 时为 `null` | `milestone_passed == true` 时固定为仓库相对路径 `"docs/milestones/stage-<key>.md"` |
+| `feature_count` | `integer` | 必填，非空（`>= 0`） | 本阶段全部已完成（非并入）步骤交付说明 `features` 的总条数 |
+| `case_counts` | `CaseCounts` | 必填，非空 | 汇总本阶段全部已完成（非并入）步骤 `case_groups`（阶段内去重）的用例总数与验证台最近运行统计 |
 | `steps` | `array<object>` | 必填，非空 | 按该阶段内计划表格出现顺序排列的步骤摘要列表，元素结构见 `StepSummary` |
 
 #### 4. `stages[*].steps[*]` 步骤摘要对象（`StepSummary`，按阶段内计划顺序排列）
@@ -357,6 +370,17 @@
 | `capabilities[*].origins[*].feature_id` | `string` | 必填，非空 | 功能编号（如 `"F1"`） |
 | `capabilities[*].origins[*].feature_title` | `string` | 必填，非空 | 功能名称（如 `"单类型结构规则与 V3 类型解析检查"`） |
 
+### 5.5 `GET /api/progress/milestones/{stageKey}`（阶段里程碑详情）响应字段定义
+
+- 每次请求先执行 R1–R8 全量核对（未通过一律返回 `HTTP 500` + `PROGRESS_SOURCE_INVALID`）；
+- R1–R8 通过后，凡 `stageKey` 在当前计划阶段列表中存在（`"0"`–`"9"` 或 `"P"`，不论该阶段是否已开始或是否已有 `docs/milestones/stage-<stageKey>.md`）均返回 `HTTP 200`；不存在时返回 `HTTP 404` + `MILESTONE_STAGE_NOT_FOUND`。
+- 顶层对象（`MilestoneDetailResponse`）：
+  - `stage_key`、`stage_name`、`raw_heading_title`（第四节标题 `### 阶段 <键>：<原文>` 的 `<原文>`）、`status`（阶段三态）、`completed_steps`、`total_steps`、`prev_stage_key`（`string | null`，按计划阶段顺序的前一阶段键）、`next_stage_key`（`string | null`，后一阶段键）；
+  - `stage_scope`、`milestone_target`、`milestone_status`、`milestone_passed`、`milestone_file`；
+  - `feature_count`、`case_counts`、`layers`（`array<LayerRef>`，本阶段全部能力类功能涉及的层，按 `number` 升序去重）；
+  - `achievements`（`array<object>`，按本阶段计划步骤顺序输出每步的交付底账或待完成目标：`step`、`short_title`、`what_to_do`、`acceptance`、`spec`、`status`、`merged_into`、`summary`、`feature_count`、`feature_titles`［`array<string>`，格式 `"<id> <title>"`］、`case_groups`［`array<string>`］、`case_counts`）；
+  - `report`（`object | null`）：`milestone_passed == false` 时为 `null`；`milestone_passed == true` 时为 `{document_title, metadata: [{label, value}], sections: [{heading, summary: [string], content_markdown}], raw_markdown}`。
+
 ### 6. 错误响应精确定义
 
 #### 1. 读取时核对不通过（`HTTP 500`，错误码 `PROGRESS_SOURCE_INVALID`）
@@ -397,6 +421,17 @@
 }
 ```
 
+#### 3. 里程碑阶段不存在（`HTTP 404`，错误码 `MILESTONE_STAGE_NOT_FOUND`）
+
+当且仅当 R1–R8 全量核对通过，且 `GET /api/progress/milestones/{stageKey}` 请求的 `stageKey` 不在当前计划第四节阶段列表中时，返回 `HTTP 404`，响应 JSON 对象固定仅含 `error`、`message` 两键：
+
+```json
+{
+  "error": "MILESTONE_STAGE_NOT_FOUND",
+  "message": "计划阶段不存在：99"
+}
+```
+
 ### 7. 验证台 `POST /api/workbench/run` 按用例组运行扩展定义
 
 - 请求体：`{"nodeId": "group:<用例组>"}`（`WorkbenchService.runNode` 对 `nodeId` 先执行 `trim()`；缺失或空白 `nodeId` 仍返回 `HTTP 400`）。
@@ -417,7 +452,8 @@
 2. **初次加载地址解析（仅解析一次，不监听 `hashchange`）**：
    - 页面初次加载时在 `web/app.js` 读取一次 `window.location.hash`：
      - `#progress` 或 `#progress/`：激活 `#tab-progress` 并打开总览视图（`#prog-overview-view`，保留初始地址锚点）；
-     - `#progress/<步骤编号>`（`<步骤编号>` 经 `decodeURIComponent` 解码后非空，支持 `0.5.1`、`2.9a`、`P.1a` 等含多点号或字母后缀的步骤号）：激活 `#tab-progress` 并直接打开该步骤的 `B4` 详情视图（`#prog-detail-view`；若步骤不存在则展示 `#prog-step-not-found-panel`；若 R1–R8 核对失败则展示 `#prog-source-error-panel`；若 `<步骤编号>` 含 `/` 等非法路径段字符，先请求 `GET /api/progress` 执行服务端 R1–R8 核对，`500` 优先进入 `#prog-source-error-panel`，核对通过后再展示 `#prog-step-not-found-panel`）。
+     - `#progress/milestone-<阶段键>`（`<阶段键>` 非空且不含 `/`）：激活 `#tab-progress` 并直接打开该阶段的 `B7` 里程碑详情视图（`#prog-milestone-view`；若阶段键不存在则展示 `#prog-milestone-not-found-panel`；若 R1–R8 核对失败则展示 `#prog-source-error-panel`）；
+     - `#progress/<步骤编号>`（其余非 `milestone-` 前缀的子路径，`<步骤编号>` 经 `decodeURIComponent` 解码后非空，支持 `0.5.1`、`2.9a`、`P.1a` 等含多点号或字母后缀的步骤号）：激活 `#tab-progress` 并直接打开该步骤的 `B4` 详情视图（`#prog-detail-view`；若步骤不存在则展示 `#prog-step-not-found-panel`；若 R1–R8 核对失败则展示 `#prog-source-error-panel`；若 `<步骤编号>` 含 `/` 等非法路径段字符，先请求 `GET /api/progress` 执行服务端 R1–R8 核对，`500` 优先进入 `#prog-source-error-panel`，核对通过后再展示 `#prog-step-not-found-panel`）。
    - 页面加载完成后不注册 `hashchange` 监听，保持与“概念定义”未保存草稿离开保护（`BatonTypeLibrary.confirmBeforeLeave`）彻底解耦。
 3. **页内切换写回地址与全局“刷新数据”接入**：
    - 页内通过顶栏或跨页签跳转（统一经 `BatonApp.requestSwitchTab` 兼容未保存草稿离开保护）进入“构建进度”总览时写回 `#progress`；进入指定步骤 `<step>` 的 `B4` 详情时写回 `#progress/<step>`。
@@ -431,25 +467,29 @@
 | `G2` | 看清每一步交付了什么：一句话、功能、不做的事、用例通过情况 |
 | `G3` | 逐层、逐单元地试：从功能直接进入验证台对应的能力并带入用例，或进入对应页面 |
 | `G4` | 从验证台反查：一个能力来自哪一步、哪个功能 |
+| `G5` | 看清各阶段里程碑底账与后续路线：每个里程碑要验证什么、已完成阶段达成了哪些核心成就与核验复盘记录、后续还有哪些里程碑待推进 |
 
-### 3. 视图互斥关系与区块 `B1`–`B6`、错误态精确定义
+### 3. 视图互斥关系与区块 `B1`–`B7`、错误态精确定义
 
-`#tab-progress` 内部设四个**严格互斥**的顶层容器：
+`#tab-progress` 内部设六个**严格互斥**的顶层容器：
 - `#prog-overview-view`：总览视图（内含 `B1`、`B2`、`B3`）；
 - `#prog-detail-view`：步骤详情视图（内含 `B4` 及其嵌合的 `B5`）；
+- `#prog-milestone-view`：阶段里程碑详情视图（`B7`）；
 - `#prog-step-not-found-panel`：步骤不存在提示面板（仅当 R1–R8 通过且 `GET /api/progress/steps/{stepId}` 返回 `HTTP 404 STEP_NOT_FOUND` 时显示）；
-- `#prog-source-error-panel`：读取核对错误态面板（当任一进度接口返回 `HTTP 500 PROGRESS_SOURCE_INVALID` 或请求异常时显示；显示前将另外三个视图全部隐藏并清空其动态子节点）。
+- `#prog-milestone-not-found-panel`：里程碑阶段不存在提示面板（仅当 R1–R8 通过且 `GET /api/progress/milestones/{stageKey}` 返回 `HTTP 404 MILESTONE_STAGE_NOT_FOUND` 时显示）；
+- `#prog-source-error-panel`：读取核对错误态面板（当任一进度接口返回 `HTTP 500 PROGRESS_SOURCE_INVALID` 或请求异常时显示；显示前将另外五个视图全部隐藏并清空其动态子节点）。
 
 各区块 DOM 标识、服务目标、状态/空态展示与接口字段来源如下表：
 
 | 区块 | DOM 标识 | 服务目标 | 正常态 / 空态 / 三态步骤 / 用例运行态展示规则与交互动作 | 数据来源（HTTP 接口 → 字段） |
 |---|---|---|---|---|
-| **B1 总览** | `#prog-b1-panel`<br>（位于 `#prog-overview-view` 顶部；含 `#prog-plan-file`、`#prog-overall-steps`、`#prog-next-step-card`、`#btn-prog-next-step`、`#prog-stages-table`、`#prog-stages-tbody`） | **G1** | 1. **顶栏元数据**：`#prog-plan-file` 展示计划文件相对路径 `plan_file`；`#prog-overall-steps` 展示 **`已完成 <completed_steps> / <total_steps> 步`**（含 `"已完成"` 与 `"已并入"` 步骤）。<br>2. **顶部醒目“下一步”卡片 `#prog-next-step-card`**：<br>   • **存在未开始步骤（`next_step !== null`）**：展示 `下一步` 标签、步骤号 `<next_step.step>`、简称 `<next_step.short_title>`、所属阶段 `阶段 <next_step.stage_key>：<next_step.stage_name>`、“做什么”原文 `<next_step.what_to_do>`，以及按钮 `#btn-prog-next-step`（`查看步骤详情`），点击进入该未开始步骤的 `B4` 详情（地址 `#progress/<next_step.step>`）；<br>   • **全完成空态（`next_step === null`）**：明确显示 **`全部计划步骤均已完成`**（附 `共 <total_steps> / <total_steps> 步已完成`），不渲染 `#btn-prog-next-step`。<br>3. **阶段总览表 `#prog-stages-tbody`**：按 `stages[*]` 顺序每阶段一行（`<tr data-stage-key="<key>">`）：<br>   • 阶段：`阶段 <key>：<name>`；<br>   • 状态：`"已完成"`（`.badge-ok`）/ `"进行中"`（`.badge-info`）/ `"未开始"`（`.badge-off`）；<br>   • 步数：`<completed_steps> / <total_steps>`；<br>   • 里程碑：`milestone_passed === true` 显示 `<span class="badge badge-ok">已过里程碑</span>` + `<code class="mono"><milestone_file></code>`；`false` 显示 `未设或未过里程碑`；<br>   • 操作：`button[data-action="toggle-stage"][data-key="stage:<key>"]`（文案随下方 `B3` 对应阶段 `<details>` 的 `open` 状态同步为 `展开步骤` / `收起步骤`，点击翻转展开态并在展开时滚入视口）。 | `GET /api/progress`（`snake_case`）：<br>• `plan_file`<br>• `completed_steps`、`total_steps`<br>• `next_step`（`null` 或 `{step, stage_key, stage_name, short_title, what_to_do}`）<br>• `stages[*].key`、`name`、`status`、`completed_steps`、`total_steps`、`milestone_passed`、`milestone_file` |
+| **B1 总览** | `#prog-b1-panel`<br>（位于 `#prog-overview-view` 顶部；含 `#prog-plan-file`、`#prog-overall-steps`、`#prog-next-step-card`、`#btn-prog-next-step`、`#prog-stages-table`、`#prog-stages-tbody`） | **G1** | 1. **顶栏元数据**：`#prog-plan-file` 展示计划文件相对路径 `plan_file`；`#prog-overall-steps` 展示 **`已完成 <completed_steps> / <total_steps> 步`**（含 `"已完成"` 与 `"已并入"` 步骤）。<br>2. **顶部醒目“下一步”卡片 `#prog-next-step-card`**：<br>   • **存在未开始步骤（`next_step !== null`）**：展示 `下一步` 标签、步骤号 `<next_step.step>`、简称 `<next_step.short_title>`、所属阶段 `阶段 <next_step.stage_key>：<next_step.stage_name>`、“做什么”原文 `<next_step.what_to_do>`，以及按钮 `#btn-prog-next-step`（`查看步骤详情`），点击进入该未开始步骤的 `B4` 详情（地址 `#progress/<next_step.step>`）；<br>   • **全完成空态（`next_step === null`）**：明确显示 **`全部计划步骤均已完成`**（附 `共 <total_steps> / <total_steps> 步已完成`），不渲染 `#btn-prog-next-step`。<br>3. **阶段总览表 `#prog-stages-tbody`**：按 `stages[*]` 顺序每阶段一行（`<tr data-stage-key="<key>">`）：<br>   • 阶段：`阶段 <key>：<name>`；<br>   • 状态：`"已完成"`（`.badge-ok`）/ `"进行中"`（`.badge-info`）/ `"未开始"`（`.badge-off`）；<br>   • 步数：`<completed_steps> / <total_steps>`；<br>   • 里程碑：展示五态徽章 `milestone_status`（`milestone_passed === true` 时显示 `.badge-ok` `已过里程碑` + `<code class="mono"><milestone_file></code>`；`"不设独立门禁"` 显示 `.badge-info`；`"阶段已完成（对话评审封板）"` 显示 `.badge-ok`；`"待里程碑验证"` 显示 `.badge-warn`；`"待推进"` 显示 `.badge-off`；当 `milestone_target` 非空时副行展示 `目标：<milestone_target>`，为空时副行展示 `未设或未过里程碑`）；<br>   • 操作：`button[data-action="open-milestone"][data-key="milestone:<key>"]`（`查看里程碑`，点击进入 `#prog-milestone-view` 并写回 `#progress/milestone-<key>`）与 `button[data-action="toggle-stage"][data-key="stage:<key>"]`（文案随下方 `B3` 对应阶段 `<details>` 的 `open` 状态同步为 `展开步骤` / `收起步骤`，点击翻转展开态并在展开时滚入视口）。 | `GET /api/progress`（`snake_case`）：<br>• `plan_file`<br>• `completed_steps`、`total_steps`<br>• `next_step`（`null` 或 `{step, stage_key, stage_name, short_title, what_to_do}`）<br>• `stages[*].key`、`name`、`status`、`completed_steps`、`total_steps`、`stage_scope`、`milestone_target`、`milestone_status`、`milestone_passed`、`milestone_file`、`feature_count`、`case_counts` |
 | **B2 各层能力** | `#prog-b2-panel`<br>（位于 `#prog-overview-view` 中部；含 `#prog-layers-table`、`#prog-layers-tbody`） | **G1、G3** | 固定按 `layers[*]` 第 `1`–`9` 层升序渲染 **9 行**（`<tr data-layer-number="<number>" data-layer-key="<key>">`）：<br>1. **层显示名**：`capability_count > 0` 时渲染跳转按钮 `button[data-action="jump-wb-layer"][data-key="layer:<key>"]`（文案 `<display_label>`，点击经 `requestSwitchTab` 切到“验证台”并选中层节点 `layer:<key>`）；`capability_count === 0` 时纯文本展示 `<display_label>`。<br>2. **能力数**：`capability_count > 0` 显示 `<capability_count> 个能力`；`capability_count === 0` 明确显示 **`尚无能力`**（`.badge-off`）。<br>3. **用例通过 / 总数**：`capability_count === 0` 显示 `-`；`capability_count > 0` 时按统一规则展示 `case_counts`（`total === 0` → `无用例（0）`；`executed === 0` → `未运行 · 0/<total>`；`failed > 0` → `通过 <passed>/<total> · 失败 <failed>`［若 `executed < total` 附 `· 未运行 <total - executed>`］；`executed === total && failed === 0` → `通过 <passed>/<total>`；`0 < executed < total && failed === 0` → `通过 <passed>/<total> · 未运行 <total - executed>`）。<br>4. **来自哪些步骤**：`steps.length === 0` 显示 `—`；非空时按计划顺序逐个渲染 `button[data-action="open-step-from-layer"][data-key="<number>:<step>"]`，点击打开对应步骤 `B4` 详情。 | `GET /api/progress`（`snake_case`）：<br>• `layers[*].number`<br>• `layers[*].key`<br>• `layers[*].title`<br>• `layers[*].display_label`<br>• `layers[*].capability_count`<br>• `layers[*].case_counts`（`total`、`executed`、`passed`、`failed`）<br>• `layers[*].steps[*]` |
 | **B3 步骤列表** | `#prog-b3-panel`<br>（位于 `#prog-overview-view` 下部；含 `#btn-prog-expand-all-stages`、`#btn-prog-collapse-all-stages`、`#prog-b3-stages-container`） | **G1、G2** | 1. **面板操作与阶段折叠组**：右上角提供 `全部展开`（`#btn-prog-expand-all-stages`，全部已展开时 `disabled`）与 `全部收起`（`#btn-prog-collapse-all-stages`，全部已收起时 `disabled`）。按 `stages[*]` 顺序每个阶段渲染一个 `<details class="prog-stage-details" data-stage-key="<key>">`（初次默认展开当前 `"进行中"` 阶段，无进行中阶段时展开 `next_step` 所在阶段，全完成时展开末个阶段；会话内记忆用户手动展开态），`<summary data-clickable="true" data-action="summary-stage" data-key="stage:<key>">` 显示 `阶段 <key>：<name>`、阶段状态徽章与 `<completed_steps> / <total_steps> 步`。<br>2. **阶段内步骤表格**：每行 `<tr class="clickable-row" data-clickable="true" data-action="open-step-row" data-key="<step>">` 展示：<br>   • 编号：`button[data-action="open-step"][data-key="<step>"]`（文案 `<step>`）；<br>   • 简称与一句话：主行 `<short_title>`，`summary !== null` 时副行显示 `<summary>`；<br>   • 状态（三态）：`"已完成"` → `已完成`（`.badge-ok`）；`"已并入"` → **`已并入 <merged_into>`**（`.badge-info`）；`"未开始"` → `未开始`（`.badge-off`）；<br>   • 所属层：`layers` 非空时逐个显示 `<layer.display_label>` 徽章；为空数组 `[]` 时显示 `—`；<br>   • 用例通过 / 总数：`case_counts.total === 0` 显示 `无用例组`；`total > 0` 时按同源 `case_counts` 规则区分未运行、全部通过、部分运行与含失败。<br>   点击步骤行或步骤编号按钮进入该步 `B4` 详情（地址 `#progress/<step>`）。 | `GET /api/progress`（`snake_case`）：<br>• `stages[*].key`、`name`、`status`、`completed_steps`、`total_steps`<br>• `stages[*].steps[*].step`<br>• `stages[*].steps[*].short_title`<br>• `stages[*].steps[*].status`<br>• `stages[*].steps[*].merged_into`<br>• `stages[*].steps[*].summary`<br>• `stages[*].steps[*].layers[*]`<br>• `stages[*].steps[*].case_counts` |
 | **B4 步骤详情** | `#prog-detail-view` → `#prog-b4-panel`<br>（含 `#btn-prog-back`、`#prog-detail-title`、`#prog-detail-badges`、`#prog-detail-case-summary`、`#btn-prog-run-step-cases`、`#prog-run-banner`、`#prog-detail-summary-box`、`#prog-detail-plan-box`、`#prog-detail-case-groups-box`、`#prog-b5-features-list`、`#prog-detail-not-included-box`）；<br>另配 404 面板 `#prog-step-not-found-panel`（含 `#prog-step-not-found-msg`、`#btn-prog-not-found-back`） | **G2** | 1. **详情顶栏**：`#btn-prog-back`（`← 返回总览`）切回总览并重新请求 `GET /api/progress`；`#prog-detail-title` 显示 `<step> · <short_title>`；`#prog-detail-badges` 显示 `阶段 <stage_key>：<stage_name>`、步骤状态徽章（当 `status === "已并入"` 时一并渲染 `button[data-action="open-merged-step"][data-key="<merged_into>"]` 文案 **`查看并入目标 <merged_into> →`**，点击直接打开目标步骤 `B4` 详情）及所属层徽章（`layers` 为 `[]` 时显示 `所属层：无`）。<br>2. **“运行这一步的全部用例”按钮 `#btn-prog-run-step-cases`**：`case_groups.length === 0` 时置为 `disabled`；`case_groups.length > 0` 时启用，点击后立即禁用防重入（文案 `运行中…`），按 `case_groups` 原顺序逐个串行调用 `POST /api/workbench/run`（请求体 `{"nodeId": "<node_id>"}`，即 `"group:<group>"`），全部完成后重新请求 `GET /api/progress/steps/<step>` 刷新 `B4` 与 `B5` 全部统计和试验 `last_run`，并在 `#prog-run-banner` 显示 **`已完成本步全部用例运行（共 G 个用例组，total 个用例：passed 个通过，failed 个失败）。`**。<br>3. **一句话摘要 `#prog-detail-summary-box`**：`summary !== null` 显示原文（若 `status === "已并入"` 另附提示 `本步骤已并入步骤 <merged_into> 一并交付，功能清单与试验请查看步骤 <merged_into>。`）；`summary === null`（`"未开始"`）明确显示 **`该步骤尚未开始（仓库中尚无交付说明）。`**。<br>4. **计划行原文 `#prog-detail-plan-box`**：逐项展示 `#prog-plan-what`（`what_to_do`）、`#prog-plan-acceptance`（`acceptance`）、`#prog-plan-spec`（`spec`）。<br>5. **各用例组通过情况 `#prog-detail-case-groups-box`**：`case_groups` 为 `[]` 时显示 **`本步无关联实现用例组。`**；非空时表格展示每组的 `group`、`title`、`node_id` 与 `case_counts`（总数、已运行、通过、失败与状态徽章）。<br>6. **功能清单 `#prog-b5-features-list` 空态**：`features` 为 `[]` 时，`"已并入"` 显示 **`本步已并入步骤 <merged_into>，无独立功能条目。`**，`"未开始"` 显示 **`该步骤尚未开始，暂无已交付功能。`**；非空时按 `B5` 渲染。<br>7. **不做的事 `#prog-detail-not-included-box`**：`not_included` 为 `[]` 时显示 **`无单独列出的排除事项。`**；非空时列表逐条展示。<br>8. **步骤不存在（`HTTP 404 STEP_NOT_FOUND`）**：隐藏其余视图，仅展示 `#prog-step-not-found-panel`，`#prog-step-not-found-msg` 原样显示服务端 `message`（如 `计划步骤不存在：99.9`），点击 `#btn-prog-not-found-back`（`← 返回总览`）切回 `#prog-overview-view`（绝不误渲染为 R1–R8 核对失败问题表）。 | 1. `GET /api/progress/steps/{stepId}`（`snake_case`）：<br>• `step`、`stage_key`、`stage_name`、`short_title`<br>• `what_to_do`、`acceptance`、`spec`<br>• `status`、`merged_into`、`summary`<br>• `layers[*]`、`features[*]`、`not_included[*]`<br>• `case_counts`、`case_groups[*]`（`group`、`title`、`node_id`、`case_counts`）<br>• `404`：`{error: "STEP_NOT_FOUND", message}`<br>2. 批量运行用例组：`POST /api/workbench/run`（请求 `{"nodeId": "group:<group>"}`；响应 `camelCase`：`totalCases`、`passedCases`、`failedCases`） |
 | **B5 功能与试验** | `#prog-b5-features-list`<br>（位于 `#prog-b4-panel` 内；每张卡片 `.prog-feature-card[data-feature-id="<id>"][data-feature-kind="<kind>"]`） | **G3** | 每张卡片顶部展示 `<id>`、类别徽章（`能力` / `页面` / `接口` / `文档`）、`<title>` 与 `<description>`，再按 `kind` 分支渲染：<br>1. **`capability`**：<br>   • 关联能力栏：逐个渲染 `button[data-action="jump-wb-cap"][data-key="<id>:<cap.name>"]`（`<cap.name> · <cap.title>（<cap.layer.display_label>）`，点击切验证台选中 `cap:<cap.name>`）；<br>   • 试验列表（`.prog-tryout-item[data-tryout-case="<case>"]`）：每条展示用例编号 `<case>`、用例标题 `<title>`、所属能力 `<capability>`、最近运行结果 `last_run.status`（`未运行` `.badge-off` / `通过` `.badge-ok` / `失败` `.badge-danger`，失败时在 `.prog-tryout-fail-reason` 展示 **`失败原因：<last_run.failure_reason>`**）、“看什么” `<look_for>`，以及按钮 `button[data-action="try-capability"][data-key="<case>"]`（**`去试`**）：切到验证台选中 `cap:<tryout.capability>`、重置筛选为 `ALL`、自动翻到该用例所在页并高亮 `<tr data-case-id="<case>">`、将格式化输入带入手动试验区且清空旧试验结果，**不自动运行**。<br>2. **`page`**：<br>   • 页面位置栏：展示顶栏页签名 + `<page.tab>` 与 `<page.location>`；<br>   • 试验列表：每条展示操作步骤有序列表 `steps[*]`、“看什么” `<look_for>`、冒烟测试 `<test>`，以及按钮 `button[data-action="try-page"][data-key="<id>:<idx>"][data-target-tab="<page.tab>"]`（**`去试`**）：当 `page.tab !== "progress"` 时经 `requestSwitchTab(page.tab)` 切到目标顶栏页签；当 `page.tab === "progress"` 时经 `requestSwitchTab("progress", "overview")` 切回“构建进度”总览视图并刷新。<br>3. **`api`**：展示接口清单 `endpoints[*]`，以及每条试验的测试名 `<test>` 与“看什么” `<look_for>`（无“去试”按钮）。<br>4. **`document`**：展示交付文件相对路径清单 `files[*]`（无试验区块）。 | `GET /api/progress/steps/{stepId}` → `features[*]`（`snake_case`）：<br>• 公共：`id`、`kind`、`title`、`description`<br>• `capability`：`capabilities[*].{name, title, layer}`、`tryouts[*].{case, title, capability, look_for, last_run.{status, failure_reason}}`<br>• `page`：`page.{tab, location}`、`tryouts[*].{steps[*], look_for, test}`<br>• `api`：`endpoints[*]`、`tryouts[*].{test, look_for}`<br>• `document`：`files[*]` |
 | **B6 验证台反向标注** | `#tab-workbench` 内 `#wb-node-summary-panel` 下的 `#wb-cap-origins` | **G4** | 1. **节点范围**：当前选中根节点（`ROOT`）或层节点（`LAYER`）时，`#wb-cap-origins` 隐藏并清空；仅当选中具体能力节点（`CAPABILITY`）时显示。<br>2. **正常态**：显示前缀 `构建进度归属：`，按该能力 `origins[*]` 顺序渲染一条或多条按钮 `button[data-action="jump-progress-step"][data-key="<step>:<feature_id>"][data-step="<step>"]`，文案固定为 **`来自 <step> · <feature_id> <feature_title>`**；点击经 `requestSwitchTab("progress", step)` 切到“构建进度”页签打开对应步骤 `B4` 详情（写回 `#progress/<step>`）。<br>3. **进度数据源故障隔离态**：当 `GET /api/progress/capabilities` 返回非 `2xx`（如 `500 PROGRESS_SOURCE_INVALID`）或失败时，验证台能力树、手动试验、用例列表与运行功能全部照常工作，`#wb-repo-error` 与 `#global-alert` 保持隐藏，仅在能力节点的 `#wb-cap-origins` 内显示 **`构建进度数据有误`**（`#wb-cap-origins-error`）。 | `GET /api/progress/capabilities`（`snake_case`）：<br>• `capabilities[*].name`<br>• `capabilities[*].origins[*].step`<br>• `capabilities[*].origins[*].short_title`<br>• `capabilities[*].origins[*].feature_id`<br>• `capabilities[*].origins[*].feature_title` |
+| **B7 阶段里程碑详情** | `#prog-milestone-view` → `#prog-b7-panel`<br>（含 `#btn-prog-milestone-back`、`#prog-milestone-title`、`#prog-milestone-badges`、`#btn-prog-prev-milestone`、`#btn-prog-next-milestone`、`#prog-milestone-goal-box`、`#prog-milestone-achievements-box`、`#prog-milestone-report-box`）；<br>另配 404 面板 `#prog-milestone-not-found-panel`（含 `#prog-milestone-not-found-msg`、`#btn-prog-milestone-not-found-back`） | **G1、G5** | 1. **详情顶栏与阶段翻页**：`#btn-prog-milestone-back`（`← 返回总览`）切回总览并写回 `#progress`；`#prog-milestone-title` 显示 `阶段 <stage_key>：<stage_name> · 里程碑详情`；`#prog-milestone-badges` 展示阶段状态、`milestone_status`、`<completed_steps> / <total_steps> 步`、`交付功能 <feature_count> 项`、`case_counts` 及涉及层徽章；右上角提供 `#btn-prog-prev-milestone`（`← 上一阶段`）与 `#btn-prog-next-milestone`（`下一阶段 →`，首尾阶段对应置 `disabled`），支持连续翻阅全阶段路线图。<br>2. **计划范围与里程碑目标 `#prog-milestone-goal-box`**：并列展示计划第三节该阶段的**阶段核心内容**（`stage_scope`）与**里程碑验收标准**（`milestone_target`）。<br>3. **阶段核心成就与步骤交付底账 `#prog-milestone-achievements-box`**：表格逐行列出 `achievements[*]`：已完成/已并入步骤展示交付摘要 `summary`、交付功能芯片与用例通过统计，未开始步骤（如后续阶段 7–9）展示计划“做什么” `what_to_do` 与“验收” `acceptance`；每步提供 `button[data-action="open-step-from-milestone"][data-key="<step>"]` 直达该步 `B4` 详情与功能“去试”。<br>4. **里程碑验证与复盘档案 `#prog-milestone-report-box`**：<br>   • `report !== null`（`milestone_passed === true`）：展示归档路径 `<milestone_file>`、文档标题 `report.document_title`、顶部元数据网格 `report.metadata[*]`（基线提交、关联需求单、验证日期、依据），以及按 `report.sections[*]` 渲染的可折叠核验章节（顶部展示提炼要点 `summary[*]`，下方安全转义渲染完整 Markdown 小节表格、代码块与列表，绝不阉割客观证据）；<br>   • `report === null`：按 `milestone_status` 如实展示状态说明（阶段 `P` 额外提供一键跳往 `阶段 4 里程碑` 按钮，因阶段 `P` 随阶段 4 里程碑一并验收；阶段 `0`、`1` 说明早于阶段 2 归档机制、核心交付已列于上方步骤底账；阶段 `7`–`9` 说明待该阶段步骤完成后开展隔离验证归档）。<br>5. **里程碑阶段不存在（`HTTP 404 MILESTONE_STAGE_NOT_FOUND`）**：仅显示 `#prog-milestone-not-found-panel`，原样显示 `message`（如 `计划阶段不存在：99`），点击 `#btn-prog-milestone-not-found-back` 返回总览。 | `GET /api/progress/milestones/{stageKey}`（`snake_case`）：<br>• `stage_key`、`stage_name`、`raw_heading_title`、`status`、`completed_steps`、`total_steps`、`prev_stage_key`、`next_stage_key`<br>• `stage_scope`、`milestone_target`、`milestone_status`、`milestone_passed`、`milestone_file`<br>• `feature_count`、`case_counts`、`layers[*]`<br>• `achievements[*]`<br>• `report`（`null` 或 `{document_title, metadata[*], sections[*], raw_markdown}`）<br>• `404`：`{error: "MILESTONE_STAGE_NOT_FOUND", message}` |
 | **错误态（读取核对不通过）** | `#prog-source-error-panel`<br>（位于 `#tab-progress` 内；含 `#prog-error-headline`、`#btn-prog-error-retry`、`#prog-issues-table`、`#prog-issues-tbody`） | **—** | 当 `GET /api/progress` 或 `GET /api/progress/steps/{stepId}` 返回 `HTTP 500`（`error === "PROGRESS_SOURCE_INVALID"`）时：<br>1. 立即隐藏 `#prog-overview-view`、`#prog-detail-view`、`#prog-step-not-found-panel`，并将其内部全部动态数据容器清空为 `""`（即使此前已渲染过总览或详情，刷新失败后也绝不残留任何旧进度数据）；不向 `#global-alert` 写入报错。<br>2. 整页仅显示 `#prog-source-error-panel`：`#prog-error-headline` 展示服务端汇总 `message`（`构建进度与交付说明核对未通过（共 N 处问题）`）与 `#btn-prog-error-retry`（`重新核对`）；`#prog-issues-tbody` 按服务端已排序的 `issues[*]` 逐行展示 **文件**（`file`，目录以 `/` 结尾、普通文件不带尾斜杠）、**规则编号**（`rule`）、**说明**（`message`）三列。 | `GET /api/progress` 或 `GET /api/progress/steps/{stepId}` `HTTP 500`：<br>• `error`（`"PROGRESS_SOURCE_INVALID"`）<br>• `message`<br>• `issues[*].file`<br>• `issues[*].rule`<br>• `issues[*].message` |
 
 - 页面只读；前端所有新增可点击控件均遵循 `AGENTS.md` 第 4 节可测试性约定（`<button type="button">` 或带 `data-clickable="true"` 的 `<summary>` / `<tr class="clickable-row">`，动态控件均具备唯一 `id` 或 `data-action` + `data-key` 组合）。唯一的写类请求，是 `B4`“运行这一步的全部用例”调用的验证台运行（`POST /api/workbench/run`，在沙盒中运行，不写正式库）。
