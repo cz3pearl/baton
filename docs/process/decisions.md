@@ -642,9 +642,9 @@
        - `"待推进"`（阶段步骤尚未全部完成，如阶段 `7`–`9`，直接展示计划里程碑验收目标消除前路盲区）；
      - **高密度摘要 + 原始证据穿透的 `B7` 里程碑详情视图（`A-02` 顺应精力记性局限、`A-04` 防空心掌柜）**：新增只读接口 `GET /api/progress/milestones/{stageKey}`（先执行 `R1`–`R8` 全量核对，阶段键不存在返回 `404 MILESTONE_STAGE_NOT_FOUND`；存在时返回阶段目标、里程碑验收标准、已交付/待完成步骤成就清单与关联用例统计，并在 `milestone_passed == true` 时由 `MilestoneReader` 严格按无 BOM UTF-8 解析 `docs/milestones/stage-<key>.md` 的标题、顶部核验元数据、各一级章节结构化大纲与完整 Markdown 原文）；前端在 `#tab-progress` 原位新增 `#prog-milestone-view`（路由 `#progress/milestone-<stageKey>` 及 `404` 提示面板 `#prog-milestone-not-found-panel`），支持从 `B1`/`B3` 一键进入、阶段前后翻页切换、下钻至具体步骤功能“去试”及分段阅读完整里程碑核验报告；同一步同步更新 `docs/delivery/P.1a.json`、`P.2.json`、`P.3.json`。
   2. **放行 `milestone-6` 并续排阶段 7–9 推进队列（守住阶段门禁主导权 `A-01`/`A-04`）**：
-     - 完成阶段 6 隔离核对与 `8081` 真模型走查归档 `docs/milestones/stage-6.md` 后，在 `docs/process/pipeline-queue.json` 将 `milestone-6` 标为 `RESOLVED`，续排阶段 7（`7.0`–`7.5` → `milestone-7` `OPEN`）、阶段 8（`8.0`–`8.4` → `milestone-8` `OPEN`）与阶段 9（`9.1`–`9.2` → `milestone-9` `OPEN`），不破戒跳过后续阶段里程碑门禁；合入 `main` 后以 `start_new_session` 自动推进阶段 7 直至 `milestone-7`。
+     - 完成阶段 6 隔离核对与 `8081` 真模型走查归档 `docs/milestones/stage-6.md` 后，在 `docs/process/pipeline-queue.json` 将 `milestone-6` 标为 `RESOLVED`，续排阶段 7（`7.0`–`7.5` → `milestone-7` `OPEN`）、阶段 8（`8.0`–`8.4` → `milestone-8` `OPEN`）与阶段 9（`9.1` → `gate-step-9-2-agents` `OPEN` → `9.2` → `milestone-9` `OPEN`），不破戒跳过后续阶段里程碑门禁；合入 `main` 后以 `start_new_session` 自动推进阶段 7 直至 `milestone-7`。
 - **影响的文件**：
-  - `docs/milestones/stage-6.md`、`docs/process/decisions.md`、`docs/process/pipeline-queue.json`
+  - `docs/milestones/stage-6.md`、`docs/process/decisions.md`、`docs/process/pipeline-queue.json`、`scripts/auto_pipeline/tests/test_pipeline_and_merger.py`
   - `docs/design/build-progress.md`、`docs/delivery/P.1a.json`、`docs/delivery/P.2.json`、`docs/delivery/P.3.json`
   - `server/src/main/java/me/mzj/baton/progress/**`、`server/src/main/java/me/mzj/baton/web/ProgressController.java`、`server/src/main/java/me/mzj/baton/web/GlobalApiExceptionHandler.java`
   - `web/index.html`、`web/progress.js`、`web/styles.css`
