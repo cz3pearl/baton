@@ -6,6 +6,7 @@ import java.util.Map;
 import java.util.NoSuchElementException;
 import me.mzj.baton.ai.AiException;
 import me.mzj.baton.execution.ExecutionPlanApiException;
+import me.mzj.baton.progress.ProgressMilestoneNotFoundException;
 import me.mzj.baton.progress.ProgressSourceInvalidException;
 import me.mzj.baton.progress.ProgressStepNotFoundException;
 import me.mzj.baton.typelibrary.TypeLibraryApiException;
@@ -193,6 +194,18 @@ public class GlobalApiExceptionHandler {
                 request.getMethod(), request.getRequestURI(), ex.stepId());
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("error", ProgressStepNotFoundException.ERROR_CODE);
+        body.put("message", ex.getMessage());
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(body);
+    }
+
+    @ExceptionHandler(ProgressMilestoneNotFoundException.class)
+    public ResponseEntity<Map<String, Object>> handleProgressMilestoneNotFound(
+            ProgressMilestoneNotFoundException ex,
+            HttpServletRequest request) {
+        log.warn("Progress milestone stage not found on {} {}: stageKey={}",
+                request.getMethod(), request.getRequestURI(), ex.stageKey());
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", ProgressMilestoneNotFoundException.ERROR_CODE);
         body.put("message", ex.getMessage());
         return ResponseEntity.status(HttpStatus.NOT_FOUND).body(body);
     }

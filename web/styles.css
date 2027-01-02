@@ -3173,10 +3173,262 @@ mark.exec-source-mark {
 /* ---------- 构建进度页签 (Build Progress, Plan P.3) & 验证台反向标注 B6 ---------- */
 
 .prog-overview-view,
-.prog-detail-view {
+.prog-detail-view,
+.prog-milestone-view {
   display: flex;
   flex-direction: column;
   gap: 20px;
+}
+
+.prog-stage-milestone-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.prog-milestone-target-sub {
+  max-width: 440px;
+  line-height: 1.45;
+}
+
+.prog-stage-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.prog-b3-milestone-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 9px 16px;
+  background: #fbfdff;
+  border-bottom: 1px solid var(--border);
+}
+
+.prog-b3-milestone-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.prog-milestone-goal-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+}
+
+@media (max-width: 960px) {
+  .prog-milestone-goal-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.prog-milestone-target-card {
+  border-color: #bfdbfe;
+  background: #f5f9ff;
+}
+
+.prog-ms-ach-summary {
+  margin-top: 3px;
+  font-size: 13px;
+  color: var(--body);
+  line-height: 1.5;
+}
+
+.prog-ms-feat-chip {
+  display: inline-block;
+  background: #f1f5f9;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 2px 8px;
+  font-size: 12px;
+  color: var(--body);
+}
+
+.prog-ms-report-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.prog-ms-report-header {
+  border: 1px solid #bbf7d0;
+  background: linear-gradient(135deg, #f0fdf4 0%, #f8fafc 100%);
+  border-radius: 10px;
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.prog-ms-report-doc-title {
+  font-size: 15.5px;
+  font-weight: 600;
+  color: var(--text);
+  margin: 0;
+}
+
+.prog-ms-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.prog-ms-meta-item {
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.prog-ms-meta-val {
+  font-size: 13px;
+  color: var(--body);
+  line-height: 1.55;
+  word-break: break-word;
+}
+
+.prog-ms-section-details {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.prog-ms-section-details[open] > .prog-stage-summary {
+  border-bottom: 1px solid var(--border);
+}
+
+.prog-ms-section-body {
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.prog-ms-sec-highlights {
+  background: #f8fbff;
+  border: 1px solid #dbeafe;
+  border-radius: 8px;
+  padding: 10px 14px;
+}
+
+.prog-ms-sec-highlights ul {
+  margin: 6px 0 0 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--body);
+  line-height: 1.55;
+}
+
+.prog-ms-markdown-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13.5px;
+  color: var(--body);
+  line-height: 1.65;
+}
+
+.prog-ms-h4 {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--text);
+  margin: 6px 0 0 0;
+}
+
+.prog-ms-h5 {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+  margin: 4px 0 0 0;
+}
+
+.prog-ms-md-p {
+  margin: 0;
+  word-break: break-word;
+}
+
+.prog-ms-md-list {
+  margin: 0 0 0 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.prog-ms-list-sub {
+  margin-top: 3px;
+  padding-left: 10px;
+  border-left: 2px solid #e2e8f0;
+  font-size: 13px;
+  color: var(--body);
+}
+
+.prog-ms-code-pre {
+  background: #0f172a;
+  color: #e2e8f0;
+  border-radius: 8px;
+  padding: 12px 14px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  overflow-x: auto;
+  margin: 0;
+}
+
+.prog-ms-md-table-wrap {
+  margin: 2px 0;
+}
+
+.prog-ms-md-table th,
+.prog-ms-md-table td {
+  font-size: 12.5px;
+  vertical-align: top;
+}
+
+.prog-ms-blockquote {
+  margin: 0;
+  padding: 8px 12px;
+  background: #f8fafc;
+  border-left: 3px solid #94a3b8;
+  border-radius: 4px;
+  color: var(--muted);
+}
+
+.prog-ms-hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 4px 0;
+}
+
+.prog-ms-empty-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.prog-ms-empty-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.prog-ms-empty-actions {
+  margin-top: 4px;
 }
 
 .prog-overall-badge {

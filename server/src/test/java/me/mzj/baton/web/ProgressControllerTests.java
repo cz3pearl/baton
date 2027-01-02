@@ -75,6 +75,20 @@ class ProgressControllerTests {
             "case_counts", "case_groups"
     );
 
+    private static final Set<String> EXPECTED_STAGE_OVERVIEW_KEYS = Set.of(
+            "key", "name", "status", "completed_steps", "total_steps",
+            "stage_scope", "milestone_target", "milestone_status",
+            "milestone_passed", "milestone_file", "feature_count", "case_counts", "steps"
+    );
+
+    private static final Set<String> EXPECTED_MILESTONE_DETAIL_KEYS = Set.of(
+            "stage_key", "stage_name", "raw_heading_title", "status",
+            "completed_steps", "total_steps", "prev_stage_key", "next_stage_key",
+            "stage_scope", "milestone_target", "milestone_status",
+            "milestone_passed", "milestone_file", "feature_count", "case_counts",
+            "layers", "achievements", "report"
+    );
+
     @Autowired
     private MockMvc mockMvc;
 
@@ -171,17 +185,19 @@ class ProgressControllerTests {
         assertThat(stagesNode.isArray()).isTrue();
         assertThat(stagesNode).hasSize(plan.stages().size());
 
-        Set<String> sealedCompletedStages = Set.of("0", "1", "2", "3");
+        Set<String> sealedCompletedStages = Set.of("0", "1", "2", "3", "P", "4", "5", "6");
         for (int i = 0; i < plan.stages().size(); i++) {
             ImplementationPlan.PlanStage expectedStage = plan.stages().get(i);
             JsonNode stageNode = stagesNode.get(i);
-            assertThat(fieldNamesOf(stageNode)).isEqualTo(Set.of(
-                    "key", "name", "status", "completed_steps", "total_steps",
-                    "milestone_passed", "milestone_file", "steps"
-            ));
+            assertThat(fieldNamesOf(stageNode)).isEqualTo(EXPECTED_STAGE_OVERVIEW_KEYS);
             assertThat(stageNode.path("key").asText()).isEqualTo(expectedStage.key());
             assertThat(stageNode.path("name").asText()).isEqualTo(expectedStage.name());
             assertThat(stageNode.path("total_steps").asInt()).isEqualTo(expectedStage.steps().size());
+            assertThat(stageNode.path("stage_scope").asText()).isEqualTo(expectedStage.stageScope());
+            assertThat(stageNode.path("milestone_target").asText()).isEqualTo(expectedStage.milestoneTarget());
+            assertThat(stageNode.path("feature_count").asInt()).isGreaterThanOrEqualTo(0);
+            assertThat(fieldNamesOf(stageNode.path("case_counts")))
+                    .isEqualTo(Set.of("total", "executed", "passed", "failed"));
 
             if (sealedCompletedStages.contains(expectedStage.key())) {
                 assertThat(stageNode.path("status").asText()).isEqualTo("已完成");
@@ -203,10 +219,18 @@ class ProgressControllerTests {
             Path expectedMilestonePath = repoRoot.resolve("docs/milestones/stage-" + expectedStage.key() + ".md");
             boolean expectMilestone = Files.isRegularFile(expectedMilestonePath, LinkOption.NOFOLLOW_LINKS)
                     && !Files.isSymbolicLink(expectedMilestonePath);
-            if ("2".equals(expectedStage.key()) || "3".equals(expectedStage.key())) {
+            if (Set.of("2", "3", "4", "5", "6").contains(expectedStage.key())) {
                 assertThat(expectMilestone).isTrue();
             }
             assertThat(stageNode.path("milestone_passed").asBoolean()).isEqualTo(expectMilestone);
+            String expectedMilestoneStatus = ProgressService.deriveMilestoneStatus(
+                    expectedStage.key(),
+                    stageNode.path("completed_steps").asInt(),
+                    stageNode.path("total_steps").asInt(),
+                    expectedStage.milestoneTarget(),
+                    expectMilestone
+            );
+            assertThat(stageNode.path("milestone_status").asText()).isEqualTo(expectedMilestoneStatus);
             if (expectMilestone) {
                 assertThat(stageNode.path("milestone_file").asText())
                         .isEqualTo("docs/milestones/stage-" + expectedStage.key() + ".md");
@@ -813,6 +837,113 @@ class ProgressControllerTests {
     }
 
     @Test
+    void milestoneDetailCoversPassedNoGateHistoricalUpcoming404AndInvalidUtf8500(
+            @TempDir Path tempDir) throws Exception {
+        // 1. 已过里程碑阶段 6（含完整结构化 report、prev/next、步骤成就底账与验证台运行同源同步）
+        JsonNode m6 = performGetJson("/api/progress/milestones/6", 200);
+        assertThat(fieldNamesOf(m6)).isEqualTo(EXPECTED_MILESTONE_DETAIL_KEYS);
+        assertThat(m6.path("stage_key").asText()).isEqualTo("6");
+        assertThat(m6.path("stage_name").asText()).isEqualTo("异常修补与人工交互");
+        assertThat(m6.path("status").asText()).isEqualTo("已完成");
+        assertThat(m6.path("completed_steps").asInt()).isEqualTo(5);
+        assertThat(m6.path("total_steps").asInt()).isEqualTo(5);
+        assertThat(m6.path("prev_stage_key").asText()).isEqualTo("5");
+        assertThat(m6.path("next_stage_key").asText()).isEqualTo("7");
+        assertThat(m6.path("milestone_target").asText()).isEqualTo("在页面上回答问题，执行走到“完成”");
+        assertThat(m6.path("milestone_status").asText()).isEqualTo("已过里程碑");
+        assertThat(m6.path("milestone_passed").asBoolean()).isTrue();
+        assertThat(m6.path("milestone_file").asText()).isEqualTo("docs/milestones/stage-6.md");
+        assertCaseCounts(m6.path("case_counts"), 260, 0, 0, 0);
+        assertThat(m6.path("achievements")).hasSize(5);
+
+        JsonNode reportNode = m6.get("report");
+        assertThat(reportNode).isNotNull();
+        assertThat(fieldNamesOf(reportNode))
+                .isEqualTo(Set.of("document_title", "metadata", "sections", "raw_markdown"));
+        assertThat(reportNode.path("document_title").asText()).contains("阶段 6");
+        assertThat(reportNode.path("metadata")).hasSize(4);
+        assertThat(reportNode.path("sections")).hasSize(4);
+        assertThat(reportNode.path("raw_markdown").asText()).contains("REQ-20261231-004");
+
+        // 运行 group:TC-RUN-END (32 例) 后核对阶段 6 里程碑详情实时同步
+        mockMvc.perform(post("/api/workbench/run")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"nodeId\": \"group:TC-RUN-END\"}"))
+                .andExpect(status().isOk());
+        JsonNode m6AfterRun = performGetJson("/api/progress/milestones/6", 200);
+        assertCaseCounts(m6AfterRun.path("case_counts"), 260, 32, 32, 0);
+
+        // 2. 历史对话封板阶段 0（prev_stage_key == null，report == null）
+        JsonNode m0 = performGetJson("/api/progress/milestones/0", 200);
+        assertThat(m0.get("prev_stage_key").isNull()).isTrue();
+        assertThat(m0.path("next_stage_key").asText()).isEqualTo("1");
+        assertThat(m0.path("milestone_status").asText()).isEqualTo("阶段已完成（对话评审封板）");
+        assertThat(m0.path("milestone_passed").asBoolean()).isFalse();
+        assertThat(m0.get("report").isNull()).isTrue();
+
+        // 3. 不设独立门禁阶段 P
+        JsonNode mP = performGetJson("/api/progress/milestones/P", 200);
+        assertThat(mP.path("prev_stage_key").asText()).isEqualTo("3");
+        assertThat(mP.path("next_stage_key").asText()).isEqualTo("4");
+        assertThat(mP.path("milestone_status").asText()).isEqualTo("不设独立门禁");
+        assertThat(mP.path("milestone_passed").asBoolean()).isFalse();
+        assertThat(mP.get("report").isNull()).isTrue();
+
+        // 4. 后续待推进阶段 7 与末阶段 9
+        JsonNode m7 = performGetJson("/api/progress/milestones/7", 200);
+        assertThat(m7.path("milestone_status").asText())
+                .isIn("待推进", "待里程碑验证", "已过里程碑");
+        assertThat(m7.path("achievements")).hasSize(6);
+        JsonNode m9 = performGetJson("/api/progress/milestones/9", 200);
+        assertThat(m9.get("next_stage_key").isNull()).isTrue();
+
+        // 5. 不存在阶段返回 404 MILESTONE_STAGE_NOT_FOUND
+        for (String missingStage : List.of("99", "10", "unknown")) {
+            JsonNode err = performGetJson("/api/progress/milestones/" + missingStage, 404);
+            assertThat(fieldNamesOf(err)).isEqualTo(Set.of("error", "message"));
+            assertThat(err.path("error").asText()).isEqualTo("MILESTONE_STAGE_NOT_FOUND");
+            assertThat(err.path("message").asText()).isEqualTo("计划阶段不存在：" + missingStage);
+        }
+
+        // 6. 受控快照：验证“待里程碑验证”态，以及损坏里程碑档案触发 500 PROGRESS_SOURCE_INVALID
+        Path repoRoot = progressService.resolveRepoRoot();
+        Set<String> registeredCapNames = DeliveryChecker.capabilityNamesOf(DefaultCapabilities.registry());
+        Path snap = tempDir.resolve("ms-edge-snap");
+        copyProgressRepositorySnapshot(repoRoot, snap, registeredCapNames);
+        copyRegularFile(repoRoot.resolve("AGENTS.md"), snap.resolve("AGENTS.md"));
+        DeliveryChecker.DetailedCheckReport snapReport = DeliveryChecker.checkDetailed(snap, registeredCapNames);
+        for (ImplementationPlan.PlanStep st : snapReport.plan().stepsInOrder()) {
+            if ("7".equals(st.stageKey()) && !snapReport.validNotesByStep().containsKey(st.step())) {
+                writeMinimalDocumentDeliveryNote(
+                        snap.resolve("docs/delivery/" + st.step() + ".json"),
+                        st.step(),
+                        "AGENTS.md"
+                );
+            }
+        }
+        Files.deleteIfExists(snap.resolve("docs/milestones/stage-7.md"));
+        progressProperties.setRepoRoot(snap.toString());
+
+        JsonNode m7Pending = performGetJson("/api/progress/milestones/7", 200);
+        assertThat(m7Pending.path("status").asText()).isEqualTo("已完成");
+        assertThat(m7Pending.path("milestone_passed").asBoolean()).isFalse();
+        assertThat(m7Pending.path("milestone_status").asText()).isEqualTo("待里程碑验证");
+
+        // 写入带 BOM 的 stage-6.md -> GET /api/progress/milestones/6 整体返回 500 PROGRESS_SOURCE_INVALID
+        Files.createDirectories(snap.resolve("docs/milestones"));
+        Files.write(
+                snap.resolve("docs/milestones/stage-6.md"),
+                new byte[]{(byte) 0xEF, (byte) 0xBB, (byte) 0xBF, '#', ' ', 'B', 'O', 'M'}
+        );
+        JsonNode bomErr = performGetJson("/api/progress/milestones/6", 500);
+        assertThat(fieldNamesOf(bomErr)).isEqualTo(Set.of("error", "message", "issues"));
+        assertThat(bomErr.path("error").asText()).isEqualTo("PROGRESS_SOURCE_INVALID");
+        assertThat(bomErr.path("issues")).hasSize(1);
+        assertThat(bomErr.path("issues").get(0).path("file").asText()).isEqualTo("docs/milestones/stage-6.md");
+        assertThat(bomErr.path("issues").get(0).path("rule").asText()).isEqualTo("R2");
+    }
+
+    @Test
     void allThreeEndpointsReturn500ProgressSourceInvalidWithoutPartialDataWhenAnyRuleFails(
             @TempDir Path tempRoot) throws Exception {
         Path repoRoot = progressService.resolveRepoRoot();
@@ -921,6 +1052,7 @@ class ProgressControllerTests {
         List<String> endpoints = List.of(
                 "/api/progress",
                 "/api/progress/steps/1.1",
+                "/api/progress/milestones/6",
                 "/api/progress/capabilities"
         );
 
@@ -952,6 +1084,8 @@ class ProgressControllerTests {
                 "/api/progress",
                 "/api/progress/steps/3.2",
                 "/api/progress/steps/99.9",
+                "/api/progress/milestones/6",
+                "/api/progress/milestones/99",
                 "/api/progress/capabilities"
         );
 
@@ -1124,7 +1258,24 @@ class ProgressControllerTests {
             }
         }
 
-        // 4. 复制 server/src/test/resources/lang/TC-*.json
+        // 4. 复制 server/src/test/resources/lang/TC-*.json 与已归档的 docs/milestones/stage-*.md 普通文件
+        Path srcMilestonesDir = repoRoot.resolve("docs/milestones");
+        if (Files.isDirectory(srcMilestonesDir, LinkOption.NOFOLLOW_LINKS) && !Files.isSymbolicLink(srcMilestonesDir)) {
+            Path dstMilestonesDir = snapshotDir.resolve("docs/milestones");
+            Files.createDirectories(dstMilestonesDir);
+            try (Stream<Path> msStream = Files.list(srcMilestonesDir)) {
+                for (Path entry : msStream.toList()) {
+                    String name = entry.getFileName().toString();
+                    if (name.startsWith("stage-")
+                            && name.endsWith(".md")
+                            && Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)
+                            && !Files.isSymbolicLink(entry)) {
+                        copyRegularFile(entry, dstMilestonesDir.resolve(name));
+                    }
+                }
+            }
+        }
+
         Path srcCaseDir = repoRoot.resolve("server/src/test/resources/lang");
         Path dstCaseDir = snapshotDir.resolve("server/src/test/resources/lang");
         Files.createDirectories(dstCaseDir);

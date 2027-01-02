@@ -20,10 +20,14 @@
     document: { label: "文档", cls: "badge-off" }
   };
 
+  const MILESTONE_HASH_PREFIX = "milestone-";
+
   let initialized = false;
   let currentView = "overview";
   let currentStepId = null;
   let currentStepDetail = null;
+  let currentMilestoneStageKey = null;
+  let currentMilestoneDetail = null;
   let isRunningStepCases = false;
 
   let inFlightRefresh = null;
@@ -39,6 +43,197 @@
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
+  }
+
+  function renderInlineMarkdown(val) {
+    let html = esc(val);
+    html = html.replace(/`([^`\n]+)`/g, '<code class="mono">$1</code>');
+    html = html.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+    return html;
+  }
+
+  function isMdTableSeparatorLine(trimmed) {
+    if (!trimmed.startsWith("|") || !trimmed.endsWith("|") || trimmed.length < 3) {
+      return false;
+    }
+    const cols = trimmed.slice(1, -1).split("|");
+    return cols.length >= 1 && cols.every((c) => /^\s*:?-{2,}:?\s*$/.test(c));
+  }
+
+  function splitMdTableCells(trimmed) {
+    return trimmed
+      .slice(1, -1)
+      .split("|")
+      .map((c) => c.trim());
+  }
+
+  function renderSafeMarkdownBlock(rawMd) {
+    const text = String(rawMd ?? "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    if (!text.trim()) {
+      return `<div class="muted-note">（本小节无额外正文）</div>`;
+    }
+    const lines = text.split("\n");
+    const blocks = [];
+    let i = 0;
+
+    while (i < lines.length) {
+      const line = lines[i];
+      const strippedLead = line.replace(/^\s+/, "");
+
+      // 1. Fenced code block
+      const fenceMatch = strippedLead.match(/^(`{3,}|~{3,})/);
+      if (fenceMatch) {
+        const marker = fenceMatch[1];
+        const codeLines = [];
+        i++;
+        while (i < lines.length) {
+          const curStripped = lines[i].replace(/^\s+/, "");
+          const closeMatch = curStripped.match(/^(`{3,}|~{3,})\s*$/);
+          if (
+            closeMatch &&
+            closeMatch[1].charAt(0) === marker.charAt(0) &&
+            closeMatch[1].length >= marker.length
+          ) {
+            i++;
+            break;
+          }
+          codeLines.push(lines[i]);
+          i++;
+        }
+        blocks.push(`<pre class="mono prog-ms-code-pre">${esc(codeLines.join("\n"))}</pre>`);
+        continue;
+      }
+
+      const trimmed = line.trim();
+      if (!trimmed) {
+        i++;
+        continue;
+      }
+
+      // 2. Horizontal rule
+      if (trimmed === "---") {
+        blocks.push(`<hr class="prog-ms-hr" />`);
+        i++;
+        continue;
+      }
+
+      // 3. Headings
+      if (trimmed.startsWith("#### ")) {
+        blocks.push(`<h5 class="prog-ms-h5">${renderInlineMarkdown(trimmed.slice(5).trim())}</h5>`);
+        i++;
+        continue;
+      }
+      if (trimmed.startsWith("### ")) {
+        blocks.push(`<h4 class="prog-ms-h4">${renderInlineMarkdown(trimmed.slice(4).trim())}</h4>`);
+        i++;
+        continue;
+      }
+
+      // 4. GFM pipe table
+      if (
+        trimmed.startsWith("|") &&
+        trimmed.endsWith("|") &&
+        i + 1 < lines.length &&
+        isMdTableSeparatorLine(lines[i + 1].trim())
+      ) {
+        const headers = splitMdTableCells(trimmed);
+        i += 2;
+        const bodyRows = [];
+        while (i < lines.length) {
+          const rowTrim = lines[i].trim();
+          if (!rowTrim.startsWith("|") || !rowTrim.endsWith("|")) {
+            break;
+          }
+          bodyRows.push(splitMdTableCells(rowTrim));
+          i++;
+        }
+        const thHtml = headers.map((h) => `<th>${renderInlineMarkdown(h)}</th>`).join("");
+        const trHtml = bodyRows
+          .map(
+            (cells) =>
+              `<tr>${headers
+                .map((_, colIdx) => `<td>${renderInlineMarkdown(cells[colIdx] ?? "")}</td>`)
+                .join("")}</tr>`
+          )
+          .join("");
+        blocks.push(
+          `<div class="table-wrap prog-ms-md-table-wrap"><table class="prog-ms-md-table"><thead><tr>${thHtml}</tr></thead><tbody>${trHtml}</tbody></table></div>`
+        );
+        continue;
+      }
+
+      // 5. Ordered / Unordered lists (including indented continuation lines)
+      const ulMatch = trimmed.match(/^[-*]\s+(.+)$/);
+      const olMatch = trimmed.match(/^\d+\.\s+(.+)$/);
+      if (ulMatch || olMatch) {
+        const isOrdered = Boolean(olMatch);
+        const firstText = isOrdered ? olMatch[1] : ulMatch[1];
+        const items = [[renderInlineMarkdown(firstText)]];
+        i++;
+        while (i < lines.length) {
+          const curLine = lines[i];
+          const curTrim = curLine.trim();
+          if (!curTrim) {
+            if (
+              i + 1 < lines.length &&
+              /^\s{2,}/.test(lines[i + 1]) &&
+              !lines[i + 1].trim().startsWith("|") &&
+              !lines[i + 1].replace(/^\s+/, "").match(/^(`{3,}|~{3,})/)
+            ) {
+              i++;
+              continue;
+            }
+            break;
+          }
+          if (curLine.replace(/^\s+/, "").match(/^(`{3,}|~{3,})/) || curTrim.startsWith("|") || curTrim.startsWith("#")) {
+            break;
+          }
+          const isIndented = /^\s{2,}/.test(curLine);
+          const nextUl = !isIndented ? curTrim.match(/^[-*]\s+(.+)$/) : null;
+          const nextOl = !isIndented ? curTrim.match(/^\d+\.\s+(.+)$/) : null;
+          if (isOrdered && nextOl) {
+            items.push([renderInlineMarkdown(nextOl[1])]);
+            i++;
+            continue;
+          }
+          if (!isOrdered && nextUl) {
+            items.push([renderInlineMarkdown(nextUl[1])]);
+            i++;
+            continue;
+          }
+          if (isIndented && items.length > 0) {
+            const subClean = curTrim.replace(/^[-*]\s+/, "• ");
+            items[items.length - 1].push(
+              `<div class="prog-ms-list-sub">${renderInlineMarkdown(subClean)}</div>`
+            );
+            i++;
+            continue;
+          }
+          break;
+        }
+        const tag = isOrdered ? "ol" : "ul";
+        const liHtml = items.map((parts) => `<li>${parts.join("")}</li>`).join("");
+        blocks.push(`<${tag} class="prog-ms-md-list">${liHtml}</${tag}>`);
+        continue;
+      }
+
+      // 6. Blockquote
+      if (trimmed.startsWith(">")) {
+        const quoteLines = [];
+        while (i < lines.length && lines[i].trim().startsWith(">")) {
+          quoteLines.push(renderInlineMarkdown(lines[i].trim().replace(/^>\s?/, "")));
+          i++;
+        }
+        blocks.push(`<blockquote class="prog-ms-blockquote">${quoteLines.join("<br />")}</blockquote>`);
+        continue;
+      }
+
+      // 7. Paragraph
+      blocks.push(`<p class="prog-ms-md-p">${renderInlineMarkdown(trimmed)}</p>`);
+      i++;
+    }
+
+    return blocks.join("");
   }
 
   async function progressFetch(path, options = {}) {
@@ -67,26 +262,40 @@
   }
 
   function currentTargetKey() {
-    return currentView === "detail" && currentStepId !== null
-      ? `detail:${currentStepId}`
-      : "overview";
+    if (currentView === "detail" && currentStepId !== null) {
+      return `detail:${currentStepId}`;
+    }
+    if (currentView === "milestone" && currentMilestoneStageKey !== null) {
+      return `milestone:${currentMilestoneStageKey}`;
+    }
+    return "overview";
   }
 
   function getCurrentHashTarget() {
-    return currentView === "detail" && currentStepId
-      ? `progress/${currentStepId}`
-      : "progress";
+    if (currentView === "detail" && currentStepId) {
+      return `progress/${currentStepId}`;
+    }
+    if (currentView === "milestone" && currentMilestoneStageKey) {
+      return `progress/${MILESTONE_HASH_PREFIX}${currentMilestoneStageKey}`;
+    }
+    return "progress";
   }
 
   function setExclusiveView(viewName) {
     const overviewEl = document.getElementById("prog-overview-view");
     const detailEl = document.getElementById("prog-detail-view");
+    const milestoneEl = document.getElementById("prog-milestone-view");
     const notFoundEl = document.getElementById("prog-step-not-found-panel");
+    const milestoneNotFoundEl = document.getElementById("prog-milestone-not-found-panel");
     const sourceErrEl = document.getElementById("prog-source-error-panel");
 
     if (overviewEl) overviewEl.classList.toggle("hidden", viewName !== "overview");
     if (detailEl) detailEl.classList.toggle("hidden", viewName !== "detail");
+    if (milestoneEl) milestoneEl.classList.toggle("hidden", viewName !== "milestone");
     if (notFoundEl) notFoundEl.classList.toggle("hidden", viewName !== "not-found");
+    if (milestoneNotFoundEl) {
+      milestoneNotFoundEl.classList.toggle("hidden", viewName !== "milestone-not-found");
+    }
     if (sourceErrEl) sourceErrEl.classList.toggle("hidden", viewName !== "source-error");
   }
 
@@ -109,7 +318,13 @@
       "prog-detail-case-groups-box",
       "prog-b5-features-list",
       "prog-detail-not-included-box",
-      "prog-step-not-found-msg"
+      "prog-step-not-found-msg",
+      "prog-milestone-title",
+      "prog-milestone-badges",
+      "prog-milestone-goal-box",
+      "prog-milestone-achievements-box",
+      "prog-milestone-report-box",
+      "prog-milestone-not-found-msg"
     ];
     for (const id of dynamicIds) {
       const el = document.getElementById(id);
@@ -126,7 +341,20 @@
       runBtn.disabled = true;
       runBtn.textContent = "运行这一步的全部用例";
     }
+    const prevMsBtn = document.getElementById("btn-prog-prev-milestone");
+    if (prevMsBtn) {
+      prevMsBtn.disabled = true;
+      prevMsBtn.removeAttribute("data-stage-key");
+      prevMsBtn.textContent = "← 上一阶段";
+    }
+    const nextMsBtn = document.getElementById("btn-prog-next-milestone");
+    if (nextMsBtn) {
+      nextMsBtn.disabled = true;
+      nextMsBtn.removeAttribute("data-stage-key");
+      nextMsBtn.textContent = "下一阶段 →";
+    }
     currentStepDetail = null;
+    currentMilestoneDetail = null;
   }
 
   function renderStageStatusBadge(status) {
@@ -137,6 +365,22 @@
       return `<span class="badge badge-info">进行中</span>`;
     }
     return `<span class="badge badge-off">${esc(status || "未开始")}</span>`;
+  }
+
+  function renderMilestoneStatusBadge(milestoneStatus) {
+    if (milestoneStatus === "已过里程碑") {
+      return `<span class="badge badge-ok">已过里程碑</span>`;
+    }
+    if (milestoneStatus === "不设独立门禁") {
+      return `<span class="badge badge-info">不设独立门禁</span>`;
+    }
+    if (milestoneStatus === "阶段已完成（对话评审封板）") {
+      return `<span class="badge badge-ok">阶段已完成（对话评审封板）</span>`;
+    }
+    if (milestoneStatus === "待里程碑验证") {
+      return `<span class="badge badge-warn">待里程碑验证</span>`;
+    }
+    return `<span class="badge badge-off">${esc(milestoneStatus || "待推进")}</span>`;
   }
 
   function renderStepStatusBadge(status, mergedInto) {
@@ -290,23 +534,44 @@
       stagesTbody.innerHTML = stages
         .map((stage) => {
           const isOpen = openStageKeys.has(stage.key);
-          const milestoneHtml = stage.milestone_passed
-            ? `<span class="badge badge-ok">已过里程碑</span> <code class="mono">${esc(stage.milestone_file)}</code>`
-            : `<span class="muted-note">未设或未过里程碑</span>`;
+          const statusBadge = renderMilestoneStatusBadge(stage.milestone_status);
+          const filePart =
+            stage.milestone_passed && stage.milestone_file
+              ? ` <code class="mono">${esc(stage.milestone_file)}</code>`
+              : "";
+          const targetSub = stage.milestone_target
+            ? `<div class="item-sub prog-milestone-target-sub">目标：${esc(stage.milestone_target)}</div>`
+            : !stage.milestone_passed
+              ? `<div class="item-sub muted-note">未设或未过里程碑</div>`
+              : "";
+          const milestoneHtml = `<div class="prog-stage-milestone-cell"><div>${statusBadge}${filePart}</div>${targetSub}</div>`;
+
           return `
             <tr data-stage-key="${esc(stage.key)}">
-              <td class="item-title">阶段 ${esc(stage.key)}：${esc(stage.name)}</td>
+              <td>
+                <div class="item-title">阶段 ${esc(stage.key)}：${esc(stage.name)}</div>
+                ${stage.stage_scope ? `<div class="item-sub">${esc(stage.stage_scope)}</div>` : ""}
+              </td>
               <td>${renderStageStatusBadge(stage.status)}</td>
               <td class="mono">${stage.completed_steps} / ${stage.total_steps}</td>
               <td>${milestoneHtml}</td>
               <td class="col-actions">
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  data-action="toggle-stage"
-                  data-key="stage:${esc(stage.key)}"
-                  data-stage-key="${esc(stage.key)}"
-                >${isOpen ? "收起步骤" : "展开步骤"}</button>
+                <div class="prog-stage-actions">
+                  <button
+                    type="button"
+                    class="btn btn-sm prog-link-btn"
+                    data-action="open-milestone"
+                    data-key="milestone:${esc(stage.key)}"
+                    data-stage-key="${esc(stage.key)}"
+                  >查看里程碑</button>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    data-action="toggle-stage"
+                    data-key="stage:${esc(stage.key)}"
+                    data-stage-key="${esc(stage.key)}"
+                  >${isOpen ? "收起步骤" : "展开步骤"}</button>
+                </div>
               </td>
             </tr>
           `;
@@ -430,6 +695,20 @@
                 </span>
                 <span class="muted-note mono">${stage.completed_steps} / ${stage.total_steps} 步</span>
               </summary>
+              <div class="prog-b3-milestone-bar">
+                <div class="prog-b3-milestone-info">
+                  ${renderMilestoneStatusBadge(stage.milestone_status)}
+                  ${stage.milestone_passed && stage.milestone_file ? `<code class="mono">${esc(stage.milestone_file)}</code>` : ""}
+                  ${stage.milestone_target ? `<span class="muted-note">里程碑目标：${esc(stage.milestone_target)}</span>` : ""}
+                </div>
+                <button
+                  type="button"
+                  class="btn btn-sm prog-link-btn"
+                  data-action="open-milestone-b3"
+                  data-key="milestone-b3:${esc(stage.key)}"
+                  data-stage-key="${esc(stage.key)}"
+                >查看里程碑详情 →</button>
+              </div>
               <div class="table-wrap prog-stage-steps-wrap">
                 <table>
                   <thead>
@@ -768,6 +1047,262 @@
     }
   }
 
+  function renderMilestoneDetail(detail) {
+    const titleEl = document.getElementById("prog-milestone-title");
+    if (titleEl) {
+      titleEl.textContent = `阶段 ${detail.stage_key}：${detail.stage_name} · 里程碑详情`;
+    }
+
+    const badgesEl = document.getElementById("prog-milestone-badges");
+    if (badgesEl) {
+      const badgeParts = [
+        renderStageStatusBadge(detail.status),
+        renderMilestoneStatusBadge(detail.milestone_status),
+        `<span class="badge badge-off mono">完成步数 ${detail.completed_steps} / ${detail.total_steps}</span>`,
+        `<span class="badge badge-info">交付功能 ${Number(detail.feature_count || 0)} 项</span>`
+      ];
+      const cc = detail.case_counts || { total: 0, executed: 0, passed: 0, failed: 0 };
+      if (Number(cc.total || 0) > 0) {
+        badgeParts.push(formatCaseCountsBadge(cc, "无用例组"));
+      } else {
+        badgeParts.push(`<span class="badge badge-off">无关联实现用例组</span>`);
+      }
+      const stageLayers = Array.isArray(detail.layers) ? detail.layers : [];
+      if (stageLayers.length > 0) {
+        for (const l of stageLayers) {
+          badgeParts.push(`<span class="badge badge-info">涉及层：${esc(l.display_label)}</span>`);
+        }
+      } else {
+        badgeParts.push(`<span class="badge badge-off">涉及层：无</span>`);
+      }
+      badgesEl.innerHTML = badgeParts.join("");
+    }
+
+    const prevBtn = document.getElementById("btn-prog-prev-milestone");
+    if (prevBtn) {
+      if (detail.prev_stage_key) {
+        prevBtn.disabled = false;
+        prevBtn.setAttribute("data-stage-key", detail.prev_stage_key);
+        prevBtn.textContent = `← 上一阶段（阶段 ${detail.prev_stage_key}）`;
+      } else {
+        prevBtn.disabled = true;
+        prevBtn.removeAttribute("data-stage-key");
+        prevBtn.textContent = "← 上一阶段";
+      }
+    }
+
+    const nextBtn = document.getElementById("btn-prog-next-milestone");
+    if (nextBtn) {
+      if (detail.next_stage_key) {
+        nextBtn.disabled = false;
+        nextBtn.setAttribute("data-stage-key", detail.next_stage_key);
+        nextBtn.textContent = `下一阶段（阶段 ${detail.next_stage_key}）→`;
+      } else {
+        nextBtn.disabled = true;
+        nextBtn.removeAttribute("data-stage-key");
+        nextBtn.textContent = "下一阶段 →";
+      }
+    }
+
+    const goalBox = document.getElementById("prog-milestone-goal-box");
+    if (goalBox) {
+      const scopeText = detail.stage_scope
+        ? esc(detail.stage_scope)
+        : "（当前计划未单列第三节阶段内容摘要）";
+      const targetText = detail.milestone_target
+        ? esc(detail.milestone_target)
+        : "（当前计划未单列第三节里程碑验收目标）";
+      goalBox.innerHTML = `
+        <div class="prog-plan-item">
+          <div class="prog-plan-label">阶段定位与核心范围（计划第三、四节）</div>
+          <div class="prog-plan-val"><strong>阶段 ${esc(detail.stage_key)}：${esc(detail.raw_heading_title)}</strong></div>
+          <div class="prog-plan-val">${scopeText}</div>
+        </div>
+        <div class="prog-plan-item prog-milestone-target-card">
+          <div class="prog-plan-label">里程碑验收标准（怎么验证）</div>
+          <div class="prog-plan-val">${targetText}</div>
+        </div>
+      `;
+    }
+
+    const achBox = document.getElementById("prog-milestone-achievements-box");
+    if (achBox) {
+      const achievements = Array.isArray(detail.achievements) ? detail.achievements : [];
+      const rowsHtml = achievements
+        .map((ach) => {
+          const isStarted = ach.status !== "未开始";
+          const mainSummaryHtml = isStarted && ach.summary
+            ? `<div class="prog-ms-ach-summary">${esc(ach.summary)}</div>`
+            : `<div class="item-sub">做什么：${esc(ach.what_to_do)}</div>
+               <div class="item-sub muted-note">验收：${esc(ach.acceptance)}（规范：${esc(ach.spec)}）</div>`;
+
+          const featTitles = Array.isArray(ach.feature_titles) ? ach.feature_titles : [];
+          let featHtml = `<span class="muted-note">待实现</span>`;
+          if (featTitles.length > 0) {
+            featHtml = `<div class="prog-step-chips-wrap">${featTitles
+              .map((ft) => `<span class="prog-ms-feat-chip">${esc(ft)}</span>`)
+              .join("")}</div>`;
+          } else if (ach.status === "已并入") {
+            featHtml = `<span class="muted-note">并入步骤 ${esc(ach.merged_into || "")}</span>`;
+          }
+
+          const cgs = Array.isArray(ach.case_groups) ? ach.case_groups : [];
+          const hasCases = ach.case_counts && Number(ach.case_counts.total || 0) > 0;
+          const countsHtml = hasCases
+            ? `<div>${formatCaseCountsBadge(ach.case_counts, "无用例组")}</div>
+               <div class="item-sub mono">${esc(cgs.join("、"))}</div>`
+            : `<span class="muted-note">无用例组</span>`;
+
+          return `
+            <tr data-milestone-step="${esc(ach.step)}">
+              <td>
+                <button
+                  type="button"
+                  class="btn btn-sm mono"
+                  data-action="open-step-from-milestone"
+                  data-key="ms-step:${esc(ach.step)}"
+                  data-step="${esc(ach.step)}"
+                >${esc(ach.step)}</button>
+              </td>
+              <td>${renderStepStatusBadge(ach.status, ach.merged_into)}</td>
+              <td>
+                <div class="item-title">${esc(ach.short_title)}</div>
+                ${mainSummaryHtml}
+              </td>
+              <td>${featHtml}</td>
+              <td>${countsHtml}</td>
+            </tr>
+          `;
+        })
+        .join("");
+
+      achBox.innerHTML = `
+        <div class="table-wrap">
+          <table id="prog-milestone-achievements-table">
+            <thead>
+              <tr>
+                <th>步骤</th>
+                <th>状态</th>
+                <th>核心成就 / 计划目标</th>
+                <th>交付功能</th>
+                <th>用例通过 / 总数</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    const reportBox = document.getElementById("prog-milestone-report-box");
+    if (reportBox) {
+      if (detail.milestone_passed && detail.report) {
+        const rep = detail.report;
+        const metaList = Array.isArray(rep.metadata) ? rep.metadata : [];
+        const metaHtml = metaList.length > 0
+          ? `<div class="prog-ms-meta-grid">${metaList
+              .map(
+                (m) => `
+                  <div class="prog-ms-meta-item">
+                    <div class="prog-plan-label">${esc(m.label)}</div>
+                    <div class="prog-ms-meta-val">${renderInlineMarkdown(m.value)}</div>
+                  </div>
+                `
+              )
+              .join("")}</div>`
+          : "";
+
+        const sections = Array.isArray(rep.sections) ? rep.sections : [];
+        const sectionsHtml = sections
+          .map((sec, idx) => {
+            const sumItems = Array.isArray(sec.summary) ? sec.summary : [];
+            const sumHtml = sumItems.length > 0
+              ? `<div class="prog-ms-sec-highlights">
+                   <div class="prog-plan-label">章节核心要点</div>
+                   <ul>${sumItems.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>
+                 </div>`
+              : "";
+            return `
+              <details class="prog-ms-section-details" data-section-index="${idx}"${idx === 0 ? " open" : ""}>
+                <summary
+                  class="prog-stage-summary"
+                  data-clickable="true"
+                  data-action="toggle-ms-section"
+                  data-key="ms-sec:${esc(detail.stage_key)}:${idx}"
+                >
+                  <span class="prog-stage-summary-left">
+                    <span class="prog-stage-summary-title">${esc(sec.heading)}</span>
+                  </span>
+                  <span class="muted-note">${sumItems.length > 0 ? `提炼要点 ${sumItems.length} 条` : "展开原文"}</span>
+                </summary>
+                <div class="prog-ms-section-body">
+                  ${sumHtml}
+                  <div class="prog-ms-markdown-body">${renderSafeMarkdownBlock(sec.content_markdown)}</div>
+                </div>
+              </details>
+            `;
+          })
+          .join("");
+
+        reportBox.innerHTML = `
+          <div class="prog-ms-report-shell">
+            <div class="prog-ms-report-header">
+              <div class="prog-next-head">
+                <span class="badge badge-ok">已归档核验报告</span>
+                <code class="mono">${esc(detail.milestone_file || "")}</code>
+              </div>
+              <h4 class="prog-ms-report-doc-title">${esc(rep.document_title)}</h4>
+            </div>
+            ${metaHtml}
+            <div class="prog-stages-container">${sectionsHtml}</div>
+          </div>
+        `;
+      } else if (detail.milestone_status === "不设独立门禁") {
+        const jumpStage4Html =
+          detail.stage_key === "P"
+            ? `<div class="prog-ms-empty-actions">
+                 <button
+                   type="button"
+                   class="btn btn-sm btn-primary"
+                   data-action="open-related-milestone"
+                   data-key="related-ms:4"
+                   data-stage-key="4"
+                 >查看一并验收的阶段 4 里程碑档案 →</button>
+               </div>`
+            : "";
+        reportBox.innerHTML = `
+          <div class="concept-card-box prog-ms-empty-card">
+            <div class="prog-ms-empty-title"><span class="badge badge-info">不设独立门禁</span> 本阶段按计划第三节不单独设立里程碑停机门禁</div>
+            <p class="muted-note">本阶段全部步骤的核心交付与核对规则已列于上方“阶段核心成就与步骤交付底账”；其中阶段 P（构建进度）已在阶段 4 里程碑隔离验证与真实浏览器走查中一并完成验收留痕。</p>
+            ${jumpStage4Html}
+          </div>
+        `;
+      } else if (detail.milestone_status === "阶段已完成（对话评审封板）") {
+        reportBox.innerHTML = `
+          <div class="concept-card-box prog-ms-empty-card">
+            <div class="prog-ms-empty-title"><span class="badge badge-ok">阶段已完成（对话评审封板）</span> 历史封板阶段（早于阶段 2 引入独立里程碑归档机制）</div>
+            <p class="muted-note">阶段 ${esc(detail.stage_key)} 在项目初期通过对话评审与验证台回归完成封板，当时尚未设立 <code>docs/milestones/stage-*.md</code> 归档目录；为坚守真实底账原则不补造事后追认档案，本阶段全部 ${detail.total_steps} 个步骤的交付产物、已注册能力与回归用例统计均已完整列于上方底账，点击任一步骤即可进入验证台现场核验。</p>
+          </div>
+        `;
+      } else if (detail.milestone_status === "待里程碑验证") {
+        reportBox.innerHTML = `
+          <div class="concept-card-box prog-ms-empty-card">
+            <div class="prog-ms-empty-title"><span class="badge badge-warn">待里程碑验证</span> 本阶段步骤已全部合入，待执行隔离里程碑验证与复盘归档</div>
+            <p class="muted-note">阶段 ${esc(detail.stage_key)} 的 ${detail.completed_steps} / ${detail.total_steps} 个步骤均已完成交付说明核对，尚待在独立临时库与隔离演示实例上完成里程碑验收并归档 <code>docs/milestones/stage-${esc(detail.stage_key)}.md</code>。</p>
+          </div>
+        `;
+      } else {
+        const remaining = Math.max(0, Number(detail.total_steps || 0) - Number(detail.completed_steps || 0));
+        reportBox.innerHTML = `
+          <div class="concept-card-box prog-ms-empty-card">
+            <div class="prog-ms-empty-title"><span class="badge badge-off">待推进</span> 后续里程碑规划（尚有 ${remaining} 个步骤待推进）</div>
+            <p class="muted-note">待阶段 ${esc(detail.stage_key)} 全部 ${detail.total_steps} 个步骤实现合入后，将按上方“里程碑验收标准”在独立临时库与隔离实例上执行机械回归、参考实现双算与视觉走查，并归档 <code>docs/milestones/stage-${esc(detail.stage_key)}.md</code>。</p>
+          </div>
+        `;
+      }
+    }
+  }
+
   function renderStepNotFound(message) {
     clearAllProgressDynamicContent();
     const msgEl = document.getElementById("prog-step-not-found-msg");
@@ -777,13 +1312,22 @@
     setExclusiveView("not-found");
   }
 
+  function renderMilestoneNotFound(message) {
+    clearAllProgressDynamicContent();
+    const msgEl = document.getElementById("prog-milestone-not-found-msg");
+    if (msgEl) {
+      msgEl.textContent = message || `计划阶段不存在：${currentMilestoneStageKey || ""}`;
+    }
+    setExclusiveView("milestone-not-found");
+  }
+
   function renderSourceError(errData, httpStatus) {
     clearAllProgressDynamicContent();
     const headlineEl = document.getElementById("prog-error-headline");
     const tbodyEl = document.getElementById("prog-issues-tbody");
     if (headlineEl) {
       headlineEl.textContent =
-        (errData && errData.message)
+        errData && errData.message
           ? errData.message
           : `构建进度与交付说明读取核对失败（HTTP ${httpStatus}）`;
     }
@@ -809,6 +1353,33 @@
   }
 
   async function doRefresh(seq) {
+    if (currentView === "milestone" && currentMilestoneStageKey !== null) {
+      const targetStage = currentMilestoneStageKey;
+      if (!targetStage || targetStage.includes("/")) {
+        const checkRes = await progressFetch("/api/progress");
+        if (seq !== refreshSeq) return;
+        if (!checkRes.ok) {
+          renderSourceError(checkRes.data, checkRes.status);
+          return;
+        }
+        renderMilestoneNotFound(`计划阶段不存在：${targetStage}`);
+        return;
+      }
+
+      const res = await progressFetch(`/api/progress/milestones/${encodeURIComponent(targetStage)}`);
+      if (seq !== refreshSeq) return;
+      if (res.ok && res.data) {
+        currentMilestoneDetail = res.data;
+        renderMilestoneDetail(res.data);
+        setExclusiveView("milestone");
+      } else if (res.status === 404 && res.data && res.data.error === "MILESTONE_STAGE_NOT_FOUND") {
+        renderMilestoneNotFound(res.data.message || `计划阶段不存在：${targetStage}`);
+      } else {
+        renderSourceError(res.data, res.status);
+      }
+      return;
+    }
+
     if (currentView === "detail" && currentStepId) {
       const targetStep = currentStepId;
       // 含 "/" 的非法步骤锚点：先走 GET /api/progress 执行 R1-R8 核对（500 优先于未找到提示）
@@ -871,6 +1442,7 @@
     bindEventsOnce();
     currentView = "overview";
     currentStepId = null;
+    currentMilestoneStageKey = null;
     if (updateHash) {
       window.location.hash = "progress";
     }
@@ -884,8 +1456,23 @@
     }
     currentView = "detail";
     currentStepId = String(stepId);
+    currentMilestoneStageKey = null;
     if (updateHash) {
       window.location.hash = `progress/${currentStepId}`;
+    }
+    return refresh({ forceNew: true });
+  }
+
+  function openMilestoneDetail(stageKey, updateHash = true) {
+    bindEventsOnce();
+    if (stageKey === null || stageKey === undefined || String(stageKey) === "") {
+      return openOverview(updateHash);
+    }
+    currentView = "milestone";
+    currentMilestoneStageKey = String(stageKey);
+    currentStepId = null;
+    if (updateHash) {
+      window.location.hash = `progress/${MILESTONE_HASH_PREFIX}${currentMilestoneStageKey}`;
     }
     return refresh({ forceNew: true });
   }
@@ -893,11 +1480,20 @@
   function activate(target) {
     bindEventsOnce();
     if (target && target !== "overview") {
-      currentView = "detail";
-      currentStepId = String(target);
+      const targetStr = String(target);
+      if (targetStr.startsWith(MILESTONE_HASH_PREFIX)) {
+        currentView = "milestone";
+        currentMilestoneStageKey = targetStr.slice(MILESTONE_HASH_PREFIX.length);
+        currentStepId = null;
+      } else {
+        currentView = "detail";
+        currentStepId = targetStr;
+        currentMilestoneStageKey = null;
+      }
     } else {
       currentView = "overview";
       currentStepId = null;
+      currentMilestoneStageKey = null;
     }
     return refresh();
   }
@@ -1002,6 +1598,14 @@
     const stagesTbody = document.getElementById("prog-stages-tbody");
     if (stagesTbody) {
       stagesTbody.addEventListener("click", (e) => {
+        const msBtn = e.target.closest("button[data-action='open-milestone']");
+        if (msBtn) {
+          const stageKey = msBtn.getAttribute("data-stage-key");
+          if (stageKey) {
+            openMilestoneDetail(stageKey, true);
+          }
+          return;
+        }
         const btn = e.target.closest("button[data-action='toggle-stage']");
         if (!btn) return;
         const stageKey = btn.getAttribute("data-stage-key");
@@ -1084,6 +1688,14 @@
       );
 
       b3Container.addEventListener("click", (e) => {
+        const msB3Btn = e.target.closest("button[data-action='open-milestone-b3']");
+        if (msB3Btn) {
+          const stageKey = msB3Btn.getAttribute("data-stage-key");
+          if (stageKey) {
+            openMilestoneDetail(stageKey, true);
+          }
+          return;
+        }
         const stepBtn = e.target.closest("button[data-action='open-step']");
         if (stepBtn) {
           const step = stepBtn.getAttribute("data-step");
@@ -1109,10 +1721,68 @@
       });
     }
 
+    const msBackBtn = document.getElementById("btn-prog-milestone-back");
+    if (msBackBtn) {
+      msBackBtn.addEventListener("click", () => {
+        openOverview(true);
+      });
+    }
+
     const notFoundBackBtn = document.getElementById("btn-prog-not-found-back");
     if (notFoundBackBtn) {
       notFoundBackBtn.addEventListener("click", () => {
         openOverview(true);
+      });
+    }
+
+    const msNotFoundBackBtn = document.getElementById("btn-prog-milestone-not-found-back");
+    if (msNotFoundBackBtn) {
+      msNotFoundBackBtn.addEventListener("click", () => {
+        openOverview(true);
+      });
+    }
+
+    const prevMsBtn = document.getElementById("btn-prog-prev-milestone");
+    if (prevMsBtn) {
+      prevMsBtn.addEventListener("click", () => {
+        const key = prevMsBtn.getAttribute("data-stage-key");
+        if (key) {
+          openMilestoneDetail(key, true);
+        }
+      });
+    }
+
+    const nextMsBtn = document.getElementById("btn-prog-next-milestone");
+    if (nextMsBtn) {
+      nextMsBtn.addEventListener("click", () => {
+        const key = nextMsBtn.getAttribute("data-stage-key");
+        if (key) {
+          openMilestoneDetail(key, true);
+        }
+      });
+    }
+
+    const msAchBox = document.getElementById("prog-milestone-achievements-box");
+    if (msAchBox) {
+      msAchBox.addEventListener("click", (e) => {
+        const stepBtn = e.target.closest("button[data-action='open-step-from-milestone']");
+        if (!stepBtn) return;
+        const step = stepBtn.getAttribute("data-step");
+        if (step) {
+          openStepDetail(step, true);
+        }
+      });
+    }
+
+    const msReportBox = document.getElementById("prog-milestone-report-box");
+    if (msReportBox) {
+      msReportBox.addEventListener("click", (e) => {
+        const relBtn = e.target.closest("button[data-action='open-related-milestone']");
+        if (!relBtn) return;
+        const stageKey = relBtn.getAttribute("data-stage-key");
+        if (stageKey) {
+          openMilestoneDetail(stageKey, true);
+        }
       });
     }
 
@@ -1192,6 +1862,7 @@
     refresh,
     openOverview,
     openStepDetail,
+    openMilestoneDetail,
     getCurrentHashTarget
   };
 })();

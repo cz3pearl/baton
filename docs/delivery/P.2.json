@@ -1,23 +1,28 @@
 {
   "format": "baton-delivery/1",
   "step": "P.2",
-  "summary": "提供构建进度总览、步骤详情与能力索引三个只读接口，扩展验证台支持按用例组运行，并在设计文档补齐接口响应字段精确定义",
+  "summary": "提供构建进度总览、步骤详情、阶段里程碑详情与能力索引四个只读接口，扩展验证台支持按用例组运行",
   "case_groups": [],
   "features": [
     {
       "id": "F1",
       "kind": "api",
-      "title": "构建进度总览、步骤详情与能力索引只读接口",
-      "description": "提供进度总览、单步详情（覆盖已完成、已并入、未开始三态）与已注册能力反向归属索引三个只读 HTTP 接口；每次请求实时核对计划、交付说明、能力注册表与用例目录（R1–R8），与验证台内存运行结果同源统计用例通过情况，核对不通过时整体返回 500 PROGRESS_SOURCE_INVALID 且不返回部分结果。",
+      "title": "构建进度总览、步骤与里程碑详情及能力索引接口",
+      "description": "提供进度总览、单步详情（覆盖已完成、已并入、未开始三态）、单阶段里程碑详情（含计划第三节里程碑目标、五态里程碑状态、步骤交付底账及已归档里程碑复盘报告结构化解析）与已注册能力反向归属索引四个只读 HTTP 接口；每次请求实时核对 R1–R8，核对不通过或里程碑档案非合法无 BOM UTF-8 时整体返回 500 PROGRESS_SOURCE_INVALID 且不返回部分结果。",
       "endpoints": [
         "GET /api/progress",
         "GET /api/progress/steps/{stepId}",
+        "GET /api/progress/milestones/{stageKey}",
         "GET /api/progress/capabilities"
       ],
       "tryouts": [
         {
           "test": "me.mzj.baton.web.ProgressControllerTests#overviewStepDetailAndCapabilitiesMatchRepositoryAndWorkbenchLayers",
-          "look_for": "总览返回计划路径、下一步、全部阶段状态与里程碑及 9 层汇总（各层用例数与验证台树严格一致）；步骤详情覆盖已完成、已并入、未开始三态及含多点号与字母后缀的步骤号；能力索引完整列出全部已注册能力的来源步骤与功能"
+          "look_for": "总览返回计划路径、下一步、全部阶段状态与五态里程碑信息及 9 层汇总（各层用例数与验证台树严格一致）；步骤详情覆盖已完成、已并入、未开始三态；能力索引完整列出全部已注册能力的来源步骤与功能"
+        },
+        {
+          "test": "me.mzj.baton.web.ProgressControllerTests#milestoneDetailCoversPassedNoGateHistoricalUpcoming404AndInvalidUtf8500",
+          "look_for": "阶段里程碑详情接口完整返回已过里程碑阶段的归档报告元数据与章节、不设独立门禁阶段、历史对话封板阶段及后续待推进阶段的步骤底账，不存在阶段返回 404 MILESTONE_STAGE_NOT_FOUND，非法 UTF-8 或 BOM 档案返回 500 PROGRESS_SOURCE_INVALID"
         },
         {
           "test": "me.mzj.baton.web.ProgressControllerTests#stepDetailReturns404WhenCheckPassesAndStepNotInPlan",
@@ -25,11 +30,11 @@
         },
         {
           "test": "me.mzj.baton.web.ProgressControllerTests#allThreeEndpointsReturn500ProgressSourceInvalidWithoutPartialDataWhenAnyRuleFails",
-          "look_for": "当计划、交付说明或用例目录触发 R1–R8 任一核对错误时，三个进度接口（含请求不存在步骤号的步骤详情接口）均返回 HTTP 500 PROGRESS_SOURCE_INVALID 及排序后的完整问题清单，不返回任何部分进度数据"
+          "look_for": "当计划、交付说明或用例目录触发 R1–R8 任一核对错误时，全部四个进度接口（含请求不存在步骤号或阶段键的详情接口）均返回 HTTP 500 PROGRESS_SOURCE_INVALID 及排序后的完整问题清单，不返回任何部分进度数据"
         },
         {
           "test": "me.mzj.baton.web.ProgressControllerTests#workbenchGroupRunAndFailureResultsSynchronizeImmediatelyWithProgressEndpoints",
-          "look_for": "通过验证台按用例组运行或产生失败结果后，进度总览与步骤详情中的已运行、通过、失败计数以及能力试验的最近运行状态和失败原因实时同步更新"
+          "look_for": "通过验证台按用例组运行或产生失败结果后，进度总览、步骤详情与阶段里程碑详情中的已运行、通过、失败计数以及能力试验的最近运行状态实时同步更新"
         }
       ]
     },
@@ -56,7 +61,7 @@
       "id": "F3",
       "kind": "document",
       "title": "构建进度接口响应字段精确定义文档",
-      "description": "在构建进度设计文档第四节补齐进度总览、步骤详情、能力索引三个只读接口的完整响应 JSON 结构、字段类型、可空与排序规则、错误响应格式以及验证台按用例组运行扩展定义。",
+      "description": "在构建进度设计文档第四节补齐进度总览、步骤详情、阶段里程碑详情、能力索引四个只读接口的完整响应 JSON 结构、字段类型、可空与排序规则、错误响应格式以及验证台按用例组运行扩展定义。",
       "files": [
         "docs/design/build-progress.md"
       ]

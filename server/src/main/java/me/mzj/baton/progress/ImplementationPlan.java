@@ -35,14 +35,22 @@ public record ImplementationPlan(
             String key,
             String name,
             String rawHeadingTitle,
+            String stageScope,
+            String milestoneTarget,
             List<PlanStep> steps
     ) {
         public PlanStage {
             Objects.requireNonNull(key, "key");
             Objects.requireNonNull(name, "name");
             Objects.requireNonNull(rawHeadingTitle, "rawHeadingTitle");
+            Objects.requireNonNull(stageScope, "stageScope");
+            Objects.requireNonNull(milestoneTarget, "milestoneTarget");
             Objects.requireNonNull(steps, "steps");
             steps = List.copyOf(steps);
+        }
+
+        public PlanStage(String key, String name, String rawHeadingTitle, List<PlanStep> steps) {
+            this(key, name, rawHeadingTitle, "", "", steps);
         }
     }
 

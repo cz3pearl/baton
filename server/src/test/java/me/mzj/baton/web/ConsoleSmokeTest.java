@@ -667,7 +667,9 @@ class ConsoleSmokeTest {
                 assertThat(page.locator("#prog-overview-view").isVisible())
                         .as("初次加载 " + hash + " 应显示总览视图 #prog-overview-view").isTrue();
                 assertThat(page.locator("#prog-detail-view").isVisible()).isFalse();
+                assertThat(page.locator("#prog-milestone-view").isVisible()).isFalse();
                 assertThat(page.locator("#prog-step-not-found-panel").isVisible()).isFalse();
+                assertThat(page.locator("#prog-milestone-not-found-panel").isVisible()).isFalse();
                 assertThat(page.locator("#prog-source-error-panel").isVisible()).isFalse();
                 assertThat(page.locator("#tab-requirements").isVisible()).isFalse();
             } catch (Throwable t) {
@@ -696,7 +698,9 @@ class ConsoleSmokeTest {
                 assertThat(page.locator("#prog-detail-view").isVisible())
                         .as("初次加载 " + hash + " 应直接打开步骤详情视图 #prog-detail-view 且不被 loadAll() 重置回总览").isTrue();
                 assertThat(page.locator("#prog-overview-view").isVisible()).isFalse();
+                assertThat(page.locator("#prog-milestone-view").isVisible()).isFalse();
                 assertThat(page.locator("#prog-step-not-found-panel").isVisible()).isFalse();
+                assertThat(page.locator("#prog-milestone-not-found-panel").isVisible()).isFalse();
                 assertThat(page.locator("#prog-source-error-panel").isVisible()).isFalse();
                 assertThat(page.locator("#prog-detail-title").innerText().trim())
                         .isEqualTo(expectedDetailTitle);
@@ -4258,7 +4262,9 @@ class ConsoleSmokeTest {
                     assertThat(page.locator("#tab-progress").isVisible()).isTrue();
                     assertThat(page.locator("#prog-overview-view").isVisible()).isTrue();
                     assertThat(page.locator("#prog-detail-view").isVisible()).isFalse();
+                    assertThat(page.locator("#prog-milestone-view").isVisible()).isFalse();
                     assertThat(page.locator("#prog-step-not-found-panel").isVisible()).isFalse();
+                    assertThat(page.locator("#prog-milestone-not-found-panel").isVisible()).isFalse();
                     assertThat(page.locator("#prog-source-error-panel").isVisible()).isFalse();
                     assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#progress");
 
@@ -4280,22 +4286,31 @@ class ConsoleSmokeTest {
                         Path milestonePath = repoRoot.resolve("docs/milestones/stage-" + stage.key() + ".md");
                         boolean expectMilestone = Files.isRegularFile(milestonePath, LinkOption.NOFOLLOW_LINKS)
                                 && !Files.isSymbolicLink(milestonePath);
-                        if ("2".equals(stage.key()) || "3".equals(stage.key())) {
+                        if (Set.of("2", "3", "4", "5", "6").contains(stage.key())) {
                             assertThat(expectMilestone).isTrue();
                         }
+                        String expectedMilestoneStatus = ProgressService.deriveMilestoneStatus(
+                                stage.key(), stCompleted, stTotal, stage.milestoneTarget(), expectMilestone
+                        );
 
-                        String rowText = page.locator("#prog-stages-tbody tr[data-stage-key='" + stage.key() + "']")
-                                .innerText();
+                        Locator stageRow = page.locator("#prog-stages-tbody tr[data-stage-key='" + stage.key() + "']");
+                        assertThat(stageRow.locator(
+                                "button[data-action='open-milestone'][data-key='milestone:" + stage.key() + "']")
+                                .isVisible()).isTrue();
+                        String rowText = stageRow.innerText();
                         assertThat(rowText)
                                 .contains("阶段 " + stage.key() + "：" + stage.name())
                                 .contains(expectedStageStatus)
-                                .contains(stCompleted + " / " + stTotal);
+                                .contains(stCompleted + " / " + stTotal)
+                                .contains(expectedMilestoneStatus)
+                                .contains("查看里程碑");
+                        if (!stage.milestoneTarget().isBlank()) {
+                            assertThat(rowText).contains("目标：" + stage.milestoneTarget());
+                        }
                         if (expectMilestone) {
                             assertThat(rowText)
                                     .contains("已过里程碑")
                                     .contains("docs/milestones/stage-" + stage.key() + ".md");
-                        } else {
-                            assertThat(rowText).contains("未设或未过里程碑");
                         }
                     }
 
@@ -5024,8 +5039,10 @@ class ConsoleSmokeTest {
 
                         assertProgressSourceErrorThreeIssuesAndEmptyDynamicDom(page);
 
-                        // 以新 Page 直接打开 #progress/3.2 与 #progress/99.9（500 优先于 404）
-                        for (String hash : List.of("#progress/3.2", "#progress/99.9")) {
+                        // 以新 Page 直接打开 #progress/3.2、#progress/99.9、#progress/milestone-6、#progress/milestone-99（500 优先于 404）
+                        for (String hash : List.of(
+                                "#progress/3.2", "#progress/99.9", "#progress/milestone-6", "#progress/milestone-99"
+                        )) {
                             try (Page directPage = context.newPage()) {
                                 SmokeTracker directTracker = new SmokeTracker(directPage, baseUrl);
                                 directTracker.setSuppressNon2xxRecording(true);
@@ -7547,6 +7564,127 @@ class ConsoleSmokeTest {
         return ((PlanReader.PlanReadResult.Ok) planRes).plan();
     }
 
+    @Test
+    @Order(29)
+    void stepP3BuildProgressMilestoneDetailsCoverAllStatesNavigationAnd404G5(
+            @TempDir Path tempDir) throws Exception {
+        String origRepoRoot = progressProperties.getRepoRoot();
+        String origCasesDir = workbenchProperties.getCasesDir();
+        workbenchService.clearRunResults();
+        try {
+            String baseUrl = "http://127.0.0.1:" + port;
+            try (BrowserContext context = browser.newContext();
+                 Page page = context.newPage()) {
+                SmokeTracker tracker = new SmokeTracker(page, baseUrl);
+                try {
+                    // 1. 初次加载直达 #progress/milestone-6（已过里程碑 + 完整归档核验报告）
+                    tracker.setContext("里程碑直达 #progress/milestone-6", "document");
+                    page.navigate(baseUrl + "/index.html#progress/milestone-6");
+                    tracker.waitForSettled();
+                    tracker.assertHealthy();
+
+                    assertThat(isElementActive(page, "header .tab-nav button[data-tab='progress']")).isTrue();
+                    assertThat(page.locator("#tab-progress").isVisible()).isTrue();
+                    assertThat(page.locator("#prog-milestone-view").isVisible()).isTrue();
+                    assertThat(page.locator("#prog-overview-view").isVisible()).isFalse();
+                    assertThat(page.locator("#prog-detail-view").isVisible()).isFalse();
+                    assertThat(page.locator("#prog-step-not-found-panel").isVisible()).isFalse();
+                    assertThat(page.locator("#prog-milestone-not-found-panel").isVisible()).isFalse();
+                    assertThat(page.locator("#prog-source-error-panel").isVisible()).isFalse();
+
+                    assertThat(page.locator("#prog-milestone-title").innerText().trim())
+                            .isEqualTo("阶段 6：异常修补与人工交互 · 里程碑详情");
+                    assertThat(page.locator("#prog-milestone-badges").innerText())
+                            .contains("已完成")
+                            .contains("已过里程碑")
+                            .contains("完成步数 5 / 5")
+                            .contains("未运行 · 0/260");
+                    assertThat(page.locator("#prog-milestone-goal-box").innerText())
+                            .contains("在页面上回答问题，执行走到“完成”");
+                    assertThat(page.locator("#prog-milestone-achievements-table tbody tr").count()).isEqualTo(5);
+                    assertThat(page.locator("#prog-milestone-report-box").innerText())
+                            .contains("已归档核验报告")
+                            .contains("docs/milestones/stage-6.md")
+                            .contains("REQ-20261231-004")
+                            .contains("1. 环境与隔离");
+
+                    // 2. 点击“下一阶段 →”翻页至阶段 7（后续待推进阶段）
+                    clickAndSettle(tracker, page.locator("#btn-prog-next-milestone"));
+                    assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#progress/milestone-7");
+                    assertThat(page.locator("#prog-milestone-title").innerText().trim())
+                            .isEqualTo("阶段 7：动态类型 · 里程碑详情");
+                    assertThat(page.locator("#prog-milestone-goal-box").innerText())
+                            .contains("样例集中的扩展点和递归样例跑通");
+                    assertThat(page.locator("#prog-milestone-achievements-table tbody tr").count()).isEqualTo(6);
+
+                    // 3. 返回总览，从阶段 P 行点击“查看里程碑”并跳往阶段 4 里程碑
+                    clickAndSettle(tracker, page.locator("#btn-prog-milestone-back"));
+                    assertThat(page.locator("#prog-overview-view").isVisible()).isTrue();
+                    assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#progress");
+
+                    clickAndSettle(tracker, page.locator(
+                            "#prog-stages-tbody button[data-action='open-milestone'][data-key='milestone:P']"));
+                    assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#progress/milestone-P");
+                    assertThat(page.locator("#prog-milestone-badges").innerText()).contains("不设独立门禁");
+                    clickAndSettle(tracker, page.locator(
+                            "#prog-milestone-report-box button[data-action='open-related-milestone'][data-stage-key='4']"));
+                    assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#progress/milestone-4");
+                    assertThat(page.locator("#prog-milestone-report-box").innerText())
+                            .contains("docs/milestones/stage-4.md");
+
+                    // 4. 从里程碑步骤底账点击 4.1 跳往步骤 B4 详情，返回总览后再看阶段 0（对话评审封板）
+                    clickAndSettle(tracker, page.locator(
+                            "#prog-milestone-achievements-table button[data-action='open-step-from-milestone'][data-step='4.1']"));
+                    assertThat(page.locator("#prog-detail-view").isVisible()).isTrue();
+                    assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#progress/4.1");
+
+                    clickAndSettle(tracker, page.locator("#btn-prog-back"));
+                    clickAndSettle(tracker, page.locator(
+                            "#prog-stages-tbody button[data-action='open-milestone'][data-key='milestone:0']"));
+                    assertThat(page.evaluate("() => window.location.hash")).isEqualTo("#progress/milestone-0");
+                    assertThat(page.locator("#btn-prog-prev-milestone").isDisabled()).isTrue();
+                    assertThat(page.locator("#prog-milestone-badges").innerText())
+                            .contains("阶段已完成（对话评审封板）");
+
+                    // 5. 不存在阶段 #progress/milestone-99 -> 404 MILESTONE_STAGE_NOT_FOUND 面板并返回总览
+                    try (Page nfMsPage = context.newPage()) {
+                        SmokeTracker nfMsTracker = new SmokeTracker(nfMsPage, baseUrl);
+                        nfMsTracker.setSuppressNon2xxRecording(true);
+                        try {
+                            nfMsPage.navigate(baseUrl + "/index.html#progress/milestone-99");
+                            nfMsTracker.waitForSettled();
+                        } finally {
+                            nfMsTracker.setSuppressNon2xxRecording(false);
+                        }
+                        nfMsTracker.assertHealthy();
+
+                        assertThat(nfMsPage.locator("#global-alert").isVisible()).isFalse();
+                        assertThat(nfMsPage.locator("#prog-milestone-not-found-panel").isVisible()).isTrue();
+                        assertThat(nfMsPage.locator("#prog-milestone-not-found-msg").innerText().trim())
+                                .isEqualTo("计划阶段不存在：99");
+                        assertThat(nfMsPage.locator("#prog-milestone-view").isVisible()).isFalse();
+                        assertThat(nfMsPage.locator("#prog-overview-view").isVisible()).isFalse();
+                        assertThat(nfMsPage.locator("#prog-source-error-panel").isVisible()).isFalse();
+
+                        clickAndSettle(nfMsTracker, nfMsPage.locator("#btn-prog-milestone-not-found-back"));
+                        assertThat(nfMsPage.locator("#prog-milestone-not-found-panel").isVisible()).isFalse();
+                        assertThat(nfMsPage.locator("#prog-overview-view").isVisible()).isTrue();
+                        assertThat(nfMsPage.evaluate("() => window.location.hash")).isEqualTo("#progress");
+                        nfMsTracker.assertHealthy();
+                    }
+
+                    tracker.assertHealthy();
+                } catch (Throwable t) {
+                    throw failWithScreenshot(page, tracker, "step-p3-milestone-details-g5", t);
+                }
+            }
+        } finally {
+            progressProperties.setRepoRoot(origRepoRoot);
+            workbenchProperties.setCasesDir(origCasesDir);
+            workbenchService.clearRunResults();
+        }
+    }
+
     private static void assertProgressSourceErrorThreeIssuesAndEmptyDynamicDom(Page page) {
         assertThat(page.locator("#global-alert").isVisible())
                 .as("核对不通过错误态只渲染在 #tab-progress 内，不污染 #global-alert")
@@ -7554,7 +7692,9 @@ class ConsoleSmokeTest {
         assertThat(page.locator("#prog-source-error-panel").isVisible()).isTrue();
         assertThat(page.locator("#prog-overview-view").isVisible()).isFalse();
         assertThat(page.locator("#prog-detail-view").isVisible()).isFalse();
+        assertThat(page.locator("#prog-milestone-view").isVisible()).isFalse();
         assertThat(page.locator("#prog-step-not-found-panel").isVisible()).isFalse();
+        assertThat(page.locator("#prog-milestone-not-found-panel").isVisible()).isFalse();
 
         assertThat(page.locator("#prog-error-headline").innerText().trim())
                 .isEqualTo("构建进度与交付说明核对未通过（共 3 处问题）");
@@ -7592,7 +7732,13 @@ class ConsoleSmokeTest {
                 "prog-detail-case-groups-box",
                 "prog-b5-features-list",
                 "prog-detail-not-included-box",
-                "prog-step-not-found-msg"
+                "prog-step-not-found-msg",
+                "prog-milestone-title",
+                "prog-milestone-badges",
+                "prog-milestone-goal-box",
+                "prog-milestone-achievements-box",
+                "prog-milestone-report-box",
+                "prog-milestone-not-found-msg"
         )) {
             String html = (String) page.locator("#" + dynamicId).evaluate("el => el.innerHTML");
             assertThat(html)

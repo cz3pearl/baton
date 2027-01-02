@@ -8,7 +8,7 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * 构建进度三个只读 HTTP 接口的响应 DTO 定义（局部 snake_case 序列化，不改动全局 ObjectMapper）。
+ * 构建进度四个只读 HTTP 接口的响应 DTO 定义（局部 snake_case 序列化，不改动全局 ObjectMapper）。
  */
 public final class ProgressDtos {
 
@@ -81,14 +81,23 @@ public final class ProgressDtos {
             String status,
             int completedSteps,
             int totalSteps,
+            String stageScope,
+            String milestoneTarget,
+            String milestoneStatus,
             boolean milestonePassed,
             String milestoneFile,
+            int featureCount,
+            CaseCounts caseCounts,
             List<StepSummary> steps
     ) {
         public StageOverview {
             Objects.requireNonNull(key, "key");
             Objects.requireNonNull(name, "name");
             Objects.requireNonNull(status, "status");
+            Objects.requireNonNull(stageScope, "stageScope");
+            Objects.requireNonNull(milestoneTarget, "milestoneTarget");
+            Objects.requireNonNull(milestoneStatus, "milestoneStatus");
+            Objects.requireNonNull(caseCounts, "caseCounts");
             Objects.requireNonNull(steps, "steps");
             steps = List.copyOf(steps);
         }
@@ -394,6 +403,115 @@ public final class ProgressDtos {
             Objects.requireNonNull(shortTitle, "shortTitle");
             Objects.requireNonNull(featureId, "featureId");
             Objects.requireNonNull(featureTitle, "featureTitle");
+        }
+    }
+
+    @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
+    public record MilestoneDetailResponse(
+            String stageKey,
+            String stageName,
+            String rawHeadingTitle,
+            String status,
+            int completedSteps,
+            int totalSteps,
+            String prevStageKey,
+            String nextStageKey,
+            String stageScope,
+            String milestoneTarget,
+            String milestoneStatus,
+            boolean milestonePassed,
+            String milestoneFile,
+            int featureCount,
+            CaseCounts caseCounts,
+            List<LayerRef> layers,
+            List<StepAchievementSummary> achievements,
+            MilestoneReportDetail report
+    ) {
+        public MilestoneDetailResponse {
+            Objects.requireNonNull(stageKey, "stageKey");
+            Objects.requireNonNull(stageName, "stageName");
+            Objects.requireNonNull(rawHeadingTitle, "rawHeadingTitle");
+            Objects.requireNonNull(status, "status");
+            Objects.requireNonNull(stageScope, "stageScope");
+            Objects.requireNonNull(milestoneTarget, "milestoneTarget");
+            Objects.requireNonNull(milestoneStatus, "milestoneStatus");
+            Objects.requireNonNull(caseCounts, "caseCounts");
+            Objects.requireNonNull(layers, "layers");
+            Objects.requireNonNull(achievements, "achievements");
+            layers = List.copyOf(layers);
+            achievements = List.copyOf(achievements);
+        }
+    }
+
+    @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
+    public record StepAchievementSummary(
+            String step,
+            String shortTitle,
+            String whatToDo,
+            String acceptance,
+            String spec,
+            String status,
+            String mergedInto,
+            String summary,
+            int featureCount,
+            List<String> featureTitles,
+            List<String> caseGroups,
+            CaseCounts caseCounts
+    ) {
+        public StepAchievementSummary {
+            Objects.requireNonNull(step, "step");
+            Objects.requireNonNull(shortTitle, "shortTitle");
+            Objects.requireNonNull(whatToDo, "whatToDo");
+            Objects.requireNonNull(acceptance, "acceptance");
+            Objects.requireNonNull(spec, "spec");
+            Objects.requireNonNull(status, "status");
+            Objects.requireNonNull(featureTitles, "featureTitles");
+            Objects.requireNonNull(caseGroups, "caseGroups");
+            Objects.requireNonNull(caseCounts, "caseCounts");
+            featureTitles = List.copyOf(featureTitles);
+            caseGroups = List.copyOf(caseGroups);
+        }
+    }
+
+    @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
+    public record MilestoneReportDetail(
+            String documentTitle,
+            List<MilestoneMetaEntry> metadata,
+            List<MilestoneSectionDetail> sections,
+            String rawMarkdown
+    ) {
+        public MilestoneReportDetail {
+            Objects.requireNonNull(documentTitle, "documentTitle");
+            Objects.requireNonNull(metadata, "metadata");
+            Objects.requireNonNull(sections, "sections");
+            Objects.requireNonNull(rawMarkdown, "rawMarkdown");
+            metadata = List.copyOf(metadata);
+            sections = List.copyOf(sections);
+        }
+    }
+
+    @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
+    public record MilestoneMetaEntry(
+            String label,
+            String value
+    ) {
+        public MilestoneMetaEntry {
+            Objects.requireNonNull(label, "label");
+            Objects.requireNonNull(value, "value");
+        }
+    }
+
+    @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
+    public record MilestoneSectionDetail(
+            String heading,
+            List<String> summary,
+            String contentMarkdown
+    ) {
+        public MilestoneSectionDetail {
+            Objects.requireNonNull(heading, "heading");
+            Objects.requireNonNull(summary, "summary");
+            Objects.requireNonNull(contentMarkdown, "contentMarkdown");
+            summary = List.copyOf(summary);
         }
     }
 }

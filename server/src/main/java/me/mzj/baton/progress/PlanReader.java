@@ -22,16 +22,19 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
- * 按构建进度设计文档第三节第 3 小节读取仓库唯一的实施计划第四节。
+ * 按构建进度设计文档第三节第 3 小节读取仓库唯一的实施计划第三节（阶段总览，可选）与第四节（各阶段步骤，必选）。
  */
 public final class PlanReader {
 
     private static final String PLAN_PREFIX = "implementation-plan-v";
     private static final String PLAN_SUFFIX = ".md";
+    private static final String SECTION_3_PREFIX = "## 三、";
     private static final String SECTION_4_PREFIX = "## 四、";
     private static final String NEXT_H2_PREFIX = "## ";
+    private static final String SEC3_TABLE_HEADER = "| 阶段 | 内容 | 里程碑：怎么验证 |";
     private static final String TABLE_HEADER = "| 步骤 | 做什么 | 验收 | 规范 |";
 
+    private static final Pattern SEC3_STAGE_CELL = Pattern.compile("^([0-9]|P)\\s+(.+)$");
     private static final Pattern STAGE_HEADING = Pattern.compile("^### 阶段 ([0-9]|P)：(.+)$");
     private static final Pattern TABLE_SEPARATOR = Pattern.compile("^\\|(\\s*:?-+:?\\s*\\|)+$");
     private static final Pattern STEP_ID = Pattern.compile("^(?:[0-9]+|P)(?:\\.[0-9]+)+[a-z]?$");
@@ -43,6 +46,9 @@ public final class PlanReader {
         EXPECT_SEPARATOR,
         IN_STEP_ROWS,
         AFTER_STAGE_TABLE
+    }
+
+    private record Section3StageOverview(String stageScope, String milestoneTarget) {
     }
 
     private PlanReader() {
@@ -124,9 +130,17 @@ public final class PlanReader {
 
         String[] lines = decoded.split("\\r?\\n", -1);
 
+        int sec3HeadingIdx = -1;
+        int sec3Count = 0;
         int sec4HeadingIdx = -1;
         int sec4Count = 0;
         for (int i = 0; i < lines.length; i++) {
+            if (lines[i].startsWith(SECTION_3_PREFIX)) {
+                sec3Count++;
+                if (sec3HeadingIdx < 0) {
+                    sec3HeadingIdx = i;
+                }
+            }
             if (lines[i].startsWith(SECTION_4_PREFIX)) {
                 sec4Count++;
                 if (sec4HeadingIdx < 0) {
@@ -140,6 +154,107 @@ public final class PlanReader {
         if (sec4Count > 1) {
             return fail(planRelPath, "计划读不出：存在多个第四节标题（## 四、）");
         }
+        if (sec3Count > 1) {
+            return fail(planRelPath, "计划读不出：存在多个第三节标题（## 三、）");
+        }
+        if (sec3Count == 1 && sec3HeadingIdx > sec4HeadingIdx) {
+            return fail(planRelPath, "计划读不出：第三节（## 三、）出现在第四节之后");
+        }
+
+        Map<String, Section3StageOverview> sec3OverviewByKey = new LinkedHashMap<>();
+        boolean hasSec3Table = false;
+        if (sec3Count == 1) {
+            int sec3Start = sec3HeadingIdx + 1;
+            int sec3End = sec4HeadingIdx;
+            for (int i = sec3Start; i < sec4HeadingIdx; i++) {
+                if (lines[i].startsWith(NEXT_H2_PREFIX)) {
+                    sec3End = i;
+                    break;
+                }
+            }
+
+            for (int idx = sec3Start; idx < sec3End; idx++) {
+                String line = lines[idx];
+                int lineNo = idx + 1;
+                if (!line.startsWith("|") && hasLeadingWhitespaceBeforePipe(line)) {
+                    return fail(planRelPath, "计划读不出：第 " + lineNo + " 行第三节存在带前导空白的表格行");
+                }
+                if (line.startsWith("|")) {
+                    hasSec3Table = true;
+                }
+            }
+
+            if (hasSec3Table) {
+                TableState sec3State = TableState.OUTSIDE_TABLE;
+                int sec3Rows = 0;
+                for (int idx = sec3Start; idx < sec3End; idx++) {
+                    String line = lines[idx];
+                    int lineNo = idx + 1;
+
+                    if (sec3State == TableState.EXPECT_SEPARATOR) {
+                        if (!isValidColumnSeparator(line, 3)) {
+                            return fail(planRelPath, "计划读不出：第 " + lineNo + " 行第三节缺少合法的 3 列分隔行");
+                        }
+                        sec3State = TableState.IN_STEP_ROWS;
+                        sec3Rows = 0;
+                        continue;
+                    }
+
+                    if (line.startsWith("#")) {
+                        return fail(planRelPath, "计划读不出：第 " + lineNo + " 行第三节存在未识别的子标题");
+                    }
+
+                    if (line.startsWith("|")) {
+                        if (sec3State == TableState.OUTSIDE_TABLE) {
+                            if (!SEC3_TABLE_HEADER.equals(line)) {
+                                return fail(planRelPath, "计划读不出：第 " + lineNo + " 行第三节阶段总览表头不合法");
+                            }
+                            sec3State = TableState.EXPECT_SEPARATOR;
+                        } else if (sec3State == TableState.AFTER_STAGE_TABLE) {
+                            return fail(planRelPath, "计划读不出：第 " + lineNo + " 行第三节出现多张表格");
+                        } else if (sec3State == TableState.IN_STEP_ROWS) {
+                            if (line.length() < 2 || !line.endsWith("|")) {
+                                return fail(planRelPath, "计划读不出：第 " + lineNo + " 行不是合法的 3 列阶段总览行");
+                            }
+                            String[] rawCells = line.substring(1, line.length() - 1).split("\\|", -1);
+                            if (rawCells.length != 3) {
+                                return fail(planRelPath, "计划读不出：第 " + lineNo + " 行不是合法的 3 列阶段总览行");
+                            }
+                            String stageCell = rawCells[0].trim();
+                            String stageScope = rawCells[1].trim();
+                            String milestoneTarget = rawCells[2].trim();
+                            Matcher sm = SEC3_STAGE_CELL.matcher(stageCell);
+                            if (!sm.matches() || sm.group(2).trim().isEmpty()) {
+                                return fail(planRelPath, "计划读不出：第 " + lineNo + " 行第三节阶段列不合法：" + stageCell);
+                            }
+                            String stageKey = sm.group(1);
+                            if (stageScope.isBlank() || milestoneTarget.isBlank()) {
+                                return fail(planRelPath, "计划读不出：第 " + lineNo + " 行第三节阶段 " + stageKey + " 存在空单元格");
+                            }
+                            if (sec3OverviewByKey.containsKey(stageKey)) {
+                                return fail(planRelPath, "计划读不出：第三节阶段键重复：" + stageKey);
+                            }
+                            sec3OverviewByKey.put(stageKey, new Section3StageOverview(stageScope, milestoneTarget));
+                            sec3Rows++;
+                        }
+                        continue;
+                    }
+
+                    if (sec3State == TableState.IN_STEP_ROWS) {
+                        if (sec3Rows == 0) {
+                            return fail(planRelPath, "计划读不出：第三节阶段总览表格为空");
+                        }
+                        sec3State = TableState.AFTER_STAGE_TABLE;
+                    }
+                }
+
+                boolean sec3Complete = (sec3State == TableState.IN_STEP_ROWS && sec3Rows > 0)
+                        || sec3State == TableState.AFTER_STAGE_TABLE;
+                if (!sec3Complete) {
+                    return fail(planRelPath, "计划读不出：第三节阶段总览表格不完整或为空");
+                }
+            }
+        }
 
         int startIdx = sec4HeadingIdx + 1;
         int endIdx = lines.length;
@@ -150,7 +265,7 @@ public final class PlanReader {
             }
         }
 
-        List<ImplementationPlan.PlanStage> stages = new ArrayList<>();
+        List<RawPlanStage> rawStages = new ArrayList<>();
         List<ImplementationPlan.PlanStep> stepsInOrder = new ArrayList<>();
         Map<String, ImplementationPlan.PlanStep> stepsById = new LinkedHashMap<>();
         Set<String> seenStageKeys = new LinkedHashSet<>();
@@ -167,7 +282,7 @@ public final class PlanReader {
             int lineNo = idx + 1;
 
             if (state == TableState.EXPECT_SEPARATOR) {
-                if (!isValidFourColumnSeparator(line)) {
+                if (!isValidColumnSeparator(line, 4)) {
                     return fail(planRelPath, "计划读不出：第 " + lineNo + " 行缺少合法的 4 列分隔行");
                 }
                 state = TableState.IN_STEP_ROWS;
@@ -182,7 +297,7 @@ public final class PlanReader {
                     if (!prevComplete) {
                         return fail(planRelPath, "计划读不出：阶段 " + currentStageKey + " 缺少步骤表格或步骤为空");
                     }
-                    stages.add(new ImplementationPlan.PlanStage(
+                    rawStages.add(new RawPlanStage(
                             currentStageKey, currentStageName, currentStageRawTitle, currentStageSteps
                     ));
                 }
@@ -276,16 +391,43 @@ public final class PlanReader {
         if (!lastStageComplete) {
             return fail(planRelPath, "计划读不出：第四节未包含完整的阶段与步骤表格");
         }
-        stages.add(new ImplementationPlan.PlanStage(
+        rawStages.add(new RawPlanStage(
                 currentStageKey, currentStageName, currentStageRawTitle, currentStageSteps
         ));
-        if (stages.isEmpty()) {
+        if (rawStages.isEmpty()) {
             return fail(planRelPath, "计划读不出：第四节未包含完整的阶段与步骤表格");
+        }
+
+        if (hasSec3Table && !sec3OverviewByKey.keySet().equals(seenStageKeys)) {
+            return fail(planRelPath, "计划读不出：第三节阶段总览与第四节阶段键集合不一致");
+        }
+
+        List<ImplementationPlan.PlanStage> stages = new ArrayList<>(rawStages.size());
+        for (RawPlanStage raw : rawStages) {
+            Section3StageOverview sec3 = sec3OverviewByKey.get(raw.key());
+            String stageScope = sec3 != null ? sec3.stageScope() : "";
+            String milestoneTarget = sec3 != null ? sec3.milestoneTarget() : "";
+            stages.add(new ImplementationPlan.PlanStage(
+                    raw.key(),
+                    raw.name(),
+                    raw.rawHeadingTitle(),
+                    stageScope,
+                    milestoneTarget,
+                    raw.steps()
+            ));
         }
 
         return new PlanReadResult.Ok(
                 new ImplementationPlan(planRelPath, stages, stepsInOrder, stepsById)
         );
+    }
+
+    private record RawPlanStage(
+            String key,
+            String name,
+            String rawHeadingTitle,
+            List<ImplementationPlan.PlanStep> steps
+    ) {
     }
 
     public static String computeShortTitle(String whatToDo) {
@@ -304,7 +446,7 @@ public final class PlanReader {
         return whatToDo.substring(0, endOffset) + "…";
     }
 
-    private static boolean hasBom(byte[] bytes) {
+    static boolean hasBom(byte[] bytes) {
         if (bytes.length >= 3
                 && (bytes[0] & 0xFF) == 0xEF
                 && (bytes[1] & 0xFF) == 0xBB
@@ -321,7 +463,7 @@ public final class PlanReader {
         return false;
     }
 
-    private static boolean isValidFourColumnSeparator(String line) {
+    private static boolean isValidColumnSeparator(String line, int expectedCols) {
         if (line.length() < 2 || !line.startsWith("|") || !line.endsWith("|")) {
             return false;
         }
@@ -329,7 +471,7 @@ public final class PlanReader {
             return false;
         }
         String[] cols = line.substring(1, line.length() - 1).split("\\|", -1);
-        return cols.length == 4;
+        return cols.length == expectedCols;
     }
 
     private static boolean hasLeadingWhitespaceBeforePipe(String line) {

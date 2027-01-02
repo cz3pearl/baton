@@ -119,6 +119,195 @@ class PlanAndExtractorUnitTest {
                 """, "带前导空白的表格行");
     }
 
+    @Test
+    void planReaderParsesSection3StageOverviewAndEnforcesR2OnMalformedSection3Tables(
+            @TempDir Path tempDir
+    ) throws IOException {
+        Path realRepoRoot = SpringEndpointExtractor.locateProductClassesDir()
+                .getParent().getParent().getParent();
+        PlanReader.PlanReadResult realRes = PlanReader.read(realRepoRoot);
+        assertThat(realRes).isInstanceOf(PlanReader.PlanReadResult.Ok.class);
+        ImplementationPlan realPlan = ((PlanReader.PlanReadResult.Ok) realRes).plan();
+        assertThat(realPlan.stages()).hasSize(11);
+        for (ImplementationPlan.PlanStage st : realPlan.stages()) {
+            assertThat(st.stageScope()).as("阶段 %s 内容不应为空", st.key()).isNotBlank();
+            assertThat(st.milestoneTarget()).as("阶段 %s 里程碑目标不应为空", st.key()).isNotBlank();
+        }
+        ImplementationPlan.PlanStage stageP = realPlan.stages().stream()
+                .filter(s -> "P".equals(s.key()))
+                .findFirst()
+                .orElseThrow();
+        assertThat(stageP.milestoneTarget()).startsWith("不设里程碑门禁");
+        ImplementationPlan.PlanStage stage6 = realPlan.stages().stream()
+                .filter(s -> "6".equals(s.key()))
+                .findFirst()
+                .orElseThrow();
+        assertThat(stage6.stageScope()).contains("引导与回答").contains("结束判定");
+        assertThat(stage6.milestoneTarget()).isEqualTo("在页面上回答问题，执行走到“完成”");
+
+        // 第三节纯散文无表格 -> stageScope / milestoneTarget 默认为空字符串 ""
+        Path proseSec3Repo = tempDir.resolve("prose-sec3");
+        Files.createDirectories(proseSec3Repo.resolve("docs"));
+        Files.writeString(proseSec3Repo.resolve("docs/implementation-plan-v1.md"), """
+                ## 三、阶段总览
+                本最小测试计划未单列第三节表格。
+                ## 四、各阶段步骤
+                ### 阶段 1：内核
+                | 步骤 | 做什么 | 验收 | 规范 |
+                |---|---|---|---|
+                | 1.1 | 核心 | 通过 | 一 |
+                """, StandardCharsets.UTF_8);
+        PlanReader.PlanReadResult proseRes = PlanReader.read(proseSec3Repo);
+        assertThat(proseRes).isInstanceOf(PlanReader.PlanReadResult.Ok.class);
+        ImplementationPlan prosePlan = ((PlanReader.PlanReadResult.Ok) proseRes).plan();
+        assertThat(prosePlan.stages().get(0).stageScope()).isEmpty();
+        assertThat(prosePlan.stages().get(0).milestoneTarget()).isEmpty();
+
+        // 第三节反例核验（均报 R2）
+        assertSinglePlanR2(tempDir.resolve("sec3-bad-header"), """
+                ## 三、阶段总览
+                | 阶段 | 内容 | 里程碑 |
+                |---|---|---|
+                | 1 内核 | 核心 | 通过 |
+                ## 四、各阶段步骤
+                ### 阶段 1：内核
+                | 步骤 | 做什么 | 验收 | 规范 |
+                |---|---|---|---|
+                | 1.1 | 核心 | 通过 | 一 |
+                """, "第三节阶段总览表头不合法");
+
+        assertSinglePlanR2(tempDir.resolve("sec3-bad-sep"), """
+                ## 三、阶段总览
+                | 阶段 | 内容 | 里程碑：怎么验证 |
+                |---|---|---|---|
+                | 1 内核 | 核心 | 通过 |
+                ## 四、各阶段步骤
+                ### 阶段 1：内核
+                | 步骤 | 做什么 | 验收 | 规范 |
+                |---|---|---|---|
+                | 1.1 | 核心 | 通过 | 一 |
+                """, "第三节缺少合法的 3 列分隔行");
+
+        assertSinglePlanR2(tempDir.resolve("sec3-bad-key"), """
+                ## 三、阶段总览
+                | 阶段 | 内容 | 里程碑：怎么验证 |
+                |---|---|---|
+                | X 内核 | 核心 | 通过 |
+                ## 四、各阶段步骤
+                ### 阶段 1：内核
+                | 步骤 | 做什么 | 验收 | 规范 |
+                |---|---|---|---|
+                | 1.1 | 核心 | 通过 | 一 |
+                """, "第三节阶段列不合法");
+
+        assertSinglePlanR2(tempDir.resolve("sec3-empty-cell"), """
+                ## 三、阶段总览
+                | 阶段 | 内容 | 里程碑：怎么验证 |
+                |---|---|---|
+                | 1 内核 | 核心 |   |
+                ## 四、各阶段步骤
+                ### 阶段 1：内核
+                | 步骤 | 做什么 | 验收 | 规范 |
+                |---|---|---|---|
+                | 1.1 | 核心 | 通过 | 一 |
+                """, "存在空单元格");
+
+        assertSinglePlanR2(tempDir.resolve("sec3-indented"), """
+                ## 三、阶段总览
+                  | 阶段 | 内容 | 里程碑：怎么验证 |
+                ## 四、各阶段步骤
+                ### 阶段 1：内核
+                | 步骤 | 做什么 | 验收 | 规范 |
+                |---|---|---|---|
+                | 1.1 | 核心 | 通过 | 一 |
+                """, "第三节存在带前导空白的表格行");
+
+        assertSinglePlanR2(tempDir.resolve("sec3-key-mismatch"), """
+                ## 三、阶段总览
+                | 阶段 | 内容 | 里程碑：怎么验证 |
+                |---|---|---|
+                | 1 内核 | 核心 | 通过 |
+                | 2 扩展 | 扩展 | 通过 |
+                ## 四、各阶段步骤
+                ### 阶段 1：内核
+                | 步骤 | 做什么 | 验收 | 规范 |
+                |---|---|---|---|
+                | 1.1 | 核心 | 通过 | 一 |
+                """, "第三节阶段总览与第四节阶段键集合不一致");
+    }
+
+    @Test
+    void milestoneReaderParsesArchivedReportsIgnoresCodeFenceHeadingsAndRejectsBomOrInvalidUtf8(
+            @TempDir Path tempDir
+    ) throws IOException {
+        Path realRepoRoot = SpringEndpointExtractor.locateProductClassesDir()
+                .getParent().getParent().getParent();
+        for (String key : List.of("2", "3", "4", "5", "6")) {
+            String rel = "docs/milestones/stage-" + key + ".md";
+            MilestoneReader.MilestoneReadResult res = MilestoneReader.read(realRepoRoot.resolve(rel), rel);
+            assertThat(res).as("里程碑档案 %s 解析必须成功", rel)
+                    .isInstanceOf(MilestoneReader.MilestoneReadResult.Ok.class);
+            ProgressDtos.MilestoneReportDetail report = ((MilestoneReader.MilestoneReadResult.Ok) res).report();
+            assertThat(report.documentTitle()).contains("阶段 " + key);
+            assertThat(report.metadata()).isNotEmpty();
+            assertThat(report.sections()).hasSizeGreaterThanOrEqualTo(4);
+            assertThat(report.rawMarkdown()).isNotBlank();
+        }
+
+        // 代码围栏内的 # / ## 标题行不应切分章节
+        Path fencedMd = tempDir.resolve("fenced.md");
+        Files.writeString(fencedMd, """
+                # 阶段 9 测试里程碑
+                - **基线提交**：`abc1234`
+                - **验证日期**：`2027-01-02`
+
+                ## 1. 第一节
+                1. **核对通过**：零差异
+                ```bash
+                # 注释不应被当成一级标题
+                ## 代码块中的双井号也不应切分小节
+                ```
+
+                ## 2. 第二节
+                ### 2.1 子小节标题
+                正文说明。
+                """, StandardCharsets.UTF_8);
+        MilestoneReader.MilestoneReadResult fencedRes =
+                MilestoneReader.read(fencedMd, "docs/milestones/stage-9.md");
+        assertThat(fencedRes).isInstanceOf(MilestoneReader.MilestoneReadResult.Ok.class);
+        ProgressDtos.MilestoneReportDetail fencedReport =
+                ((MilestoneReader.MilestoneReadResult.Ok) fencedRes).report();
+        assertThat(fencedReport.documentTitle()).isEqualTo("阶段 9 测试里程碑");
+        assertThat(fencedReport.metadata()).hasSize(2);
+        assertThat(fencedReport.sections()).hasSize(2);
+        assertThat(fencedReport.sections().get(0).heading()).isEqualTo("1. 第一节");
+        assertThat(fencedReport.sections().get(0).contentMarkdown()).contains("## 代码块中的双井号也不应切分小节");
+        assertThat(fencedReport.sections().get(1).heading()).isEqualTo("2. 第二节");
+        assertThat(fencedReport.sections().get(1).summary()).containsExactly("2.1 子小节标题");
+
+        // BOM、非法 UTF-8 与符号链接一律拒绝并返回 R2
+        Path bomMd = tempDir.resolve("bom.md");
+        Files.write(bomMd, new byte[]{(byte) 0xEF, (byte) 0xBB, (byte) 0xBF, '#', ' ', 'A'});
+        MilestoneReader.MilestoneReadResult bomRes =
+                MilestoneReader.read(bomMd, "docs/milestones/stage-6.md");
+        assertThat(bomRes).isInstanceOf(MilestoneReader.MilestoneReadResult.Failed.class);
+        assertThat(((MilestoneReader.MilestoneReadResult.Failed) bomRes).issue().rule()).isEqualTo("R2");
+
+        Path badUtf8Md = tempDir.resolve("bad-utf8.md");
+        Files.write(badUtf8Md, new byte[]{'#', ' ', (byte) 0xC3, (byte) 0x28});
+        MilestoneReader.MilestoneReadResult badUtf8Res =
+                MilestoneReader.read(badUtf8Md, "docs/milestones/stage-6.md");
+        assertThat(badUtf8Res).isInstanceOf(MilestoneReader.MilestoneReadResult.Failed.class);
+        assertThat(((MilestoneReader.MilestoneReadResult.Failed) badUtf8Res).issue().rule()).isEqualTo("R2");
+
+        Path linkMd = tempDir.resolve("link.md");
+        Files.createSymbolicLink(linkMd, fencedMd);
+        MilestoneReader.MilestoneReadResult linkRes =
+                MilestoneReader.read(linkMd, "docs/milestones/stage-6.md");
+        assertThat(linkRes).isInstanceOf(MilestoneReader.MilestoneReadResult.Failed.class);
+        assertThat(((MilestoneReader.MilestoneReadResult.Failed) linkRes).issue().rule()).isEqualTo("R2");
+    }
+
     // --- 2. T2 顶栏提取单元测试 ---
 
     @Test
@@ -510,6 +699,10 @@ class PlanAndExtractorUnitTest {
 
         assertThat(endpoints).contains(
                 "GET /api/health",
+                "GET /api/progress",
+                "GET /api/progress/steps/{stepId}",
+                "GET /api/progress/milestones/{stageKey}",
+                "GET /api/progress/capabilities",
                 "GET /api/workbench/tree",
                 "POST /api/workbench/run",
                 "GET /api/type-library/types",

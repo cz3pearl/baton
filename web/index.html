@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Baton · 需求管理与模型调用控制台</title>
   <link rel="icon" href="data:," />
-  <link rel="stylesheet" href="./styles.css?v=20261231-604" />
+  <link rel="stylesheet" href="./styles.css?v=20270102-m6" />
 </head>
 <body>
   <header class="topbar">
@@ -920,7 +920,7 @@
       </section>
     </div>
 
-    <!-- 页签五：构建进度（区块 B1–B5、步骤不存在提示与读取核对错误态，计划 P.3） -->
+    <!-- 页签五：构建进度（区块 B1–B5、B7 里程碑详情、未找到提示与读取核对错误态，计划 P.3 & DEC-20270102-01） -->
     <div id="tab-progress" class="tab-pane hidden">
       <!-- 1. 总览视图（B1 + B2 + B3） -->
       <div id="prog-overview-view" class="prog-overview-view">
@@ -929,7 +929,7 @@
           <div class="panel-header">
             <div>
               <h2>构建进度总览</h2>
-              <p class="panel-desc">只读汇总实施计划第四节各阶段与交付说明核对结果（计划文件：<code id="prog-plan-file" class="mono"></code>）。</p>
+              <p class="panel-desc">只读汇总实施计划第三节阶段里程碑目标、第四节各阶段步骤与交付说明核对结果（计划文件：<code id="prog-plan-file" class="mono"></code>）。</p>
             </div>
             <div class="panel-controls">
               <span id="prog-overall-steps" class="badge badge-info prog-overall-badge"></span>
@@ -1054,6 +1054,42 @@
         </section>
       </div>
 
+      <!-- 2.5 阶段里程碑详情视图（B7） -->
+      <div id="prog-milestone-view" class="prog-milestone-view hidden">
+        <section class="panel" id="prog-b7-panel">
+          <div class="panel-header concept-detail-header">
+            <div class="concept-detail-title-group">
+              <button type="button" id="btn-prog-milestone-back" class="btn">← 返回总览</button>
+              <div>
+                <div class="req-title-row">
+                  <h2 id="prog-milestone-title">-</h2>
+                </div>
+                <div id="prog-milestone-badges" class="prog-detail-badges"></div>
+              </div>
+            </div>
+            <div class="panel-controls">
+              <button type="button" id="btn-prog-prev-milestone" class="btn btn-sm" disabled>← 上一阶段</button>
+              <button type="button" id="btn-prog-next-milestone" class="btn btn-sm" disabled>下一阶段 →</button>
+            </div>
+          </div>
+
+          <div class="concept-section">
+            <h3 class="concept-section-title">计划范围与里程碑目标</h3>
+            <div id="prog-milestone-goal-box" class="prog-milestone-goal-grid"></div>
+          </div>
+
+          <div class="concept-section">
+            <h3 class="concept-section-title">阶段核心成就与步骤交付底账</h3>
+            <div id="prog-milestone-achievements-box"></div>
+          </div>
+
+          <div class="concept-section">
+            <h3 class="concept-section-title">里程碑验证与复盘档案</h3>
+            <div id="prog-milestone-report-box"></div>
+          </div>
+        </section>
+      </div>
+
       <!-- 3. 步骤不存在（HTTP 404 STEP_NOT_FOUND）提示面板 -->
       <section class="panel hidden" id="prog-step-not-found-panel">
         <div class="panel-header concept-detail-header">
@@ -1066,6 +1102,20 @@
           </div>
         </div>
         <div id="prog-step-not-found-msg" class="prog-not-found-msg"></div>
+      </section>
+
+      <!-- 3.5 里程碑阶段不存在（HTTP 404 MILESTONE_STAGE_NOT_FOUND）提示面板 -->
+      <section class="panel hidden" id="prog-milestone-not-found-panel">
+        <div class="panel-header concept-detail-header">
+          <div class="concept-detail-title-group">
+            <button type="button" id="btn-prog-milestone-not-found-back" class="btn">← 返回总览</button>
+            <div>
+              <h2>未找到计划阶段</h2>
+              <p class="panel-desc">当前实施计划阶段列表中不存在所请求的阶段标识。</p>
+            </div>
+          </div>
+        </div>
+        <div id="prog-milestone-not-found-msg" class="prog-not-found-msg"></div>
       </section>
 
       <!-- 4. 读取核对不通过（HTTP 500 PROGRESS_SOURCE_INVALID）错误态面板 -->
@@ -1791,7 +1841,7 @@
   <script src="./type-library-designs.js?v=20261216-211"></script>
   <script src="./executions.js?v=20261231-604"></script>
   <script src="./concepts.js?v=20261215-210"></script>
-  <script src="./progress.js?v=20261221-p3"></script>
+  <script src="./progress.js?v=20270102-m6"></script>
   <script src="./workbench.js?v=20261221-p3"></script>
   <script src="./app.js?v=20261221-p3"></script>
 </body>

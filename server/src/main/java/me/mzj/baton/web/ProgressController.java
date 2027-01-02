@@ -32,6 +32,11 @@ public class ProgressController {
         return progressService.getStepDetail(stepId);
     }
 
+    @GetMapping("/milestones/{stageKey}")
+    public ProgressDtos.MilestoneDetailResponse getMilestoneDetail(@PathVariable("stageKey") String stageKey) {
+        return progressService.getMilestoneDetail(stageKey);
+    }
+
     @GetMapping("/capabilities")
     public ProgressDtos.CapabilitiesIndexResponse getCapabilities() {
         return progressService.getCapabilitiesIndex();

@@ -18,12 +18,15 @@ import me.mzj.baton.progress.ProgressDtos.FeatureCapabilityRef;
 import me.mzj.baton.progress.ProgressDtos.FeatureDetail;
 import me.mzj.baton.progress.ProgressDtos.LayerRef;
 import me.mzj.baton.progress.ProgressDtos.LayerSummary;
+import me.mzj.baton.progress.ProgressDtos.MilestoneDetailResponse;
+import me.mzj.baton.progress.ProgressDtos.MilestoneReportDetail;
 import me.mzj.baton.progress.ProgressDtos.NextStepSummary;
 import me.mzj.baton.progress.ProgressDtos.PageFeatureDetail;
 import me.mzj.baton.progress.ProgressDtos.PageLocationDetail;
 import me.mzj.baton.progress.ProgressDtos.PageTryoutDetail;
 import me.mzj.baton.progress.ProgressDtos.ProgressOverviewResponse;
 import me.mzj.baton.progress.ProgressDtos.StageOverview;
+import me.mzj.baton.progress.ProgressDtos.StepAchievementSummary;
 import me.mzj.baton.progress.ProgressDtos.StepCaseGroupDetail;
 import me.mzj.baton.progress.ProgressDtos.StepDetailResponse;
 import me.mzj.baton.progress.ProgressDtos.StepSummary;
@@ -65,6 +68,12 @@ public class ProgressService {
     public static final String RUN_STATUS_UNRUN = "未运行";
     public static final String RUN_STATUS_PASSED = "通过";
     public static final String RUN_STATUS_FAILED = "失败";
+
+    public static final String MILESTONE_STATUS_PASSED = "已过里程碑";
+    public static final String MILESTONE_STATUS_NO_GATE = "不设独立门禁";
+    public static final String MILESTONE_STATUS_HISTORICAL_SEALED = "阶段已完成（对话评审封板）";
+    public static final String MILESTONE_STATUS_PENDING_VERIFY = "待里程碑验证";
+    public static final String MILESTONE_STATUS_UPCOMING = "待推进";
 
     private final BatonProgressProperties properties;
     private final CapabilityRegistry capabilityRegistry;
@@ -115,6 +124,8 @@ public class ProgressService {
         for (ImplementationPlan.PlanStage stage : plan.stages()) {
             int stageTotal = stage.steps().size();
             int stageCompleted = 0;
+            int stageFeatureCount = 0;
+            Set<String> stageCaseGroups = new LinkedHashSet<>();
             List<StepSummary> stepSummaries = new ArrayList<>(stageTotal);
 
             for (ImplementationPlan.PlanStep planStep : stage.steps()) {
@@ -125,6 +136,10 @@ public class ProgressService {
                 if (note != null) {
                     stageCompleted++;
                     totalCompletedSteps++;
+                    if (note.mergedInto() == null) {
+                        stageFeatureCount += note.features().size();
+                        stageCaseGroups.addAll(note.caseGroups());
+                    }
                 } else if (nextStep == null) {
                     nextStep = new NextStepSummary(
                             planStep.step(),
@@ -136,19 +151,19 @@ public class ProgressService {
                 }
             }
 
-            String stageStatus;
-            if (stageCompleted == 0) {
-                stageStatus = STAGE_STATUS_NOT_STARTED;
-            } else if (stageCompleted == stageTotal) {
-                stageStatus = STAGE_STATUS_COMPLETED;
-            } else {
-                stageStatus = STAGE_STATUS_IN_PROGRESS;
-            }
-
+            String stageStatus = deriveStageStatus(stageCompleted, stageTotal);
             boolean milestonePassed = isMilestoneRegularFile(snapshot.repoRoot(), stage.key());
             String milestoneFile = milestonePassed
                     ? ("docs/milestones/stage-" + stage.key() + ".md")
                     : null;
+            String milestoneStatus = deriveMilestoneStatus(
+                    stage.key(),
+                    stageCompleted,
+                    stageTotal,
+                    stage.milestoneTarget(),
+                    milestonePassed
+            );
+            CaseCounts stageCaseCounts = summarizeNoteCaseGroups(List.copyOf(stageCaseGroups), snapshot);
 
             stageOverviews.add(new StageOverview(
                     stage.key(),
@@ -156,8 +171,13 @@ public class ProgressService {
                     stageStatus,
                     stageCompleted,
                     stageTotal,
+                    stage.stageScope(),
+                    stage.milestoneTarget(),
+                    milestoneStatus,
                     milestonePassed,
                     milestoneFile,
+                    stageFeatureCount,
+                    stageCaseCounts,
                     stepSummaries
             ));
         }
@@ -316,6 +336,185 @@ public class ProgressService {
         }
 
         return new CapabilitiesIndexResponse(entries);
+    }
+
+    public MilestoneDetailResponse getMilestoneDetail(String stageKey) {
+        VerifiedSnapshot snapshot = loadVerifiedSnapshot();
+        ImplementationPlan plan = snapshot.plan();
+
+        List<ImplementationPlan.PlanStage> stages = plan.stages();
+        int stageIdx = -1;
+        if (stageKey != null) {
+            for (int i = 0; i < stages.size(); i++) {
+                if (stages.get(i).key().equals(stageKey)) {
+                    stageIdx = i;
+                    break;
+                }
+            }
+        }
+        if (stageIdx < 0) {
+            throw new ProgressMilestoneNotFoundException(stageKey == null ? "" : stageKey);
+        }
+
+        ImplementationPlan.PlanStage stage = stages.get(stageIdx);
+        String prevStageKey = stageIdx > 0 ? stages.get(stageIdx - 1).key() : null;
+        String nextStageKey = (stageIdx + 1) < stages.size() ? stages.get(stageIdx + 1).key() : null;
+
+        int stageTotal = stage.steps().size();
+        int stageCompleted = 0;
+        int stageFeatureCount = 0;
+        Set<String> stageCaseGroups = new LinkedHashSet<>();
+        EnumSet<CapabilityLayer> stageLayerSet = EnumSet.noneOf(CapabilityLayer.class);
+        List<StepAchievementSummary> achievements = new ArrayList<>(stageTotal);
+
+        for (ImplementationPlan.PlanStep planStep : stage.steps()) {
+            DeliveryNote note = snapshot.notesByStep().get(planStep.step());
+            if (note == null) {
+                achievements.add(new StepAchievementSummary(
+                        planStep.step(),
+                        planStep.shortTitle(),
+                        planStep.whatToDo(),
+                        planStep.acceptance(),
+                        planStep.spec(),
+                        STEP_STATUS_NOT_STARTED,
+                        null,
+                        null,
+                        0,
+                        List.of(),
+                        List.of(),
+                        CaseCounts.ZERO
+                ));
+                continue;
+            }
+
+            stageCompleted++;
+            if (note.mergedInto() != null) {
+                achievements.add(new StepAchievementSummary(
+                        planStep.step(),
+                        planStep.shortTitle(),
+                        planStep.whatToDo(),
+                        planStep.acceptance(),
+                        planStep.spec(),
+                        STEP_STATUS_MERGED,
+                        note.mergedInto(),
+                        note.summary(),
+                        0,
+                        List.of(),
+                        List.of(),
+                        CaseCounts.ZERO
+                ));
+                continue;
+            }
+
+            stageFeatureCount += note.features().size();
+            stageCaseGroups.addAll(note.caseGroups());
+            List<String> featureTitles = new ArrayList<>(note.features().size());
+            for (DeliveryNote.Feature feature : note.features()) {
+                featureTitles.add(feature.id() + " " + feature.title());
+                if (feature.kind() == DeliveryNote.FeatureKind.CAPABILITY) {
+                    for (String capName : feature.capabilities()) {
+                        RegisteredCapability regCap = capabilityRegistry.getRequired(capName);
+                        stageLayerSet.add(regCap.layer());
+                    }
+                }
+            }
+            CaseCounts stepCounts = summarizeNoteCaseGroups(note.caseGroups(), snapshot);
+            achievements.add(new StepAchievementSummary(
+                    planStep.step(),
+                    planStep.shortTitle(),
+                    planStep.whatToDo(),
+                    planStep.acceptance(),
+                    planStep.spec(),
+                    STEP_STATUS_COMPLETED,
+                    null,
+                    note.summary(),
+                    note.features().size(),
+                    featureTitles,
+                    note.caseGroups(),
+                    stepCounts
+            ));
+        }
+
+        String stageStatus = deriveStageStatus(stageCompleted, stageTotal);
+        boolean milestonePassed = isMilestoneRegularFile(snapshot.repoRoot(), stage.key());
+        String milestoneFile = milestonePassed
+                ? ("docs/milestones/stage-" + stage.key() + ".md")
+                : null;
+        String milestoneStatus = deriveMilestoneStatus(
+                stage.key(),
+                stageCompleted,
+                stageTotal,
+                stage.milestoneTarget(),
+                milestonePassed
+        );
+        CaseCounts stageCaseCounts = summarizeNoteCaseGroups(List.copyOf(stageCaseGroups), snapshot);
+        List<LayerRef> stageLayers = stageLayerSet.stream()
+                .sorted(Comparator.comparingInt(CapabilityLayer::number))
+                .map(ProgressService::toLayerRef)
+                .toList();
+
+        MilestoneReportDetail reportDetail = null;
+        if (milestonePassed) {
+            Path milestonePath = snapshot.repoRoot().resolve(milestoneFile);
+            MilestoneReader.MilestoneReadResult readRes = MilestoneReader.read(milestonePath, milestoneFile);
+            if (readRes instanceof MilestoneReader.MilestoneReadResult.Failed failed) {
+                throw new ProgressSourceInvalidException(List.of(failed.issue()));
+            }
+            reportDetail = ((MilestoneReader.MilestoneReadResult.Ok) readRes).report();
+        }
+
+        return new MilestoneDetailResponse(
+                stage.key(),
+                stage.name(),
+                stage.rawHeadingTitle(),
+                stageStatus,
+                stageCompleted,
+                stageTotal,
+                prevStageKey,
+                nextStageKey,
+                stage.stageScope(),
+                stage.milestoneTarget(),
+                milestoneStatus,
+                milestonePassed,
+                milestoneFile,
+                stageFeatureCount,
+                stageCaseCounts,
+                stageLayers,
+                achievements,
+                reportDetail
+        );
+    }
+
+    public static String deriveStageStatus(int completedSteps, int totalSteps) {
+        if (completedSteps == 0) {
+            return STAGE_STATUS_NOT_STARTED;
+        }
+        if (completedSteps == totalSteps) {
+            return STAGE_STATUS_COMPLETED;
+        }
+        return STAGE_STATUS_IN_PROGRESS;
+    }
+
+    public static String deriveMilestoneStatus(
+            String stageKey,
+            int completedSteps,
+            int totalSteps,
+            String milestoneTarget,
+            boolean milestonePassed
+    ) {
+        if (milestonePassed) {
+            return MILESTONE_STATUS_PASSED;
+        }
+        if (milestoneTarget != null && milestoneTarget.startsWith("不设里程碑门禁")) {
+            return MILESTONE_STATUS_NO_GATE;
+        }
+        if (completedSteps == totalSteps && ("0".equals(stageKey) || "1".equals(stageKey))) {
+            return MILESTONE_STATUS_HISTORICAL_SEALED;
+        }
+        if (completedSteps == totalSteps) {
+            return MILESTONE_STATUS_PENDING_VERIFY;
+        }
+        return MILESTONE_STATUS_UPCOMING;
     }
 
     private VerifiedSnapshot loadVerifiedSnapshot() {
