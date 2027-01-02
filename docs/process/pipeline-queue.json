@@ -215,6 +215,109 @@
       "id": "milestone-6",
       "kind": "MILESTONE_GATE",
       "title": "阶段 6 里程碑验证与复盘",
+      "status": "RESOLVED",
+      "note": "阶段 6 里程碑验证与复盘已完成并记录于 docs/milestones/stage-6.md（2027-01-02）。"
+    },
+    {
+      "id": "7.0",
+      "kind": "PLAN_STEP",
+      "title": "阶段 7（动态类型）测试用例设计与评审",
+      "allow_paths": [
+        "docs/tests/**",
+        "server/src/test/resources/lang/TC-RUN*.json",
+        "server/src/test/resources/lang/TC-DYN*.json",
+        "server/src/test/resources/lang/TC-RENDER*.json"
+      ]
+    },
+    {
+      "id": "7.1",
+      "kind": "PLAN_STEP",
+      "title": "值类型定义字段：生成定义数据、静态检查、动态链接、生成 dyn/ 类型与运行时确定填写方式"
+    },
+    {
+      "id": "7.2",
+      "kind": "PLAN_STEP",
+      "title": "复合类型定义字段：动态定义的还原检查与 D2"
+    },
+    {
+      "id": "7.3",
+      "kind": "PLAN_STEP",
+      "title": "定义失败：带原因重试、排查原因、素材原因转缺失或矛盾与定义原因交给设计"
+    },
+    {
+      "id": "7.4",
+      "kind": "PLAN_STEP",
+      "title": "收敛：识别递归点、收敛核验、按递归链计数（N = 5）与不收敛"
+    },
+    {
+      "id": "7.5",
+      "kind": "PLAN_STEP",
+      "title": "类型沉淀：把运行中反复出现的动态定义提升为类型库中的静态类型"
+    },
+    {
+      "id": "milestone-7",
+      "kind": "MILESTONE_GATE",
+      "title": "阶段 7 里程碑验证与复盘",
+      "status": "OPEN"
+    },
+    {
+      "id": "8.0",
+      "kind": "PLAN_STEP",
+      "title": "阶段 8（执行链与版本）测试用例设计与评审",
+      "allow_paths": [
+        "docs/tests/**",
+        "server/src/test/resources/lang/TC-RUN*.json",
+        "server/src/test/resources/lang/TC-CHAIN*.json",
+        "server/src/test/resources/lang/TC-LINK*.json"
+      ]
+    },
+    {
+      "id": "8.1",
+      "kind": "PLAN_STEP",
+      "title": "多环节：执行链的定义与录入、依据参数绑定上游输出、L3、手动重新执行与下游作废重跑"
+    },
+    {
+      "id": "8.2",
+      "kind": "PLAN_STEP",
+      "title": "跨环节传递：影响范围判定的终点可以在上游"
+    },
+    {
+      "id": "8.3",
+      "kind": "PLAN_STEP",
+      "title": "按新版本重新执行：复用原始数据和历次用户补充且未改动部分命中缓存"
+    },
+    {
+      "id": "8.4",
+      "kind": "PLAN_STEP",
+      "title": "原始数据变更：作为新文档替换，环节重新执行"
+    },
+    {
+      "id": "milestone-8",
+      "kind": "MILESTONE_GATE",
+      "title": "阶段 8 里程碑验证与复盘",
+      "status": "OPEN"
+    },
+    {
+      "id": "9.1",
+      "kind": "PLAN_STEP",
+      "title": "下线旧概念模块：删除旧代码与迁移删除旧表"
+    },
+    {
+      "id": "gate-step-9-2-agents",
+      "kind": "USER_DECISION_GATE",
+      "title": "步骤 9.2 涉及永久受保护文件 AGENTS.md 更新的交互把关门禁",
+      "status": "OPEN",
+      "note": "步骤 9.2 需同步更新永久受保护文件 AGENTS.md，在 9.1 完成后停下由用户与交互会话审阅落地。"
+    },
+    {
+      "id": "9.2",
+      "kind": "PLAN_STEP",
+      "title": "更新 README、overview、AGENTS"
+    },
+    {
+      "id": "milestone-9",
+      "kind": "MILESTONE_GATE",
+      "title": "阶段 9 收尾里程碑验证与复盘",
       "status": "OPEN"
     }
   ]

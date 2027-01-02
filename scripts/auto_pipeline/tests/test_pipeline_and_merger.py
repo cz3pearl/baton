@@ -114,6 +114,23 @@ class TestRealRepoSchemasSettingsAndQueue(unittest.TestCase):
                 "6.3",
                 "6.4",
                 "milestone-6",
+                "7.0",
+                "7.1",
+                "7.2",
+                "7.3",
+                "7.4",
+                "7.5",
+                "milestone-7",
+                "8.0",
+                "8.1",
+                "8.2",
+                "8.3",
+                "8.4",
+                "milestone-8",
+                "9.1",
+                "gate-step-9-2-agents",
+                "9.2",
+                "milestone-9",
             ],
         )
         q_by_id = {it.item_id: it for it in items}
@@ -121,6 +138,11 @@ class TestRealRepoSchemasSettingsAndQueue(unittest.TestCase):
         self.assertEqual(q_by_id["milestone-3"].status, "RESOLVED")
         self.assertEqual(q_by_id["milestone-4"].status, "RESOLVED")
         self.assertEqual(q_by_id["milestone-5"].status, "RESOLVED")
+        self.assertEqual(q_by_id["milestone-6"].status, "RESOLVED")
+        self.assertEqual(q_by_id["milestone-7"].status, "OPEN")
+        self.assertEqual(q_by_id["milestone-8"].status, "OPEN")
+        self.assertEqual(q_by_id["gate-step-9-2-agents"].status, "OPEN")
+        self.assertEqual(q_by_id["milestone-9"].status, "OPEN")
         self.assertEqual(
             q_by_id["5.0"].allow_paths,
             (
@@ -134,6 +156,24 @@ class TestRealRepoSchemasSettingsAndQueue(unittest.TestCase):
             (
                 "docs/tests/**",
                 "server/src/test/resources/lang/TC-RUN*.json",
+            ),
+        )
+        self.assertEqual(
+            q_by_id["7.0"].allow_paths,
+            (
+                "docs/tests/**",
+                "server/src/test/resources/lang/TC-RUN*.json",
+                "server/src/test/resources/lang/TC-DYN*.json",
+                "server/src/test/resources/lang/TC-RENDER*.json",
+            ),
+        )
+        self.assertEqual(
+            q_by_id["8.0"].allow_paths,
+            (
+                "docs/tests/**",
+                "server/src/test/resources/lang/TC-RUN*.json",
+                "server/src/test/resources/lang/TC-CHAIN*.json",
+                "server/src/test/resources/lang/TC-LINK*.json",
             ),
         )
         self.assertEqual(items[-1].status, "OPEN")
