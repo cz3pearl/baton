@@ -616,3 +616,36 @@
   - `scripts/auto_pipeline/config.py`、`scripts/auto_pipeline/agy_runner.py`、`scripts/auto-pipeline.py`
   - `scripts/auto_pipeline/tests/test_core_and_guards.py`、`scripts/auto_pipeline/tests/test_pipeline_and_merger.py`
   - `docs/design/auto-pipeline.md`、`AGENTS.md`
+
+---
+
+## DEC-20270102-01：人本与现实根公理指导下的后台里程碑可视底账（构建进度扩展）与阶段 7–9 续排
+
+- **日期**：`2027-01-02`
+- **事项**：自动推进完成 `6.0`–`6.4` 全部步骤并停在 `milestone-6` 门禁（`REQ-20261231-004`）；用户明确要求在 Baton 后台能够看到各阶段 Milestone 的目标、细节及其完成情况，并指示参考《第一层：人本与现实根公理》（`A-01` 个体本位与求真主权、`A-02` 人性五重固有局限、`A-03` 外部无常博弈与守正自护、`A-04` 果断实践与回响进化）自主完成设计决策与目标推进
+- **用户原话**：
+  > 请先告诉我 当前几个milestone的主要目标及成就是什么，后面还有哪些milestone， 我希望在baton的后台能够看到这些milestone的细节及其完成情况
+  >
+  > 【2. 当前步骤与阶段】 (运行目录: /Users/miao/baton-runs/20261221-085539)
+  >   • 当前步骤 : milestone-6 — 阶段 6 里程碑验证与复盘  (需求单: —, 模式: run)
+  >   • 运行状态 : HALTED_FOR_USER  |  当前阶段: PREFLIGHT (阶段 0：前置护栏检查、正式库只读备份与自动建单)
+  >   • 轮次计数 : 方案修订 0/2 轮  |  代码修正 0/2 轮  |  基线 main:
+  >   • 停机原因 : [类别 6 · QUEUE_GATE_OPEN] 到达队列门禁 milestone-6 (MILESTONE_GATE: 阶段 6 里程碑验证与复盘)，状态为 OPEN，停下等待用户把关。 当前已经暂停了  请帮我参考 后面的这个公理 完整的完成目标的推进@[/Users/miao/Work/me/code-collabrator/design/01-方向层/01-人本与现实根公理.md]
+- **结论**：
+  1. **原位扩展顶栏「构建进度」（`#progress`）里程碑目标、五态底账与详情视图（经用户显式授权同步扩展 `docs/design/build-progress.md`）**：
+     - **零数据库写入、纯仓库单一真源（`A-01`、`A-03`）**：保持构建进度模块零建表、零数据库依赖架构；扩展 `PlanReader` 在当前实施计划第三节（`## 三、阶段总览`）包含阶段总览表格（`| 阶段 | 内容 | 里程碑：怎么验证 |`）时执行严格三列表格解析并与第四节阶段键一一校验（违反时报 `R2`；无第三节表格的最小测试装置默认返回空串保持 100% 兼容）；
+     - **求真不伪造历史档案，精准区分里程碑五态（`A-01` 面对客观现实绝不自欺逃避）**：完整保留既有 `milestone_passed`、`milestone_file` 字段向后兼容，新增 `stage_scope`、`milestone_target`、`milestone_status`、`feature_count`、`case_counts`：
+       - `"已过里程碑"`（`docs/milestones/stage-<key>.md` 非符号链接普通文件存在，如阶段 `2`–`6`）；
+       - `"不设独立门禁"`（未归档独立里程碑文件且 `milestone_target` 以 `"不设里程碑门禁"` 开头，即阶段 `P`）；
+       - `"阶段已完成（对话评审封板）"`（阶段 `0`、`1` 全部步骤已完成，早于阶段 2 引入 `docs/milestones/` 文件机制，如实呈现不伪造历史复盘文件）；
+       - `"待里程碑验证"`（其余设门禁阶段步骤已全部完成 `completed_steps == total_steps` 但尚未归档 `stage-<key>.md`）；
+       - `"待推进"`（阶段步骤尚未全部完成，如阶段 `7`–`9`，直接展示计划里程碑验收目标消除前路盲区）；
+     - **高密度摘要 + 原始证据穿透的 `B7` 里程碑详情视图（`A-02` 顺应精力记性局限、`A-04` 防空心掌柜）**：新增只读接口 `GET /api/progress/milestones/{stageKey}`（先执行 `R1`–`R8` 全量核对，阶段键不存在返回 `404 MILESTONE_STAGE_NOT_FOUND`；存在时返回阶段目标、里程碑验收标准、已交付/待完成步骤成就清单与关联用例统计，并在 `milestone_passed == true` 时由 `MilestoneReader` 严格按无 BOM UTF-8 解析 `docs/milestones/stage-<key>.md` 的标题、顶部核验元数据、各一级章节结构化大纲与完整 Markdown 原文）；前端在 `#tab-progress` 原位新增 `#prog-milestone-view`（路由 `#progress/milestone-<stageKey>` 及 `404` 提示面板 `#prog-milestone-not-found-panel`），支持从 `B1`/`B3` 一键进入、阶段前后翻页切换、下钻至具体步骤功能“去试”及分段阅读完整里程碑核验报告；同一步同步更新 `docs/delivery/P.1a.json`、`P.2.json`、`P.3.json`。
+  2. **放行 `milestone-6` 并续排阶段 7–9 推进队列（守住阶段门禁主导权 `A-01`/`A-04`）**：
+     - 完成阶段 6 隔离核对与 `8081` 真模型走查归档 `docs/milestones/stage-6.md` 后，在 `docs/process/pipeline-queue.json` 将 `milestone-6` 标为 `RESOLVED`，续排阶段 7（`7.0`–`7.5` → `milestone-7` `OPEN`）、阶段 8（`8.0`–`8.4` → `milestone-8` `OPEN`）与阶段 9（`9.1`–`9.2` → `milestone-9` `OPEN`），不破戒跳过后续阶段里程碑门禁；合入 `main` 后以 `start_new_session` 自动推进阶段 7 直至 `milestone-7`。
+- **影响的文件**：
+  - `docs/milestones/stage-6.md`、`docs/process/decisions.md`、`docs/process/pipeline-queue.json`
+  - `docs/design/build-progress.md`、`docs/delivery/P.1a.json`、`docs/delivery/P.2.json`、`docs/delivery/P.3.json`
+  - `server/src/main/java/me/mzj/baton/progress/**`、`server/src/main/java/me/mzj/baton/web/ProgressController.java`、`server/src/main/java/me/mzj/baton/web/GlobalApiExceptionHandler.java`
+  - `web/index.html`、`web/progress.js`、`web/styles.css`
+  - `server/src/test/java/me/mzj/baton/progress/**`、`server/src/test/java/me/mzj/baton/web/ProgressControllerTests.java`、`server/src/test/java/me/mzj/baton/web/ConsoleSmokeTest.java`
